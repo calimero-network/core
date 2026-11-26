@@ -65,6 +65,8 @@ function App() {
 }
 ```
 
+When the app marks the view `#[app::view(subscribable)]`, `useView('list_items', {}, { live: true })` keeps `items` current on its own: the node pushes the new answer when an item is added, and the `useSubscription` and `refetch` above are not needed.
+
 A frontend hosted elsewhere reaches a Calimero Cloud cluster by name, failing over between its nodes:
 
 ```tsx
@@ -146,8 +148,8 @@ Every read hook returns `{ data, loading, error, failure, refetch }`. Every acti
 | --- | --- |
 | `useApp(appId?)` | `{ appId, app, call, view, loading, error, failure, refetch }`. `call` and `view` are bound to the app and throw. |
 | `useExecute(appId?, opts?)` | `{ execute, call, loading, error, failure }`. `execute(method, args?, { idempotencyKey?, confirm? })` resolves the method's result; `call` resolves the whole `CallResult` (`index`, `events`). `confirm: true` answers `412 CONFIRM_REQUIRED` with the passkey (`callConfirmed`). |
-| `useView<T>(method, args?, { appId?, stale?, minIndex?, enabled?, live?, intervalMs? })` | `{ data: T, index, ended, … }`. It reads again when the method or the arguments change. With `live`, a subscribable view is watched and `data` updates on its own. |
-| `useConnectionState(appId?)` | The app's watch stream: `idle`, `connecting`, `open` or `reconnecting`. |
+| `useView<T>(method, args?, { appId?, stale?, minIndex?, enabled?, live?, intervalMs? })` | `{ data: T, index, ended, … }`. It reads again when the method or the arguments change. With `live`, a view the app marks `#[app::view(subscribable)]` is watched and `data` updates on its own when what the view read changes; `intervalMs` can only slow it below the app's rate (up to 10 s), and `ended` names why the node ended the watch (`access-lost`, `view-refused`, `read-set-unbounded`). |
+| `useConnectionState(appId?)` | The app's watch stream: `idle` (no live view), `connecting`, `open` or `reconnecting`, for a "reconnecting" hint beside live views. |
 | `useSubscription(appIds?, callback, opts?)` | Calls `callback` with each `AppEvent` (`{ appId, id, index, seq, kind, data }`). |
 | `useAppAbi(appId?)` | The app's ABI. |
 
