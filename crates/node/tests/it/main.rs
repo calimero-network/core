@@ -78,3 +78,4 @@ mod slow_disk;
 mod state_caps;
 mod upgrade_keys;
 mod upgrade_replay;
+mod watches;
