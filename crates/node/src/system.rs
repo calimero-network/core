@@ -27,6 +27,7 @@ mod apps;
 pub mod cluster_version;
 mod compute;
 mod deployments;
+pub mod effects;
 mod fleet;
 mod orgs;
 mod packages;
@@ -9449,6 +9450,8 @@ pub struct SystemMachine {
     /// once root's registries may have moved. Local to this process, never
     /// logged or snapshotted: apply reads nothing from it.
     registries_epoch: u64,
+    /// What each applied entry may change for live views ([`effects`]), while anyone watches.
+    pub effects: effects::EffectsTx,
     /// Unit tests only: a machine made with `default()` applies every shard's
     /// commands, so one machine exercises every area's rules; one made with
     /// [`Self::new`] checks its role as a node's does.
@@ -9800,10 +9803,16 @@ impl Machine for SystemMachine {
         // Whatever the entry changes, what was derived from the state goes.
         self.routing.forget();
         match serde_json::from_slice::<SystemCmd>(command) {
-            Ok(cmd) => match self.run(cmd) {
-                Ok(v) => ok(v),
-                Err(e) => err(&e),
-            },
+            Ok(cmd) => {
+                let effect = effects::effect_of(&cmd);
+                match self.run(cmd) {
+                    Ok(v) => {
+                        self.effects.send(index, effect);
+                        ok(v)
+                    }
+                    Err(e) => err(&e),
+                }
+            }
             Err(e) => {
                 // A feature gate keeps every entry within what each node
                 // applies (`cluster_version`): one that does not decode here
@@ -9845,6 +9854,7 @@ impl Machine for SystemMachine {
         crate::metrics::system_state_bytes(data.len());
         self.routing.forget();
         self.registries_epoch = next_registries_epoch();
+        self.effects.send(self.index, effects::SysEffect::All);
         Ok(())
     }
 }
