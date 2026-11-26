@@ -144,7 +144,8 @@ refused when:
 | `413 ARGS_TOO_LARGE` | `args` is over 4 KiB of JSON |
 | `422 READ_SET_UNBOUNDED` | What the view read cannot be watched (below) |
 | `422 APP_ERROR`, `422 TRAP`, `503 TIMEOUT` | The view's first run failed, as a `POST /views` would |
-| `429 TOO_MANY_WATCHES` | The stream holds 64 watches, or the node 2,048 |
+| `429 TOO_MANY_WATCHES` | The stream holds 64 watches, the caller 512 on this node, or the node 2,048 |
+| `429 RATE_LIMITED` (opening a stream) | The caller holds 64 watch streams on this node |
 
 ### What a view read
 
@@ -225,6 +226,11 @@ each watch that changed after that index its current answer, then carries on.
 Changes made while no client was connected wait for one. After 30 seconds the
 node forgets the stream: a resume gets a new stream (its first frame names
 another id) followed by `watch-reset`, and the client adds its watches again.
+
+Only the credential that opened a stream may resume it, add watches to it or
+remove them: the same account and session (a refreshed token keeps its session),
+or the same API key. Anyone else is answered as for a stream or watch that does
+not exist.
 
 ### Access
 
