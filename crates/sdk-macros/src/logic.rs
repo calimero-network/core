@@ -49,6 +49,8 @@ struct ComputeAttr {
 struct Attrs {
     init: bool,
     view: bool,
+    /// `view(subscribable)`: clients may watch the view's answer.
+    subscribable: bool,
     action: bool,
     /// `action(wall_secs = N)`: the action's wall clock, when not the host's default.
     action_wall_secs: Option<u32>,
@@ -210,7 +212,19 @@ fn parse_attrs(f: &mut ImplItemFn) -> syn::Result<Attrs> {
         };
         match name.as_str() {
             "init" => attrs.init = true,
-            "view" => attrs.view = true,
+            "view" => {
+                attrs.view = true;
+                if matches!(attr.meta, syn::Meta::List(_)) {
+                    attr.parse_nested_meta(|meta| {
+                        if meta.path.is_ident("subscribable") {
+                            attrs.subscribable = true;
+                            Ok(())
+                        } else {
+                            Err(meta.error("expected `subscribable`"))
+                        }
+                    })?;
+                }
+            }
             "action" => {
                 attrs.action = true;
                 if matches!(attr.meta, syn::Meta::List(_)) {
@@ -490,6 +504,9 @@ fn abi_entry(m: &Method) -> Value {
     }
     if m.attrs.action_only {
         let _ = entry.insert("allowAction".into(), true.into());
+    }
+    if m.attrs.subscribable {
+        let _ = entry.insert("subscribable".into(), true.into());
     }
     Value::Object(entry)
 }
@@ -957,6 +974,22 @@ mod tests {
             Ok(_) => panic!("expected a compile error"),
             Err(e) => e.to_string(),
         }
+    }
+
+    #[test]
+    fn a_subscribable_view_reaches_the_abi() {
+        let item: ItemImpl = parse_quote! {
+            impl S {
+                #[app::view(subscribable)]
+                pub fn result(&self) -> Result<u32> { Ok(1) }
+            }
+        };
+        let out = expand(item).unwrap().to_string();
+        assert!(out.contains(r#"\"subscribable\":true"#), "{out}");
+        let msg = refused(parse_quote! {
+            impl S { #[app::view(shared)] pub fn m(&self) -> Result<()> { Ok(()) } }
+        });
+        assert!(msg.contains("subscribable"), "{msg}");
     }
 
     #[test]
