@@ -399,6 +399,26 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             }
             Ok(Value::Null)
         }
+        SystemCmd::RevokeShardSessions {
+            actor,
+            now,
+            passkey: Some(passkey),
+            ..
+        } => {
+            // Only the sessions the removed passkey opened, as `RemovePasskey`
+            // revokes those root holds.
+            let sessions: BTreeSet<String> = state
+                .refresh
+                .values()
+                .filter(|t| t.account == actor && t.passkey.as_deref() == Some(passkey.as_str()))
+                .map(|t| t.session.clone())
+                .collect();
+            let revoked = sessions.len();
+            for session in sessions {
+                state.revoke_session(&session, now);
+            }
+            Ok(json!(SessionsRevoked { revoked }))
+        }
         SystemCmd::RevokeShardSessions { actor, now, .. } => {
             let revoked = state.revoke_account_sessions(&actor, now);
             Ok(json!(SessionsRevoked { revoked }))

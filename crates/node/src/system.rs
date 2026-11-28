@@ -7823,6 +7823,10 @@ pub enum SystemCmd {
         actor: AccountId,
         now: u64,
         shard: u32,
+        /// Only the sessions opened with this passkey (after `RemovePasskey`);
+        /// none: every session of the account.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passkey: Option<String>,
     },
     /// A passkey's counter moved: carries the assertion that moved it,
     /// which only the authenticator signs.

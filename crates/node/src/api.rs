@@ -1747,20 +1747,31 @@ const fn manifest() -> calimero_primitives::outbound::OutboundSelection {
 /// many it holds and when the latest was last exchanged
 /// ([`RefreshRecord::issued_at`]), by account. One pass over the refresh
 /// records, each session counted once.
-fn session_use(s: &SystemState, now: u64) -> BTreeMap<&str, (usize, u64)> {
-    let mut seen: BTreeMap<&str, (&str, u64)> = BTreeMap::new();
-    for r in s.refresh.values() {
-        if r.expires_at <= now || s.revoked_sessions.contains(&r.session) {
+fn session_use(node: &Node, now: u64) -> BTreeMap<String, (usize, u64)> {
+    // With sessions sharded they live in the session groups, root keeping the
+    // ones it opened (a sign-up's) too: each session counted once, revoked
+    // wherever it is revoked.
+    let mut seen: BTreeMap<String, (String, u64)> = BTreeMap::new();
+    let mut revoked: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut take = |s: &SystemState| {
+        revoked.extend(s.revoked_sessions.iter().cloned());
+        for r in s.refresh.values().filter(|r| r.expires_at > now) {
+            let at = r.issued_at();
+            let _prev = seen
+                .entry(r.session.clone())
+                .and_modify(|(_, t)| *t = (*t).max(at))
+                .or_insert((r.account.clone(), at));
+        }
+    };
+    node.sys(&mut take);
+    for g in node.hosted_sessions() {
+        g.read_local(|m, _| take(&m.state));
+    }
+    let mut out: BTreeMap<String, (usize, u64)> = BTreeMap::new();
+    for (session, (account, at)) in seen {
+        if revoked.contains(&session) {
             continue;
         }
-        let at = r.issued_at();
-        let _prev = seen
-            .entry(r.session.as_str())
-            .and_modify(|(_, t)| *t = (*t).max(at))
-            .or_insert((r.account.as_str(), at));
-    }
-    let mut out: BTreeMap<&str, (usize, u64)> = BTreeMap::new();
-    for (account, at) in seen.into_values() {
         let e = out.entry(account).or_insert((0, 0));
         e.0 += 1;
         e.1 = e.1.max(at);
@@ -1771,7 +1782,11 @@ fn session_use(s: &SystemState, now: u64) -> BTreeMap<&str, (usize, u64)> {
 /// When `account` was last active, as far as the node knows (Unix seconds):
 /// its passkeys' latest sign-in or its sessions' latest exchange
 /// ([`session_use`]); `None` when it knows neither.
-fn last_active(s: &SystemState, account: &str, used: &BTreeMap<&str, (usize, u64)>) -> Option<u64> {
+fn last_active(
+    s: &SystemState,
+    account: &str,
+    used: &BTreeMap<String, (usize, u64)>,
+) -> Option<u64> {
     let signed_in = s.accounts.get(account).and_then(|a| {
         a.passkey_times
             .values()

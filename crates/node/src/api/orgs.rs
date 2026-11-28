@@ -45,6 +45,7 @@ async fn org_members(
     node.sys_fresh_from(p.sys_index).await;
     let now = now_secs();
     let org_rec = node.org_of(&org);
+    let used = session_use(&node, now);
     node.sys(|s| {
         let o = org_rec
             .as_ref()
@@ -55,7 +56,6 @@ async fn org_members(
                 "only the organization's owner and admins see its members' security",
             ));
         }
-        let used = session_use(s, now);
         let members = o
             .members
             .iter()

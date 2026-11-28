@@ -85,6 +85,9 @@ struct Row {
     /// Entries the system log appended per second over the row, when the row
     /// measures it.
     system_entries: Option<f64>,
+    /// Entries the session groups appended per second over the row (sessions
+    /// sharded, the cutover on), when the row measures it.
+    session_entries: Option<f64>,
 }
 
 impl Row {
@@ -106,6 +109,7 @@ impl Row {
             "p50Ms": self.p50_ms,
             "p99Ms": self.p99_ms,
             "systemEntriesPerSecond": self.system_entries,
+            "sessionGroupEntriesPerSecond": self.session_entries,
         })
     }
 }
@@ -200,6 +204,7 @@ async fn load(
         p50_ms: pct(&all, 0.5),
         p99_ms: pct(&all, 0.99),
         system_entries: None,
+        session_entries: None,
     }
 }
 
@@ -252,12 +257,14 @@ async fn refreshes(c: &Cluster, name: &'static str, sessions: usize, secs: Durat
     }
     tokio::time::sleep(WARM_UP).await;
     let (first, leader) = system_log(c);
+    let sessions_first = session_log(c);
     measuring.store(true, Ordering::Relaxed);
     let start = Instant::now();
     tokio::time::sleep(secs).await;
     stop.store(true, Ordering::Relaxed);
     let measured = start.elapsed().as_secs_f64();
     let (last, _) = system_log(c);
+    let sessions_last = session_log(c);
     let mut all = Vec::new();
     let mut errors = 0;
     for w in workers {
@@ -277,7 +284,18 @@ async fn refreshes(c: &Cluster, name: &'static str, sessions: usize, secs: Durat
         p50_ms: pct(&all, 0.5),
         p99_ms: pct(&all, 0.99),
         system_entries: Some(last.saturating_sub(first) as f64 / measured),
+        session_entries: Some(sessions_last.saturating_sub(sessions_first) as f64 / measured),
     }
+}
+
+/// The entries the session groups hold, summed, as the first running node sees
+/// them (every system voter hosts every session group).
+fn session_log(c: &Cluster) -> u64 {
+    c.nodes
+        .iter()
+        .flatten()
+        .next()
+        .map_or(0, |r| r.node.session_log_entries())
 }
 
 /// Make node `to` (an index into the cluster) lead `app`: it calls an
@@ -576,15 +594,18 @@ async fn main() {
     }
 
     println!();
-    println!("| scenario | leader node(s) | calls/s | per app | p50 | p99 | errors | system log entries/s |");
-    println!("|---|---|---|---|---|---|---|---|");
+    println!("| scenario | leader node(s) | calls/s | per app | p50 | p99 | errors | system log entries/s | session group entries/s |");
+    println!("|---|---|---|---|---|---|---|---|---|");
     for r in &rows {
         let per_app: Vec<String> = r.per_app.iter().map(|x| format!("{x:.1}")).collect();
         let entries = r
             .system_entries
             .map_or_else(|| "-".to_owned(), |e| format!("{e:.1}"));
+        let session_entries = r
+            .session_entries
+            .map_or_else(|| "-".to_owned(), |e| format!("{e:.1}"));
         println!(
-            "| {} | {:?} | {:.1} | {} | {:.2} ms | {:.2} ms | {} | {} |",
+            "| {} | {:?} | {:.1} | {} | {:.2} ms | {:.2} ms | {} | {} | {session_entries} |",
             r.name,
             r.leaders,
             r.per_sec(),

@@ -409,7 +409,7 @@ async fn account_recovery_finish(
         .await?;
     // With sessions sharded: the account's earlier sessions, in the session
     // groups, end with the recovery; the one it opened goes into its group.
-    let _revoked = node.revoke_sessions_everywhere(&account, at).await;
+    let _revoked = node.revoke_sessions_everywhere(&account, at, None).await;
     node.put_root_session(&session.hash()).await?;
     Ok(session_answer(&account, &token, &session))
 }

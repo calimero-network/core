@@ -1279,8 +1279,8 @@ async fn deployment_orgs(
     p.unbound()?;
     let d = managed_deployment(&node, &p, &id).await?;
     let now = now_secs();
+    let used = session_use(&node, now);
     Ok(Json(node.sys(|s| {
-        let used = session_use(s, now);
         let mut orgs: BTreeMap<&str, Customer<'_>> = BTreeMap::new();
         let mut outside = 0u64;
         for a in s

@@ -1911,27 +1911,36 @@ impl Node {
     }
 
     /// After root revoked every session of `actor` as of `now`
-    /// (`RevokeAllSessions`, a finished account recovery): revoke those its
-    /// session groups hold too, one entry each (`RevokeShardSessions`). How
-    /// many were revoked there. Nothing with the cutover off.
-    pub(crate) async fn revoke_sessions_everywhere(&self, actor: &str, now: u64) -> u64 {
+    /// (`RevokeAllSessions`, a finished account recovery), or those opened
+    /// with `passkey` (`RemovePasskey`): revoke those its session groups hold
+    /// too, one entry each (`RevokeShardSessions`), all at once. How many were
+    /// revoked there. Nothing with the cutover off.
+    pub(crate) async fn revoke_sessions_everywhere(
+        &self,
+        actor: &str,
+        now: u64,
+        passkey: Option<&str>,
+    ) -> u64 {
         if !crate::system::shard::ACTIVE {
             return 0;
         }
-        let mut revoked = 0;
-        for shard in 0..crate::system::shard::SESSION_SHARDS {
-            if let Ok(out) = self
-                .sys_write(&SystemCmd::RevokeShardSessions {
-                    actor: actor.to_owned(),
-                    now,
-                    shard,
-                })
-                .await
-            {
-                revoked += out["revoked"].as_u64().unwrap_or(0);
-            }
-        }
-        revoked
+        // Every group at once: an account-wide revocation should not take
+        // sixteen round trips in a row.
+        let cmds: Vec<SystemCmd> = (0..crate::system::shard::SESSION_SHARDS)
+            .map(|shard| SystemCmd::RevokeShardSessions {
+                actor: actor.to_owned(),
+                now,
+                shard,
+                passkey: passkey.map(str::to_owned),
+            })
+            .collect();
+        let writes = cmds.iter().map(|cmd| self.sys_write(cmd));
+        futures_util::future::join_all(writes)
+            .await
+            .into_iter()
+            .filter_map(Result::ok)
+            .map(|out| out["revoked"].as_u64().unwrap_or(0))
+            .sum()
     }
 
     /// A tenant or session group this node hosts whose voters are not yet the
@@ -2072,8 +2081,16 @@ impl Node {
             self.write_tenant(g, &format!("session:{k}"), &cmd).await;
         }
         self.follow_system_voters(g).await;
+        // Spread leadership only over a membership that has settled on the
+        // system voters: handing a group to a voter on its way out (removed, or
+        // stopped) would leave it leaderless.
         let mut voters = g.status().voters;
         voters.sort_unstable();
+        let mut system = self.system.status().voters;
+        system.sort_unstable();
+        if voters != system {
+            return;
+        }
         if let Some(preferred) = voters.get(k as usize % voters.len().max(1)) {
             if *preferred != self.config.node_id {
                 let _moved = g.transfer_leader(*preferred).await;
@@ -2143,6 +2160,18 @@ impl Node {
                 .iter()
                 .find_map(|g| g.read_local(|m, _| m.state.refresh.get(hash).cloned()))
         })
+    }
+
+    /// Test hook: the entries every session group this node hosts has in its
+    /// log, summed: where the session family's writes go once sessions shard
+    /// (0 with the cutover off).
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn session_log_entries(&self) -> u64 {
+        self.hosted_sessions()
+            .iter()
+            .map(|g| g.status().last_log.unwrap_or(0))
+            .sum()
     }
 
     /// Test hook: whether this build shards the control plane by tenant
@@ -3580,9 +3609,10 @@ impl Node {
                 .iter()
                 .map(|(k, g)| (*k, Arc::clone(g)))
                 .collect();
-            for (k, g) in sessions {
-                self.tend_session_group(k, &g).await;
-            }
+            futures_util::future::join_all(
+                sessions.iter().map(|(k, g)| self.tend_session_group(*k, g)),
+            )
+            .await;
             let led: Vec<Arc<Group<SystemMachine>>> = self
                 .tenants
                 .read()
@@ -3592,9 +3622,8 @@ impl Node {
                 .cloned()
                 .collect();
             if !self.system.status().voters.contains(&self.config.node_id) {
-                for g in led {
-                    self.follow_system_voters(&g).await;
-                }
+                futures_util::future::join_all(led.iter().map(|g| self.follow_system_voters(g)))
+                    .await;
             }
         }
         if self.system.status().voters.contains(&self.config.node_id) {
@@ -3604,74 +3633,87 @@ impl Node {
                     .map(|(o, g)| (o.clone(), *g))
                     .collect()
             });
-            for (org, group) in tenants {
-                let g = match self.ensure_tenant_group(&org, group).await {
-                    Ok(g) => g,
-                    Err(e) => {
-                        // The error's words can quote what it failed on, so name
-                        // it by kind at this always-on level (`log_safe`).
-                        let error_kind = crate::log_safe::kind(e.as_ref());
-                        warn!(org = %org, group, error_kind = %error_kind, "could not host tenant group");
-                        continue;
-                    }
+            // Every tenant group at once: tending one waits on its members
+            // (a learner's catch-up), and a membership change must reach them
+            // all before the next node removal.
+            futures_util::future::join_all(
+                tenants
+                    .into_iter()
+                    .map(|(org, group)| self.tend_tenant(org, group)),
+            )
+            .await;
+        }
+    }
+
+    /// One tenant group's share of the reconcile: host it, seed it once, and on
+    /// its leader keep it in step (root's marks, its voters the system
+    /// group's, the replica of root's registries, root's mirror of it).
+    async fn tend_tenant(&self, org: crate::types::OrgId, group: GroupId) {
+        let g = match self.ensure_tenant_group(&org, group).await {
+            Ok(g) => g,
+            Err(e) => {
+                // The error's words can quote what it failed on, so name
+                // it by kind at this always-on level (`log_safe`).
+                let error_kind = crate::log_safe::kind(e.as_ref());
+                warn!(org = %org, group, error_kind = %error_kind, "could not host tenant group");
+                return;
+            }
+        };
+        // Seed the tenant group once with its org record and a
+        // projection of its members' passkeys, so it can authorize its
+        // own commands from the log alone. The leader writes it (read
+        // from the root directory); apply is idempotent, so a re-seed on
+        // a later reconcile or another node changes nothing.
+        let seeded = g.read_local(|m, _| m.state.orgs.contains_key(&org));
+        // Bring the tenant to root's cluster-wide marks (cluster version,
+        // rule marks), which its `apply` judges by: without them a
+        // tenant applies under the earliest rules. Only while the cutover
+        // is on, when tenants apply commands at all.
+        if seeded && crate::system::shard::ACTIVE && g.status().is_leader {
+            let lag = g.read_local(|m, _| {
+                self.sys(|root| crate::system::tenant_marks_lag(&org, &m.state, root))
+            });
+            if let Some(cmd) = lag {
+                self.write_tenant(&g, &org, &cmd).await;
+            }
+            // Backstop of the write path: the replica of root's
+            // registries and root's mirror of the tenant, each brought
+            // level when a write did not (a node that failed between).
+            self.follow_system_voters(&g).await;
+            let soon = tokio::time::Instant::now() + Duration::from_secs(1);
+            let _through = self
+                .sync_tenant(&org, soon, &std::collections::BTreeSet::new(), false)
+                .await;
+            self.mirror_tenant(&org, g.applied()).await;
+        }
+        if !seeded && g.status().is_leader {
+            if let Some((record, members)) = self.sys(|s| {
+                s.orgs.get(&org).map(|o| {
+                    let members: Vec<crate::types::Account> = o
+                        .members
+                        .keys()
+                        .filter_map(|a| s.accounts.get(a).cloned())
+                        .collect();
+                    (o.clone(), members)
+                })
+            }) {
+                let apps: Vec<crate::types::AppRecord> =
+                    self.sys(|s| s.apps.values().filter(|a| a.org == org).cloned().collect());
+                let cmd = SystemCmd::SeedTenant {
+                    org: Box::new(record),
+                    members,
+                    app_groups_from: crate::system::shard::tenant_app_groups(group),
+                    apps,
                 };
-                // Seed the tenant group once with its org record and a
-                // projection of its members' passkeys, so it can authorize its
-                // own commands from the log alone. The leader writes it (read
-                // from the root directory); apply is idempotent, so a re-seed on
-                // a later reconcile or another node changes nothing.
-                let seeded = g.read_local(|m, _| m.state.orgs.contains_key(&org));
-                // Bring the tenant to root's cluster-wide marks (cluster version,
-                // rule marks), which its `apply` judges by: without them a
-                // tenant applies under the earliest rules. Only while the cutover
-                // is on, when tenants apply commands at all.
-                if seeded && crate::system::shard::ACTIVE && g.status().is_leader {
-                    let lag = g.read_local(|m, _| {
-                        self.sys(|root| crate::system::tenant_marks_lag(&org, &m.state, root))
-                    });
-                    if let Some(cmd) = lag {
-                        self.write_tenant(&g, &org, &cmd).await;
-                    }
-                    // Backstop of the write path: the replica of root's
-                    // registries and root's mirror of the tenant, each brought
-                    // level when a write did not (a node that failed between).
-                    self.follow_system_voters(&g).await;
-                    let soon = tokio::time::Instant::now() + Duration::from_secs(1);
-                    let _through = self
-                        .sync_tenant(&org, soon, &std::collections::BTreeSet::new(), false)
-                        .await;
-                    self.mirror_tenant(&org, g.applied()).await;
-                }
-                if !seeded && g.status().is_leader {
-                    if let Some((record, members)) = self.sys(|s| {
-                        s.orgs.get(&org).map(|o| {
-                            let members: Vec<crate::types::Account> = o
-                                .members
-                                .keys()
-                                .filter_map(|a| s.accounts.get(a).cloned())
-                                .collect();
-                            (o.clone(), members)
-                        })
-                    }) {
-                        let apps: Vec<crate::types::AppRecord> = self
-                            .sys(|s| s.apps.values().filter(|a| a.org == org).cloned().collect());
-                        let cmd = SystemCmd::SeedTenant {
-                            org: Box::new(record),
-                            members,
-                            app_groups_from: crate::system::shard::tenant_app_groups(group),
-                            apps,
-                        };
-                        match serde_json::to_vec(&cmd) {
-                            Ok(bytes) => {
-                                if let Err(e) = g.write(bytes).await {
-                                    debug!(org = %org, group, error = %e, "tenant seed not yet written");
-                                }
-                            }
-                            Err(e) => {
-                                let error_kind = crate::log_safe::serde(&e);
-                                warn!(org = %org, error_kind = %error_kind, "a tenant seed does not serialize");
-                            }
+                match serde_json::to_vec(&cmd) {
+                    Ok(bytes) => {
+                        if let Err(e) = g.write(bytes).await {
+                            debug!(org = %org, group, error = %e, "tenant seed not yet written");
                         }
+                    }
+                    Err(e) => {
+                        let error_kind = crate::log_safe::serde(&e);
+                        warn!(org = %org, error_kind = %error_kind, "a tenant seed does not serialize");
                     }
                 }
             }
@@ -3837,16 +3879,21 @@ impl Node {
         if want.is_empty() || want == have {
             return;
         }
-        for id in want.difference(&have) {
-            if st.learners.contains(id) {
-                continue;
-            }
-            let Some(addr) = self.sys(|s| s.nodes.get(id).map(|n| n.addr.clone())) else {
-                return;
-            };
-            if g.add_learner(*id, addr).await.is_err() {
-                return;
-            }
+        // The new members join as learners all at once, each caught up before
+        // the voter change that follows.
+        let joining: Vec<(NodeId, String)> = want
+            .difference(&have)
+            .filter(|id| !st.learners.contains(id))
+            .filter_map(|id| self.sys(|s| s.nodes.get(id).map(|n| (*id, n.addr.clone()))))
+            .collect();
+        let added = futures_util::future::join_all(
+            joining
+                .into_iter()
+                .map(|(id, addr)| g.add_learner(id, addr)),
+        )
+        .await;
+        if added.iter().any(Result::is_err) {
+            return;
         }
         if let Err(e) = g.change_voters(want).await {
             debug!(error = %e, "tenant group voters not yet changed");

@@ -749,14 +749,20 @@ async fn passkey_remove(
         body.and_then(|Json(b)| b.confirm),
     )
     .await?;
+    let now = now_secs();
     let _ok = node
         .sys_write(&SystemCmd::RemovePasskey {
-            account,
-            credential_id: cred,
-            now: now_secs(),
+            account: account.clone(),
+            credential_id: cred.clone(),
+            now,
             consent,
         })
         .await?;
+    // With sessions sharded, the sessions the passkey opened are in the session
+    // groups: they end there too.
+    let _revoked = node
+        .revoke_sessions_everywhere(&account, now, Some(&cred))
+        .await;
     Ok(Json(json!({})))
 }
 
@@ -1049,7 +1055,7 @@ async fn logout_all(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiRes
         })
         .await?;
     // With sessions sharded, the account's sessions live in the session groups.
-    let elsewhere = node.revoke_sessions_everywhere(&actor, now).await;
+    let elsewhere = node.revoke_sessions_everywhere(&actor, now, None).await;
     if elsewhere > 0 {
         out["revoked"] = json!(out["revoked"].as_u64().unwrap_or(0) + elsewhere);
     }
