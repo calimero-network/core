@@ -258,7 +258,8 @@ fn admit_raft(
             "a Raft message names another node than the one that sent it",
         ));
     }
-    if crate::system::shard::is_tenant_group(group) {
+    if crate::system::shard::is_tenant_group(group) || crate::system::shard::is_session_group(group)
+    {
         // A tenant system group (its id is in the dedicated high range) is
         // placed on the system voters, so its members are the system group's.
         // Admit a fellow system member by that authoritative list — known
@@ -942,6 +943,30 @@ async fn internal_system_index(
 }
 
 #[derive(Deserialize)]
+struct SessionIndexBody {
+    shard: u32,
+}
+
+/// A session group's leader's applied index, once it confirmed it leads
+/// (`Node::session_group_fresh`), as `internal/system/index` answers root's.
+async fn internal_session_index(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(body): Json<SessionIndexBody>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    let g = node
+        .hosted_session(body.shard)
+        .ok_or_else(|| ApiError::not_found("no such session group here"))?;
+    let index = g
+        .read_strong(|_, applied| applied)
+        .await
+        .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+    Ok(Json(json!({ "index": index })))
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AppIndexBody {
     app_id: String,
@@ -1081,6 +1106,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/raft-batch", post(internal_raft_batch))
         .route("/internal/system", post(internal_system))
         .route("/internal/system/index", post(internal_system_index))
+        .route("/internal/session/index", post(internal_session_index))
         .route("/internal/app/index", post(internal_app_index))
         .route("/internal/runtime", post(internal_runtime))
         .route("/internal/digests", post(internal_digests))

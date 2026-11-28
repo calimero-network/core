@@ -6513,6 +6513,9 @@ impl SystemCmd {
             Self::RemovePasskey { .. } => Area::Accounts,
             Self::RevokeAllSessions { .. } => Area::Accounts,
             Self::RefreshReused { .. } => Area::Accounts,
+            Self::PutSession { .. }
+            | Self::RevokeShardSessions { .. }
+            | Self::NoteSignIn { .. } => Area::Accounts,
             Self::SetSignCount { .. } => Area::Accounts,
             Self::CreateApiKey { .. } => Area::Accounts,
             Self::RevokeApiKey { .. } => Area::Accounts,
@@ -6648,6 +6651,47 @@ impl SystemCmd {
                 | Self::CancelRecovery { .. }
                 | Self::FinishRecovery { .. }
         )
+    }
+
+    /// The session group this command applies on once sessions shard
+    /// ([`shard::session_shard`]): the session family's commands, by the
+    /// session they open, exchange or revoke. `None` for any other command.
+    #[must_use]
+    pub(crate) fn session_group(&self) -> Option<u32> {
+        match self {
+            Self::CreateRefresh { record, .. }
+            | Self::UseRefresh { record, .. }
+            | Self::PutSession { record, .. } => Some(shard::session_shard(&record.session)),
+            Self::RevokeSession { session, .. }
+            | Self::RefreshReused {
+                session: Some(session),
+                ..
+            } => Some(shard::session_shard(session)),
+            Self::RevokeShardSessions { shard, .. }
+            | Self::SyncTenantRoot {
+                session: Some(shard),
+                ..
+            }
+            | Self::SyncTenantMarks {
+                session: Some(shard),
+                ..
+            } => Some(*shard),
+            _ => None,
+        }
+    }
+
+    /// The shard this command applies on under the sharding (`active`): its
+    /// session's group, its organization's tenant group (read from `s`,
+    /// [`Self::tenant_in`]), or root.
+    #[must_use]
+    pub(crate) fn shard_in(&self, s: &SystemState, active: bool) -> shard::ShardId {
+        if !active {
+            return shard::ShardId::Root;
+        }
+        if let Some(k) = self.session_group() {
+            return shard::ShardId::Session(k);
+        }
+        shard::shard_for(true, self.tenant_in(s))
     }
 
     /// The organization whose tenant group applies this command
@@ -7741,6 +7785,36 @@ pub enum SystemCmd {
         now: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         holder_proof: Option<crate::types::HolderProof>,
+        /// The session the reused token belongs to, so the write routes to that
+        /// session's group (sessions sharded, `shard::session_shard`). Absent
+        /// with the sharding off
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+    },
+    /// Node-written, never from a client: a session root opened (a sign-up's,
+    /// an account recovery's), put into its session group, where sessions live
+    /// once they shard. Keeps a record already there
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    PutSession {
+        hash: String,
+        record: RefreshRecord,
+    },
+    /// Node-written after a sign-in's `CreateRefresh` applied on its session
+    /// group: its account's half on root — the passkey's last sign-in and the
+    /// activity entry
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    NoteSignIn {
+        record: RefreshRecord,
+    },
+    /// Node-written after `RevokeAllSessions` on root: revoke account `actor`'s
+    /// sessions held in session group `shard` as of `now` (an account's
+    /// sessions spread over every group, `shard::session_shard`)
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    RevokeShardSessions {
+        actor: AccountId,
+        now: u64,
+        shard: u32,
     },
     /// A passkey's counter moved: carries the assertion that moved it,
     /// which only the authenticator signs.
@@ -8570,6 +8644,9 @@ pub enum SystemCmd {
         attributes_by_release: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         expires_proofs: bool,
+        /// For a session group (`shard::session_group`) rather than a tenant.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<u32>,
     },
     /// Node-written, never from a client: brings organization `org`'s tenant
     /// replica of root's cluster-wide registries (packages, bundles, the fleet,
@@ -8583,6 +8660,10 @@ pub enum SystemCmd {
         through: u64,
         #[serde(default)]
         records: Vec<tenant_sync::RootRecord>,
+        /// For a session group (`shard::session_group`) rather than a tenant:
+        /// the accounts its session commands name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<u32>,
     },
     /// Node-written, never from a client: brings root's mirror of organization
     /// `org`'s records (its organization record, its apps and their invites) to
@@ -9317,16 +9398,18 @@ impl SystemMachine {
         // owns on root, so this is behaviour-preserving.
         // On a tenant, a command for an app (or invite) it does not hold is its
         // own still, and is refused by its own rules (`no such app`).
-        let tenant = cmd.tenant_in(&self.state).or_else(|| match &self.role {
-            shard::ShardId::Tenant(org) if cmd.on_tenant() => Some(org.clone()),
-            shard::ShardId::Tenant(_) | shard::ShardId::Root => None,
-        });
+        let mut routed = cmd.shard_in(&self.state, shard::ACTIVE);
+        if let (shard::ShardId::Tenant(org), shard::ShardId::Root) = (&self.role, &routed) {
+            if cmd.on_tenant() {
+                routed = shard::ShardId::Tenant(org.clone());
+            }
+        }
         if !matches!(
             cmd,
             SystemCmd::SeedTenant { .. }
                 | SystemCmd::SyncTenantMarks { .. }
                 | SystemCmd::SyncTenantRoot { .. }
-        ) && !shard::owns(&self.role, tenant, shard::ACTIVE)
+        ) && routed != self.role
         {
             return Err("this command reached the wrong system shard".into());
         }

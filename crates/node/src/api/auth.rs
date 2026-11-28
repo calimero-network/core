@@ -479,6 +479,9 @@ async fn sign_up_confirmed(
             personal_org,
         })
         .await?;
+    // The session the sign-up opened lives in its session group once sessions
+    // shard: put it there.
+    node.put_root_session(&session.hash()).await?;
     // With the cutover on, an organization invite lives on its tenant group:
     // root admitted the account by its directory, the tenant redeems it now.
     if let Some((invite_key, signature)) = redeem_on_tenant {
@@ -794,7 +797,8 @@ async fn refresh(
     Json(body): Json<RefreshBody>,
 ) -> ApiResult<Json<SessionAnswer>> {
     let old_hash = b64url(&sha256(body.refresh_token.as_bytes()));
-    let mut found = node.sys(|s| s.refresh.get(&old_hash).cloned());
+    let token = body.refresh_token.as_str();
+    let mut found = node.refresh_sys(token, |s| s.refresh.get(&old_hash).cloned());
     let mut caught_up = true;
     if found.is_none() {
         // Not here yet, or exchanged or revoked already: this replica may be
@@ -803,8 +807,8 @@ async fn refresh(
         // (revoke the session) or an unknown one. The round returns as soon as
         // this replica has caught up, so a revoked token is refused at once
         // rather than after waiting `read_wait` for a record that will not come.
-        caught_up = node.sys_fresh().await;
-        found = node.sys(|s| s.refresh.get(&old_hash).cloned());
+        caught_up = node.refresh_fresh(token).await;
+        found = node.refresh_sys(token, |s| s.refresh.get(&old_hash).cloned());
     }
     let Some(rec) = found else {
         // A token already exchanged, presented again: someone else holds a
@@ -812,7 +816,7 @@ async fn refresh(
         // refused at apply for a token never exchanged, so a replica that
         // could not catch up lets the system log decide rather than answer
         // "unknown" to a thief from a stale view.
-        let rotated = node.sys(|s| s.rotated_refresh.get(&old_hash).cloned());
+        let rotated = node.refresh_sys(token, |s| s.rotated_refresh.get(&old_hash).cloned());
         let known_here = rotated.is_some();
         // A token bound to a holder key ends its session only with that key's proof: a copy
         // of an old token taken off the device cannot sign its owner out. Judged here before
@@ -827,6 +831,7 @@ async fn refresh(
                     hash: old_hash,
                     now: now_secs(),
                     holder_proof: body.holder_proof.clone(),
+                    session: rotated.as_ref().map(|r| r.session.clone()),
                 })
                 .await;
             if known_here || revoked.is_ok() {
@@ -849,6 +854,19 @@ async fn refresh(
         return Err(wrong_node());
     }
     check_holder(&rec, &old_hash, body.holder_proof.as_ref())?;
+    // A session opened with a passkey the account no longer has is over: its
+    // records are its session group's once sessions shard, the passkeys
+    // root's, so judged here on root's directory, fresh.
+    if crate::system::shard::ACTIVE {
+        if let Some(passkey) = &rec.passkey {
+            let _caught_up = node.sys_fresh().await;
+            if node.sys(|s| s.credentials.get(passkey) != Some(&rec.account)) {
+                return Err(ApiError::unauthenticated(
+                    "the passkey this session used was removed",
+                ));
+            }
+        }
+    }
     if let Some(origin) = &rec.origin {
         // Judged on the cluster's latest state: a removal made through
         // another node holds here at once.
@@ -860,7 +878,7 @@ async fn refresh(
     if let Some(kept) = kept_refresh(&node, &body.refresh_token, &old_hash, &rec).await? {
         return Ok(kept);
     }
-    let new_refresh = format!("rt_{}", b64url(&random::<32>()));
+    let new_refresh = super::refresh_token_for(&rec.session);
     let record = RefreshRecord {
         account: rec.account.clone(),
         session: rec.session.clone(),
@@ -908,6 +926,7 @@ async fn refresh(
                 // Checked against this token's live record above (`check_holder`); the log
                 // judges it again against the exchanged one.
                 holder_proof: body.holder_proof.clone(),
+                session: Some(rec.session.clone()),
             })
             .await;
         if revoked.is_ok() {
@@ -964,18 +983,21 @@ async fn kept_refresh(
     {
         return Ok(None);
     }
-    if !node.sys_fresh().await {
+    if !node.sys_fresh().await || !node.session_fresh(&rec.session).await {
         return Ok(None);
     }
-    let live = node.sys(|s| {
-        s.refresh.get(hash) == Some(rec)
-            && rec.expires_at > now
-            && !s.revoked_sessions.contains(&rec.session)
-            && rec
-                .passkey
-                .as_ref()
-                .is_none_or(|p| s.credentials.get(p) == Some(&rec.account))
+    // The session's records are its group's; its passkey is root's.
+    let passkey_held = node.sys(|s| {
+        rec.passkey
+            .as_ref()
+            .is_none_or(|p| s.credentials.get(p) == Some(&rec.account))
     });
+    let live = passkey_held
+        && node.session_sys(&rec.session, |s| {
+            s.refresh.get(hash) == Some(rec)
+                && rec.expires_at > now
+                && !s.revoked_sessions.contains(&rec.session)
+        });
     if !live {
         return Ok(None);
     }
@@ -1018,12 +1040,19 @@ async fn logout(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult 
 /// Sign out everywhere: revoke every session of the caller's account.
 async fn logout_all(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
     let p = holder(&node, &headers).await?;
-    let out = node
+    let actor = p.account()?;
+    let now = now_secs();
+    let mut out = node
         .sys_write(&SystemCmd::RevokeAllSessions {
-            actor: p.account()?,
-            now: now_secs(),
+            actor: actor.clone(),
+            now,
         })
         .await?;
+    // With sessions sharded, the account's sessions live in the session groups.
+    let elsewhere = node.revoke_sessions_everywhere(&actor, now).await;
+    if elsewhere > 0 {
+        out["revoked"] = json!(out["revoked"].as_u64().unwrap_or(0) + elsewhere);
+    }
     Ok(Json(out))
 }
 
@@ -1089,7 +1118,19 @@ async fn sessions_list(
     let account = p.account()?;
     let current = p.session.as_ref().map(|c| c.session.clone());
     let now = now_secs();
-    let sessions = node.sys(|s| account_sessions(s, &account, current.as_deref(), now));
+    // With sessions sharded, an account's sessions spread over every session
+    // group: listed from each, root's (unsharded) ones too.
+    let mut sessions = node.sys(|s| account_sessions(s, &account, current.as_deref(), now));
+    for g in node.hosted_sessions() {
+        sessions.extend(
+            g.read_local(|m, _| account_sessions(&m.state, &account, current.as_deref(), now)),
+        );
+    }
+    sessions.sort_by_key(|v| std::cmp::Reverse(v.last_active_at));
+    // A session root opened is in its group too (`PutSession`): listed once.
+    let mut seen = std::collections::BTreeSet::new();
+    sessions.retain(|v| seen.insert(v.session.clone()));
+    sessions.truncate(MAX_SESSIONS_LISTED);
     Ok(Json(SessionList { sessions }))
 }
 
@@ -1109,9 +1150,9 @@ async fn session_revoke(
         return Err(ApiError::not_found("no such session"));
     }
     // A session opened through another node a moment ago is the caller's too.
-    let _caught_up = node.sys_fresh().await;
+    let _caught_up = node.session_fresh(&session).await;
     let now = now_secs();
-    let theirs = node.sys(|s| {
+    let theirs = node.session_sys(&session, |s| {
         !s.revoked_sessions.contains(&session)
             && s.refresh
                 .values()

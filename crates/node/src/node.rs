@@ -602,6 +602,12 @@ pub struct Node {
     /// [`Node::system_shard`] — so this is the backbone later slices fill, not
     /// yet a behaviour change.
     tenants: RwLock<HashMap<crate::types::OrgId, Arc<Group<SystemMachine>>>>,
+    /// The session groups this node hosts (`shard::SESSION_SHARDS`), by shard:
+    /// the session family, sharded by session id once the cutover is on.
+    sessions: RwLock<BTreeMap<u32, Arc<Group<SystemMachine>>>>,
+    /// Each session group's last confirmed read index and when, served again
+    /// within `Config::sys_read_lease` as root's rounds are (`Node::sys_round`).
+    session_reads: Mutex<BTreeMap<u32, (u64, tokio::time::Instant)>>,
     apps: RwLock<HashMap<GroupId, Arc<Group<AppMachine>>>>,
     /// Runs the apps whose bundle is a `calimero:app` component (one wasmtime
     /// engine for all of them); compiled artifacts cached under
@@ -1204,6 +1210,8 @@ impl Node {
             engine: Arc::clone(&engine),
             system,
             tenants: RwLock::new(HashMap::new()),
+            sessions: RwLock::new(BTreeMap::new()),
+            session_reads: Mutex::new(BTreeMap::new()),
             apps: RwLock::new(HashMap::new()),
             wasm,
             compute_wasm,
@@ -1782,7 +1790,315 @@ impl Node {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(org)
                 .map_or_else(|| Arc::clone(&self.system), Arc::clone),
+            ShardId::Session(k) => self
+                .hosted_session(*k)
+                .unwrap_or_else(|| Arc::clone(&self.system)),
         }
+    }
+
+    /// The session group session `session` lives in, when sessions shard and
+    /// this node hosts it; `None`: root holds it.
+    pub(crate) fn session_home(&self, session: &str) -> Option<Arc<Group<SystemMachine>>> {
+        if !crate::system::shard::ACTIVE {
+            return None;
+        }
+        self.hosted_session(crate::system::shard::session_shard(session))
+    }
+
+    /// Read the state that holds session `session` (its session group when
+    /// sessions shard, else root).
+    pub(crate) fn session_sys<R>(&self, session: &str, f: impl FnOnce(&SystemState) -> R) -> R {
+        match self.session_home(session) {
+            Some(g) => g.read_local(|m, _| f(&m.state)),
+            None => self.sys(f),
+        }
+    }
+
+    /// Read the state that holds the session refresh token `token` names
+    /// (`shard::refresh_shard`; root for an unsharded token).
+    pub fn refresh_sys<R>(&self, token: &str, f: impl FnOnce(&SystemState) -> R) -> R {
+        let group = crate::system::shard::refresh_shard(token)
+            .filter(|_| crate::system::shard::ACTIVE)
+            .and_then(|k| self.hosted_session(k));
+        match group {
+            Some(g) => g.read_local(|m, _| f(&m.state)),
+            None => self.sys(f),
+        }
+    }
+
+    /// Bring the state holding refresh token `token`'s session up to its
+    /// group's committed state ([`Node::sys_fresh`] for root).
+    pub(crate) async fn refresh_fresh(&self, token: &str) -> bool {
+        match crate::system::shard::refresh_shard(token).filter(|_| crate::system::shard::ACTIVE) {
+            Some(k) => self.session_group_fresh(k).await,
+            None => self.sys_fresh().await,
+        }
+    }
+
+    /// Bring session `session`'s state up to its group's committed state
+    /// ([`Node::sys_fresh`] for root).
+    pub(crate) async fn session_fresh(&self, session: &str) -> bool {
+        if crate::system::shard::ACTIVE {
+            self.session_group_fresh(crate::system::shard::session_shard(session))
+                .await
+        } else {
+            self.sys_fresh().await
+        }
+    }
+
+    /// A read-index round on session group `k`: its leader's applied index
+    /// once it confirmed it leads (asked of the leader when this node is not
+    /// it), applied here; reused within `Config::sys_read_lease`.
+    async fn session_group_fresh(&self, k: u32) -> bool {
+        let Some(g) = self.hosted_session(k) else {
+            return false;
+        };
+        let lease = self.config.sys_read_lease;
+        let leased = self
+            .session_reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&k)
+            .copied()
+            .filter(|(_, at)| !lease.is_zero() && at.elapsed() < lease);
+        let index = match leased {
+            Some((index, _)) => Some(index),
+            None => {
+                let index = match g.read_strong(|_, applied| applied).await {
+                    Ok(i) => Some(i),
+                    Err(WriteError::NotLeader {
+                        leader: Some((id, addr)),
+                    }) if id != self.config.node_id && !addr.is_empty() => self
+                        .peer_forward(&addr, "internal/session/index", &json!({ "shard": k }))
+                        .await
+                        .ok()
+                        .and_then(|v| v["index"].as_u64()),
+                    Err(_) => None,
+                };
+                if let Some(i) = index {
+                    let _prev = self
+                        .session_reads
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(k, (i, tokio::time::Instant::now()));
+                }
+                index
+            }
+        };
+        match index {
+            Some(i) => g.wait_applied(i, self.config.read_wait).await,
+            None => false,
+        }
+    }
+
+    /// After root opened a session (a sign-up's, an account recovery's): put it
+    /// into its session group, where its exchanges and revocation go once
+    /// sessions shard (`PutSession`). Nothing with the cutover off.
+    pub(crate) async fn put_root_session(&self, hash: &str) -> Result<(), ApiError> {
+        if !crate::system::shard::ACTIVE {
+            return Ok(());
+        }
+        let Some(record) = self.sys(|s| s.refresh.get(hash).cloned()) else {
+            return Ok(());
+        };
+        let _put = self
+            .sys_write(&SystemCmd::PutSession {
+                hash: hash.to_owned(),
+                record,
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// After root revoked every session of `actor` as of `now`
+    /// (`RevokeAllSessions`, a finished account recovery): revoke those its
+    /// session groups hold too, one entry each (`RevokeShardSessions`). How
+    /// many were revoked there. Nothing with the cutover off.
+    pub(crate) async fn revoke_sessions_everywhere(&self, actor: &str, now: u64) -> u64 {
+        if !crate::system::shard::ACTIVE {
+            return 0;
+        }
+        let mut revoked = 0;
+        for shard in 0..crate::system::shard::SESSION_SHARDS {
+            if let Ok(out) = self
+                .sys_write(&SystemCmd::RevokeShardSessions {
+                    actor: actor.to_owned(),
+                    now,
+                    shard,
+                })
+                .await
+            {
+                revoked += out["revoked"].as_u64().unwrap_or(0);
+            }
+        }
+        revoked
+    }
+
+    /// Every session group this node hosts.
+    pub(crate) fn hosted_sessions(&self) -> Vec<Arc<Group<SystemMachine>>> {
+        self.sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// Session group `k`, when this node hosts it.
+    pub(crate) fn hosted_session(&self, k: u32) -> Option<Arc<Group<SystemMachine>>> {
+        self.sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&k)
+            .cloned()
+    }
+
+    /// Host session group `k` (`shard::session_group`), formed on the system
+    /// voters as a tenant group is (`Node::ensure_tenant_group`).
+    async fn ensure_session_group(&self, k: u32) -> eyre::Result<Arc<Group<SystemMachine>>> {
+        if let Some(g) = self.hosted_session(k) {
+            // Formed but never initialized (the voters were not all known yet
+            // when it was first hosted): the first voter initializes it now.
+            if g.status().voters.is_empty() {
+                self.initialize_on_system_voters(&g).await;
+            }
+            return Ok(g);
+        }
+        let _starting = self.starting.lock().await;
+        if let Some(g) = self.hosted_session(k) {
+            return Ok(g);
+        }
+        let group = crate::system::shard::session_group(k);
+        let machine = SystemMachine::new(
+            self.config.cluster.clone(),
+            crate::system::shard::ShardId::Session(k),
+        );
+        let g = self.engine.start_group(group, machine).await?;
+        let _prev = self
+            .sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(k, Arc::clone(&g));
+        self.initialize_on_system_voters(&g).await;
+        info!(shard = k, group, "hosting session group");
+        Ok(g)
+    }
+
+    /// Initialize a system-family group (a session group) on the system
+    /// voters, on the first of them, once every voter's address is known; a
+    /// group initialized already, or a voter not yet known, is left for the
+    /// next reconcile.
+    async fn initialize_on_system_voters(&self, g: &Group<SystemMachine>) {
+        let mut members = self.system.status().voters;
+        members.sort_unstable();
+        if members.first() != Some(&self.config.node_id) {
+            return;
+        }
+        let voters: BTreeMap<NodeId, String> = self.sys(|s| {
+            members
+                .iter()
+                .filter_map(|id| s.nodes.get(id).map(|n| (*id, n.addr.clone())))
+                .collect()
+        });
+        if voters.len() != members.len() {
+            return;
+        }
+        if let Err(e) = g.initialize(voters).await {
+            debug!(error = %e, "session group not initialized yet");
+        }
+    }
+
+    /// Keep session group `k` in step, on the node that leads it: root's marks,
+    /// its voters the system group's, and its leadership on its preferred
+    /// voter (`k` modulo the voters, in order), so the session groups' write
+    /// load spreads over the system voters rather than piling on the node
+    /// that formed them all.
+    async fn tend_session_group(&self, k: u32, g: &Arc<Group<SystemMachine>>) {
+        if !g.status().is_leader {
+            return;
+        }
+        let lag = g
+            .read_local(|m, _| {
+                self.sys(|root| {
+                    crate::system::tenant_marks_lag(&format!("session:{k}"), &m.state, root)
+                })
+            })
+            .map(|cmd| with_session(cmd, k));
+        if let Some(cmd) = lag {
+            self.write_tenant(g, &format!("session:{k}"), &cmd).await;
+        }
+        self.follow_system_voters(g).await;
+        let mut voters = g.status().voters;
+        voters.sort_unstable();
+        if let Some(preferred) = voters.get(k as usize % voters.len().max(1)) {
+            if *preferred != self.config.node_id {
+                let _moved = g.transfer_leader(*preferred).await;
+            }
+        }
+    }
+
+    /// Bring session group `k`'s replica of root's records to what command
+    /// `named` needs (the accounts it names, `system::tenant_sync`), before it
+    /// is routed there: the group verifies a sign-in's assertion against the
+    /// account's passkeys, which are root's.
+    async fn sync_session(
+        &self,
+        k: u32,
+        named: &std::collections::BTreeSet<String>,
+    ) -> Option<u64> {
+        use crate::system::tenant_sync;
+        let g = self.hosted_session(k)?;
+        // Root's marks first (whether sign-ins carry proofs, the rules in
+        // force), else the group judges a session command by the earliest ones.
+        let lag = g.read_local(|m, _| {
+            self.sys(|root| {
+                crate::system::tenant_marks_lag(&format!("session:{k}"), &m.state, root)
+            })
+        });
+        if let Some(cmd) = lag {
+            let _synced = Box::pin(self.sys_propose(&with_session(cmd, k))).await;
+        }
+        let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
+        loop {
+            let (base, through, records) = g.read_local(|m, _| {
+                self.system.read_local(|root, index| {
+                    (
+                        m.state.root_through,
+                        index,
+                        tenant_sync::account_diff(&m.state, &root.state, named),
+                    )
+                })
+            });
+            if records.is_empty() {
+                return None;
+            }
+            let cmd = SystemCmd::SyncTenantRoot {
+                org: String::new(),
+                base,
+                through,
+                records,
+                session: Some(k),
+            };
+            if Box::pin(self.sys_propose(&cmd)).await.is_ok() {
+                return Some(through);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Test hook: the refresh record under `hash`, wherever it lives (root, or
+    /// a session group this node hosts).
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn refresh_record(&self, hash: &str) -> Option<crate::types::RefreshRecord> {
+        self.sys(|s| s.refresh.get(hash).cloned()).or_else(|| {
+            self.hosted_sessions()
+                .iter()
+                .find_map(|g| g.read_local(|m, _| m.state.refresh.get(hash).cloned()))
+        })
     }
 
     /// Test hook: whether this build shards the control plane by tenant
@@ -1864,7 +2180,17 @@ impl Node {
         // A write past a bound on the system state is refused before it is logged; apply
         // judges it again ([Quotas](https://calimero-network.github.io/core/protocol/limits/#quotas)).
         self.sys(|s| s.check_state_caps(cmd)).map_err(rejected)?;
-        self.sys_propose(cmd).await
+        let out = self.sys_propose(cmd).await?;
+        // A sign-in applied on its session group: root takes its account's half.
+        if let SystemCmd::CreateRefresh { record, .. } = cmd {
+            if crate::system::shard::ACTIVE {
+                let _noted = Box::pin(self.sys_propose(&SystemCmd::NoteSignIn {
+                    record: record.clone(),
+                }))
+                .await;
+            }
+        }
+        Ok(out)
     }
 
     /// Refuse, before it costs a log entry, a command `apply` would refuse
@@ -1903,6 +2229,23 @@ impl Node {
                 }
             }
         }
+        // A session group likewise judges against the accounts its command
+        // names, synced first.
+        if let crate::system::shard::ShardId::Session(k) = &routed {
+            if !keeps_shards_in_step(cmd) {
+                let named = self.sys(|s| crate::system::tenant_sync::named_accounts(cmd, s));
+                if let (Some(through), Some(g)) =
+                    (self.sync_session(*k, &named).await, self.hosted_session(*k))
+                {
+                    let deadline = tokio::time::Instant::now() + self.config.read_wait;
+                    while g.read_local(|m, _| m.state.root_through) < through
+                        && tokio::time::Instant::now() < deadline
+                    {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                }
+            }
+        }
         let shard = self.system_shard(&routed);
         let judge = || shard.read_local(|m, _| crate::system::prejudge(m, cmd));
         if judge().is_ok() || !self.sys_fresh().await {
@@ -1924,12 +2267,7 @@ impl Node {
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     pub(crate) fn shard_of(&self, cmd: &SystemCmd) -> crate::system::shard::ShardId {
         use crate::system::shard;
-        let tenant = if shard::ACTIVE {
-            self.sys(|s| cmd.tenant_in(s))
-        } else {
-            None
-        };
-        shard::shard_for(shard::ACTIVE, tenant)
+        self.sys(|s| cmd.shard_in(s, shard::ACTIVE))
     }
 
     pub(crate) async fn sys_propose(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
@@ -1946,6 +2284,14 @@ impl Node {
         // happens on the next reconcile). Wait for it, rather than fall back to
         // the root group, where role-aware apply refuses a command its area has
         // moved off root.
+        // A session group verifies a sign-in against the account's passkeys:
+        // bring its replica to the accounts the command names first.
+        if let crate::system::shard::ShardId::Session(k) = &shard {
+            if !keeps_shards_in_step(cmd) {
+                let named = self.sys(|s| crate::system::tenant_sync::named_accounts(cmd, s));
+                let _through = self.sync_session(*k, &named).await;
+            }
+        }
         if let crate::system::shard::ShardId::Tenant(org) = &shard {
             self.await_tenant_ready(org, deadline).await;
             // The tenant applies it against its replica of root's registries:
@@ -3174,6 +3520,21 @@ impl Node {
         // the system voters alongside the root system group. Nothing routes to
         // these groups until the routing flip; forming them early lets a tenant
         // group be ready the moment its org's first command is routed to it.
+        // The session groups (sessions sharded by session id), hosted on the
+        // system voters as tenant groups are; only with the cutover on.
+        if crate::system::shard::ACTIVE
+            && self.system.status().voters.contains(&self.config.node_id)
+        {
+            for k in 0..crate::system::shard::SESSION_SHARDS {
+                match self.ensure_session_group(k).await {
+                    Ok(g) => self.tend_session_group(k, &g).await,
+                    Err(e) => {
+                        let error_kind = crate::log_safe::kind(e.as_ref());
+                        warn!(shard = k, error_kind = %error_kind, "could not host session group");
+                    }
+                }
+            }
+        }
         if self.system.status().voters.contains(&self.config.node_id) {
             let tenants: Vec<(crate::types::OrgId, GroupId)> = self.sys(|s| {
                 s.tenant_groups
@@ -3299,6 +3660,7 @@ impl Node {
                     base,
                     through,
                     records: chunk,
+                    session: None,
                 };
                 if Box::pin(self.sys_propose(&cmd)).await.is_err() {
                     synced = false;
@@ -5251,4 +5613,28 @@ pub(crate) const fn keeps_shards_in_step(cmd: &SystemCmd) -> bool {
             | SystemCmd::SyncTenantRoot { .. }
             | SystemCmd::MirrorTenant { .. }
     )
+}
+
+/// `cmd` (a `SyncTenantMarks`) addressed to session group `k`.
+fn with_session(cmd: SystemCmd, k: u32) -> SystemCmd {
+    match cmd {
+        SystemCmd::SyncTenantMarks {
+            org,
+            cluster_version,
+            current_rules,
+            session_proofs,
+            attributes_by_release,
+            expires_proofs,
+            ..
+        } => SystemCmd::SyncTenantMarks {
+            org,
+            cluster_version,
+            current_rules,
+            session_proofs,
+            attributes_by_release,
+            expires_proofs,
+            session: Some(k),
+        },
+        other => other,
+    }
 }

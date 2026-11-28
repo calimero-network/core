@@ -32,8 +32,9 @@ async fn held_unexchanged(c: &Cluster, token: &str) -> bool {
     let hash = refresh_hash(token);
     let held = || {
         c.nodes.iter().flatten().all(|r| {
-            r.node
-                .sys(|s| s.refresh.contains_key(&hash) && !s.rotated_refresh.contains_key(&hash))
+            r.node.refresh_sys(token, |s| {
+                s.refresh.contains_key(&hash) && !s.rotated_refresh.contains_key(&hash)
+            })
         })
     };
     for _ in 0..200 {
@@ -484,7 +485,7 @@ async fn alice_record(c: &Cluster, hash: &str) -> calimero_node::types::RefreshR
     for _ in 0..200 {
         if let Some(r) = c.nodes[0]
             .as_ref()
-            .and_then(|r| r.node.sys(|s| s.refresh.get(hash).cloned()))
+            .and_then(|r| r.node.refresh_record(hash))
         {
             return r;
         }

@@ -1074,7 +1074,14 @@ async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal
     let (claims, issuer) = signed_session(node, token).await?;
     let (sys_index, _caught_up) = node.sys_fresh_index().await;
     let issuer_release = session_issuer_serves(node, &claims, issuer)?;
-    if node.sys(|s| s.revoked_sessions.contains(&claims.session)) {
+    // A session's revocation is its session group's once sessions shard
+    // (root's otherwise), judged at that group's read index.
+    if crate::system::shard::ACTIVE {
+        let _caught_up = node.session_fresh(&claims.session).await;
+    }
+    if node.session_sys(&claims.session, |s| {
+        s.revoked_sessions.contains(&claims.session)
+    }) {
         return Err(ApiError::unauthenticated("session revoked"));
     }
     // A session opened with a passkey the account no longer has is over.
@@ -1354,13 +1361,27 @@ pub struct NewSession {
     holder: Option<String>,
 }
 
+/// A new refresh token for session `session`: once sessions shard, it names
+/// the session's group (`shard::refresh_prefix`), so its exchange routes from
+/// the token alone; opaque to clients either way.
+pub(crate) fn refresh_token_for(session: &str) -> String {
+    let random = b64url(&random::<32>());
+    if crate::system::shard::ACTIVE {
+        let k = crate::system::shard::session_shard(session);
+        format!("{}{random}", crate::system::shard::refresh_prefix(k))
+    } else {
+        format!("rt_{random}")
+    }
+}
+
 impl NewSession {
     /// A session bound to `holder` when one is given ([`RefreshRecord::holder`]), whose
     /// refresh token then lives [`crate::types::HOLDER_REFRESH_TTL_SECS`].
     fn new(holder: Option<String>) -> Self {
+        let session = b64url(&random::<16>());
         Self {
-            refresh: format!("rt_{}", b64url(&random::<32>())),
-            session: b64url(&random::<16>()),
+            refresh: refresh_token_for(&session),
+            session,
             expires_at: now_secs() + crate::types::refresh_ttl(holder.is_some()),
             holder,
         }
@@ -2164,7 +2185,20 @@ pub(crate) async fn still_admitted(node: &Node, p: &Principal, app_id: &str) -> 
     let org = node
         .sys(|s| s.apps.get(app_id).map(|a| a.org.clone()))
         .and_then(|o| node.org_of(&o));
-    node.sys_caught_up().await && node.sys(|s| p.admitted_on(s, app_id, now_secs(), org.as_ref()))
+    node.sys_caught_up().await
+        && node.sys(|s| p.admitted_on(s, app_id, now_secs(), org.as_ref()))
+        && session_live(node, p).await
+}
+
+/// Whether `p`'s session (if it is one) is still unrevoked where its records
+/// live: its session group once sessions shard, at that group's read index
+/// (root's check is [`Principal::admitted_on`]'s).
+pub(crate) async fn session_live(node: &Node, p: &Principal) -> bool {
+    let Some(c) = p.session.as_ref().filter(|_| crate::system::shard::ACTIVE) else {
+        return true;
+    };
+    node.session_fresh(&c.session).await
+        && !node.session_sys(&c.session, |s| s.revoked_sessions.contains(&c.session))
 }
 
 /// How many events that reached this replica together one freshness round
@@ -2221,6 +2255,11 @@ fn local_events(
             // index at or past every system write committed before any of them.
             if !node.sys_caught_up().await {
                 return None;
+            }
+            if let Some(p) = principal.as_ref() {
+                if !session_live(&node, p).await {
+                    return None;
+                }
             }
             let org = node
                 .sys(|s| s.apps.get(&app).map(|a| a.org.clone()))

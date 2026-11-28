@@ -521,6 +521,30 @@ pub fn apply_mirror(
     Ok(())
 }
 
+/// What a session group's replica lacks of root's records for a command
+/// naming `named`: those accounts, as root's directory holds them. A session
+/// group replicates nothing else of root (`SyncTenantRoot { session }`).
+#[must_use]
+pub fn account_diff(
+    held: &SystemState,
+    root: &SystemState,
+    named: &BTreeSet<String>,
+) -> Vec<RootRecord> {
+    named
+        .iter()
+        .filter(|id| root.accounts.contains_key(*id))
+        .filter(|id| {
+            held.accounts
+                .get(*id)
+                .is_none_or(|h| root.accounts.get(*id).is_some_and(|r| !same(h, r)))
+        })
+        .map(|id| RootRecord::Account {
+            id: id.clone(),
+            record: root.accounts.get(id).cloned().map(Box::new),
+        })
+        .collect()
+}
+
 /// The ids of root's records a command names anywhere in it — accounts (its
 /// actor, a guest it grants, an account it hands an app to) and API keys (an
 /// upgrade key's consent): what a tenant must hold to judge it.

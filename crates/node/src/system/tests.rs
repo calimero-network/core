@@ -2508,6 +2508,7 @@ fn a_reused_holder_bound_token_revokes_only_with_its_holders_proof() {
         hash: hash.clone(),
         now,
         holder_proof,
+        session: None,
     };
     for (why, proof) in [
         ("no proof", None),
@@ -2529,6 +2530,7 @@ fn a_reused_holder_bound_token_revokes_only_with_its_holders_proof() {
             hash: plain_hash,
             now,
             holder_proof: None,
+            session: None,
         })
         .unwrap();
     assert!(m.state.revoked_sessions.contains("s-plain"));
@@ -17866,6 +17868,7 @@ fn a_tenant_takes_roots_marks_from_the_entry_that_syncs_them() {
             session_proofs: false,
             attributes_by_release: false,
             expires_proofs: false,
+            session: None,
         })
         .unwrap();
     assert_eq!(tenant.state.cluster_version.as_deref(), Some("1.0.0"));
@@ -17878,6 +17881,7 @@ fn a_tenant_takes_roots_marks_from_the_entry_that_syncs_them() {
             session_proofs: false,
             attributes_by_release: false,
             expires_proofs: false,
+            session: None,
         })
         .unwrap_err();
     assert!(e.to_string().contains("tenant group"), "{e}");

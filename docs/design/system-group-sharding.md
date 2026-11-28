@@ -953,7 +953,7 @@ Order: the token format and routing (no client change); then the `org` field on
 the sign-in routes and the clients; then the gate's two-shard read; then a
 multi-tenant `cluster_throughput` mode to measure the win.
 
-### Session groups by hash instead (chosen next): the routing constraint
+### Session groups by session id (built)
 
 Chosen over organization context: shard the session family into a fixed set of
 session groups (`SESSION_SHARDS`, e.g. 64, ids just below the tenant app-group
@@ -983,9 +983,31 @@ Building it surfaced one constraint that decides the key:
   replica carries the accounts its commands name (credentials for the sign-in
   assertion) and root's marks (`session_proofs_from`), through the same
   `SyncTenantRoot`/`SyncTenantMarks` path narrowed to accounts.
-- **Activity**: sign-in entries land on the session group; the activity reader
-  merges root's log and the groups' (already split, since approvals record on
-  tenants).
+- **A sign-in's account half** (the passkey's last sign-in, the activity
+  entry) goes to root in a node-written `NoteSignIn` after `CreateRefresh`
+  applied on the session group, so root's account record and activity stay
+  whole. A session whose passkey root no longer holds is refused at refresh,
+  judged on root's directory (a passkey removed on root revokes only the
+  sessions root holds).
+
+**What landed.** `shard::SESSION_SHARDS` (16) session groups at the top of the
+tenant id range, hosted on the system voters and following them, each led by its
+preferred voter (`shard % voters`) so the session load spreads; a group the first
+voter could not initialize yet (voters not all known at start) is initialized on a
+later reconcile. Refresh tokens of a sharded session are `rt_s<shard>.<random>`
+(`shard::refresh_prefix`, opaque to clients); `UseRefresh`, `CreateRefresh`,
+`RevokeSession`, `RefreshReused` (now carrying its session) and `PutSession`
+route to the session's group (`SystemCmd::session_group`, `shard_in`); a
+session group's read index (`internal/session/index`, leased as root's) backs
+the gate's revocation check and the refresh path; `RevokeAllSessions` fans out
+as `RevokeShardSessions` to every group; a session group's replica carries root's
+marks and the accounts its commands name, synced before prejudge. Measured at
+`ACTIVE = true`: `sessions`, `refresh`, `sign_up`, `recovery`, `org_recovery`,
+`account_proofs`, `activity`, `approval_bypasses`, `access_gate` and
+`tenant_shards` pass. Open: account-level reports that count members' sessions
+(`session_use` in the organization and deployment reports) still read root's
+sessions only, and a passkey removal does not revoke the sessions it opened in
+their groups (they are refused at refresh, and their access tokens expire).
 
 ## S7 under the mirror design: snapshots, backup, recovery
 

@@ -586,8 +586,13 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             records,
             ..
         } => {
-            let crate::system::shard::ShardId::Tenant(own) = m.role.clone() else {
-                return Err("root's registries are synced only into a tenant group".into());
+            let own = match m.role.clone() {
+                crate::system::shard::ShardId::Tenant(own) => own,
+                // A session group holds no organization of its own.
+                crate::system::shard::ShardId::Session(_) => String::new(),
+                crate::system::shard::ShardId::Root => {
+                    return Err("root's registries are synced only into a tenant group".into());
+                }
             };
             super::tenant_sync::apply_sync(&mut m.state, &own, base, through, records)?;
             return Ok(Value::Null);
@@ -956,6 +961,7 @@ pub(crate) fn tenant_marks_lag(
         || (root.attributes_by_release && !tenant.attributes_by_release)
         || (root.expires_proofs && !tenant.expires_proofs);
     behind.then(|| SystemCmd::SyncTenantMarks {
+        session: None,
         org: org.to_owned(),
         cluster_version: root.cluster_version.clone(),
         current_rules: root.current_rules_from.is_some(),

@@ -985,6 +985,9 @@ impl SystemCmd {
             | Self::MirrorTenant { .. }
             | Self::ReleaseApp { .. }
             | Self::NoteRunOutcome { .. }
+            | Self::PutSession { .. }
+            | Self::NoteSignIn { .. }
+            | Self::RevokeShardSessions { .. }
             | Self::BindInvite { .. } => Vec::new(),
             Self::CreateInvite { invite, .. } => {
                 invite_features(invite.all_apps, invite.capabilities.is_some())

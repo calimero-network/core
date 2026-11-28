@@ -78,9 +78,62 @@ pub(crate) const fn tenant_app_groups(tenant_group: GroupId) -> GroupId {
         + (tenant_group.saturating_sub(TENANT_GROUP_BASE)) * TENANT_APP_GROUP_BLOCK
 }
 
-/// Whether `group` is a tenant system group (not root, not an app group).
+/// How many session groups the session family (refresh tokens, revoked
+/// sessions) shards into, by session id ([`session_shard`]). Fixed for a
+/// cluster's life: changing it would move sessions between groups. Generous,
+/// since an idle Raft group costs about nothing (heartbeats batch per peer).
+pub(crate) const SESSION_SHARDS: u32 = 16;
+
+/// The first session group id: the [`SESSION_SHARDS`] ids just below
+/// [`TENANT_APP_GROUP_BASE`], at the top of the tenant group range, which the
+/// tenant groups (counting up from [`TENANT_GROUP_BASE`]) never reach.
+pub(crate) const SESSION_GROUP_BASE: GroupId = TENANT_APP_GROUP_BASE - SESSION_SHARDS as GroupId;
+
+/// Whether `group` is a tenant system group (not root, not a session group,
+/// not an app group).
 pub(crate) const fn is_tenant_group(group: GroupId) -> bool {
-    group >= TENANT_GROUP_BASE && group < TENANT_APP_GROUP_BASE
+    group >= TENANT_GROUP_BASE && group < SESSION_GROUP_BASE
+}
+
+/// Whether `group` is a session group ([`SESSION_SHARDS`]).
+pub(crate) const fn is_session_group(group: GroupId) -> bool {
+    group >= SESSION_GROUP_BASE && group < TENANT_APP_GROUP_BASE
+}
+
+/// The session shard session `session` lives in: the first eight bytes of
+/// `SHA-256("calimero.session-shard.v1\0" || session)`, modulo
+/// [`SESSION_SHARDS`] — the same on every node, for every release. By session,
+/// not account: a session's refresh token is drawn before the node knows whose
+/// account signs in, and names its shard ([`refresh_shard`]).
+pub(crate) fn session_shard(session: &str) -> u32 {
+    let mut input = b"calimero.session-shard.v1\0".to_vec();
+    input.extend_from_slice(session.as_bytes());
+    let digest = calimero_identity::sha256(&input);
+    let mut head = [0u8; 8];
+    head.copy_from_slice(&digest[..8]);
+    // The remainder of a division by a `u32` fits a `u32`.
+    u32::try_from(u64::from_be_bytes(head) % u64::from(SESSION_SHARDS)).unwrap_or(0)
+}
+
+/// The Raft group serving session shard `shard`.
+pub(crate) const fn session_group(shard: u32) -> GroupId {
+    SESSION_GROUP_BASE + shard as GroupId
+}
+
+/// The prefix a sharded session's refresh token starts with: `rt_s<shard>.`,
+/// so the token alone routes its exchange. Opaque to clients.
+#[must_use]
+pub(crate) fn refresh_prefix(shard: u32) -> String {
+    format!("rt_s{shard}.")
+}
+
+/// The session shard a refresh token names ([`refresh_prefix`]); `None` for a
+/// token of an unsharded session (`rt_<random>`), which lives on root.
+#[must_use]
+pub(crate) fn refresh_shard(token: &str) -> Option<u32> {
+    let rest = token.strip_prefix("rt_s")?;
+    let (shard, _) = rest.split_once('.')?;
+    shard.parse().ok().filter(|k| *k < SESSION_SHARDS)
 }
 
 /// Which control-plane shard a piece of state lives in.
@@ -93,6 +146,9 @@ pub(crate) enum ShardId {
     /// One organization's own state: its members and teams, its apps, the
     /// sessions and recovery of its accounts.
     Tenant(OrgId),
+    /// One shard of the session family (refresh tokens, revoked sessions), by
+    /// session id ([`session_shard`]).
+    Session(u32),
 }
 
 /// The scope a system command acts on, read from the command itself. Some
@@ -287,6 +343,27 @@ mod tests {
     }
 
     #[test]
+    fn a_session_lands_in_one_session_group_its_token_names() {
+        let k = session_shard("sess-1");
+        assert_eq!(k, session_shard("sess-1"));
+        assert!(k < SESSION_SHARDS);
+        let g = session_group(k);
+        assert!(is_session_group(g) && !is_tenant_group(g));
+        assert!(!is_session_group(TENANT_GROUP_BASE) && !is_session_group(TENANT_APP_GROUP_BASE));
+        let token = format!("{}abc", refresh_prefix(k));
+        assert_eq!(refresh_shard(&token), Some(k));
+        assert_eq!(refresh_shard("rt_abc"), None);
+        assert_eq!(refresh_shard("rt_s999.x"), None);
+        let shards: std::collections::BTreeSet<u32> =
+            (0..300).map(|i| session_shard(&format!("s-{i}"))).collect();
+        assert!(
+            shards.len() > SESSION_SHARDS as usize / 2,
+            "{}",
+            shards.len()
+        );
+    }
+
+    #[test]
     fn every_shard_resolves_to_the_single_group_today() {
         assert_eq!(resolve(&ShardId::Root), SYSTEM_GROUP);
         assert_eq!(resolve(&ShardId::Tenant("acme".into())), SYSTEM_GROUP);
@@ -336,7 +413,7 @@ mod tests {
                 );
                 let not_routed = match &routed {
                     ShardId::Root => ShardId::Tenant("elsewhere".into()),
-                    ShardId::Tenant(_) => ShardId::Root,
+                    ShardId::Tenant(_) | ShardId::Session(_) => ShardId::Root,
                 };
                 assert!(
                     !owns(&not_routed, tenant.clone(), active),

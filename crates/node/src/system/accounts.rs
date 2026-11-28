@@ -170,6 +170,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             hash,
             now,
             holder_proof,
+            ..
         } => authorize_reuse(proofs, hash, *now, holder_proof.as_ref()),
         _ => Ok(None),
     }
@@ -385,6 +386,20 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             ..
         } => remove_passkey(state, &account, &credential_id, now),
         SystemCmd::RevokeAllSessions { actor, now } => {
+            let revoked = state.revoke_account_sessions(&actor, now);
+            Ok(json!(SessionsRevoked { revoked }))
+        }
+        SystemCmd::NoteSignIn { record } => {
+            note_sign_in(state, &record);
+            Ok(Value::Null)
+        }
+        SystemCmd::PutSession { hash, record } => {
+            if !state.refresh_known(&hash) {
+                let _prev = state.refresh.insert(hash, record);
+            }
+            Ok(Value::Null)
+        }
+        SystemCmd::RevokeShardSessions { actor, now, .. } => {
             let revoked = state.revoke_account_sessions(&actor, now);
             Ok(json!(SessionsRevoked { revoked }))
         }
@@ -733,6 +748,15 @@ fn create_refresh(
     if state.refresh_known(&hash) {
         return Err(REFRESH_ISSUED);
     }
+    note_sign_in(state, &record);
+    let _prev = state.refresh.insert(hash, record);
+    Ok(Value::Null)
+}
+
+/// A sign-in's mark on its account: the passkey's last sign-in and the
+/// activity entry. Where sessions shard, `CreateRefresh` applies on the
+/// session's group and root takes this half from a node-written `NoteSignIn`.
+pub(super) fn note_sign_in(state: &mut SystemState, record: &RefreshRecord) {
     let mut signed_in = false;
     if let (Some(passkey), Some(account), true) = (
         &record.passkey,
@@ -752,11 +776,9 @@ fn create_refresh(
             signed_in = true;
         }
     }
-    if let Some(entry) = sign_in_of(&record).filter(|_| signed_in) {
+    if let Some(entry) = sign_in_of(record).filter(|_| signed_in) {
         state.record_activity(&record.account, entry);
     }
-    let _prev = state.refresh.insert(hash, record);
-    Ok(Value::Null)
 }
 
 /// Exchange a refresh token for a new one in the same session: an unexpired

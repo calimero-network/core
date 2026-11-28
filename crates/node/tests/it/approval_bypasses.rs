@@ -687,9 +687,9 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
         .map(|k| (k.key_id, k.key))
         .unwrap();
     let alices_refresh = alice_client.session().await.unwrap().refresh_token;
-    let session = running(&c, 0)
-        .node
-        .sys(|s| s.refresh[&refresh_hash(&alices_refresh)].session.clone());
+    let session = running(&c, 0).node.refresh_sys(&alices_refresh, |s| {
+        s.refresh[&refresh_hash(&alices_refresh)].session.clone()
+    });
     let theirs = "rt_the_leaders_own";
     let also_theirs = "rt_the_leaders_next";
     let mut victim = SoftAuthenticator::new("localhost", harness::ORIGIN);
