@@ -450,7 +450,7 @@ public protocol APIProtocol: Sendable {
     func pipelineReceiptReceipt(_ input: Operations.PipelineReceiptReceipt.Input) async throws -> Operations.PipelineReceiptReceipt.Output
     /// Retry a pipeline run
     ///
-    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set.
+    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `idempotencyKey` as on a start.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -468,7 +468,7 @@ public protocol APIProtocol: Sendable {
     func pipelinesEstimateRun(_ input: Operations.PipelinesEstimateRun.Input) async throws -> Operations.PipelinesEstimateRun.Output
     /// Start a pipeline run
     ///
-    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it.
+    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it. With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2647,7 +2647,7 @@ extension APIProtocol {
     }
     /// Retry a pipeline run
     ///
-    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set.
+    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `idempotencyKey` as on a start.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2685,7 +2685,7 @@ extension APIProtocol {
     }
     /// Start a pipeline run
     ///
-    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it.
+    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it. With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -8399,7 +8399,7 @@ public enum Components {
                 case results
             }
         }
-        /// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). `costSoFar` is a decimal string, under a cost cap.
+        /// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineRunView`.
         public struct PipelineRunView: Codable, Hashable, Sendable {
@@ -8625,6 +8625,8 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/PipelineRunView/limits`.
             public var limits: Components.Schemas.PipelineRunView.LimitsPayload?
+            /// - Remark: Generated from `#/components/schemas/PipelineRunView/secretParams`.
+            public var secretParams: [Swift.String]?
             /// Creates a new `PipelineRunView`.
             ///
             /// - Parameters:
@@ -8651,6 +8653,7 @@ public enum Components {
             ///   - costSoFar: an unsigned 64-bit integer as a decimal string, exact past 2^53
             ///   - retryOf:
             ///   - limits:
+            ///   - secretParams:
             public init(
                 id: Swift.String,
                 pipeline: Swift.String,
@@ -8674,7 +8677,8 @@ public enum Components {
                 cost: Components.Schemas.PipelineRunCost? = nil,
                 costSoFar: Swift.String? = nil,
                 retryOf: Swift.String? = nil,
-                limits: Components.Schemas.PipelineRunView.LimitsPayload? = nil
+                limits: Components.Schemas.PipelineRunView.LimitsPayload? = nil,
+                secretParams: [Swift.String]? = nil
             ) {
                 self.id = id
                 self.pipeline = pipeline
@@ -8699,6 +8703,7 @@ public enum Components {
                 self.costSoFar = costSoFar
                 self.retryOf = retryOf
                 self.limits = limits
+                self.secretParams = secretParams
             }
             public enum CodingKeys: String, CodingKey {
                 case id
@@ -8724,6 +8729,7 @@ public enum Components {
                 case costSoFar
                 case retryOf
                 case limits
+                case secretParams
             }
         }
         /// What a pipeline run's start (and retry) answers: its id, its worst-case cost under a cap, and the run it retries.
@@ -28684,7 +28690,7 @@ public enum Operations {
     }
     /// Retry a pipeline run
     ///
-    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set.
+    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `idempotencyKey` as on a start.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -28780,21 +28786,27 @@ public enum Operations {
                     public var limits: Operations.PipelinesRetry.Input.Body.JsonPayload.LimitsPayload?
                     /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/maxCost`.
                     public var maxCost: Swift.String?
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/idempotencyKey`.
+                    public var idempotencyKey: Swift.String?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - limits:
                     ///   - maxCost:
+                    ///   - idempotencyKey:
                     public init(
                         limits: Operations.PipelinesRetry.Input.Body.JsonPayload.LimitsPayload? = nil,
-                        maxCost: Swift.String? = nil
+                        maxCost: Swift.String? = nil,
+                        idempotencyKey: Swift.String? = nil
                     ) {
                         self.limits = limits
                         self.maxCost = maxCost
+                        self.idempotencyKey = idempotencyKey
                     }
                     public enum CodingKeys: String, CodingKey {
                         case limits
                         case maxCost
+                        case idempotencyKey
                     }
                     public init(from decoder: any Decoder) throws {
                         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -28806,9 +28818,14 @@ public enum Operations {
                             Swift.String.self,
                             forKey: .maxCost
                         )
+                        self.idempotencyKey = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .idempotencyKey
+                        )
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
                             "limits",
-                            "maxCost"
+                            "maxCost",
+                            "idempotencyKey"
                         ])
                     }
                 }
@@ -29168,7 +29185,7 @@ public enum Operations {
     }
     /// Start a pipeline run
     ///
-    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it.
+    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it. With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -29255,25 +29272,31 @@ public enum Operations {
                     public var params: Operations.PipelinesStart.Input.Body.JsonPayload.ParamsPayload?
                     /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/maxCost`.
                     public var maxCost: Swift.String?
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/idempotencyKey`.
+                    public var idempotencyKey: Swift.String?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - inputs:
                     ///   - params:
                     ///   - maxCost:
+                    ///   - idempotencyKey:
                     public init(
                         inputs: Operations.PipelinesStart.Input.Body.JsonPayload.InputsPayload? = nil,
                         params: Operations.PipelinesStart.Input.Body.JsonPayload.ParamsPayload? = nil,
-                        maxCost: Swift.String? = nil
+                        maxCost: Swift.String? = nil,
+                        idempotencyKey: Swift.String? = nil
                     ) {
                         self.inputs = inputs
                         self.params = params
                         self.maxCost = maxCost
+                        self.idempotencyKey = idempotencyKey
                     }
                     public enum CodingKeys: String, CodingKey {
                         case inputs
                         case params
                         case maxCost
+                        case idempotencyKey
                     }
                     public init(from decoder: any Decoder) throws {
                         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -29289,10 +29312,15 @@ public enum Operations {
                             Swift.String.self,
                             forKey: .maxCost
                         )
+                        self.idempotencyKey = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .idempotencyKey
+                        )
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
                             "inputs",
                             "params",
-                            "maxCost"
+                            "maxCost",
+                            "idempotencyKey"
                         ])
                     }
                 }
