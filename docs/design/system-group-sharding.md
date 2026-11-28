@@ -953,6 +953,40 @@ Order: the token format and routing (no client change); then the `org` field on
 the sign-in routes and the clients; then the gate's two-shard read; then a
 multi-tenant `cluster_throughput` mode to measure the win.
 
+### Session groups by hash instead (chosen next): the routing constraint
+
+Chosen over organization context: shard the session family into a fixed set of
+session groups (`SESSION_SHARDS`, e.g. 64, ids just below the tenant app-group
+blocks), so every session leaves root with no sign-in contract or client change.
+Building it surfaced one constraint that decides the key:
+
+- **Not by account.** A refresh token is minted at `login_begin`, before the
+  node knows which account will sign in (discoverable passkeys), and the sign-in
+  statement the passkey signs names that token's hash. So the token cannot name
+  its account's shard without changing the signed statement (a trust-boundary
+  format change), and `UseRefresh` — given only the token — could not route.
+- **By session id.** The session id is also drawn at `login_begin`, so the shard
+  is `hash(session) mod SESSION_SHARDS` and the token names it in its opaque
+  body (`rt_<shard>.<random>`): `UseRefresh`, `RevokeSession` and
+  `RefreshReused` route from the token or the access token's `session` claim
+  alone. A session root opened (sign-up, account recovery) is put into its
+  group by a node-written `PutSession`.
+- **Account-wide revocation stays on root.** One account's sessions spread over
+  the groups, so `RevokeAllSessions` writes root's cut-off (`revoked_at`) and the
+  gate checks it on root as today, plus the session's own `revoked_sessions` on
+  its group — two reads, each at a read index. Session groups therefore need a
+  read-index route of their own (the root one, `internal/system/index`,
+  generalised to a group id), and `UseRefresh` refuses a token issued before
+  root's cut-off (the cut-off carried at propose).
+- **Hosting and identity** reuse the tenant machinery: every system voter hosts
+  every session group, which follows the system voters; a session group's
+  replica carries the accounts its commands name (credentials for the sign-in
+  assertion) and root's marks (`session_proofs_from`), through the same
+  `SyncTenantRoot`/`SyncTenantMarks` path narrowed to accounts.
+- **Activity**: sign-in entries land on the session group; the activity reader
+  merges root's log and the groups' (already split, since approvals record on
+  tenants).
+
 ## S7 under the mirror design: snapshots, backup, recovery
 
 The `Apps` flip changes what S7 needs. **No snapshot format change**: a tenant
