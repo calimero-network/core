@@ -580,6 +580,13 @@ pub(super) fn prejudge(s: &SystemState, cmd: &SystemCmd) -> Result<(), Rejection
 pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Rejection> {
     match cmd {
         SystemCmd::SyncTenantMarks { .. } => return sync_tenant_marks(m, cmd),
+        SystemCmd::MarkGroupsFormed { groups } => {
+            if m.role != crate::system::shard::ShardId::Root {
+                return Err("formed groups are recorded only on root".into());
+            }
+            m.state.formed_groups.extend(groups);
+            return Ok(Value::Null);
+        }
         SystemCmd::SyncTenantRoot {
             base,
             through,

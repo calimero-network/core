@@ -987,6 +987,7 @@ impl SystemCmd {
             | Self::NoteRunOutcome { .. }
             | Self::PutSession { .. }
             | Self::NoteSignIn { .. }
+            | Self::MarkGroupsFormed { .. }
             | Self::RevokeShardSessions { .. }
             | Self::BindInvite { .. } => Vec::new(),
             Self::CreateInvite { invite, .. } => {

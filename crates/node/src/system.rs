@@ -926,6 +926,13 @@ pub struct SystemState {
     /// root's mirror of its records reflects (`MirrorTenant`, `tenant_sync`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mirrored: BTreeMap<OrgId, u64>,
+    /// Root-owned: the system-family groups (tenant and session groups) a node
+    /// has initialized (`MarkGroupsFormed`). A group root names here is joined,
+    /// never initialized again: a node that starts hosting it before its
+    /// members add it would otherwise found a second, empty group under the
+    /// same id.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub formed_groups: BTreeSet<u64>,
     /// Tenant-owned: apps this tenant let go to another organization
     /// (`ReleaseApp`), with that organization, so root's mirror re-homes them
     /// rather than deleting them (`tenant_sync`). Kept until the next one.
@@ -6570,6 +6577,7 @@ impl SystemCmd {
             Self::SeedTenant { .. } => Area::Orgs,
             Self::SyncTenantMarks { .. } => Area::Orgs,
             Self::SyncTenantRoot { .. } | Self::MirrorTenant { .. } => Area::Orgs,
+            Self::MarkGroupsFormed { .. } => Area::Orgs,
             Self::BindInvite { .. } => Area::Orgs,
             Self::SetOrgMetadata { .. } => Area::Orgs,
             Self::SetMemberMetadata { .. } => Area::Orgs,
@@ -8677,6 +8685,12 @@ pub enum SystemCmd {
         through: u64,
         #[serde(default)]
         records: Vec<tenant_sync::TenantRecord>,
+    },
+    /// Node-written, never from a client: system-family groups (tenant and
+    /// session groups) a node initialized, recorded on root so no node ever
+    /// initializes them again (`SystemState::formed_groups`).
+    MarkGroupsFormed {
+        groups: Vec<u64>,
     },
     /// Record an organization invite in the root routing directory
     /// ([`SystemState::invite_org`]): `invite_key` belongs to `org`. Written to

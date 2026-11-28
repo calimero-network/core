@@ -1934,6 +1934,36 @@ impl Node {
         revoked
     }
 
+    /// A tenant or session group this node hosts whose voters are not yet the
+    /// system voters (it follows them, `Node::follow_system_voters`), if any:
+    /// what a node removal waits for (`ops_remove_node`). `None` with the
+    /// cutover off.
+    #[must_use]
+    pub(crate) fn system_family_lagging(&self) -> Option<GroupId> {
+        if !crate::system::shard::ACTIVE {
+            return None;
+        }
+        let mut want = self.system.status().voters;
+        want.sort_unstable();
+        let tenants: Vec<Arc<Group<SystemMachine>>> = self
+            .tenants
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        tenants
+            .iter()
+            .chain(self.hosted_sessions().iter())
+            .map(|g| g.status())
+            .find(|st| {
+                let mut have = st.voters.clone();
+                have.sort_unstable();
+                !have.is_empty() && have != want
+            })
+            .map(|st| st.group)
+    }
+
     /// Every session group this node hosts.
     pub(crate) fn hosted_sessions(&self) -> Vec<Arc<Group<SystemMachine>>> {
         self.sessions
@@ -1957,8 +1987,9 @@ impl Node {
     /// voters as a tenant group is (`Node::ensure_tenant_group`).
     async fn ensure_session_group(&self, k: u32) -> eyre::Result<Arc<Group<SystemMachine>>> {
         if let Some(g) = self.hosted_session(k) {
-            // Formed but never initialized (the voters were not all known yet
-            // when it was first hosted): the first voter initializes it now.
+            // Hosted but never initialized (the voters were not all known yet
+            // when it was first hosted): the first voter initializes it now,
+            // unless root records it formed (then it is joined, never refounded).
             if g.status().voters.is_empty() {
                 self.initialize_on_system_voters(&g).await;
             }
@@ -1984,11 +2015,18 @@ impl Node {
         Ok(g)
     }
 
-    /// Initialize a system-family group (a session group) on the system
-    /// voters, on the first of them, once every voter's address is known; a
-    /// group initialized already, or a voter not yet known, is left for the
-    /// next reconcile.
+    /// Initialize a system-family group (a tenant or session group) on the
+    /// system voters, on the first of them, once every voter's address is
+    /// known, and record it formed on root (`MarkGroupsFormed`); a group root
+    /// records formed is never initialized again, and one whose voters are not
+    /// all known yet is left for the next reconcile.
     async fn initialize_on_system_voters(&self, g: &Group<SystemMachine>) {
+        let group = g.status().group;
+        // Formed once, by one node: a group root records is joined (its
+        // members add this node), never founded again under the same id.
+        if self.sys(|s| s.formed_groups.contains(&group)) {
+            return;
+        }
         let mut members = self.system.status().voters;
         members.sort_unstable();
         if members.first() != Some(&self.config.node_id) {
@@ -2003,8 +2041,14 @@ impl Node {
         if voters.len() != members.len() {
             return;
         }
-        if let Err(e) = g.initialize(voters).await {
-            debug!(error = %e, "session group not initialized yet");
+        match g.initialize(voters).await {
+            Ok(()) => {
+                let _marked = Box::pin(self.sys_write(&SystemCmd::MarkGroupsFormed {
+                    groups: vec![group],
+                }))
+                .await;
+            }
+            Err(e) => debug!(error = %e, "system-family group not initialized yet"),
         }
     }
 
@@ -3123,13 +3167,16 @@ impl Node {
         org: &crate::types::OrgId,
         group: GroupId,
     ) -> eyre::Result<Arc<Group<SystemMachine>>> {
-        if let Some(g) = self
+        let hosted = self
             .tenants
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(org)
-            .cloned()
-        {
+            .cloned();
+        if let Some(g) = hosted {
+            if g.status().voters.is_empty() {
+                self.initialize_on_system_voters(&g).await;
+            }
             return Ok(g);
         }
         let _starting = self.starting.lock().await;
@@ -3152,17 +3199,7 @@ impl Node {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(org.clone(), Arc::clone(&g));
-        let mut members = self.system.status().voters;
-        members.sort_unstable();
-        if members.first() == Some(&self.config.node_id) {
-            let voters: BTreeMap<NodeId, String> = self.sys(|s| {
-                members
-                    .iter()
-                    .filter_map(|id| s.nodes.get(id).map(|n| (*id, n.addr.clone())))
-                    .collect()
-            });
-            g.initialize(voters).await?;
-        }
+        self.initialize_on_system_voters(&g).await;
         info!(org = %org, group, "hosting tenant group");
         Ok(g)
     }
@@ -3526,12 +3563,37 @@ impl Node {
             && self.system.status().voters.contains(&self.config.node_id)
         {
             for k in 0..crate::system::shard::SESSION_SHARDS {
-                match self.ensure_session_group(k).await {
-                    Ok(g) => self.tend_session_group(k, &g).await,
-                    Err(e) => {
-                        let error_kind = crate::log_safe::kind(e.as_ref());
-                        warn!(shard = k, error_kind = %error_kind, "could not host session group");
-                    }
+                if let Err(e) = self.ensure_session_group(k).await {
+                    let error_kind = crate::log_safe::kind(e.as_ref());
+                    warn!(shard = k, error_kind = %error_kind, "could not host session group");
+                }
+            }
+        }
+        // Every system-family group this node still leads is tended, a system
+        // voter or not: a node replaced out of the system group hands its groups
+        // to the new voters before it goes, or they die with it.
+        if crate::system::shard::ACTIVE {
+            let sessions: Vec<(u32, Arc<Group<SystemMachine>>)> = self
+                .sessions
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|(k, g)| (*k, Arc::clone(g)))
+                .collect();
+            for (k, g) in sessions {
+                self.tend_session_group(k, &g).await;
+            }
+            let led: Vec<Arc<Group<SystemMachine>>> = self
+                .tenants
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .values()
+                .filter(|g| g.status().is_leader)
+                .cloned()
+                .collect();
+            if !self.system.status().voters.contains(&self.config.node_id) {
+                for g in led {
+                    self.follow_system_voters(&g).await;
                 }
             }
         }

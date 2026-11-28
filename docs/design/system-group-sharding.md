@@ -1004,7 +1004,34 @@ as `RevokeShardSessions` to every group; a session group's replica carries root'
 marks and the accounts its commands name, synced before prejudge. Measured at
 `ACTIVE = true`: `sessions`, `refresh`, `sign_up`, `recovery`, `org_recovery`,
 `account_proofs`, `activity`, `approval_bypasses`, `access_gate` and
-`tenant_shards` pass. Open: account-level reports that count members' sessions
+`tenant_shards` pass; `consent_page`, `deployments`, `move_app`,
+`org_app_teams`, `guests`, `upgrade_keys` and `component_cluster` still pass with
+sessions sharded, and `cluster` all but one (below).
+
+**Membership of the system-family groups.** Tenant and session groups follow
+the system voters; while they converge:
+
+- A group is initialized once, by the first system voter, and root records it
+  (`MarkGroupsFormed`, `SystemState::formed_groups`); a node that starts hosting
+  a group root records is never its founder, so a new voter hosting a group
+  before its members added it cannot found a second, empty group under the same
+  id (the split brain the rolling-replacement test exposed). A group the first
+  voter could not initialize yet is retried on a later reconcile.
+- A node that leads such a group keeps tending it even after it left the system
+  voters, so it hands the group on before it goes.
+- `DELETE /ops/nodes/{id}` answers `503` (retry) while a hosted tenant or session
+  group's voters are not yet the system voters, so removing nodes one after
+  another never leaves a group without its quorum.
+
+Still open here: convergence is slow — the reconcile tends the groups one at a
+time with a blocking learner catch-up — so
+`cluster::nodes_on_the_next_release_keep_the_data_of_the_ones_before`, which
+removes the three founders back to back within ten seconds each, gets two out and
+then times out on the third. Tending groups concurrently (and a placement that
+moves them ahead of a removal, the design's "Membership and placement") is the
+fix; the multi-node fault suite is where it must be proven.
+
+Open: account-level reports that count members' sessions
 (`session_use` in the organization and deployment reports) still read root's
 sessions only, and a passkey removal does not revoke the sessions it opened in
 their groups (they are refused at refresh, and their access tokens expire).
