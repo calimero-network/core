@@ -119,7 +119,7 @@ const PHASE_BUCKETS: [f64; 15] = [
 pub enum RunPhase {
     /// A view's preparation before its run: the state view, its search index and the invocation.
     Prepare,
-    /// A view's hand-off to a blocking thread (`spawn_blocking`), until its run begins there.
+    /// A view's hand-off off the async workers (`node::off_workers`), until its run begins.
     Dispatch,
     /// The engine's store, host state, memory limiter, epoch deadline and fuel.
     Store,
