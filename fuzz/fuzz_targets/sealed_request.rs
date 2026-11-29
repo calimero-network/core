@@ -35,6 +35,7 @@ fn router() -> Router {
             Arc::new(SealedTransport::generate(&SealedOptions {
                 required: true,
                 unsealed_paths: vec!["/health".into()],
+                handshakes_per_second: None,
             }))
         })
         .clone();
