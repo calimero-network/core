@@ -241,7 +241,7 @@ outputs: [total.outputs]
 | --- | --- |
 | `apiVersion`, `kind`, `name` | Required: `compute.calimero.network/v1`, `Pipeline`, and a name of 1 to 64 characters of `[a-z0-9-]` starting with a letter (the same rule for every step, input and param name; `inputs`, `params` and `item` are reserved). |
 | `module` | The module steps run in when they name none: `self` (the release's own compute component, the default) or another installed package, `com.acme.pdf[@0.1.0]`, pinned at install. |
-| `params` | Typed values a run passes: `type` (`number`, `string`, `boolean`), `default`, `min`, `max`, `enum`. A step reads one as `params.<name>`. |
+| `params` | Typed values a run passes: `type` (`number`, `string`, `boolean`), `default`, `min`, `max`, `enum`, `secret`. A step reads one as `params.<name>`. |
 | `inputs` | What a run binds: `kind: files` (with `maxItems`), `artifact` or `table` (one file each), and an optional `default`. |
 | `steps.<name>.method` | A compute method of the step's module, by its ABI name (`countWords`). |
 | `args` | The method's arguments, a JSON object whose values may be `params.x`, `<step>.result` or, in a fan-out, `item`. A method that takes none gets none. |
@@ -261,6 +261,24 @@ A source is at most 64 KiB, with at most 64 steps, 64 inputs, 64 params and
 10,000 items per fan-out (`crates/pipeline/src/compile.rs`).
 A run takes at most 1,024 files, so an install, or a check against a release,
 refuses an input's `maxItems` above that (`BAD_MAX_ITEMS`).
+
+### Secret params
+
+`secret: true` on a param, such as the salt behind a pseudonym, keeps its value out of everything a reader of the run sees.
+The job still gets the value.
+The run view, its events and its receipt show `{ "hmacSha256": "<hex>" }` in its place, and `secretParams` names the params shown that way.
+
+```yaml
+params:
+  salt: { type: string, secret: true }
+```
+
+The hash is an HMAC-SHA256 of the app, the run, the param's name and its value under a key derived from the cluster's key, which never leaves the cluster's nodes.
+A plain or salted hash would let anyone holding the receipt test guesses offline; this one cannot be computed without the cluster's key, and it differs from run to run, so two runs with the same value do not match.
+For the same reason a run with secret params keys its step args under the cluster's key before they go into a step cache key.
+Nobody can check a guess against the hash, the run's owner included: keep the value where you keep the run's other secrets.
+A secret param takes no `default` or `enum` (`BAD_PARAM`): the pipeline's source is public, so either would give the value away.
+A pipeline without a secret param, and every receipt already issued, are unchanged.
 
 ### Check it before you pack
 
@@ -365,6 +383,14 @@ What happens to the run:
 - `maxCost` caps what the run may owe under the operator's price table: no step
   run starts that could take it past the cap, and the step that hits it fails
   with `COST_CAP`.
+- A start or retry with an `idempotencyKey` is the same run each time it is
+  sent by the same caller: a repeat answers the first one's `{ run }`, ended
+  or not, while the app keeps the run (its last 64 finished).
+  Once the run is dropped the key is free, and a start with it is a new run.
+  The same key with a different body is refused with `409 IDEMPOTENCY_KEY_REUSED`.
+  The clients send a fresh key on every start and retry, which covers their own
+  retries; a CI job that may start the same run again passes its own,
+  `--idempotency-key "$CI_PIPELINE_ID"` in meroctl.
 
 The step and run rules (fan-out waves, `allowFailures`, `failFast`, pools,
 cache lifetime, cost) are in [Pipeline runs](/protocol/compute-actions/#pipeline-runs);
@@ -381,6 +407,8 @@ receipts, events and exports are also covered in
 | `410 INPUT_EXPIRED` | an input (or, on a retry, an original input) is not a file the app holds |
 | `400 BAD_PARAMS` | a param of the wrong type, outside `min`/`max`/`enum`, or undeclared |
 | `409 NO_PRICE_TABLE`, `400 BAD_MAX_COST` | `maxCost` given and the operator set no prices, or it is not a whole number of micro-units |
+| `409 IDEMPOTENCY_KEY_REUSED` | an `idempotencyKey` that already started a run with another pipeline, inputs, params, limits or cost cap |
+| `400 BAD_IDEMPOTENCY_KEY` | an `idempotencyKey` that is empty or longer than 256 bytes |
 | `429 TOO_MANY_PIPELINE_RUNS` | 8 runs already going in this app |
 | `403 FORBIDDEN` | the caller is not the app's owner or a member of its organization (start, cancel, retry, receipt), even where an `anyone` grant admits others |
 | `409 STILL_RUNNING`, `400 LIMIT_EXCEEDS_CAP`, `400 BAD_LIMITS` | a retry of a running run, or with limits above the method's caps or for a step the pipeline lacks |

@@ -12,7 +12,9 @@ use calimero_client::pipeline_events::PipelineEvent;
 use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::component::blobs::BLOB_IDLE_MS;
-use calimero_node::component::{FailedReason, FinalOutcome, RunRecord, MAX_ACTIVE_PIPELINE_RUNS};
+use calimero_node::component::{
+    FailedReason, FinalOutcome, RunRecord, FINISHED_PIPELINE_RUNS_KEPT, MAX_ACTIVE_PIPELINE_RUNS,
+};
 use calimero_node::node::ComputeLimits;
 use calimero_node::Node;
 use common::{mpk_with_pipelines, signed_up, typed, wire, Cluster, JobNode, PUBLISHER};
@@ -124,6 +126,16 @@ steps:
   a: { method: digest, inputs: [inputs.docs] }
   b: { method: echo, needs: [a], args: { value: [params.p] } }
   c: { method: echo, inputs: [a.outputs], args: { value: b.result } }
+";
+
+const SALTED: &str = "apiVersion: compute.calimero.network/v1
+kind: Pipeline
+name: salted
+params:
+  salt: { type: string, secret: true }
+  tag: { type: string, default: plain }
+steps:
+  a: { method: echo, args: { value: [params.salt, params.tag] } }
 ";
 
 const FRESH: &str = "apiVersion: compute.calimero.network/v1
@@ -804,6 +816,8 @@ async fn a_pipeline_whose_definition_is_gone_fails() {
         cost: None,
         retry_of: None,
         limits: Default::default(),
+        key: None,
+        secret_params: Default::default(),
         ts_ms: 0,
     };
     let req = CallRequest::host(
@@ -1181,10 +1195,20 @@ async fn a_start_while_the_app_has_no_leader_is_unavailable_not_expired() {
         .await;
     assert_eq!(ghost.unwrap_err().code(), Some("NO_SUCH_PIPELINE"));
     rig.c.stop(only).await;
-    let started = alice
-        .start_pipeline_run(&rig.app, "broken", json!({ "docs": [file] }), json!({}))
-        .await;
+    // One request, as the node answers it: the client would retry this 503 with its key.
+    let req = Request::new(
+        Method::POST,
+        format!("apps/{}/pipelines/broken/runs", rig.app),
+    )
+    .json(json!({ "inputs": { "docs": [file] } }));
+    let asked = Instant::now();
+    let started = alice.transport().json(req).await;
     assert_eq!(started.unwrap_err().code(), Some("UNAVAILABLE"));
+    assert!(
+        asked.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        asked.elapsed()
+    );
 }
 
 fn cached(v: &Value, step: &str) -> bool {
@@ -1233,6 +1257,196 @@ async fn rerunning_with_one_changed_param_runs_only_the_steps_it_reaches() {
     }
     assert_eq!(rig.all_records().len(), 5, "no run record at all");
     assert_eq!(third["steps"]["c"]["result"], first["steps"]["c"]["result"]);
+}
+
+/// A start or retry sent again with its idempotency key, as a CI job does after a timeout, answers
+/// the run the first one started; the same key with another body is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_start_repeated_with_its_idempotency_key_is_the_same_run() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(b"some document").await;
+    let start = |body: Value| rig.alice.start_pipeline_run_with(&rig.app, "partial", body);
+    let reused = |e: calimero_client::Error| matches!(&e, calimero_client::Error::Api { status: 409, code, .. } if code == "IDEMPOTENCY_KEY_REUSED");
+    let body =
+        json!({ "inputs": { "docs": [file] }, "params": { "p": "one" }, "idempotencyKey": "ci-1" });
+    let first = start(body.clone()).await.unwrap();
+    assert_eq!(
+        start(body.clone()).await.unwrap(),
+        first,
+        "the same run, the same answer"
+    );
+    let run = first["run"].as_str().unwrap().to_owned();
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    assert_eq!(
+        start(body.clone()).await.unwrap(),
+        first,
+        "an ended run is still the same run"
+    );
+
+    let mut other = body.clone();
+    other["params"]["p"] = json!("two");
+    assert!(reused(start(other).await.unwrap_err()));
+
+    let mut keyless = body.clone();
+    let _key = keyless.as_object_mut().unwrap().remove("idempotencyKey");
+    let fresh = start(keyless).await.unwrap();
+    assert_ne!(fresh["run"], first["run"], "no key, a new run");
+    let _ended = rig.ended(fresh["run"].as_str().unwrap()).await;
+
+    let retry = json!({ "idempotencyKey": "ci-2" });
+    let once = rig
+        .alice
+        .retry_pipeline_run(&rig.app, &run, retry.clone())
+        .await
+        .unwrap();
+    let twice = rig
+        .alice
+        .retry_pipeline_run(&rig.app, &run, retry)
+        .await
+        .unwrap();
+    assert_eq!(once, twice, "a repeated retry is the same run");
+    assert_eq!(once["retryOf"], json!(run));
+    let as_start = json!({ "inputs": { "docs": [file] }, "idempotencyKey": "ci-2" });
+    assert!(
+        reused(start(as_start).await.unwrap_err()),
+        "a retry's key is not a start's"
+    );
+    let both = json!({ "inputs": { "docs": [file] }, "idempotencyKey": "ci-3" });
+    let (x, y) = tokio::join!(start(both.clone()), start(both));
+    assert_eq!(
+        x.unwrap(),
+        y.unwrap(),
+        "two starts racing with one key are one run"
+    );
+    for bad in [String::new(), "k".repeat(257)] {
+        let body = json!({ "inputs": { "docs": [file] }, "idempotencyKey": bad });
+        let err = start(body).await.unwrap_err();
+        assert!(
+            matches!(&err, calimero_client::Error::Api { status: 400, code, .. } if code == "BAD_IDEMPOTENCY_KEY"),
+            "{err:?}"
+        );
+    }
+}
+
+/// A key whose run the app has dropped starts a new run: the old run's step runs, which the app
+/// keeps longer than the run itself, never collide with the new run's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_key_whose_run_was_dropped_starts_a_new_run() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(b"some document").await;
+    let keyed = json!({ "inputs": { "docs": [file] }, "idempotencyKey": "ci-1" });
+    let start =
+        |name: &'static str, body: Value| rig.alice.start_pipeline_run_with(&rig.app, name, body);
+    let first = start("fresh", keyed.clone()).await.unwrap();
+    let first = first["run"].as_str().unwrap().to_owned();
+    assert_eq!(rig.ended(&first).await["state"], "succeeded");
+    for _ in 0..FINISHED_PIPELINE_RUNS_KEPT / MAX_ACTIVE_PIPELINE_RUNS {
+        let batch = (0..MAX_ACTIVE_PIPELINE_RUNS)
+            .map(|_| start("partial", json!({ "inputs": { "docs": [file] } })));
+        for filler in futures_util::future::join_all(batch).await {
+            let _ended = rig.ended(filler.unwrap()["run"].as_str().unwrap()).await;
+        }
+    }
+    let dropped = rig.alice.pipeline_run(&rig.app, &first).await;
+    assert!(dropped.is_err(), "the first run is dropped: {dropped:?}");
+
+    let again = start("fresh", keyed).await.unwrap();
+    let again = again["run"].as_str().unwrap().to_owned();
+    assert_ne!(again, first, "a new run under a new id");
+    let done = rig.ended(&again).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+}
+
+/// A `secret` param reaches the job, a retry and the step cache, while the run view and the
+/// receipt show only its keyed hash.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_secret_param_reaches_the_job_but_not_the_view_or_the_receipt() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    // The rig's bundle is at its pipeline cap: a v2 release carries this one.
+    let v2 = calimero_app_build::with_abi(&rig.compute, &{
+        let mut abi = calimero_app_build::abi_of(&rig.compute).unwrap().unwrap();
+        abi["build"] = json!(2);
+        abi
+    })
+    .unwrap();
+    let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+    let mpk = mpk_with_pipelines(
+        "com.test.job",
+        "2.0.0",
+        None,
+        Some(&v2),
+        &[("pipelines/salted.yaml", SALTED)],
+        &key,
+    );
+    let _installed = rig.alice.packages().upload(mpk, None).await.unwrap();
+    let up = rig
+        .alice
+        .apps()
+        .upgrade(
+            &rig.app,
+            typed(json!({ "version": "2.0.0" })),
+            Some(&mut rig.pk),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(up["status"], "ok", "{up}");
+    let salt = "pepper-7f3a9c";
+    let first = rig
+        .start_run("salted", json!({}), json!({ "salt": salt }))
+        .await;
+    let done = rig.ended(&first).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    assert_eq!(
+        done["steps"]["a"]["result"],
+        json!([salt, "plain"]),
+        "the job got it"
+    );
+    assert_eq!(done["secretParams"], json!(["salt"]), "{done}");
+    assert_eq!(done["params"]["tag"], "plain");
+    let shown = done["params"]["salt"]["hmacSha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(shown.len(), 64, "{done}");
+    assert!(!done["params"].to_string().contains(salt), "{done}");
+
+    let answer = rig.alice.pipeline_receipt(&rig.app, &first).await.unwrap();
+    let receipt = rig
+        .alice
+        .verify_receipt(&rig.app, &first, &answer)
+        .await
+        .unwrap();
+    assert_eq!(receipt.params["salt"], json!({ "hmacSha256": shown }));
+    assert!(!serde_json::to_string(&answer).unwrap().contains(salt));
+
+    let retried = rig
+        .alice
+        .retry_pipeline_run(&rig.app, &first, json!({}))
+        .await
+        .unwrap();
+    let again = rig.ended(retried["run"].as_str().unwrap()).await;
+    assert_eq!(again["state"], "succeeded", "{again}");
+    assert!(cached(&again, "a"), "the same salt hits the cache: {again}");
+    assert_eq!(again["steps"]["a"]["result"], json!([salt, "plain"]));
+    assert_ne!(
+        again["params"]["salt"]["hmacSha256"],
+        json!(shown),
+        "a hash per run"
+    );
+
+    let keyed = json!({ "params": { "salt": salt }, "idempotencyKey": "ci-s" });
+    let start = || {
+        rig.alice
+            .start_pipeline_run_with(&rig.app, "salted", keyed.clone())
+    };
+    let once = start().await.unwrap();
+    assert_eq!(
+        start().await.unwrap(),
+        once,
+        "a repeated key is the same run"
+    );
 }
 
 /// A step with `cache: false` runs every time, never answered from the step cache.
