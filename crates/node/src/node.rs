@@ -612,6 +612,10 @@ pub struct Node {
     /// organization's pending invites and used proofs from its tenant group's
     /// backup, written back (`RestoreTenant`) once its tenant group is seeded.
     pub(crate) tenant_restores: Mutex<BTreeMap<crate::types::OrgId, TenantRestore>>,
+    /// Per organization, the root index at which this node found its tenant's
+    /// replica of root's registries matching root's (`Node::sync_tenant`): at
+    /// that index they are not scanned again.
+    registries_checked: Mutex<HashMap<crate::types::OrgId, u64>>,
     apps: RwLock<HashMap<GroupId, Arc<Group<AppMachine>>>>,
     /// Runs the apps whose bundle is a `calimero:app` component (one wasmtime
     /// engine for all of them); compiled artifacts cached under
@@ -1251,6 +1255,7 @@ impl Node {
             tenants: RwLock::new(HashMap::new()),
             sessions: RwLock::new(BTreeMap::new()),
             tenant_restores: Mutex::new(BTreeMap::new()),
+            registries_checked: Mutex::new(HashMap::new()),
             session_reads: (0..crate::system::shard::SESSION_SHARDS)
                 .map(|_| ReadRounds::default())
                 .collect(),
@@ -2315,11 +2320,13 @@ impl Node {
         self.require_features(&cmd.features()).await?;
         // Authority first: a caller who may not act learns that (or that the subject is
         // missing), never how full the state is.
-        self.sys_prejudge(cmd).await?;
+        let synced = self.sys_prejudge(cmd).await?;
         // A write past a bound on the system state is refused before it is logged; apply
         // judges it again ([Quotas](https://calimero-network.github.io/core/protocol/limits/#quotas)).
         self.sys(|s| s.check_state_caps(cmd)).map_err(rejected)?;
-        let out = self.sys_propose(cmd).await?;
+        // The prejudge brought the routed group's replica of root in step
+        // already: the propose does not again.
+        let out = self.sys_propose_with(cmd, !synced).await?;
         // A sign-in applied on its session group: root takes its account's half.
         if let SystemCmd::CreateRefresh { record, .. } = cmd {
             let _noted = Box::pin(self.sys_propose(&SystemCmd::NoteSignIn {
@@ -2337,7 +2344,7 @@ impl Node {
     /// another node) may not have applied here yet. A replica that cannot
     /// catch up proposes it, and `apply` judges it.
     /// Spec: <https://calimero-network.github.io/core/protocol/system-group/#judged-before-it-is-proposed>
-    async fn sys_prejudge(&self, cmd: &SystemCmd) -> Result<(), ApiError> {
+    async fn sys_prejudge(&self, cmd: &SystemCmd) -> Result<bool, ApiError> {
         // Judged on the shard that will apply it: an organization's commands apply on its tenant group, whose membership and
         // invites root's copy does not hold.
         let routed = self.shard_of(cmd);
@@ -2353,9 +2360,15 @@ impl Node {
                 .hosted_tenant(org)
                 .is_some_and(|g| g.read_local(|m, _| m.state.orgs.contains_key(org)));
             if !ready {
-                return Ok(());
+                return Ok(false);
             }
         }
+        let synced = !keeps_shards_in_step(cmd)
+            && matches!(
+                routed,
+                crate::system::shard::ShardId::Tenant(_)
+                    | crate::system::shard::ShardId::Session(_)
+            );
         // The tenant judges it against its replica of root's records: bring
         // that replica to what the command needs first (the accounts and keys
         // it names, root as of now), and judge once this node's replica took it.
@@ -2388,7 +2401,7 @@ impl Node {
         let shard = self.system_shard(&routed);
         let judge = || shard.read_local(|m, _| crate::system::prejudge(m, cmd));
         if judge().is_ok() {
-            return Ok(());
+            return Ok(synced);
         }
         // Judged again on the routed group caught up: a session group's write
         // (a `PutSession` this request made through its leader) may not have
@@ -2398,9 +2411,9 @@ impl Node {
             _ => self.sys_fresh().await,
         };
         if !caught_up {
-            return Ok(());
+            return Ok(synced);
         }
-        judge().map_err(rejected)
+        judge().map(|()| synced).map_err(rejected)
     }
 
     /// [`Node::sys_write`] past the gate: only for `SetClusterVersion`, which
@@ -2418,6 +2431,12 @@ impl Node {
     }
 
     pub(crate) async fn sys_propose(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
+        self.sys_propose_with(cmd, true).await
+    }
+
+    /// [`Node::sys_propose`], bringing the routed tenant or session group's
+    /// replica of root in step first only when `sync` (the prejudge did not).
+    async fn sys_propose_with(&self, cmd: &SystemCmd, sync: bool) -> Result<Value, ApiError> {
         let bytes = serde_json::to_vec(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
         let shard = self.shard_of(cmd);
         // Long enough to ride out a system leader election, and never longer
@@ -2435,7 +2454,7 @@ impl Node {
         // bring its replica to the accounts the command names first.
         if let crate::system::shard::ShardId::Session(k) = &shard {
             self.host_session_now(*k).await;
-            if !keeps_shards_in_step(cmd) {
+            if sync && !keeps_shards_in_step(cmd) {
                 let named = self.sys(|s| session_accounts(cmd, s));
                 let _through = self.sync_session(*k, &named).await;
             }
@@ -2444,7 +2463,7 @@ impl Node {
             self.await_tenant_ready(org, deadline).await;
             // The tenant applies it against its replica of root's registries:
             // bring that replica to the root state this request read first.
-            if !keeps_shards_in_step(cmd) {
+            if sync && !keeps_shards_in_step(cmd) {
                 let named = self.sys(|s| tenant_accounts(cmd, s));
                 let _through = self.sync_tenant(org, deadline, &named, true).await;
             }
@@ -3689,7 +3708,10 @@ impl Node {
                     .await;
             }
         }
-        if self.system.status().voters.contains(&self.config.node_id) {
+        // Every member of the system group holds every tenant group (a node
+        // that does not vote, as a learner), so an organization's own records
+        // are read from its tenant everywhere, never from root's mirror.
+        if self.in_system_group() {
             let tenants: Vec<(crate::types::OrgId, GroupId)> = self.sys(|s| {
                 s.tenant_groups
                     .iter()
@@ -3747,6 +3769,7 @@ impl Node {
             // registries and root's mirror of the tenant, each brought
             // level when a write did not (a node that failed between).
             self.follow_system_voters(&g).await;
+            self.add_system_learners(&g).await;
             let soon = tokio::time::Instant::now() + Duration::from_secs(1);
             let _through = self
                 .sync_tenant(&org, soon, &std::collections::BTreeSet::new(), false)
@@ -3811,16 +3834,39 @@ impl Node {
             let _caught_up = self.sys_fresh().await;
         }
         loop {
+            // Root's registries change only by root's entries: a replica that
+            // matched them at root's current index needs them scanned no more
+            // (only the accounts the command names).
+            let checked = self
+                .registries_checked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(org)
+                .copied();
             let (base, through, records) = g.read_local(|m, _| {
                 self.system.read_local(|root, index| {
                     (
                         m.state.root_through,
                         index,
-                        tenant_sync::root_diff(&m.state, &root.state, org, named),
+                        tenant_sync::root_diff(
+                            &m.state,
+                            &root.state,
+                            org,
+                            named,
+                            checked != Some(index),
+                        ),
                     )
                 })
             });
+            let mark = |through: u64| {
+                let _prev = self
+                    .registries_checked
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(org.to_owned(), through);
+            };
             if records.is_empty() {
+                mark(through);
                 return None;
             }
             let mut base = base;
@@ -3840,6 +3886,7 @@ impl Node {
                 base = base.max(through);
             }
             if synced {
+                mark(through);
                 return Some(through);
             }
             if tokio::time::Instant::now() >= deadline {
@@ -3964,8 +4011,9 @@ impl Node {
         }
     }
 
-    /// Add the system group's learners (members that do not vote) to session
-    /// group `g` as learners, so every node holds every session's latest state.
+    /// Add the system group's learners (members that do not vote) to tenant or
+    /// session group `g` as learners, so every node reads an organization's
+    /// records and every session's state from its own group, not root's copy.
     async fn add_system_learners(&self, g: &Group<SystemMachine>) {
         let st = g.status();
         let joining: Vec<(NodeId, String)> = self

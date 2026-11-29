@@ -491,12 +491,23 @@ async fn sign_up_confirmed(
     // An organization invite lives on its tenant group:
     // root admitted the account by its directory, the tenant redeems it now.
     if let Some((invite_key, signature)) = redeem_on_tenant {
-        let (org, redeemer) = node.sys(|s| {
-            (
-                s.invite_org.get(&invite_key).cloned(),
-                s.accounts.get(&account_id).cloned().map(Box::new),
-            )
-        });
+        let read = || {
+            node.sys(|s| {
+                (
+                    s.invite_org.get(&invite_key).cloned(),
+                    s.accounts.get(&account_id).cloned().map(Box::new),
+                )
+            })
+        };
+        // The account was created through root's leader, which answers before
+        // this node's replica applies it: catch up when either is missing, or
+        // the tenant is handed no account to register (and refuses it), or the
+        // redemption is skipped and the person never joins.
+        let (mut org, mut redeemer) = read();
+        if org.is_none() || redeemer.is_none() {
+            let _caught_up = node.sys_fresh().await;
+            (org, redeemer) = read();
+        }
         if org.is_some() {
             let _joined = node
                 .sys_write(&SystemCmd::RedeemInvite {

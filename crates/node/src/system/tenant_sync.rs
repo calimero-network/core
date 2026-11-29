@@ -174,44 +174,12 @@ pub fn root_diff(
     root: &SystemState,
     own: &str,
     named_accounts: &BTreeSet<String>,
+    registries: bool,
 ) -> Vec<RootRecord> {
     let mut out = Vec::new();
-    // Other organizations root's registries name: deployment owners and the
-    // organizations releases serve. Never this tenant's own record, which is
-    // its own.
-    let named: BTreeSet<&OrgId> = root
-        .deployments
-        .values()
-        .filter_map(|d| match &d.owner {
-            Deployer::Org(o) => Some(o),
-            Deployer::Account(_) => None,
-        })
-        .chain(
-            root.packages
-                .values()
-                .flat_map(|p| p.versions.values())
-                .flat_map(|v| v.orgs.iter()),
-        )
-        .filter(|o| o.as_str() != own)
-        .collect();
-    let held: BTreeMap<OrgId, Org> = tenant
-        .orgs
-        .iter()
-        .filter(|(id, _)| id.as_str() != own)
-        .map(|(id, o)| (id.clone(), o.clone()))
-        .collect();
-    let source: BTreeMap<OrgId, Org> = named
-        .into_iter()
-        .filter_map(|id| root.orgs.get(id).map(|o| (id.clone(), o.clone())))
-        .collect();
-    out.extend(
-        diff_map(&held, &source)
-            .into_iter()
-            .map(|(id, record)| RootRecord::Org {
-                id,
-                record: record.map(Box::new),
-            }),
-    );
+    if registries {
+        registries_diff(tenant, root, own, &mut out);
+    }
     // This organization's members' accounts, as root's directory holds them,
     // and any other account the command about to apply names (a guest
     // granted, the account recovering the organization, a new owner).
@@ -269,6 +237,50 @@ pub fn root_diff(
             record: None,
         });
     }
+    out
+}
+
+/// The part of [`root_diff`] that scans root's registries whole (the other
+/// organizations they name, packages, bundles, nodes, deployments, publishers,
+/// origins, the cluster's records): skipped when the caller knows the replica
+/// already matched root at root's current index.
+fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mut Vec<RootRecord>) {
+    // Other organizations root's registries name: deployment owners and the
+    // organizations releases serve. Never this tenant's own record, which is
+    // its own.
+    let named: BTreeSet<&OrgId> = root
+        .deployments
+        .values()
+        .filter_map(|d| match &d.owner {
+            Deployer::Org(o) => Some(o),
+            Deployer::Account(_) => None,
+        })
+        .chain(
+            root.packages
+                .values()
+                .flat_map(|p| p.versions.values())
+                .flat_map(|v| v.orgs.iter()),
+        )
+        .filter(|o| o.as_str() != own)
+        .collect();
+    let held: BTreeMap<OrgId, Org> = tenant
+        .orgs
+        .iter()
+        .filter(|(id, _)| id.as_str() != own)
+        .map(|(id, o)| (id.clone(), o.clone()))
+        .collect();
+    let source: BTreeMap<OrgId, Org> = named
+        .into_iter()
+        .filter_map(|id| root.orgs.get(id).map(|o| (id.clone(), o.clone())))
+        .collect();
+    out.extend(
+        diff_map(&held, &source)
+            .into_iter()
+            .map(|(id, record)| RootRecord::Org {
+                id,
+                record: record.map(Box::new),
+            }),
+    );
     out.extend(
         diff_map(&tenant.packages, &root.packages)
             .into_iter()
@@ -303,7 +315,6 @@ pub fn root_diff(
     if !same(&ClusterRecords::of(tenant), &cluster) {
         out.push(RootRecord::Cluster(Box::new(cluster)));
     }
-    out
 }
 
 fn put<K: Ord, V>(map: &mut BTreeMap<K, V>, key: K, record: Option<V>) {
@@ -380,21 +391,50 @@ pub enum TenantRecord {
     },
 }
 
+/// The part of an organization's record root mirrors: all of it, but its own
+/// metadata stands in as a placeholder of the same size. Only the organization's
+/// readers use the metadata itself, and every node reads it from the tenant group
+/// it holds (`Node::org_of`); other organizations' tenants read only its size,
+/// for the per-account metadata bound (`state_caps::check_metadata`). So a
+/// `SetOrgMetadata` that keeps the size costs its tenant one entry and root none.
+/// Members' metadata stays whole: root-side readers name members by it (the
+/// consent page).
+#[must_use]
+pub fn root_view(org: &crate::types::Org) -> crate::types::Org {
+    crate::types::Org {
+        metadata: same_size(&org.metadata),
+        ..org.clone()
+    }
+}
+
+/// A JSON value of the same serialized size as `v` (`Null` for `Null`): a
+/// string of as many `x` as leaves the size unchanged.
+fn same_size(v: &serde_json::Value) -> serde_json::Value {
+    let bytes = super::state_caps::json_bytes(v);
+    // `null` and a one-byte scalar (a digit) have no smaller stand-in.
+    if bytes < 2 {
+        return v.clone();
+    }
+    // A JSON string of `n` plain characters serializes to `n + 2` bytes.
+    let chars = usize::try_from(bytes.saturating_sub(2)).unwrap_or(0);
+    serde_json::Value::String("x".repeat(chars))
+}
+
 /// What root's mirror of organization `org` lacks of its tenant's records
 /// (`tenant`), empty when it mirrors them all.
 #[must_use]
 pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<TenantRecord> {
     let mut out = Vec::new();
     let held = root.orgs.get(org);
-    let source = tenant.orgs.get(org);
-    let org_changed = match (held, source) {
+    let source = tenant.orgs.get(org).map(root_view);
+    let org_changed = match (held, &source) {
         (Some(h), Some(t)) => !same(h, t),
         (None, None) => false,
         _ => true,
     };
     if org_changed {
         out.push(TenantRecord::Org {
-            record: source.cloned().map(Box::new),
+            record: source.map(Box::new),
         });
     }
     let of_org = |s: &SystemState| -> BTreeMap<AppId, AppRecord> {
@@ -606,19 +646,48 @@ mod tests {
         root.release_deadlines.insert("1.0.0".into(), 5);
         root.unbound_publishers.insert("did:key:x".into(), 1);
         let mut tenant = SystemState::default();
-        let diff = root_diff(&tenant, &root, "acme", &BTreeSet::new());
+        let diff = root_diff(&tenant, &root, "acme", &BTreeSet::new(), true);
         assert!(!diff.is_empty());
         apply_sync(&mut tenant, "acme", 0, 9, diff).unwrap();
         assert_eq!(tenant.root_through, 9);
         assert_eq!(tenant.release_deadlines.get("1.0.0"), Some(&5));
-        assert!(root_diff(&tenant, &root, "acme", &BTreeSet::new()).is_empty());
+        assert!(root_diff(&tenant, &root, "acme", &BTreeSet::new(), true).is_empty());
         // Computed against the replica before that sync: refused.
         root.unbound_publishers.clear();
-        let stale = root_diff(&SystemState::default(), &root, "acme", &BTreeSet::new());
+        let stale = root_diff(
+            &SystemState::default(),
+            &root,
+            "acme",
+            &BTreeSet::new(),
+            true,
+        );
         assert!(apply_sync(&mut tenant, "acme", 0, 12, stale).is_err());
-        let fresh = root_diff(&tenant, &root, "acme", &BTreeSet::new());
+        let fresh = root_diff(&tenant, &root, "acme", &BTreeSet::new(), true);
         apply_sync(&mut tenant, "acme", 9, 12, fresh).unwrap();
         assert!(tenant.unbound_publishers.is_empty());
+    }
+
+    /// Without the registries (the replica matched them at root's index), a
+    /// diff still brings the accounts the command names, and nothing else.
+    #[test]
+    fn a_diff_without_the_registries_still_brings_the_named_accounts() {
+        let mut root = SystemState::default();
+        root.release_deadlines.insert("1.0.0".into(), 5);
+        root.accounts.insert(
+            "bob".into(),
+            serde_json::from_value(serde_json::json!({
+                "accountId": "bob", "name": "bob", "createdAt": 1, "passkeys": [],
+            }))
+            .unwrap(),
+        );
+        let tenant = SystemState::default();
+        let named: BTreeSet<String> = ["bob".to_owned()].into();
+        let narrow = root_diff(&tenant, &root, "acme", &named, false);
+        assert!(
+            matches!(narrow.as_slice(), [RootRecord::Account { id, .. }] if id == "bob"),
+            "{narrow:?}"
+        );
+        assert!(root_diff(&tenant, &root, "acme", &named, true).len() > 1);
     }
 
     #[test]
@@ -627,5 +696,28 @@ mod tests {
         let runs = chunks(vec![big.clone(), big.clone(), big.clone(), big]);
         assert_eq!(runs.len(), 2);
         assert!(chunks(Vec::<String>::new()).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod root_view_tests {
+    use serde_json::json;
+
+    use super::super::state_caps::json_bytes;
+    use super::same_size;
+
+    /// Root's stand-in for an organization's metadata has exactly its size, so
+    /// another tenant's per-account metadata bound counts it the same.
+    #[test]
+    fn the_stand_in_has_the_metadata_size() {
+        for v in [
+            json!(null),
+            json!(7),
+            json!(42),
+            json!("é"),
+            json!({ "name": "Acme", "logo": "x".repeat(300), "nested": [1, 2, { "a": null }] }),
+        ] {
+            assert_eq!(json_bytes(&same_size(&v)), json_bytes(&v), "{v}");
+        }
     }
 }

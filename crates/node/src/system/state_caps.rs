@@ -153,7 +153,7 @@ pub fn org_metadata_bytes(org: &Org) -> u64 {
 }
 
 /// A metadata value's size as JSON; `null` (no metadata) is 0.
-fn json_bytes(v: &Value) -> u64 {
+pub(crate) fn json_bytes(v: &Value) -> u64 {
     if v.is_null() {
         return 0;
     }

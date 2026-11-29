@@ -1187,6 +1187,29 @@ only pay once tenant groups are placed on other nodes than the system voters
 a write for each tenant write (a mirror of only what root reads, written in the
 background).
 
+**After the mirror and sync cuts.** Root's mirror of an organization stands its
+metadata in as a same-size placeholder (`tenant_sync::root_view`: other tenants
+read only its size, for the per-account bound), so a metadata write costs its
+tenant one entry and root none. Every node holds every tenant group (a node
+that does not vote, as a learner), so no node reads an organization from root's
+copy. A write syncs its tenant's replica of root once (when judged, not again
+when proposed), and a node skips the scan of root's registries when it found
+them matching at root's current index (`Node::registries_checked`). Same run,
+three times:
+
+| | single group | sharded, before | sharded, now |
+|---|---|---|---|
+| organization writes/s | 1,814 | 741 | 1,215, 1,246, 911 (±15 % run to run) |
+| root log entries/s during them | 1,814 | 1,072 | 27 to 33 |
+| sign-ups/s (organization invites) | 346 | 316 | 240 to 264, no errors |
+
+Root is now nearly untouched by organization writes. On one 4-core machine the
+sharded rate stays below the single group's: a hundred tenant groups on the same
+three voters share the same cores, and each write still pays a read-index round
+on root (`sync_tenant`'s `fresh`) beside its own. Placement beyond the system
+voters is what turns the spread into more machines, and that can only be
+measured on separate nodes.
+
 Verdict, for the target of 100,000 people per cluster: the cutover is **not**
 switched on. It does not raise capacity on these measurements and it slows
 sign-ups. The limits found are app work per node (with a collapse past
