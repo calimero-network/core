@@ -3,17 +3,12 @@ moving and its customers' instances kept to it) and the operator's deployer gran
 
 from __future__ import annotations
 
-import gzip
-import hashlib
-import io
 import json
-import tarfile
 import urllib.parse
-from pathlib import Path
 
 import ed25519_sign
 from rv2 import b64url
-from upgrade_deep import (DeepCase, check, eq, install, kv_wasm, new_org, ops, people, person, refused, scratch,
+from upgrade_deep import (DeepCase, check, eq, install, kv_wasm, new_org, ops, pack, people, person, refused,
                           signed_ops, subset, until)
 from upgrade_deep import not_covered
 from upgrade_path import case
@@ -40,28 +35,6 @@ def _component(w, name: str) -> bytes:
     return kv_wasm(w).read_bytes() + b"\x00" + _leb128(len(body)) + body
 
 
-def _pack(p, w, package: str, version: str, wasm: bytes, extra: dict) -> Path:
-    """A `.mpk` of `wasm` whose manifest adds `extra` (`secrets`, `uses`), signed with the
-    development key by the meroctl the case runs with (this tree's, after the roll)."""
-    d = scratch(w, f"{package}-{version}")
-    manifest = {
-        "version": "1.0", "package": package, "appVersion": version, "minRuntimeVersion": "0.1.0",
-        "wasm": {"path": "app.wasm", "hash": hashlib.sha256(wasm).hexdigest(), "size": len(wasm)},
-        **extra,
-    }
-    (d / "manifest.json").write_text(json.dumps(manifest))
-    p.cli("app", "sign", str(d / "manifest.json"), "--dev")
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w") as tar:
-        for name, data in (("manifest.json", (d / "manifest.json").read_bytes()), ("app.wasm", wasm)):
-            info = tarfile.TarInfo(name)
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-    out = d / f"{package}-{version}.mpk"
-    out.write_bytes(gzip.compress(buf.getvalue()))
-    return out
-
-
 @case
 class DeploymentUsedSecrets(DeepCase):
     name = "deployment-used-secrets"
@@ -76,12 +49,12 @@ class DeploymentUsedSecrets(DeepCase):
 
     def populate(self, w):
         dex = person(w, "dex")
-        used = _pack(dex, w, USED, "1.0.0", _component(w, "used-secrets"), {
+        used = pack(dex, w, USED, "1.0.0", _component(w, "used-secrets"), {
             "outbound": [f"https://{HOST}/"],
             "secrets": {"NEAR_AI_API_KEY": {"host": HOST, "paths": ["/"], "header": "authorization",
                                             "format": "Bearer {}", "required": True}},
         })
-        notes = _pack(dex, w, NOTES, "1.0.0", _component(w, "uses-secrets"), {
+        notes = pack(dex, w, NOTES, "1.0.0", _component(w, "uses-secrets"), {
             "uses": {"inference": {"package": USED, "range": "^1", "version": "1.0.0"}},
         })
         for mpk in (used, notes):
