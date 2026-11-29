@@ -1862,31 +1862,44 @@ impl Node {
     /// once it confirmed it leads (asked of the leader when this node is not
     /// it), applied here; reused within `Config::sys_read_lease`.
     async fn session_group_fresh(&self, k: u32) -> bool {
+        // A system voter that has not opened the group since it started (its
+        // reconcile has not run yet) opens it now, as a write does.
+        self.host_session_now(k).await;
         let Some(g) = self.hosted_session(k) else {
             return false;
         };
         let Some(rounds) = self.session_reads.get(k as usize) else {
             return false;
         };
-        let read = async {
-            match g.read_strong(|_, applied| applied).await {
-                Ok(i) => Some(i),
-                Err(WriteError::NotLeader {
-                    leader: Some((id, addr)),
-                }) if id != self.config.node_id && !addr.is_empty() => self
-                    .peer_forward(&addr, "internal/session/index", &json!({ "shard": k }))
-                    .await
-                    .ok()
-                    .and_then(|v| v["index"].as_u64()),
-                Err(_) => None,
+        // A replica that knows no leader yet (this node just restarted, or the
+        // group is electing) tries again until `read_wait`, as root's rounds do
+        // (`Node::sys_caught_up`): answering "behind" at once fails a refresh
+        // the group could serve a moment later.
+        let deadline = tokio::time::Instant::now() + self.config.read_wait;
+        loop {
+            let read = async {
+                match g.read_strong(|_, applied| applied).await {
+                    Ok(i) => Some(i),
+                    Err(WriteError::NotLeader {
+                        leader: Some((id, addr)),
+                    }) if id != self.config.node_id && !addr.is_empty() => self
+                        .peer_forward(&addr, "internal/session/index", &json!({ "shard": k }))
+                        .await
+                        .ok()
+                        .and_then(|v| v["index"].as_u64()),
+                    Err(_) => None,
+                }
+            };
+            let index = rounds
+                .round(self.config.sys_read_lease, Box::pin(read))
+                .await;
+            if let Some(i) = index {
+                return g.wait_applied(i, self.config.read_wait).await;
             }
-        };
-        let index = rounds
-            .round(self.config.sys_read_lease, Box::pin(read))
-            .await;
-        match index {
-            Some(i) => g.wait_applied(i, self.config.read_wait).await,
-            None => false,
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(SYS_FRESH_RETRY).await;
         }
     }
 
@@ -1982,6 +1995,17 @@ impl Node {
         None
     }
 
+    /// Root's system state with the sessions of every session group this node
+    /// hosts folded in (`system::fold_sessions`): what a recovery file holds, so
+    /// a cluster founded again from it keeps its sessions.
+    pub(crate) fn sys_with_sessions(&self) -> SystemState {
+        let mut state = self.sys(Clone::clone);
+        for g in self.hosted_sessions() {
+            g.read_local(|m, _| crate::system::fold_sessions(&mut state, &m.state));
+        }
+        state
+    }
+
     /// Every session group this node hosts.
     pub(crate) fn hosted_sessions(&self) -> Vec<Arc<Group<SystemMachine>>> {
         self.sessions
@@ -1989,6 +2013,16 @@ impl Node {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .cloned()
+            .collect()
+    }
+
+    /// Every session group this node hosts, with its shard.
+    pub(crate) fn hosted_sessions_by_shard(&self) -> Vec<(u32, Arc<Group<SystemMachine>>)> {
+        self.sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(k, g)| (*k, Arc::clone(g)))
             .collect()
     }
 
@@ -5375,6 +5409,17 @@ impl Node {
                 written += 1;
             }
             off_workers(|| self.keep_code(&dir))?;
+        }
+        // Each session group beside the system backup: a cluster founded again
+        // folds their sessions into root's state (`Node::refound`).
+        for (k, g) in self.hosted_sessions_by_shard() {
+            if !everything && !g.status().is_leader {
+                continue;
+            }
+            let subject = crate::backup::session_subject(k);
+            if self.back_up_group(&dir, &subject, &g).await? {
+                written += 1;
+            }
         }
         let groups: Vec<Arc<Group<AppMachine>>> = self
             .apps

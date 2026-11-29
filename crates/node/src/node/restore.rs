@@ -113,8 +113,14 @@ pub const OLD_NODE_PROBE: Duration = Duration::from_secs(3);
 
 /// The system state a system backup holds: its in-memory machine's checkpoint.
 fn system_state_of(cluster_key: &[u8; 32], found: &Found) -> eyre::Result<SystemState> {
-    if found.group != SYSTEM_GROUP {
-        eyre::bail!("{} is not a backup of the system group", found.name);
+    state_of_group(cluster_key, found, SYSTEM_GROUP)
+}
+
+/// The state a backup of system-family group `group` (the system group, or a
+/// session group) holds: its in-memory machine's checkpoint.
+fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Result<SystemState> {
+    if found.group != group {
+        eyre::bail!("{} is not a backup of group {group}", found.name);
     }
     let mut data = None;
     calimero_log::read_snapshot_file(
@@ -154,7 +160,21 @@ impl Node {
         let found =
             super::off_workers(|| crate::backup::find(&dir, &key, crate::backup::SYSTEM, None))?;
         found.check_release(env!("CARGO_PKG_VERSION"))?;
-        let state = super::off_workers(|| system_state_of(&key, &found))?;
+        let mut state = super::off_workers(|| system_state_of(&key, &found))?;
+        // The sessions the session groups held, folded into root's state: each
+        // moves back into its group on its first refresh.
+        for k in 0..crate::system::shard::SESSION_SHARDS {
+            let subject = crate::backup::session_subject(k);
+            let group = crate::system::shard::session_group(k);
+            let Ok(session) = super::off_workers(|| {
+                crate::backup::find(&dir, &key, &subject, None)
+                    .map_err(|e| eyre::eyre!("{e}"))
+                    .and_then(|f| state_of_group(&key, &f, group))
+            }) else {
+                continue;
+            };
+            crate::system::fold_sessions(&mut state, &session);
+        }
         self.check_same_deployment(&state)?;
         self.refuse_while_old_nodes_answer(&state).await?;
         let code = super::off_workers(|| crate::backup::code(&dir, &key))?;

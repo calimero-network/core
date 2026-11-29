@@ -1077,9 +1077,10 @@ async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal
     // A session's revocation is its session group's, judged at that group's
     // read index.
     let _caught_up = node.session_fresh(&claims.session).await;
-    if node.session_sys(&claims.session, |s| {
-        s.revoked_sessions.contains(&claims.session)
-    }) {
+    // Root's too: a cluster founded again from its backups holds the sessions
+    // revoked before it on root (`system::fold_sessions`).
+    let revoked = |s: &SystemState| s.revoked_sessions.contains(&claims.session);
+    if node.session_sys(&claims.session, revoked) || node.sys(revoked) {
         return Err(ApiError::unauthenticated("session revoked"));
     }
     // A session opened with a passkey the account no longer has is over.
@@ -2206,8 +2207,10 @@ pub(crate) async fn session_live(node: &Node, p: &Principal) -> bool {
     let Some(c) = p.session.as_ref() else {
         return true;
     };
+    let revoked = |s: &SystemState| s.revoked_sessions.contains(&c.session);
     node.session_fresh(&c.session).await
-        && !node.session_sys(&c.session, |s| s.revoked_sessions.contains(&c.session))
+        && !node.session_sys(&c.session, revoked)
+        && !node.sys(revoked)
 }
 
 /// How many events that reached this replica together one freshness round

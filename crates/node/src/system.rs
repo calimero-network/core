@@ -828,6 +828,10 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
         *s.node_epoch.entry(node.id).or_default() += 1;
         let _prev = s.nodes.insert(node.id, node.clone());
     }
+    // The new fleet forms the tenant and session groups afresh (each tenant is
+    // seeded from root's mirror, `SeedTenant`); root's record that the old
+    // fleet formed them would keep it from founding any.
+    s.formed_groups.clear();
     let fleet: Vec<u64> = s.replica_nodes().map(|n| n.id).collect();
     let want = replicas.min(fleet.len()).max(1);
     for app in s.apps.values_mut() {
@@ -842,6 +846,36 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
         }
         app.restore = Some(crate::types::PendingRestore::AWAITING_BACKUP);
     }
+}
+
+/// Fold a session group's sessions into root's state `root`, for a system
+/// backup or recovery file that holds the cluster's sessions whole: a cluster
+/// founded again from it starts with empty session groups, and each session
+/// moves back into its group on its first refresh (`PutSession`). A session the
+/// group holds replaces root's copy (root keeps the one a sign-up opened, whose
+/// token the group may have exchanged since), and one it revoked stays revoked.
+pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
+    let held: BTreeSet<&String> = group
+        .refresh
+        .values()
+        .chain(group.rotated_refresh.values())
+        .map(|r| &r.session)
+        .chain(group.revoked_sessions.iter())
+        .collect();
+    root.refresh.retain(|_, r| !held.contains(&r.session));
+    root.refresh
+        .extend(group.refresh.iter().map(|(h, r)| (h.clone(), r.clone())));
+    root.rotated_refresh.extend(
+        group
+            .rotated_refresh
+            .iter()
+            .map(|(h, r)| (h.clone(), r.clone())),
+    );
+    root.revoked_sessions
+        .extend(group.revoked_sessions.iter().cloned());
+    root.revoked_at
+        .extend(group.revoked_at.iter().map(|(s, t)| (s.clone(), *t)));
+    root.used_proofs.extend(group.used_proofs.iter().cloned());
 }
 
 /// Everything the system group replicates.

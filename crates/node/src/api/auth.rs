@@ -814,6 +814,9 @@ async fn refresh(
         caught_up = node.refresh_fresh(token).await;
         found = node.refresh_sys(token, |s| s.refresh.get(&old_hash).cloned());
     }
+    if found.is_none() && crate::system::shard::refresh_shard(token).is_some() {
+        found = rehome_root_session(&node, &old_hash).await?;
+    }
     let Some(rec) = found else {
         // A token already exchanged, presented again: someone else holds a
         // copy, so the session it belongs to ends here. `RefreshReused` is
@@ -970,6 +973,47 @@ async fn refresh(
         expires_at,
         refresh_token: new_refresh,
     }))
+}
+
+/// A session root holds but its session group does not: one a cluster founded
+/// again from its backups folded into root's state (`system::fold_sessions`).
+/// It moves into its group (`PutSession`) and is exchanged there as any other.
+/// `None` when root does not hold it either; refused when root holds it
+/// revoked, or holds the token as one already exchanged (a reused copy, which
+/// is refused but, its session living nowhere else yet, revokes nothing).
+async fn rehome_root_session(
+    node: &Node,
+    hash: &str,
+) -> Result<Option<crate::types::RefreshRecord>, ApiError> {
+    let _caught_up = node.sys_fresh().await;
+    let (live, rotated) = node.sys(|s| {
+        (
+            s.refresh.get(hash).cloned(),
+            s.rotated_refresh.contains_key(hash),
+        )
+    });
+    if rotated {
+        return Err(ApiError::unauthenticated(
+            "refresh token already used; sign in again",
+        ));
+    }
+    let Some(rec) = live else {
+        return Ok(None);
+    };
+    if node.sys(|s| s.revoked_sessions.contains(&rec.session)) {
+        return Err(ApiError::unauthenticated("session revoked"));
+    }
+    let _put = node
+        .sys_write(&SystemCmd::PutSession {
+            hash: hash.to_owned(),
+            record: rec.clone(),
+        })
+        .await?;
+    let token_shard = crate::system::shard::session_shard(&rec.session);
+    let found = node
+        .hosted_session(token_shard)
+        .and_then(|g| g.read_local(|m, _| m.state.refresh.get(hash).cloned()));
+    Ok(found.or(Some(rec)))
 }
 
 /// Whether `rec`'s token is young enough to be kept rather than exchanged

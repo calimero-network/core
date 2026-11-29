@@ -1171,6 +1171,20 @@ Before any capacity is promised: a run on separate machines with `--urls`.
 
 ## S7 under the mirror design: snapshots, backup, recovery
 
+**As shipped (1.0.0-rc.40).** The system backup is root's snapshot, and each
+session group is backed up beside it (`backup::session_subject`, `session-<k>`).
+A cluster founded again (`Node::refound`) folds the session groups' sessions into
+root's state (`system::fold_sessions`), and `system::refound` forgets which
+groups the old fleet formed (`formed_groups`), so the new fleet forms its tenant
+and session groups afresh and seeds each tenant from root's mirror. The recovery
+disk's system file holds root's state with the sessions folded in
+(`Node::sys_with_sessions`). A session root holds but its group does not moves
+into its group on its first refresh (`PutSession`); one root holds revoked stays
+refused, and the gate checks root's revocations as well as the group's. Two
+gaps remain: a refresh token exchanged before the backup and presented again
+afterwards is refused without revoking its session, and an organization's
+pending invites and used proofs are not in any backup (below).
+
 The `Apps` flip changes what S7 needs. **No snapshot format change**: a tenant
 group snapshots and restores as any group does (`calimero-log`'s in-memory
 checkpoint per group), and its machine's role is not in the snapshot — the node

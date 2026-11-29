@@ -68,6 +68,12 @@ pub fn file_name(index: u64, group: u64, snapshot_id: &str) -> String {
 /// an app's id would be. No app id is this word.
 pub const SYSTEM: &str = "system";
 
+/// The subject of session group `k`'s backup, beside the system backup.
+#[must_use]
+pub fn session_subject(k: u32) -> String {
+    format!("session-{k}")
+}
+
 /// Where the cluster key K_c is kept in a backup directory: one file per
 /// mero-tee release, K_c wrapped under that release's K_r
 /// ([`crate::cluster_key::wrap`]). A node of that release and cluster name,
