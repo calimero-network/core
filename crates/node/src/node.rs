@@ -1616,6 +1616,14 @@ impl Node {
     /// at `deadline`; the write then falls back to the root group and the caller
     /// surfaces its refusal, as a system write that never found a leader does.
     async fn await_tenant_ready(&self, org: &crate::types::OrgId, deadline: tokio::time::Instant) {
+        // An organization root's directory does not name, once caught up, has no tenant group to
+        // wait for: the command is refused as it stands, at once rather than after the deadline.
+        if !self.sys(|s| s.orgs.contains_key(org)) {
+            let _caught_up = self.sys_fresh().await;
+            if !self.sys(|s| s.orgs.contains_key(org)) {
+                return;
+            }
+        }
         loop {
             let ready = self
                 .tenants
@@ -2360,6 +2368,11 @@ impl Node {
                 .hosted_tenant(org)
                 .is_some_and(|g| g.read_local(|m, _| m.state.orgs.contains_key(org)));
             if !ready {
+                // An organization root's directory does not name (`await_tenant_ready` caught it
+                // up) has no group to apply the command: refused here, never logged.
+                if !self.sys(|s| s.orgs.contains_key(org)) {
+                    return Err(ApiError::not_found("no such organization"));
+                }
                 return Ok(false);
             }
         }
