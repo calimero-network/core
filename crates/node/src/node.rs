@@ -768,6 +768,9 @@ pub struct Node {
     /// Read-index rounds this node began on the system group
     /// (`calimero_system_read_rounds_total`).
     pub sys_rounds: std::sync::atomic::AtomicU64,
+    /// Read-index rounds this node began for the strong views of its apps (`Node::app_round`):
+    /// strong views of one app that arrive together share one.
+    pub app_read_rounds: std::sync::atomic::AtomicU64,
     /// Strong views this replica answered itself, after a read index from
     /// the app's leader (`calimero_replica_strong_views_total`).
     pub replica_strong_views: std::sync::atomic::AtomicU64,
@@ -1303,6 +1306,7 @@ impl Node {
             sys_reads: ReadRounds::default(),
             app_reads: Mutex::default(),
             sys_rounds: std::sync::atomic::AtomicU64::new(0),
+            app_read_rounds: std::sync::atomic::AtomicU64::new(0),
             replica_strong_views: std::sync::atomic::AtomicU64::new(0),
             conflicts: std::sync::atomic::AtomicU64::new(0),
             usage: Usage::default(),
@@ -3945,6 +3949,9 @@ impl Node {
             .round(
                 Duration::ZERO,
                 Box::pin(async {
+                    let _prev = self
+                        .app_read_rounds
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     match g.read_strong(|_, applied| applied).await {
                         Ok(i) => Some(i),
                         Err(WriteError::NotLeader {
