@@ -400,24 +400,20 @@ impl Rig {
     /// An instance of an app whose release `uses` the pipeline package as `jobs`
     /// (`apps/fixture-kv`), not yet linked to anything.
     async fn calling_app(&self, name: &str) -> String {
-        let uses =
-            json!({ "jobs": { "package": "com.test.job", "range": "^1", "mode": "attach" } });
+        let uses = json!({ "package": "com.test.job", "range": "^1", "mode": "attach" });
+        let made = self.app_using(CALLER, uses, name).await;
+        made["appId"].as_str().unwrap().to_owned()
+    }
+
+    /// Publishes `package`, an app that `uses` `jobs`, and creates an instance of it.
+    async fn app_using(&self, package: &str, jobs: Value, name: &str) -> Value {
         let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
         let wasm = common::component("fixture-kv");
-        let _installed = self
-            .alice
-            .packages()
-            .upload(mpk_using(CALLER, "1.0.0", &wasm, &key, &[], uses), None)
-            .await
-            .unwrap();
-        self.alice
-            .apps()
-            .create(typed(
-                json!({ "name": name, "package": CALLER, "version": "1.0.0" }),
-            ))
-            .await
-            .map(|a| a.app_id)
-            .unwrap()
+        let mpk = mpk_using(package, "1.0.0", &wasm, &key, &[], json!({ "jobs": jobs }));
+        let _installed = self.alice.packages().upload(mpk, None).await.unwrap();
+        let body = json!({ "name": name, "package": package, "version": "1.0.0" });
+        let made = self.alice.apps().create(typed(body)).await;
+        common::wire(made.unwrap())
     }
 
     /// Alice attaches the pipeline app to `caller`'s `jobs` reference, with her passkey.
@@ -552,6 +548,21 @@ async fn only_a_linked_app_of_the_organization_uses_a_pipeline_apps_runs() {
     assert_eq!(refusal(e.unwrap_err()).0, "FORBIDDEN", "unlinked: cancel");
     assert_eq!(rig.run(&run).await["state"], "running");
     assert_eq!(rig.runs().await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_runs_the_pipeline_app_created_with_it() {
+    let mut rig = Rig::start(&[]).await;
+    let jobs = json!({ "package": "com.test.job", "range": "^1", "version": "1.0.0" });
+    let made = rig.app_using("com.test.suite", jobs, "suite").await;
+    let suite = made["appId"].as_str().unwrap().to_owned();
+    rig.app = made["links"]["jobs"].as_str().unwrap().to_owned();
+    let run = rig
+        .app_start(&suite, "slow", json!({}), None)
+        .await
+        .unwrap();
+    let seen = rig.app_get(&suite, &run).await.unwrap();
+    assert_eq!(seen["caller"], json!({ "kind": "app", "app": suite }));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
