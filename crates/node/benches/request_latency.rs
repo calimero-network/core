@@ -237,7 +237,7 @@ async fn main() {
     // Writes under concurrency: `--clients` workers, each writing back to back
     // for `--secs`, on the app's leader.
     let clients: Vec<usize> = arg("--clients")
-        .map_or_else(|| "1,4,16".to_owned(), |s| s)
+        .unwrap_or_else(|| "1,4,16".to_owned())
         .split(',')
         .map(|c| c.parse().unwrap())
         .collect();
