@@ -211,6 +211,7 @@ Two things it rests on, and how each is kept:
   turns leases on only where `/sys/devices/system/clocksource/clocksource0/current_clocksource`
   is `tsc`; `on` and `off` decide for the operator.
 
+It turns on once the logged cluster version brings `appReadLease` (every replica then holds its votes after a restart; `Node::app_read_lease_now`, applied as each app group starts and on every reconcile).
 Only app groups use it: the system family keeps a round per read (the access check's own
 `--sys-read-lease-ms` is a separate, unbounded trade-off).
 A follower's strong view still asks the leader for a read index, which a leader with a lease

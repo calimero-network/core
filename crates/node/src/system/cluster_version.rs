@@ -292,10 +292,16 @@ pub enum Feature {
     /// release ignores the field and would skip every queued message. An app's entry, not a
     /// system one: the leader writes the field from the logged version.
     XcallKeepsQueue,
+    /// An app group's leader serves strong reads from a read lease, and its replicas refuse to
+    /// vote for the longest election timeout after their Raft core starts
+    /// (`calimero_log::Group::set_read_lease`): the lease is safe only once every replica holds
+    /// its votes so, which an earlier release does not. No entry names it: each node reads the
+    /// logged version ([Strong views use a lease](https://calimero-network.github.io/core/protocol/reads/#strong-views-use-a-lease)).
+    AppReadLease,
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 63] = [
+pub const FEATURES: [Feature; 64] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -359,6 +365,7 @@ pub const FEATURES: [Feature; 63] = [
     Feature::PinnedLineage,
     Feature::AppOrigins,
     Feature::XcallKeepsQueue,
+    Feature::AppReadLease,
 ];
 
 impl Feature {
@@ -429,6 +436,7 @@ impl Feature {
             Self::PinnedLineage => "pinnedLineage",
             Self::AppOrigins => "appOrigins",
             Self::XcallKeepsQueue => "xcallKeepsQueue",
+            Self::AppReadLease => "appReadLease",
         }
     }
 
@@ -448,6 +456,7 @@ impl Feature {
                 | Self::MeteredBlobs
                 | Self::XcallBudget
                 | Self::XcallKeepsQueue
+                | Self::AppReadLease
         )
     }
 
@@ -518,6 +527,7 @@ impl Feature {
             | Self::PinnedLineage
             | Self::AppOrigins
             | Self::XcallKeepsQueue => "1.0.0-rc.39",
+            Self::AppReadLease => "1.0.0-rc.40",
         }
     }
 }
@@ -1539,7 +1549,8 @@ mod tests {
             | Feature::StateCaps
             | Feature::MeteredBlobs
             | Feature::XcallBudget
-            | Feature::XcallKeepsQueue => unreachable!("no system entry names {feature:?}"),
+            | Feature::XcallKeepsQueue
+            | Feature::AppReadLease => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big",

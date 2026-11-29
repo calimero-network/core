@@ -2331,7 +2331,7 @@ impl Node {
         }
         let machine = AppMachine::new(app.app_id.clone());
         let g = self.engine.start_group(app.group, machine).await?;
-        g.set_read_lease(self.app_read_lease);
+        g.set_read_lease(self.app_read_lease_now());
         let _prev = self
             .apps
             .write()
@@ -2558,7 +2558,32 @@ impl Node {
     }
 
     /// Bring hosted groups in line with the system state.
+    /// Whether this node's app groups serve strong reads from a lease now: this node allows it
+    /// (`Config::app_read_lease`) and the logged cluster version brings
+    /// `Feature::AppReadLease`, so every replica holds its votes after a restart.
+    fn app_read_lease_now(&self) -> bool {
+        self.app_read_lease
+            && self.sys(|s| {
+                crate::system::cluster_version::check(
+                    s.cluster_version.as_deref(),
+                    &[crate::system::cluster_version::Feature::AppReadLease],
+                )
+                .is_ok()
+            })
+    }
+
     pub async fn reconcile(&self) {
+        // App groups take the read lease once the cluster version brings it (and drop it if
+        // this node no longer allows it).
+        let lease = self.app_read_lease_now();
+        let groups: Vec<Arc<Group<AppMachine>>> = self
+            .apps
+            .read()
+            .map(|a| a.values().cloned().collect())
+            .unwrap_or_default();
+        for g in groups {
+            g.set_read_lease(lease);
+        }
         // The cluster's first leader fixes its governance and registers the
         // configured peers, with genesis. Every later node joins only through
         // the operator's signed `/ops/nodes` (`RegisterNode` carries the
