@@ -2067,15 +2067,14 @@ impl Node {
         Ok(g)
     }
 
-    /// Host session group `k` now, on a system voter that does not yet: every
-    /// voter hosts them all, but the reconcile that opens them may not have run
-    /// (a cluster just started), and a command for an unhosted group would be
-    /// judged and written on root, which refuses it. A node that is not a voter
-    /// writes through root's leader, which routes it to the group.
-    async fn host_session_now(&self, k: u32) {
-        if self.hosted_session(k).is_some()
-            || !self.system.status().voters.contains(&self.config.node_id)
-        {
+    /// Host session group `k` now, on a member of the system group that does
+    /// not yet: every member hosts them all (a voter as a voter, any other node
+    /// as a learner), but the reconcile that opens them may not have run (a
+    /// cluster just started, a node restarted), and a command or a read for an
+    /// unhosted group would be judged on root, which holds no session's latest
+    /// state.
+    pub(crate) async fn host_session_now(&self, k: u32) {
+        if self.hosted_session(k).is_some() || !self.in_system_group() {
             return;
         }
         if let Err(e) = self.ensure_session_group(k).await {
@@ -2140,6 +2139,7 @@ impl Node {
             self.write_tenant(g, &format!("session:{k}"), &cmd).await;
         }
         self.follow_system_voters(g).await;
+        self.add_system_learners(g).await;
         // Spread leadership only over a membership that has settled on the
         // system voters: handing a group to a voter on its way out (removed, or
         // stopped) would leave it leaderless.
@@ -2371,7 +2371,17 @@ impl Node {
         }
         let shard = self.system_shard(&routed);
         let judge = || shard.read_local(|m, _| crate::system::prejudge(m, cmd));
-        if judge().is_ok() || !self.sys_fresh().await {
+        if judge().is_ok() {
+            return Ok(());
+        }
+        // Judged again on the routed group caught up: a session group's write
+        // (a `PutSession` this request made through its leader) may not have
+        // applied on this node's replica yet, which root's round does not wait for.
+        let caught_up = match &routed {
+            crate::system::shard::ShardId::Session(k) => self.session_group_fresh(*k).await,
+            _ => self.sys_fresh().await,
+        };
+        if !caught_up {
             return Ok(());
         }
         judge().map_err(rejected)
@@ -3617,9 +3627,11 @@ impl Node {
         // the system voters alongside the root system group. Nothing routes to
         // these groups until the routing flip; forming them early lets a tenant
         // group be ready the moment its org's first command is routed to it.
-        // The session groups (sessions sharded by session id), hosted on the
-        // system voters as tenant groups are.
-        if self.system.status().voters.contains(&self.config.node_id) {
+        // The session groups (sessions sharded by session id): voted on by the
+        // system voters, as tenant groups are, and held by every other member of
+        // the system group as a learner, so each node checks a session against
+        // its group's state rather than root's copy.
+        if self.in_system_group() {
             for k in 0..crate::system::shard::SESSION_SHARDS {
                 if let Err(e) = self.ensure_session_group(k).await {
                     let error_kind = crate::log_safe::kind(e.as_ref());
@@ -3923,6 +3935,31 @@ impl Node {
         if let Err(e) = g.change_voters(want).await {
             debug!(error = %e, "tenant group voters not yet changed");
         }
+    }
+
+    /// Add the system group's learners (members that do not vote) to session
+    /// group `g` as learners, so every node holds every session's latest state.
+    async fn add_system_learners(&self, g: &Group<SystemMachine>) {
+        let st = g.status();
+        let joining: Vec<(NodeId, String)> = self
+            .system
+            .status()
+            .learners
+            .into_iter()
+            .filter(|id| !st.voters.contains(id) && !st.learners.contains(id))
+            .filter_map(|id| self.sys(|s| s.nodes.get(&id).map(|n| (id, n.addr.clone()))))
+            .collect();
+        for (id, addr) in joining {
+            if let Err(e) = g.add_learner(id, addr).await {
+                debug!(error = %e, "session group learner not yet added");
+            }
+        }
+    }
+
+    /// Whether this node is a member of the system group (a voter or a learner).
+    fn in_system_group(&self) -> bool {
+        let st = self.system.status();
+        st.voters.contains(&self.config.node_id) || st.learners.contains(&self.config.node_id)
     }
 
     /// Mirror organization `org`'s tenant to root again as it stands here
@@ -5409,16 +5446,18 @@ impl Node {
                 written += 1;
             }
             off_workers(|| self.keep_code(&dir))?;
-        }
-        // Each session group beside the system backup: a cluster founded again
-        // folds their sessions into root's state (`Node::refound`).
-        for (k, g) in self.hosted_sessions_by_shard() {
-            if !everything && !g.status().is_leader {
-                continue;
-            }
-            let subject = crate::backup::session_subject(k);
-            if self.back_up_group(&dir, &subject, &g).await? {
-                written += 1;
+            // Each session group beside the system backup, from this node's
+            // replica brought up to its group's leader (whoever leads it: the
+            // session groups' leadership moves as it spreads over the voters,
+            // and a group backed up only by its leader could be backed up by
+            // no one). A cluster founded again folds their sessions into root's
+            // state (`Node::refound`).
+            for (k, g) in self.hosted_sessions_by_shard() {
+                let _caught_up = self.session_group_fresh(k).await;
+                let subject = crate::backup::session_subject(k);
+                if self.back_up_group(&dir, &subject, &g).await? {
+                    written += 1;
+                }
             }
         }
         let groups: Vec<Arc<Group<AppMachine>>> = self

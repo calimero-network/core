@@ -233,6 +233,47 @@ async fn sessions_survive_a_restart_of_the_node_that_issued_them() {
     }
 }
 
+/// A node that does not vote in the system group (a fourth node: the system
+/// group has three voters) holds the session groups too, as a learner, so a
+/// session signed out through a voter is refused there at once: judged on its
+/// session group's state, not on root's copy, which knows nothing of the
+/// sign-out ([design note](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_signed_out_session_is_refused_on_a_node_that_does_not_vote() {
+    let mut c = Cluster::start(3).await;
+    let fourth = c.join().await;
+    let fourth_id = fourth as u64 + 1;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let session = without_refresh(alice.session().await.unwrap());
+    let there = c.client(fourth);
+    there.use_session(session).await;
+    let mut admitted = false;
+    for _ in 0..100 {
+        if there.auth().me().await.is_ok() {
+            admitted = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(admitted, "the fourth node takes alice's session");
+    let voters = c.nodes[fourth]
+        .as_ref()
+        .unwrap()
+        .node
+        .system
+        .status()
+        .voters;
+    assert!(
+        !voters.contains(&fourth_id),
+        "node {fourth_id} must not vote in the system group: {voters:?}"
+    );
+
+    let _ok = alice.auth().logout().await.unwrap();
+    let answer = there.auth().me().await.map(wire);
+    let e = answer.expect_err("a signed-out session must be refused on a node that does not vote");
+    assert!(e.to_string().starts_with("401"), "{e}");
+}
+
 /// Once a node is removed, the sessions it issued verify nowhere: no node
 /// keeps a removed node's signing key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

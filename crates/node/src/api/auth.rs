@@ -802,6 +802,12 @@ async fn refresh(
 ) -> ApiResult<Json<SessionAnswer>> {
     let old_hash = b64url(&sha256(body.refresh_token.as_bytes()));
     let token = body.refresh_token.as_str();
+    // The token's session group, opened here first if this node has not yet (it
+    // just started): read from root, a session's record could be one its group
+    // has exchanged since.
+    if let Some(k) = crate::system::shard::refresh_shard(token) {
+        node.host_session_now(k).await;
+    }
     let mut found = node.refresh_sys(token, |s| s.refresh.get(&old_hash).cloned());
     let mut caught_up = true;
     if found.is_none() {
