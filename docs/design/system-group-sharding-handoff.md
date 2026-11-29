@@ -246,8 +246,12 @@ declare the hard cutover), and the real multi-node validation before it.
    cross-org operation is root-coordinated; failover of a tenant group keeps its
    org's control plane; a cross-shard access read is fresh under the lease. Add a
    multi-tenant **mode to `cluster_throughput`** so the per-tenant throughput win
-   is actually measured (today it reads unchanged because the hot paths are
-   unflipped).
+   is actually measured. The session rows are measured now, cutover off against
+   on (design note, "Throughput, measured"): exchanged refreshes leave root
+   entirely and rise 10–37 %. Kept refreshes fall 60 % at lease 0, because their
+   read-index rounds spread over 16 groups. Decide that trade-off (fewer
+   session groups, or one round across the groups a node leads) before the
+   flip. An org-writes row (many orgs writing at once) is still missing.
 2. **Flip `ACTIVE = true`** as the default, and **delete the single-group path**
    (`shard_for`/`owns` collapse to always-tenant; remove the `active` parameter).
    Fix the existing suite, much of which assumes one system group.

@@ -605,9 +605,9 @@ pub struct Node {
     /// The session groups this node hosts (`shard::SESSION_SHARDS`), by shard:
     /// the session family, sharded by session id once the cutover is on.
     sessions: RwLock<BTreeMap<u32, Arc<Group<SystemMachine>>>>,
-    /// Each session group's last confirmed read index and when, served again
-    /// within `Config::sys_read_lease` as root's rounds are (`Node::sys_round`).
-    session_reads: Mutex<BTreeMap<u32, (u64, tokio::time::Instant)>>,
+    /// Each session group's read-index rounds, shared by the callers that
+    /// arrive together and leased as root's are (`ReadRounds`), by shard.
+    session_reads: Vec<ReadRounds>,
     apps: RwLock<HashMap<GroupId, Arc<Group<AppMachine>>>>,
     /// Runs the apps whose bundle is a `calimero:app` component (one wasmtime
     /// engine for all of them); compiled artifacts cached under
@@ -804,6 +804,37 @@ struct ReadRounds {
     finished: Mutex<(u64, Option<u64>, Option<tokio::time::Instant>)>,
     /// Held for the length of a round.
     turn: tokio::sync::Mutex<()>,
+}
+
+impl ReadRounds {
+    /// The index of a round begun after this caller arrived: the last one's,
+    /// when it finished after the caller arrived (callers waiting at the same
+    /// moment share one round) or is still within `lease`, else one run now
+    /// with `read`. A failed round (`None`) is never leased; it is tried again.
+    async fn round<F>(&self, lease: Duration, read: F) -> Option<u64>
+    where
+        F: std::future::Future<Output = Option<u64>>,
+    {
+        use std::sync::atomic::Ordering;
+        let arrived = self.begun.load(Ordering::SeqCst);
+        let _turn = self.turn.lock().await;
+        let (round, index, at) = *self
+            .finished
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let leased = index.is_some() && !lease.is_zero() && at.is_some_and(|t| t.elapsed() < lease);
+        if round > arrived || leased {
+            return index;
+        }
+        let round = self.begun.fetch_add(1, Ordering::SeqCst) + 1;
+        let index = read.await;
+        *self
+            .finished
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            (round, index, Some(tokio::time::Instant::now()));
+        index
+    }
 }
 
 /// Work that runs to the end in a task of its own, whoever still waits on it.
@@ -1211,7 +1242,9 @@ impl Node {
             system,
             tenants: RwLock::new(HashMap::new()),
             sessions: RwLock::new(BTreeMap::new()),
-            session_reads: Mutex::new(BTreeMap::new()),
+            session_reads: (0..crate::system::shard::SESSION_SHARDS)
+                .map(|_| ReadRounds::default())
+                .collect(),
             apps: RwLock::new(HashMap::new()),
             wasm,
             compute_wasm,
@@ -1853,38 +1886,25 @@ impl Node {
         let Some(g) = self.hosted_session(k) else {
             return false;
         };
-        let lease = self.config.sys_read_lease;
-        let leased = self
-            .session_reads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&k)
-            .copied()
-            .filter(|(_, at)| !lease.is_zero() && at.elapsed() < lease);
-        let index = match leased {
-            Some((index, _)) => Some(index),
-            None => {
-                let index = match g.read_strong(|_, applied| applied).await {
-                    Ok(i) => Some(i),
-                    Err(WriteError::NotLeader {
-                        leader: Some((id, addr)),
-                    }) if id != self.config.node_id && !addr.is_empty() => self
-                        .peer_forward(&addr, "internal/session/index", &json!({ "shard": k }))
-                        .await
-                        .ok()
-                        .and_then(|v| v["index"].as_u64()),
-                    Err(_) => None,
-                };
-                if let Some(i) = index {
-                    let _prev = self
-                        .session_reads
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(k, (i, tokio::time::Instant::now()));
-                }
-                index
+        let Some(rounds) = self.session_reads.get(k as usize) else {
+            return false;
+        };
+        let read = async {
+            match g.read_strong(|_, applied| applied).await {
+                Ok(i) => Some(i),
+                Err(WriteError::NotLeader {
+                    leader: Some((id, addr)),
+                }) if id != self.config.node_id && !addr.is_empty() => self
+                    .peer_forward(&addr, "internal/session/index", &json!({ "shard": k }))
+                    .await
+                    .ok()
+                    .and_then(|v| v["index"].as_u64()),
+                Err(_) => None,
             }
         };
+        let index = rounds
+            .round(self.config.sys_read_lease, Box::pin(read))
+            .await;
         match index {
             Some(i) => g.wait_applied(i, self.config.read_wait).await,
             None => false,
@@ -1898,8 +1918,17 @@ impl Node {
         if !crate::system::shard::ACTIVE {
             return Ok(());
         }
-        let Some(record) = self.sys(|s| s.refresh.get(hash).cloned()) else {
-            return Ok(());
+        // A root write this node forwarded to the leader answers before it
+        // applies here: catch up first, or the session is never put.
+        let mut found = self.sys(|s| s.refresh.get(hash).cloned());
+        if found.is_none() {
+            let _caught_up = self.sys_fresh().await;
+            found = self.sys(|s| s.refresh.get(hash).cloned());
+        }
+        let Some(record) = found else {
+            return Err(ApiError::unavailable(
+                "the session root opened has not reached this node yet; sign in again",
+            ));
         };
         let _put = self
             .sys_write(&SystemCmd::PutSession {
@@ -1943,34 +1972,45 @@ impl Node {
             .sum()
     }
 
-    /// A tenant or session group this node hosts whose voters are not yet the
-    /// system voters (it follows them, `Node::follow_system_voters`), if any:
-    /// what a node removal waits for (`ops_remove_node`). `None` with the
-    /// cutover off.
+    /// A tenant or session group whose voters are not yet the system voters
+    /// (it follows them, `Node::follow_system_voters`), if any: what a node
+    /// removal waits for (`ops_remove_node`). Asked on the system leader, a
+    /// system voter, which hosts every such group: one it does not host yet,
+    /// or hosts without having joined it, counts as lagging too, or removing
+    /// the nodes that do hold it could leave it without a quorum. `None` with
+    /// the cutover off.
     #[must_use]
     pub(crate) fn system_family_lagging(&self) -> Option<GroupId> {
-        if !crate::system::shard::ACTIVE {
+        use crate::system::shard;
+        if !shard::ACTIVE {
             return None;
         }
         let mut want = self.system.status().voters;
         want.sort_unstable();
-        let tenants: Vec<Arc<Group<SystemMachine>>> = self
-            .tenants
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .cloned()
-            .collect();
-        tenants
-            .iter()
-            .chain(self.hosted_sessions().iter())
-            .map(|g| g.status())
-            .find(|st| {
-                let mut have = st.voters.clone();
-                have.sort_unstable();
-                !have.is_empty() && have != want
-            })
-            .map(|st| st.group)
+        let tenants: Vec<(crate::types::OrgId, u64)> = self.sys(|s| {
+            s.tenant_groups
+                .iter()
+                .map(|(o, g)| (o.clone(), *g))
+                .collect()
+        });
+        let groups = tenants
+            .into_iter()
+            .map(|(org, group)| (group, self.hosted_tenant(&org)))
+            .chain(
+                (0..shard::SESSION_SHARDS)
+                    .map(|k| (shard::session_group(k), self.hosted_session(k))),
+            );
+        for (group, hosted) in groups {
+            let Some(g) = hosted else {
+                return Some(group);
+            };
+            let mut have = g.status().voters;
+            have.sort_unstable();
+            if have != want {
+                return Some(group);
+            }
+        }
+        None
     }
 
     /// Every session group this node hosts.
@@ -2022,6 +2062,22 @@ impl Node {
         self.initialize_on_system_voters(&g).await;
         info!(shard = k, group, "hosting session group");
         Ok(g)
+    }
+
+    /// Host session group `k` now, on a system voter that does not yet: every
+    /// voter hosts them all, but the reconcile that opens them may not have run
+    /// (a cluster just started), and a command for an unhosted group would be
+    /// judged and written on root, which refuses it. A node that is not a voter
+    /// writes through root's leader, which routes it to the group.
+    async fn host_session_now(&self, k: u32) {
+        if self.hosted_session(k).is_some()
+            || !self.system.status().voters.contains(&self.config.node_id)
+        {
+            return;
+        }
+        if let Err(e) = self.ensure_session_group(k).await {
+            debug!(shard = k, error = %e, "session group not hosted yet");
+        }
     }
 
     /// Initialize a system-family group (a tenant or session group) on the
@@ -2278,6 +2334,9 @@ impl Node {
         // organization's commands apply on its tenant group, whose membership and
         // invites root's copy does not hold.
         let routed = self.shard_of(cmd);
+        if let crate::system::shard::ShardId::Session(k) = &routed {
+            self.host_session_now(*k).await;
+        }
         // A new organization's tenant may not be seeded here yet: wait for it as
         // the propose does, and leave a command it still cannot judge to `apply`.
         if let crate::system::shard::ShardId::Tenant(org) = &routed {
@@ -2360,6 +2419,7 @@ impl Node {
         // A session group verifies a sign-in against the account's passkeys:
         // bring its replica to the accounts the command names first.
         if let crate::system::shard::ShardId::Session(k) = &shard {
+            self.host_session_now(*k).await;
             if !keeps_shards_in_step(cmd) {
                 let named = self.sys(|s| crate::system::tenant_sync::named_accounts(cmd, s));
                 let _through = self.sync_session(*k, &named).await;
@@ -2578,38 +2638,20 @@ impl Node {
     /// The index of a read-index round begun after this caller arrived,
     /// shared with the callers waiting at the same moment (`ReadRounds`).
     async fn sys_round(&self) -> Option<u64> {
-        use std::sync::atomic::Ordering;
-
         #[cfg(feature = "testing")]
-        if self.probes.system_outage.load(Ordering::Relaxed) {
+        if self
+            .probes
+            .system_outage
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             return None;
         }
 
-        let rounds = &self.sys_reads;
-        let arrived = rounds.begun.load(Ordering::SeqCst);
-        let _turn = rounds.turn.lock().await;
-        let (round, index, at) = *rounds
-            .finished
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Reuse the last round's index when a round finished after this caller
-        // arrived (callers waiting at the same moment share one round), or when
-        // a confirmed index is still within the read-index lease: a check then
-        // serves access from it rather than running a round of its own. A
-        // failed round (no leader, `None`) is never leased; it is tried again.
-        let lease = self.config.sys_read_lease;
-        let leased = index.is_some() && !lease.is_zero() && at.is_some_and(|t| t.elapsed() < lease);
-        if round > arrived || leased {
-            return index;
-        }
-        let round = rounds.begun.fetch_add(1, Ordering::SeqCst) + 1;
-        let index = self.sys_read_index().await;
-        *rounds
-            .finished
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            (round, index, Some(tokio::time::Instant::now()));
-        index
+        // A check served from a leased index runs no round of its own
+        // (`Config::sys_read_lease`).
+        self.sys_reads
+            .round(self.config.sys_read_lease, Box::pin(self.sys_read_index()))
+            .await
     }
 
     /// One read-index round: the system leader's applied index, once it has

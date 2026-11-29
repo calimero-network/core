@@ -1005,8 +1005,8 @@ marks and the accounts its commands name, synced before prejudge. Measured at
 `ACTIVE = true`: `sessions`, `refresh`, `sign_up`, `recovery`, `org_recovery`,
 `account_proofs`, `activity`, `approval_bypasses`, `access_gate` and
 `tenant_shards` pass; `consent_page`, `deployments`, `move_app`,
-`org_app_teams`, `guests`, `upgrade_keys` and `component_cluster` still pass with
-sessions sharded, and `cluster` all but one (below).
+`org_app_teams`, `guests`, `upgrade_keys`, `component_cluster` and `cluster`
+(211 tests, with the fixes below) pass with sessions sharded.
 
 **Membership of the system-family groups.** Tenant and session groups follow
 the system voters; while they converge:
@@ -1023,18 +1023,74 @@ the system voters; while they converge:
   group's voters are not yet the system voters, so removing nodes one after
   another never leaves a group without its quorum.
 
-Still open here: convergence is slow — the reconcile tends the groups one at a
-time with a blocking learner catch-up — so
-`cluster::nodes_on_the_next_release_keep_the_data_of_the_ones_before`, which
-removes the three founders back to back within ten seconds each, gets two out and
-then times out on the third. Tending groups concurrently (and a placement that
-moves them ahead of a removal, the design's "Membership and placement") is the
-fix; the multi-node fault suite is where it must be proven.
+- The check runs on the system leader, a system voter, which hosts every tenant
+  and session group: one it does not host yet, or hosts without having joined
+  it, counts as lagging too. Checking only the groups it already hosted let a
+  rolling replacement remove two founders while a session group the new leader
+  had not joined still sat on them, and that group lost its quorum for good.
+- The reconcile tends every hosted tenant and session group at once (each
+  group's new members join as learners together), so a replacement converges in
+  about one learner catch-up rather than one per group:
+  `cluster::nodes_on_the_next_release_keep_the_data_of_the_ones_before`, which
+  removes the three founders back to back, passes.
+- A command for a session group a system voter does not host yet (a cluster
+  just started, before the reconcile opened it) opens the group first
+  (`Node::host_session_now`) rather than falling back to root, which refuses it.
+- A session root opened (sign-up, account recovery) is put into its group after
+  this node's root replica has the record: a write forwarded to root's leader
+  answers before it applies here, and the `PutSession` was then skipped, so the
+  session's refresh token was unknown to its group.
 
-Open: account-level reports that count members' sessions
-(`session_use` in the organization and deployment reports) still read root's
-sessions only, and a passkey removal does not revoke the sessions it opened in
-their groups (they are refused at refresh, and their access tokens expire).
+Placement that moves the groups ahead of a removal (the design's "Membership and
+placement") is still not built; the gate makes removal wait instead. The
+multi-node fault suite is where convergence must be proven before the flip.
+
+**Sessions across the groups.** A passkey removal revokes the sessions that
+passkey opened in every session group (`RevokeShardSessions` with the passkey),
+as account recovery revokes all of them; the organization and deployment
+reports (`session_use`) and the session list read the sessions of every group
+this node hosts, merged with root's and counted once by session id.
+
+### Throughput, measured
+
+`cargo bench -p calimero-node --bench cluster_throughput -- --secs 15` (three
+nodes in one process, merod's Raft timing, no added peer latency), the session
+rows, cutover off against on. Its `session group entries/s` column counts the
+session groups' entries, summed:
+
+| row (64 sessions) | lease | off: refreshes/s | on: refreshes/s | off: root entries/s | on: root / session entries/s |
+|---|---|---|---|---|---|
+| every refresh exchanged | 0 | 883 | 973–1098 | 881 | 0 / 973–1098 |
+| young tokens kept | 0 | 8983 | 3583 | 0 | 0 / 0 |
+| every refresh exchanged | 50 ms | 850 | 1166 | 853 | 0 / 1165 |
+| young tokens kept | 50 ms | 15001 | 12875 | 0 | 0 / 0 |
+
+- **Writes leave root.** With the cutover on, an exchanged refresh writes
+  nothing to the root log (881 entries/s before, 0 after); the session groups
+  take them, with leadership spread over the voters. Refreshes per second rise
+  10–37 % and p99 falls (153 → 101–121 ms at lease 0). The app rows do not move:
+  they never touched the system group.
+- **Kept refreshes cost more read-index rounds.** A kept token needs a fresh
+  state of root (its passkey) and of its session group (its record). With the
+  cutover off, the 64 concurrent callers share one root round (`ReadRounds`);
+  with it on, they spread over 16 groups, so each group's round serves about
+  four callers. At the default lease (0) that costs 60 % (8983 → 3583/s). It was
+  worse before two fixes made here: the refresh made root's round twice and the
+  group's round after it, one after another (3116/s), and the session groups'
+  rounds were not shared at all (3413/s with the rounds made once and
+  together). Now the two rounds run concurrently, each once, and session
+  groups share rounds as root does (`ReadRounds::round`, one per shard).
+  With a read lease the gap mostly closes (15001 → 12875/s at 50 ms).
+- **A read lease errs on exchanges, cutover or not.** At a 50 ms lease the
+  exchanged row reports errors in both modes (270 off, 201 on): a refresh made
+  right after the previous one on another node can take a leased index from
+  before that exchange and call the new token unknown. This predates sharding.
+  It must be fixed before a non-zero lease is used for refreshes.
+- **What would close the kept gap at lease 0:** fewer session groups (rounds
+  scale with groups, not sessions), or one read-index round over every group a
+  node leads. Neither is built. The bench runs all three nodes on one machine,
+  so 16 groups' heartbeats share its CPU. Separate machines need the
+  multi-node measurement before the flip.
 
 ## S7 under the mirror design: snapshots, backup, recovery
 

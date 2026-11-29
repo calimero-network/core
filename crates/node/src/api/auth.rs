@@ -860,12 +860,23 @@ async fn refresh(
         return Err(wrong_node());
     }
     check_holder(&rec, &old_hash, body.holder_proof.as_ref())?;
+    // The read-index rounds this refresh needs, each made once and the two
+    // together: root's for its origin, its passkey (root's once sessions shard)
+    // and a kept token's checks; the session group's for a kept token's record.
+    let sharded = crate::system::shard::ACTIVE;
+    let keepable = keepable(&node, &rec, now_secs());
+    let root_round = rec.origin.is_some() || (sharded && rec.passkey.is_some()) || keepable;
+    let group_round = sharded && keepable;
+    let (root_fresh, group_fresh) =
+        futures_util::future::join(async { !root_round || node.sys_fresh().await }, async {
+            !group_round || node.session_fresh(&rec.session).await
+        })
+        .await;
     // A session opened with a passkey the account no longer has is over: its
     // records are its session group's once sessions shard, the passkeys
     // root's, so judged here on root's directory, fresh.
-    if crate::system::shard::ACTIVE {
+    if sharded {
         if let Some(passkey) = &rec.passkey {
-            let _caught_up = node.sys_fresh().await;
             if node.sys(|s| s.credentials.get(passkey) != Some(&rec.account)) {
                 return Err(ApiError::unauthenticated(
                     "the passkey this session used was removed",
@@ -873,16 +884,17 @@ async fn refresh(
             }
         }
     }
+    // Judged on the cluster's latest state: a removal made through another
+    // node holds here at once.
     if let Some(origin) = &rec.origin {
-        // Judged on the cluster's latest state: a removal made through
-        // another node holds here at once.
-        let _caught_up = node.sys_fresh().await;
         if !origin_holds(&node, rec.app.as_deref(), origin, &rec.registration) {
             return Err(origin_gone());
         }
     }
-    if let Some(kept) = kept_refresh(&node, &body.refresh_token, &old_hash, &rec).await? {
-        return Ok(kept);
+    if keepable && root_fresh && group_fresh {
+        if let Some(kept) = kept_refresh(&node, &body.refresh_token, &old_hash, &rec)? {
+            return Ok(kept);
+        }
     }
     let new_refresh = super::refresh_token_for(&rec.session);
     let record = RefreshRecord {
@@ -965,6 +977,14 @@ async fn refresh(
     }))
 }
 
+/// Whether `rec`'s token is young enough to be kept rather than exchanged
+/// ([`kept_refresh`]): it uses a key and is younger than
+/// `Config::refresh_rotate_after`.
+fn keepable(node: &Node, rec: &RefreshRecord, now: u64) -> bool {
+    !rec.key.is_empty()
+        && now.saturating_sub(rec.issued_at()) < node.config.refresh_rotate_after.as_secs()
+}
+
 /// A refresh that keeps its token and writes nothing to the system log: the
 /// token is younger than `Config::refresh_rotate_after`, and the cluster's
 /// latest system state (a read index the system leader confirmed) still holds
@@ -976,20 +996,16 @@ async fn refresh(
 /// it is old enough to rotate, it uses no key (`RefreshRecord::key`), this
 /// replica could not catch up, or the fresh state no longer holds it (revoked,
 /// or exchanged elsewhere, which the log then tells from a stolen copy).
-async fn kept_refresh(
+/// Called once the caller made root's and the session group's read-index
+/// rounds ([`keepable`] says when it may be).
+fn kept_refresh(
     node: &Node,
     token: &str,
     hash: &str,
     rec: &RefreshRecord,
 ) -> Result<Option<Json<SessionAnswer>>, ApiError> {
     let now = now_secs();
-    let issued = rec.issued_at();
-    if rec.key.is_empty()
-        || now.saturating_sub(issued) >= node.config.refresh_rotate_after.as_secs()
-    {
-        return Ok(None);
-    }
-    if !node.sys_fresh().await || !node.session_fresh(&rec.session).await {
+    if !keepable(node, rec, now) {
         return Ok(None);
     }
     // The session's records are its group's; its passkey is root's.
