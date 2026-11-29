@@ -5800,10 +5800,10 @@ async fn wasm_runs_and_a_calls_run_and_commit_are_timed() {
         let sum = sample(&text, "calimero_call_phase_duration_seconds_sum", &labels);
         assert!(sum.is_some_and(|s| s > 0.0), "{phase}: {sum:?}");
     }
-    // Every run's time by part: a view's setup and hand-off, then the engine's four.
+    // Every run's time by part: a view's preparation and hand-off, then the engine's four.
     assert!(text.contains("# TYPE calimero_wasm_run_phase_seconds histogram"));
     for phase in [
-        "setup",
+        "prepare",
         "dispatch",
         "store",
         "instantiate",

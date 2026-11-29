@@ -117,8 +117,8 @@ const PHASE_BUCKETS: [f64; 15] = [
 /// engine's four (`calimero_app_engine_wasmtime::RunPhase`).
 #[derive(Clone, Copy, Debug)]
 pub enum RunPhase {
-    /// A view's setup before its run: the state view, its search index and the invocation.
-    Setup,
+    /// A view's preparation before its run: the state view, its search index and the invocation.
+    Prepare,
     /// A view's hand-off to a blocking thread (`spawn_blocking`), until its run begins there.
     Dispatch,
     /// The engine's store, host state, memory limiter, epoch deadline and fuel.
@@ -133,7 +133,7 @@ pub enum RunPhase {
 
 impl RunPhase {
     const ALL: [Self; 6] = [
-        Self::Setup,
+        Self::Prepare,
         Self::Dispatch,
         Self::Store,
         Self::Instantiate,
@@ -143,7 +143,7 @@ impl RunPhase {
 
     const fn label(self) -> &'static str {
         match self {
-            Self::Setup => "setup",
+            Self::Prepare => "prepare",
             Self::Dispatch => "dispatch",
             Self::Store => "store",
             Self::Instantiate => "instantiate",
@@ -661,7 +661,7 @@ pub fn render(out: &mut String) {
     }
     let _w = writeln!(
         out,
-        "# HELP calimero_wasm_run_phase_seconds A WASM run's time by part: setup and dispatch (a view's, before its run), store, instantiate, call (the guest's own work and its host calls) and finish.\n# TYPE calimero_wasm_run_phase_seconds histogram"
+        "# HELP calimero_wasm_run_phase_seconds A WASM run's time by part: prepare and dispatch (a view's, before its run), store, instantiate, call (the guest's own work and its host calls) and finish.\n# TYPE calimero_wasm_run_phase_seconds histogram"
     );
     for (phase, h) in RunPhase::ALL.iter().zip(&r.run_phases) {
         h.render(

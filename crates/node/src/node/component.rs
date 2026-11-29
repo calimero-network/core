@@ -2469,7 +2469,7 @@ impl Node {
         let searches = searches.cloned();
         // A view may run up to its deadline: off the async workers.
         let handed = Instant::now();
-        crate::metrics::run_phase(crate::metrics::RunPhase::Setup, handed - setup);
+        crate::metrics::run_phase(crate::metrics::RunPhase::Prepare, handed - setup);
         let (out, run) = tokio::task::spawn_blocking(move || {
             crate::metrics::run_phase(crate::metrics::RunPhase::Dispatch, handed.elapsed());
             crate::usage::measure(|| {
