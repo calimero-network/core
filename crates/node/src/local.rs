@@ -122,6 +122,7 @@ pub async fn start_on(
             raft: calimero_log::Config::default(),
             read_wait: std::time::Duration::from_secs(2),
             sys_read_lease: std::time::Duration::ZERO,
+            app_read_lease: None,
             refresh_rotate_after: crate::api::REFRESH_ROTATE_AFTER,
             sign_ups_per_minute: crate::api::SIGN_UPS_PER_MINUTE,
             tee_release: None,

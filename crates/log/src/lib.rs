@@ -230,6 +230,41 @@ struct Reopen {
     /// Set once the engine stops or removes the group: no restart after that.
     closed: AtomicBool,
     restarts: AtomicU64,
+    /// Whether a leader serves strong reads from a lease ([`Engine::set_read_lease`]),
+    /// shared by every group of the engine.
+    read_lease: Arc<AtomicBool>,
+    /// When this group's current Raft core started: it refuses to vote for
+    /// [`vote_hold`] after ([`Group::holds_votes`]).
+    core_started: std::sync::Mutex<std::time::Instant>,
+}
+
+/// A leader's read lease ([`Group::read_strong`]): until `until`, no other leader can have
+/// been elected, so this node, still leader of `term` with membership `membership`, serves a
+/// strong read at its commit index without a majority round.
+#[derive(Clone, Copy, Debug)]
+struct Lease {
+    term: u64,
+    membership: Option<u64>,
+    until: tokio::time::Instant,
+}
+
+/// How long a read lease lasts after the majority round that confirmed leadership began:
+/// the shortest election timeout less a margin for clock-rate differences and timer slack
+/// (a tenth of it, at least 50 ms). A follower that answered the round refuses to vote for
+/// the longest election timeout after (openraft's leader lease), so no other leader can be
+/// elected before the lease ends.
+/// ([Strong views](https://calimero-network.github.io/core/protocol/reads/))
+fn lease_len(config: &openraft::Config) -> Duration {
+    let min = Duration::from_millis(config.election_timeout_min);
+    min.saturating_sub((min / 10).max(Duration::from_millis(50)))
+}
+
+/// How long a Raft core that just started refuses to vote: openraft keeps the time it last
+/// heard from a leader only in memory, so a restarted core would vote at once, and could elect
+/// a leader while the old one still serves reads from its lease. Held off for the longest
+/// election timeout, as a running follower is.
+fn vote_hold(config: &openraft::Config) -> Duration {
+    Duration::from_millis(config.election_timeout_max)
 }
 
 trait RpcTarget: Send + Sync {
@@ -262,6 +297,8 @@ pub struct Group<M: Machine> {
     state: GroupState,
     applied_rx: watch::Receiver<u64>,
     propose_lock: Mutex<()>,
+    /// This leader's read lease, while it has one ([`Lease`]).
+    lease: std::sync::Mutex<Option<Lease>>,
     /// The term this node last caught up in ([`Group::propose_led`]): it applied
     /// its whole log once after taking the lead in that term. 0: never.
     caught_up: std::sync::atomic::AtomicU64,
@@ -313,6 +350,14 @@ impl<M: Machine> Group<M> {
     /// Start the group's Raft core again, on what the disk holds: the stopped
     /// core's applied state was read again from the disk when it stopped
     /// ([`machine::reload`]), and the new core takes the log from there.
+    /// Tests only (feature `testing`): stop this group's Raft core and start a new one, as
+    /// [`supervise`] does after a fault. `true` once the new core runs.
+    #[cfg(feature = "testing")]
+    pub async fn restart_for_test(&self) -> bool {
+        let _stopped = self.raft().shutdown().await;
+        self.restart().await.is_ok()
+    }
+
     async fn restart(&self) -> eyre::Result<()> {
         let _n = self.reopen.restarts.fetch_add(1, Ordering::AcqRel);
         let old = self.raft();
@@ -362,6 +407,17 @@ impl<M: Machine> Group<M> {
             let _stopped = raft.shutdown().await;
             return Ok(());
         }
+        // A new core has forgotten when it last heard from a leader: it holds its votes off
+        // again, and holds no lease.
+        *self
+            .reopen
+            .core_started
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = std::time::Instant::now();
+        *self
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         // A new core is a new leadership: catch up again before proposing.
         self.caught_up.store(0, Ordering::Release);
         Ok(())
@@ -396,8 +452,12 @@ impl<M: Machine> Group<M> {
             tokio::time::Instant::now() + Duration::from_millis(config.election_timeout_max);
         loop {
             let round = tokio::time::Instant::now();
+            let before = self.leadership_now().await;
             match self.raft().ensure_linearizable().await {
-                Ok(read) => return Ok(read.map_or(0, |l| l.index)),
+                Ok(read) => {
+                    self.renew_lease(before, round + lease_len(&config)).await;
+                    return Ok(read.map_or(0, |l| l.index));
+                }
                 Err(RaftError::APIError(CheckIsLeaderError::ForwardToLeader(f))) => {
                     return forward(f.leader_id, f.leader_node)
                 }
@@ -409,6 +469,94 @@ impl<M: Machine> Group<M> {
                 Err(e) => return Err(WriteError::Unavailable(e.to_string())),
             }
         }
+    }
+
+    /// This node's leadership as its Raft core holds it now: whether it leads, its term, its
+    /// commit index and the log index of its effective membership. Asks the local core, no
+    /// round to the followers.
+    async fn leadership_now(&self) -> Option<(bool, u64, u64, Option<u64>)> {
+        self.raft()
+            .with_raft_state(|st| {
+                (
+                    st.server_state == ServerState::Leader,
+                    st.vote_ref().leader_id().get_term(),
+                    st.committed.map_or(0, |l| l.index),
+                    st.membership_state.effective().log_id().map(|l| l.index),
+                )
+            })
+            .await
+            .ok()
+    }
+
+    /// After a majority round that began while this node was `before` and confirmed it
+    /// leads: a lease until `until`, if leases are on and it still leads the same term with
+    /// the same membership.
+    async fn renew_lease(
+        &self,
+        before: Option<(bool, u64, u64, Option<u64>)>,
+        until: tokio::time::Instant,
+    ) {
+        if !self.reopen.read_lease.load(Ordering::Acquire) {
+            return;
+        }
+        let (Some((true, term, _, membership)), Some((true, term_now, _, membership_now))) =
+            (before, self.leadership_now().await)
+        else {
+            return;
+        };
+        if term != term_now || membership != membership_now {
+            return;
+        }
+        let mut lease = self
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if lease.is_none_or(|l| l.until < until) {
+            *lease = Some(Lease {
+                term,
+                membership,
+                until,
+            });
+        }
+    }
+
+    /// The read index a strong read may use without a majority round: this leader's commit
+    /// index, while its lease holds, it still leads the lease's term and its membership is
+    /// the lease's. `None` otherwise (the lease is dropped when the term or membership moved).
+    async fn leased_read_index(&self) -> Option<u64> {
+        if !self.reopen.read_lease.load(Ordering::Acquire) {
+            return None;
+        }
+        let lease = (*self
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
+        if tokio::time::Instant::now() >= lease.until {
+            return None;
+        }
+        let (leads, term, committed, membership) = self.leadership_now().await?;
+        if !leads || term != lease.term || membership != lease.membership {
+            *self
+                .lease
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            return None;
+        }
+        // Checked again after asking the core, which may have waited.
+        (tokio::time::Instant::now() < lease.until).then_some(committed)
+    }
+
+    /// Whether this group refuses votes now: its Raft core started less than [`vote_hold`]
+    /// ago, and leases are on.
+    fn holds_votes(&self) -> bool {
+        self.reopen.read_lease.load(Ordering::Acquire)
+            && self
+                .reopen
+                .core_started
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .elapsed()
+                < vote_hold(&self.reopen.config)
     }
 
     /// Whether this node leads, without a majority round when its metrics
@@ -638,6 +786,12 @@ impl<M: Machine> Group<M> {
     /// the voters (a move took the leader off, and they are electing one) waits up to
     /// [`ELECTION_WAIT`] for one first: then it answers if it won, or names the winner.
     pub async fn read_strong<R>(&self, f: impl FnOnce(&M, u64) -> R) -> Result<R, WriteError> {
+        if let Some(index) = self.leased_read_index().await {
+            let wait = Duration::from_millis(self.raft().config().election_timeout_max);
+            if self.wait_applied(index, wait).await {
+                return Ok(self.read_local(f));
+            }
+        }
         let _read = match self.confirm_leader().await {
             Err(WriteError::NotLeader { .. }) if self.electing() => {
                 let node = self.node;
@@ -909,8 +1063,14 @@ impl<M: Machine> Group<M> {
 impl<M: Machine> RpcTarget for Group<M> {
     fn handle(&self, request: RpcRequest) -> BoxFuture<RpcResponse> {
         let raft = self.raft();
+        let holds_votes = self.holds_votes();
         Box::pin(async move {
             match request {
+                // A core that just started does not vote yet (`vote_hold`): the candidate
+                // counts no vote from it.
+                RpcRequest::Vote(_) if holds_votes => {
+                    RpcResponse::Error("not voting yet: this group's Raft core just started".into())
+                }
                 RpcRequest::Append(r) => match raft.append_entries(r).await {
                     Ok(r) => RpcResponse::Append(r),
                     Err(e) => RpcResponse::Error(e.to_string()),
@@ -1081,6 +1241,8 @@ pub struct Engine {
     pacing: Arc<network::HeartbeatPacing>,
     config: Config,
     groups: Arc<RwLock<HashMap<GroupId, Arc<dyn RpcTarget>>>>,
+    /// Whether leaders serve strong reads from a lease ([`Engine::set_read_lease`]).
+    read_lease: Arc<AtomicBool>,
     /// Whether the heartbeat ticker ([`heartbeat_ticker`]) runs.
     ticking: AtomicBool,
     /// Whether the size-aware snapshot supervisor ([`snapshot_supervisor`])
@@ -1172,6 +1334,7 @@ impl Engine {
             groups: Arc::new(RwLock::new(HashMap::new())),
             ticking: AtomicBool::new(false),
             snapshotting: AtomicBool::new(false),
+            read_lease: Arc::new(AtomicBool::new(false)),
             factory: RwLock::new(None),
             removals: Removals::default(),
         }))
@@ -1358,11 +1521,14 @@ impl Engine {
                 applied_tx,
                 closed: AtomicBool::new(false),
                 restarts: AtomicU64::new(0),
+                read_lease: Arc::clone(&self.read_lease),
+                core_started: std::sync::Mutex::new(std::time::Instant::now()),
             },
             shared,
             state,
             applied_rx,
             propose_lock: Mutex::new(()),
+            lease: std::sync::Mutex::new(None),
             caught_up: std::sync::atomic::AtomicU64::new(0),
         });
         // Checked under the lock a removal takes the group out under: a
@@ -1487,6 +1653,16 @@ impl Engine {
             });
         }
         out
+    }
+
+    /// Have every group's leader serve strong reads from a lease, without a majority round,
+    /// for a while after each round ([`Group::read_strong`]), and every group's Raft core
+    /// refuse to vote for the longest election timeout after it starts. Off by default: the
+    /// lease assumes this node's monotonic clock runs at the followers' rate, which the
+    /// caller vouches for (the node checks its clock source).
+    /// ([Strong views](https://calimero-network.github.io/core/protocol/reads/))
+    pub fn set_read_lease(&self, on: bool) {
+        self.read_lease.store(on, Ordering::Release);
     }
 
     /// Dispatch an RPC that arrived from a peer.

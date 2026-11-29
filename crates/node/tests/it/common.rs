@@ -196,6 +196,7 @@ impl Cluster {
                     },
                     read_wait: Duration::from_secs(2),
                     sys_read_lease: Duration::ZERO,
+                    app_read_lease: Some(true),
                     refresh_rotate_after: calimero_node::api::REFRESH_ROTATE_AFTER,
                     // Tests sign up many accounts on one node; a test of the pace sets its own.
                     sign_ups_per_minute: 100_000,

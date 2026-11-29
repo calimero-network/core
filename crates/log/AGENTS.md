@@ -13,6 +13,12 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `ensure_linearizable` and built again if entries committed meanwhile, so the
   builder may run twice (`FnMut`). Regression:
   `a_stale_build_by_a_deposed_leader_never_applies`.
+- Read leases (`Engine::set_read_lease`, off by default): after a majority round that confirmed it
+  leads, a leader serves `read_strong` at its commit index without a round until the round's start
+  plus `lease_len` (the shortest election timeout less a tenth, at least 50 ms), while it still
+  leads the same term with the same membership; and every group's Raft core refuses to vote for
+  `vote_hold` (the longest election timeout) after it starts, since openraft forgets its leader
+  lease on a restart. Regressions: `tests/lease.rs`.
 - Every leadership confirmation (`confirm_leader`: `read_strong`, a `Reply`, a build's term)
   retries a round that missed a majority once per heartbeat, up to `election_max_ms`: one
   slow heartbeat round (each waits one `heartbeat_ms`) is not a lost leader. Regression:

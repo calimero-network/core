@@ -202,6 +202,12 @@ pub struct Config {
     /// credential it just rotated.
     /// <https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh>
     pub sys_read_lease: Duration,
+    /// Whether an app's leader serves strong reads from a read lease, without a majority round
+    /// per read (`calimero_log::Engine::set_read_lease`): `Some(on)` as set, `None` (auto)
+    /// only where this node's clock source is the CPU's own counter (`tsc`, which a TDX
+    /// guest's host cannot slow), since the lease assumes the nodes' clocks run at one rate.
+    /// <https://calimero-network.github.io/core/protocol/reads/#strong-views-use-a-lease>
+    pub app_read_lease: Option<bool>,
     /// How long a refresh token serves the refreshes that present it before
     /// one of them exchanges it in the system log
     /// (`api::REFRESH_ROTATE_AFTER` in production). Zero: every refresh
@@ -1140,6 +1146,9 @@ impl Node {
             Arc::clone(&peer_transport) as Arc<dyn Transport>,
             config.raft.clone(),
         )?;
+        let lease = config.app_read_lease.unwrap_or_else(trusted_clock);
+        engine.set_read_lease(lease);
+        info!(lease, "app read lease");
         // Before any group starts: a store older than mero-kms has seen
         // never serves (`rollback`).
         let checkpoints = match &config.rollback {
@@ -4459,4 +4468,12 @@ pub struct OutboundLog {
     pub entries: Vec<calimero_outbound::AuditEntry>,
     /// A replica did not answer, so some of its runs' requests may be missing.
     pub partial: bool,
+}
+
+/// Whether this node's clock source is the CPU's own time-stamp counter (`tsc`): under TDX the
+/// host cannot change its rate, while a paravirtual clock (`kvm-clock`) is the host's to set.
+/// The read lease (`Config::app_read_lease`) is on by default only then.
+fn trusted_clock() -> bool {
+    std::fs::read_to_string("/sys/devices/system/clocksource/clocksource0/current_clocksource")
+        .is_ok_and(|s| s.trim() == "tsc")
 }
