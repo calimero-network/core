@@ -288,6 +288,7 @@ The leader decides each pending step and logs it as a `pipelineStep` entry (star
 A step starts when every step it needs succeeded; one whose need failed is `upstreamFailed`; the run is `succeeded` when every step succeeded or was skipped, `succeededWithFailures` when besides that a fan-out tolerated failed items, `cancelled` when it was cancelled, else `failed`.
 A step that cannot be built fails with `TOO_MANY_ITEMS`, `TOO_MANY_INPUTS` (past 10,000 files), `ARGS_TOO_LARGE`, `RUN_TOO_LARGE` (one run's arguments and inputs past what one decision may carry), `BAD_REF`, `NO_RESULT`, `BAD_RESULT` or `RESULTS_TOO_LARGE`; a pipeline whose definition cannot be found fails its steps with `PIPELINE_UNAVAILABLE`.
 Only those who may handle the app's files (its owner and its organization's members) start, cancel or retry a run, even where an `anyone` grant admits others (`403`); anyone who reaches the app reads it without results or file hashes.
+A linked app of the same organization starts, reads and cancels runs of its own ([Runs an app starts](#runs-an-app-starts)).
 
 **Step rows.** The pipeline run's record (a hidden row, `rows::CPIPE`) keeps only counters and flags per step, so completing a step rewrites a record whose size does not grow with its fan-out.
 Each step run's outputs, result and cache key live in a hidden row of their own (`rows::CITEM`, keyed `<pipeline run>/<step>/<index>`), written once when that run ends or is answered from the cache; every finished run has one, an empty one for a run that failed.
@@ -355,6 +356,33 @@ Whether it fits depends on the wave: a small pool starts fewer runs at once, and
 Apply judges the same sum again from the record alone and refuses a decision that would pass the cap.
 Cached runs cost nothing.
 The view shows `cost` (`maxCost`, `priceVersion`, `table`, `worstCase`), `costSoFar` and each step's `cost`.
+
+### Runs an app starts
+
+An app uses another app's pipelines as it uses its methods: a [synchronous cross-app call](/protocol/xcall/#synchronous-calls-and-views) naming the pipeline app, which the node answers itself.
+`calimero_sdk::pipeline` makes the three of them.
+
+| Method | Kind | Arguments | Answer |
+| --- | --- | --- | --- |
+| `pipeline.start` | call | `{ pipeline, start: { inputs?, params?, maxCost?, idempotencyKey? } }` | `{ run, worstCase? }`, as the start route |
+| `pipeline.get` | view | `{ run }` | the run, as `GET /apps/{app}/pipeline-runs/{run}` shows it to those who handle the app's files |
+| `pipeline.cancel` | call | `{ run }` | `null` |
+
+A method name holds no dot in an app's ABI, so these are never a method of the target.
+The node admits the calling app on the latest system state: the pipeline app must be linked under one of its references, created with it or attached by whoever manages both (`403 FORBIDDEN` otherwise), and both must be in one organization.
+It judges the app alone: a person's [delegation](/protocol/xcall/#as-the-person) never applies, and a read-only member's run views a run but starts and cancels none.
+The run's `caller` is `{ "kind": "app", "app": <the calling app> }`.
+The app reads and cancels only the runs it started; any other run is `404`, as an unknown one.
+It sees its run's results and file hashes, since it chose the run's inputs and the owner linked it to do so.
+It may use any file the pipeline app holds whose id it knows, and no file of its own: another id is `410 INPUT_EXPIRED`.
+The pipeline app's payer pays, `maxCost` is optional, and the app counts against the pipeline app's 8 running runs.
+
+An `idempotencyKey` is the calling app's own: the same string from a person or another app starts another run.
+Without one, the node uses the call's own key, derived from the calling run's, so a re-run of the calling method answers the run it already started.
+A start whose answer outlasts the calling run's wait (3 s) may still be logged, and the retry answers it.
+An answer over 1 MiB is refused like any synchronous call's, so a run with very many outputs is read through the pipeline app's own routes.
+
+A start by an app is in the pipeline app's log only from the cluster version that brings `pipelineAppCaller`: below it the start is refused `409 FEATURE_NOT_ACTIVE`.
 
 ### Validate and estimate
 
@@ -812,6 +840,7 @@ The only caches are of immutable data: `Node::pipeline_by_hash` and `caps_of_com
 #### Routes
 
 - Start, cancel and retry need `api::may_handle_files` (`403 FORBIDDEN` otherwise).
+- An app's `pipeline.start`, `pipeline.get` and `pipeline.cancel` are routed by `NodeXcall` to `api::pipelines::for_app`, which judges the link (`linked_app`) and shares the start (`start_launch`) with the route.
 - Start and cancel travel to the leader as the host commands `__pipeline_start` and `__pipeline_cancel`; reads use the reserved view `__pipeline_run` (`PIPELINE_VIEW`).
 - **Retry** (`api/pipelines.rs::retry`) refuses a running run (`STILL_RUNNING`), checks `limits` with `check_limits` and starts through the same `start_launch` as a start.
   `retry_of` and per-step `limits` (`calimero_pipeline::Limits`) are applied in `build_step` with `Limits::overridden_by`, then clamped to the caps; apply refuses limits for a step the run lacks.
