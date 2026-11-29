@@ -1,6 +1,7 @@
 //! The cluster tests' key-value fixture (v1's `apps/kv-store`, cut to what the
 //! cluster tests call). Method names and arguments are the ABI's camelCase ones.
 
+use calimero_sdk::pipeline as pipeline_runs;
 use calimero_sdk::prelude::*;
 use calimero_sdk::Request;
 
@@ -94,6 +95,12 @@ fn who() -> String {
 #[derive(serde::Serialize)]
 struct HopArgs {
     fanout: u32,
+}
+
+/// `{ run }`, as `viewWithRun` sends it.
+#[derive(serde::Serialize)]
+struct RunArg<'a> {
+    run: &'a str,
 }
 
 /// `setFromApp`'s arguments, as an xcall sends them.
@@ -484,6 +491,47 @@ impl Kv {
     /// Asks app `app`'s `whoView` synchronously: whom it saw this run serve.
     pub async fn ask_who(&mut self, app: String) -> app::Result<String> {
         env::xcall_view(&app, "whoView", &NoArgs {}).await
+    }
+
+    /// Starts a run of `pipeline` on the pipeline app `app` over files it holds, and answers
+    /// the run's id; with `stall`, then runs until the node's deadline stops it.
+    pub async fn pipeline_start(
+        &mut self,
+        app: String,
+        pipeline: String,
+        inputs: std::collections::BTreeMap<String, Vec<String>>,
+        key: Option<String>,
+        stall: Option<bool>,
+    ) -> app::Result<String> {
+        let start = pipeline_runs::Start {
+            inputs,
+            idempotency_key: key,
+            ..Default::default()
+        };
+        let started = pipeline_runs::start(&app, &pipeline, &start).await?;
+        while stall == Some(true) {
+            let _ = std::hint::black_box(env::random_bytes(1 << 20));
+        }
+        Ok(started.run)
+    }
+
+    /// The run `run` of the pipeline app `app`, as JSON text.
+    #[app::view]
+    pub async fn pipeline_get(&self, app: String, run: String) -> app::Result<String> {
+        Ok(pipeline_runs::get(&app, &run).await?.to_string())
+    }
+
+    /// Cancels the run `run` of the pipeline app `app`.
+    pub async fn pipeline_cancel(&mut self, app: String, run: String) -> app::Result<()> {
+        pipeline_runs::cancel(&app, &run).await
+    }
+
+    /// Views `method` of app `app` with `{ run }`, as a hand-written xcall would.
+    #[app::view]
+    pub async fn view_with_run(&self, app: String, method: String, run: String) -> app::Result<()> {
+        let _seen: Option<calimero_sdk::__private::serde_json::Value> =
+            env::xcall_view(&app, &method, &RunArg { run: &run }).await?;
+        Ok(())
     }
 
     /// Calls `slowBump { key, spins }` on apps `a` and `b` together (`app::join!`): one

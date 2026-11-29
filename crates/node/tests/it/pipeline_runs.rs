@@ -4,6 +4,7 @@
 //! alone (a compute-only app).
 
 use crate::common;
+use crate::component_cluster::mpk_using;
 use common::UploadBytes as _;
 
 use std::time::{Duration, Instant};
@@ -390,6 +391,330 @@ impl Rig {
             .unwrap()
             .read_local(|m, _| m.runs_page(100, None).0)
     }
+}
+
+const CALLER: &str = "com.test.caller";
+
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+impl Rig {
+    /// An instance of an app whose release `uses` the pipeline package as `jobs`
+    /// (`apps/fixture-kv`), not yet linked to anything.
+    async fn calling_app(&self, name: &str) -> String {
+        let uses =
+            json!({ "jobs": { "package": "com.test.job", "range": "^1", "mode": "attach" } });
+        let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+        let wasm = common::component("fixture-kv");
+        let _installed = self
+            .alice
+            .packages()
+            .upload(mpk_using(CALLER, "1.0.0", &wasm, &key, &[], uses), None)
+            .await
+            .unwrap();
+        self.alice
+            .apps()
+            .create(typed(
+                json!({ "name": name, "package": CALLER, "version": "1.0.0" }),
+            ))
+            .await
+            .map(|a| a.app_id)
+            .unwrap()
+    }
+
+    /// Alice attaches the pipeline app to `caller`'s `jobs` reference, with her passkey.
+    async fn link(&mut self, caller: &str) {
+        let body = typed(json!({ "app": self.app }));
+        let _row = self
+            .alice
+            .apps()
+            .link(caller, "jobs", body, Some(&mut self.pk))
+            .await
+            .unwrap();
+    }
+
+    /// `caller`'s `pipelineStart` of the rig's pipeline app, run by alice: the run's id.
+    async fn app_start(
+        &self,
+        caller: &str,
+        pipeline: &str,
+        inputs: Value,
+        key: Option<&str>,
+    ) -> Result<String, calimero_client::Error> {
+        let args = json!({ "app": self.app, "pipeline": pipeline, "inputs": inputs, "key": key });
+        let answer = self
+            .alice
+            .apps()
+            .call(caller, "pipelineStart", Some(args), None, None)
+            .await?;
+        Ok(answer.result.as_str().unwrap().to_owned())
+    }
+
+    /// `caller`'s `pipelineGet` of `run`: the view it was shown.
+    async fn app_get(&self, caller: &str, run: &str) -> Result<Value, calimero_client::Error> {
+        let args = json!({ "app": self.app, "run": run });
+        let answer = self
+            .alice
+            .apps()
+            .view(caller, "pipelineGet", Some(args), None, None)
+            .await?;
+        Ok(serde_json::from_str(answer.result.as_str().unwrap()).unwrap())
+    }
+
+    async fn app_cancel(&self, caller: &str, run: &str) -> Result<(), calimero_client::Error> {
+        let args = json!({ "app": self.app, "run": run });
+        let _done = self
+            .alice
+            .apps()
+            .call(caller, "pipelineCancel", Some(args), None, None)
+            .await?;
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_starts_reads_and_cancels_runs_of_its_linked_pipeline_app() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let site = rig.calling_app("site").await;
+    rig.link(&site).await;
+    let file = rig.upload(b"some document").await;
+
+    let run = rig
+        .app_start(&site, "chain", json!({ "docs": [file] }), None)
+        .await
+        .unwrap();
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    assert_eq!(done["caller"], json!({ "kind": "app", "app": site }));
+    let seen = rig.app_get(&site, &run).await.unwrap();
+    assert_eq!(seen["state"], "succeeded", "{seen}");
+    assert_eq!(
+        seen["steps"]["c"]["result"], done["steps"]["c"]["result"],
+        "the app reads what its run answered"
+    );
+    assert!(!seen["steps"]["c"]["result"].is_null(), "{seen}");
+
+    let slow = rig.app_start(&site, "slow", json!({}), None).await.unwrap();
+    rig.app_cancel(&site, &slow).await.unwrap();
+    let cancelled = rig.ended(&slow).await;
+    assert_eq!(cancelled["state"], "cancelled", "{cancelled}");
+}
+
+/// The `error` and `message` of the refusal an app's cross-app call passed on.
+fn refusal(e: calimero_client::Error) -> (String, String) {
+    let fields = &e.details().unwrap_or_else(|| panic!("{e}"))["fields"];
+    let of = |k: &str| fields[k].as_str().unwrap_or_default().to_owned();
+    (of("error"), of("message"))
+}
+
+impl Rig {
+    /// Every pipeline run the pipeline app keeps.
+    async fn runs(&self) -> Vec<Value> {
+        let listed = self.alice.pipeline_runs(&self.app).await.unwrap();
+        listed["runs"].as_array().unwrap().clone()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_a_linked_app_of_the_organization_uses_a_pipeline_apps_runs() {
+    let mut rig = Rig::start(&[]).await;
+    let site = rig.calling_app("site").await;
+    let e = rig.app_start(&site, "slow", json!({}), None).await;
+    assert_eq!(refusal(e.unwrap_err()).0, "FORBIDDEN", "never linked");
+    assert!(rig.runs().await.is_empty(), "the refusal logged nothing");
+
+    let other_org = rig.alice.orgs().create("other org", None, None).await;
+    let other_org = serde_json::to_value(other_org.unwrap()).unwrap()["orgId"].clone();
+    let outsider = rig
+        .alice
+        .apps()
+        .create(typed(json!({
+            "name": "outsider", "package": CALLER, "version": "1.0.0", "org": other_org
+        })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let e = rig.app_start(&outsider, "slow", json!({}), None).await;
+    let (_, message) = refusal(e.unwrap_err());
+    assert_eq!(message, "no such app in this organization");
+
+    rig.link(&site).await;
+    let run = rig.app_start(&site, "slow", json!({}), None).await.unwrap();
+    let _row = rig
+        .alice
+        .apps()
+        .unlink(&site, "jobs", Some(&mut rig.pk))
+        .await
+        .unwrap();
+    let e = rig.app_start(&site, "slow", json!({}), None).await;
+    assert_eq!(refusal(e.unwrap_err()).0, "FORBIDDEN", "unlinked: start");
+    let e = rig.app_get(&site, &run).await;
+    assert_eq!(refusal(e.unwrap_err()).0, "FORBIDDEN", "unlinked: read");
+    let e = rig.app_cancel(&site, &run).await;
+    assert_eq!(refusal(e.unwrap_err()).0, "FORBIDDEN", "unlinked: cancel");
+    assert_eq!(rig.run(&run).await["state"], "running");
+    assert_eq!(rig.runs().await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_reads_and_cancels_only_its_own_runs() {
+    let mut rig = Rig::start(&[]).await;
+    let site = rig.calling_app("site").await;
+    rig.link(&site).await;
+    let shop = rig.calling_app("shop").await;
+    rig.link(&shop).await;
+    let by_alice = rig.start_run("slow", json!({}), json!({})).await;
+    let by_shop = rig.app_start(&shop, "slow", json!({}), None).await.unwrap();
+    for run in [&by_alice, &by_shop, &"nope".to_owned()] {
+        let e = rig.app_get(&site, run).await;
+        assert_eq!(refusal(e.unwrap_err()).0, "NOT_FOUND", "read {run}");
+        let e = rig.app_cancel(&site, run).await;
+        assert_eq!(refusal(e.unwrap_err()).0, "NOT_FOUND", "cancel {run}");
+    }
+    for run in [&by_alice, &by_shop] {
+        let seen = rig.run(run).await;
+        assert_eq!(seen["cancelRequested"], false, "{seen}");
+    }
+}
+
+/// A view reaches no start or cancel: either would log an entry on the pipeline app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_apps_view_neither_starts_nor_cancels_a_run() {
+    let mut rig = Rig::start(&[]).await;
+    let site = rig.calling_app("site").await;
+    rig.link(&site).await;
+    let run = rig.app_start(&site, "slow", json!({}), None).await.unwrap();
+    for method in ["pipeline.start", "pipeline.cancel"] {
+        let args = json!({ "app": rig.app, "method": method, "run": run });
+        let e = rig
+            .alice
+            .apps()
+            .view(&site, "viewWithRun", Some(args), None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(refusal(e).0, "BAD_PIPELINE_CALL", "{method}");
+    }
+    assert_eq!(rig.run(&run).await["cancelRequested"], false);
+    assert_eq!(rig.runs().await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_passes_only_files_the_pipeline_app_holds() {
+    let mut rig = Rig::start(&[]).await;
+    let site = rig.calling_app("site").await;
+    rig.link(&site).await;
+    let own = rig.alice.upload_bytes(&site, b"the site's".to_vec()).await;
+    let own = own.unwrap()["id"].clone();
+    let e = rig
+        .app_start(&site, "chain", json!({ "docs": [own] }), None)
+        .await;
+    let (code, message) = refusal(e.unwrap_err());
+    assert_eq!(code, "INPUT_EXPIRED");
+    assert!(
+        message.contains("an app cannot pass its own files"),
+        "{message}"
+    );
+    assert!(rig.runs().await.is_empty(), "the refusal logged nothing");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_apps_idempotency_key_is_its_own() {
+    let mut rig = Rig::start(&[]).await;
+    let site = rig.calling_app("site").await;
+    rig.link(&site).await;
+    let shop = rig.calling_app("shop").await;
+    rig.link(&shop).await;
+    let file = rig.upload(b"some document").await;
+    let docs = json!({ "docs": [file] });
+    let person = rig
+        .alice
+        .start_pipeline_run_with(
+            &rig.app,
+            "chain",
+            json!({ "inputs": docs, "idempotencyKey": "k" }),
+        )
+        .await
+        .unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let start = async |app: &str| rig.app_start(app, "chain", docs.clone(), Some("k")).await;
+    let first = start(&site).await.unwrap();
+    assert_eq!(start(&site).await.unwrap(), first, "the same app, again");
+    let other = start(&shop).await.unwrap();
+    assert!(first != person && other != person && first != other);
+
+    let changed = rig.upload(b"another document").await;
+    let e = rig
+        .app_start(&site, "chain", json!({ "docs": [changed] }), Some("k"))
+        .await;
+    assert_eq!(refusal(e.unwrap_err()).0, "IDEMPOTENCY_KEY_REUSED");
+
+    let keyless = || rig.app_start(&site, "chain", docs.clone(), None);
+    assert_ne!(
+        keyless().await.unwrap(),
+        keyless().await.unwrap(),
+        "two calls without a key are two runs"
+    );
+    assert_eq!(rig.runs().await.len(), 5);
+}
+
+/// A calling run that timed out after its start is not logged, so a retry runs it again: it
+/// must answer the run already started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_rerun_of_the_calling_method_answers_the_run_it_started() {
+    let mut rig = Rig::start_with(&[], |cfg| {
+        // The wall clock ends the stalled run, never its fuel.
+        cfg.budget = Some(calimero_app_host::Budget {
+            fuel: u64::MAX,
+            ..calimero_app_host::Budget::call()
+        });
+    })
+    .await;
+    let site = rig.calling_app("site").await;
+    rig.link(&site).await;
+    let call = |stall: bool| {
+        let args = json!({
+            "app": rig.app, "pipeline": "slow", "inputs": {}, "stall": stall
+        });
+        let (apps, site) = (rig.alice.apps(), &site);
+        async move {
+            apps.call(site, "pipelineStart", Some(args), Some("once"), None)
+                .await
+        }
+    };
+    let e = call(true).await.unwrap_err();
+    assert_eq!(e.code(), Some("TIMEOUT"), "{e}");
+    let started = rig.runs().await;
+    assert_eq!(started.len(), 1, "the stalled run had started its run");
+    let again = call(false).await.unwrap().result;
+    assert_eq!(again, started[0]["id"]);
+    assert_eq!(rig.runs().await.len(), 1);
+}
+
+/// The start entry names an app as its caller only from the cluster version that brings
+/// `pipelineAppCaller`; a person's start is not held back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_apps_start_waits_for_the_cluster_version() {
+    let mut rig = Rig::start_with(&[], |cfg| {
+        if cfg.node_id == 3 {
+            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0-rc.39"));
+        }
+    })
+    .await;
+    let site = rig.calling_app("site").await;
+    rig.link(&site).await;
+    let e = rig.app_start(&site, "slow", json!({}), None).await;
+    let (code, message) = refusal(e.unwrap_err());
+    assert_eq!(code, "FEATURE_NOT_ACTIVE", "{message}");
+    assert!(
+        message.contains("pipelineAppCaller needs cluster version 1.0.0-rc.40"),
+        "{message}"
+    );
+    assert!(rig.runs().await.is_empty(), "the refusal logged nothing");
+    let _person = rig.start_run("slow", json!({}), json!({})).await;
+
+    calimero_node::testing::advertise_cluster_version(&rig.c.urls[2], None);
+    let _run = rig.app_start(&site, "slow", json!({}), None).await.unwrap();
+    assert_eq!(rig.runs().await.len(), 2);
 }
 
 fn step_run(v: &Value, step: &str) -> String {
