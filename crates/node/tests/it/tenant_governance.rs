@@ -6,9 +6,6 @@
 //! such command carries the actor's standing, read from the tenant at propose, so
 //! a later admin governs like the owner does
 //! ([design note](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md)).
-//!
-//! The break this guards shows only with the cutover on (`shard::ACTIVE`); with
-//! it off every command and read is on the one system group.
 
 use calimero_client::types::OrgRole;
 use serde_json::json;

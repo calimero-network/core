@@ -156,13 +156,12 @@ async fn refuse_sign_up(node: &Node, invite: Option<&str>) -> Result<(), ApiErro
     let key = invite.map(crate::proof::invite_key);
     let now = now_secs();
     let judge = |s: &SystemState| s.admits_key(key.as_deref().map(|k| (k, now))).map(|_| ());
-    // An organization invite on its tenant group (the cutover on) is judged
+    // An organization invite on its tenant group is judged
     // there, where its uses and expiry are: root knows only that it exists.
     let on_tenant = |node: &Node| {
         let org = key
             .as_deref()
-            .and_then(|k| node.sys(|s| s.invite_org.get(k).cloned()))
-            .filter(|_| crate::system::shard::ACTIVE)?;
+            .and_then(|k| node.sys(|s| s.invite_org.get(k).cloned()))?;
         Some(node.sys_org(&org, |s| {
             s.invites.get(key.as_deref().unwrap_or_default()).map_or(
                 Err(crate::system::Rejection::sign_up(
@@ -464,7 +463,6 @@ async fn sign_up_confirmed(
     });
     let redeem_on_tenant = invite
         .as_ref()
-        .filter(|_| crate::system::shard::ACTIVE)
         .map(|r| (r.invite_key.clone(), r.signature.clone()));
     let _ok = node
         .sys_write(&SystemCmd::CreateAccount {
@@ -482,7 +480,7 @@ async fn sign_up_confirmed(
     // The session the sign-up opened lives in its session group once sessions
     // shard: put it there.
     node.put_root_session(&session.hash()).await?;
-    // With the cutover on, an organization invite lives on its tenant group:
+    // An organization invite lives on its tenant group:
     // root admitted the account by its directory, the tenant redeems it now.
     if let Some((invite_key, signature)) = redeem_on_tenant {
         let (org, redeemer) = node.sys(|s| {
@@ -861,27 +859,24 @@ async fn refresh(
     }
     check_holder(&rec, &old_hash, body.holder_proof.as_ref())?;
     // The read-index rounds this refresh needs, each made once and the two
-    // together: root's for its origin, its passkey (root's once sessions shard)
-    // and a kept token's checks; the session group's for a kept token's record.
-    let sharded = crate::system::shard::ACTIVE;
+    // together: root's for its origin, its passkey (root's) and a kept token's
+    // checks; the session group's for a kept token's record.
     let keepable = keepable(&node, &rec, now_secs());
-    let root_round = rec.origin.is_some() || (sharded && rec.passkey.is_some()) || keepable;
-    let group_round = sharded && keepable;
+    let root_round = rec.origin.is_some() || rec.passkey.is_some() || keepable;
+    let group_round = keepable;
     let (root_fresh, group_fresh) =
         futures_util::future::join(async { !root_round || node.sys_fresh().await }, async {
             !group_round || node.session_fresh(&rec.session).await
         })
         .await;
     // A session opened with a passkey the account no longer has is over: its
-    // records are its session group's once sessions shard, the passkeys
-    // root's, so judged here on root's directory, fresh.
-    if sharded {
-        if let Some(passkey) = &rec.passkey {
-            if node.sys(|s| s.credentials.get(passkey) != Some(&rec.account)) {
-                return Err(ApiError::unauthenticated(
-                    "the passkey this session used was removed",
-                ));
-            }
+    // records are its session group's, the passkeys root's, so judged here on
+    // root's directory, fresh.
+    if let Some(passkey) = &rec.passkey {
+        if node.sys(|s| s.credentials.get(passkey) != Some(&rec.account)) {
+            return Err(ApiError::unauthenticated(
+                "the passkey this session used was removed",
+            ));
         }
     }
     // Judged on the cluster's latest state: a removal made through another

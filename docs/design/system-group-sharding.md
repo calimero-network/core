@@ -1,10 +1,14 @@
 # Design: system-group tenant sharding (O5)
 
-Status: **design + seam** (draft). This note specifies how the single
-control-plane group splits by tenant, and ships alongside the first code seam
-(`crates/node/src/system/shard.rs`). It changes no behaviour on its own; the
-migration it describes is a hard, versioned change that lands behind a feature
-gate and a declared cutover.
+Status: **shipped, 1.0.0-rc.40, a hard cutover.** The single-group path and the
+`shard::ACTIVE` switch are gone: every cluster runs the root group, a tenant group
+per organization and the session groups. A cluster on an earlier release is
+recreated, not rolled (`.github/upgrade-from`, mdma's `CUTOVERS`,
+[Compatibility](../src/content/docs/operate/compatibility.mdx)). The sections below
+keep the design and the bring-up record as it was written, so they still speak of
+the switch; "At scale" records what the cutover buys and costs. Open: a multi-node
+validation on separate machines, root keeping the sessions it hands to session
+groups, and sign-ups writing root twice.
 
 This is the O5 item of the performance design. Read it with the system-group
 chapter (`docs/src/content/docs/protocol/system-group.mdx`) and the upgrades

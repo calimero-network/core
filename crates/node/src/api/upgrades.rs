@@ -1024,9 +1024,9 @@ async fn start_run_with(
     };
     // A publisher's run spans organizations its own tenant does not hold: the
     // apps root's mirror finds go with the entry.
-    let published = crate::system::shard::ACTIVE.then(|| {
-        node.sys(|s| s.upgrade_run_apps(&org, &run, &who.consent, by_release, who.owner_approves))
-    });
+    let published = Some(
+        node.sys(|s| s.upgrade_run_apps(&org, &run, &who.consent, by_release, who.owner_approves)),
+    );
     let stored = node
         .sys_write(&SystemCmd::StartUpgradeRun {
             org: org.clone(),
@@ -1057,7 +1057,7 @@ async fn start_run_with(
             // An app of another organization (a publisher's run) noted its
             // outcome on its own tenant's copy of the run: the run's tenant
             // learns it here.
-            if crate::system::shard::ACTIVE && app_org != org {
+            if app_org != org {
                 let outcome = node.sys_org(&app_org, |s| {
                     let r = s.orgs.get(&org)?.upgrade_runs.get(&run_id)?;
                     r.failed

@@ -191,9 +191,7 @@ pub(crate) async fn set_outbound_approval(
         .iter()
         .filter_map(|o| node.standing(o, &[&account]).map(|b| *b))
         .collect();
-    let reads_version = crate::system::shard::ACTIVE
-        .then(|| outbound_release_fresh(node, &body.package, &account).map(|v| v.version))
-        .flatten();
+    let reads_version = outbound_release_fresh(node, &body.package, &account).map(|v| v.version);
     Ok(Json(
         node.sys_write(&SystemCmd::SetOutboundApproval {
             scope,

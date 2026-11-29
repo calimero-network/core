@@ -388,7 +388,7 @@ async fn internal_system(
     // Route to the command's shard, as the local propose path does, so a
     // tenant-scoped command forwarded here from another node's propose lands on
     // this node's tenant group, not the root group (which would refuse it as the
-    // wrong shard). While the cutover is off every command routes to root
+    // wrong shard)
     // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     let shard = node.shard_of(&cmd);
     let bytes = serde_json::to_vec(&cmd).map_err(|e| ApiError::internal(&e.to_string()))?;

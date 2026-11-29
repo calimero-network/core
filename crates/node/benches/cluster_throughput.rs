@@ -86,7 +86,7 @@ struct Row {
     /// measures it.
     system_entries: Option<f64>,
     /// Entries the session groups appended per second over the row (sessions
-    /// sharded, the cutover on), when the row measures it.
+    /// sharded), when the row measures it.
     session_entries: Option<f64>,
 }
 

@@ -603,7 +603,7 @@ pub struct Node {
     /// yet a behaviour change.
     tenants: RwLock<HashMap<crate::types::OrgId, Arc<Group<SystemMachine>>>>,
     /// The session groups this node hosts (`shard::SESSION_SHARDS`), by shard:
-    /// the session family, sharded by session id once the cutover is on.
+    /// the session family, sharded by session id.
     sessions: RwLock<BTreeMap<u32, Arc<Group<SystemMachine>>>>,
     /// Each session group's read-index rounds, shared by the callers that
     /// arrive together and leased as root's are (`ReadRounds`), by shard.
@@ -1573,18 +1573,16 @@ impl Node {
     }
 
     /// Read the system state that holds organization `org`'s own data: its
-    /// tenant group once the org structure has moved there and the cutover is on
-    /// (`shard::ACTIVE`), otherwise the root group. The reader a request or a
+    /// tenant group, or root for an organization root no longer has. The reader a request or a
     /// page uses to look up an org's members, teams, metadata or settings, so it
     /// follows the org to its shard without every caller knowing where it lives.
     /// A node that is a system voter hosts every tenant group, so this reads
     /// locally; a node that does not host it falls back to root
     /// (`Node::system_shard`) until forwarding lands.
     pub fn sys_org<R>(&self, org: &str, f: impl FnOnce(&SystemState) -> R) -> R {
-        use crate::system::shard;
         // An organization root no longer has (deleted) is read from root, where
         // it is gone, whatever its tenant group still holds.
-        if shard::ACTIVE && self.sys(|s| s.tenant_groups.contains_key(org)) {
+        if self.sys(|s| s.tenant_groups.contains_key(org)) {
             // A tenant this node does not host, or has not seeded yet (an
             // organization made a moment ago), is read through root's mirror of
             // it: for a new organization, the record `CreateOrg` wrote.
@@ -1625,24 +1623,18 @@ impl Node {
     /// the cross-shard access read the sharded control plane performs.
     #[must_use]
     pub fn org_of(&self, org: &str) -> Option<crate::types::Org> {
-        // The tenant group is authoritative for the whole record once the
-        // cutover is on (root mirrors it, `system::tenant_sync`).
+        // The tenant group is authoritative for the whole record (root mirrors
+        // it, `system::tenant_sync`).
         self.sys_org(org, |s| s.orgs.get(org).cloned())
     }
 
     /// The standing of `accounts` in organization `org`
     /// (`types::Org::standing_of`), read from the organization's own shard, for
     /// a governance command that applies on the root group to carry
-    /// (`SystemState::org_judged`). `None` while the cutover is off: every
-    /// command then applies where the membership is, and the entry is the bytes
-    /// it was before
-    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    /// (`SystemState::org_judged`;
+    /// <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     #[must_use]
     pub(crate) fn standing(&self, org: &str, accounts: &[&str]) -> Option<Box<crate::types::Org>> {
-        use crate::system::{shard, Area};
-        if !(shard::ACTIVE && shard::flipped(Area::Orgs)) {
-            return None;
-        }
         self.sys_org(org, |s| {
             s.orgs
                 .get(org)
@@ -1673,9 +1665,8 @@ impl Node {
     /// offerer is judged too), each of `also`, and every organization holding a
     /// deployer grant — each read from its own shard, for a deployment command
     /// to carry to root and for the gates to read through the `_with` readers
-    /// (`SystemState::judged_orgs`). Empty while the cutover is off: every read
-    /// is then root's, and the entry is the bytes it was before
-    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    /// (`SystemState::judged_orgs`;
+    /// <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     #[must_use]
     pub(crate) fn deployment_standings(
         &self,
@@ -1683,10 +1674,7 @@ impl Node {
         deployment: Option<&str>,
         also: &[&crate::system::Deployer],
     ) -> Vec<crate::types::Org> {
-        use crate::system::{shard, Area, Deployer};
-        if !(shard::ACTIVE && shard::flipped(Area::Orgs)) {
-            return Vec::new();
-        }
+        use crate::system::Deployer;
         let (orgs, offerer) = self.sys(|s| {
             let mut owners: Vec<Deployer> = also.iter().map(|d| (*d).clone()).collect();
             owners.extend(s.cluster_owner.clone());
@@ -1829,12 +1817,9 @@ impl Node {
         }
     }
 
-    /// The session group session `session` lives in, when sessions shard and
-    /// this node hosts it; `None`: root holds it.
+    /// The session group session `session` lives in, when this node hosts it;
+    /// `None`: read root's copy.
     pub(crate) fn session_home(&self, session: &str) -> Option<Arc<Group<SystemMachine>>> {
-        if !crate::system::shard::ACTIVE {
-            return None;
-        }
         self.hosted_session(crate::system::shard::session_shard(session))
     }
 
@@ -1850,9 +1835,7 @@ impl Node {
     /// Read the state that holds the session refresh token `token` names
     /// (`shard::refresh_shard`; root for an unsharded token).
     pub fn refresh_sys<R>(&self, token: &str, f: impl FnOnce(&SystemState) -> R) -> R {
-        let group = crate::system::shard::refresh_shard(token)
-            .filter(|_| crate::system::shard::ACTIVE)
-            .and_then(|k| self.hosted_session(k));
+        let group = crate::system::shard::refresh_shard(token).and_then(|k| self.hosted_session(k));
         match group {
             Some(g) => g.read_local(|m, _| f(&m.state)),
             None => self.sys(f),
@@ -1862,7 +1845,7 @@ impl Node {
     /// Bring the state holding refresh token `token`'s session up to its
     /// group's committed state ([`Node::sys_fresh`] for root).
     pub(crate) async fn refresh_fresh(&self, token: &str) -> bool {
-        match crate::system::shard::refresh_shard(token).filter(|_| crate::system::shard::ACTIVE) {
+        match crate::system::shard::refresh_shard(token) {
             Some(k) => self.session_group_fresh(k).await,
             None => self.sys_fresh().await,
         }
@@ -1871,12 +1854,8 @@ impl Node {
     /// Bring session `session`'s state up to its group's committed state
     /// ([`Node::sys_fresh`] for root).
     pub(crate) async fn session_fresh(&self, session: &str) -> bool {
-        if crate::system::shard::ACTIVE {
-            self.session_group_fresh(crate::system::shard::session_shard(session))
-                .await
-        } else {
-            self.sys_fresh().await
-        }
+        self.session_group_fresh(crate::system::shard::session_shard(session))
+            .await
     }
 
     /// A read-index round on session group `k`: its leader's applied index
@@ -1913,11 +1892,8 @@ impl Node {
 
     /// After root opened a session (a sign-up's, an account recovery's): put it
     /// into its session group, where its exchanges and revocation go once
-    /// sessions shard (`PutSession`). Nothing with the cutover off.
+    /// sessions shard (`PutSession`).
     pub(crate) async fn put_root_session(&self, hash: &str) -> Result<(), ApiError> {
-        if !crate::system::shard::ACTIVE {
-            return Ok(());
-        }
         // A root write this node forwarded to the leader answers before it
         // applies here: catch up first, or the session is never put.
         let mut found = self.sys(|s| s.refresh.get(hash).cloned());
@@ -1943,16 +1919,13 @@ impl Node {
     /// (`RevokeAllSessions`, a finished account recovery), or those opened
     /// with `passkey` (`RemovePasskey`): revoke those its session groups hold
     /// too, one entry each (`RevokeShardSessions`), all at once. How many were
-    /// revoked there. Nothing with the cutover off.
+    /// revoked there.
     pub(crate) async fn revoke_sessions_everywhere(
         &self,
         actor: &str,
         now: u64,
         passkey: Option<&str>,
     ) -> u64 {
-        if !crate::system::shard::ACTIVE {
-            return 0;
-        }
         // Every group at once: an account-wide revocation should not take
         // sixteen round trips in a row.
         let cmds: Vec<SystemCmd> = (0..crate::system::shard::SESSION_SHARDS)
@@ -1977,14 +1950,10 @@ impl Node {
     /// removal waits for (`ops_remove_node`). Asked on the system leader, a
     /// system voter, which hosts every such group: one it does not host yet,
     /// or hosts without having joined it, counts as lagging too, or removing
-    /// the nodes that do hold it could leave it without a quorum. `None` with
-    /// the cutover off.
+    /// the nodes that do hold it could leave it without a quorum.
     #[must_use]
     pub(crate) fn system_family_lagging(&self) -> Option<GroupId> {
         use crate::system::shard;
-        if !shard::ACTIVE {
-            return None;
-        }
         let mut want = self.system.status().voters;
         want.sort_unstable();
         let tenants: Vec<(crate::types::OrgId, u64)> = self.sys(|s| {
@@ -2219,8 +2188,7 @@ impl Node {
     }
 
     /// Test hook: the entries every session group this node hosts has in its
-    /// log, summed: where the session family's writes go once sessions shard
-    /// (0 with the cutover off).
+    /// log, summed: where the session family's writes go.
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn session_log_entries(&self) -> u64 {
@@ -2228,14 +2196,6 @@ impl Node {
             .iter()
             .map(|g| g.status().last_log.unwrap_or(0))
             .sum()
-    }
-
-    /// Test hook: whether this build shards the control plane by tenant
-    /// (`shard::ACTIVE`), for a test whose checks differ with the cutover.
-    #[cfg(feature = "testing")]
-    #[must_use]
-    pub const fn sharding_active() -> bool {
-        crate::system::shard::ACTIVE
     }
 
     /// Test hook: the organization app `app` belongs to as organization
@@ -2312,12 +2272,10 @@ impl Node {
         let out = self.sys_propose(cmd).await?;
         // A sign-in applied on its session group: root takes its account's half.
         if let SystemCmd::CreateRefresh { record, .. } = cmd {
-            if crate::system::shard::ACTIVE {
-                let _noted = Box::pin(self.sys_propose(&SystemCmd::NoteSignIn {
-                    record: record.clone(),
-                }))
-                .await;
-            }
+            let _noted = Box::pin(self.sys_propose(&SystemCmd::NoteSignIn {
+                record: record.clone(),
+            }))
+            .await;
         }
         Ok(out)
     }
@@ -2330,8 +2288,7 @@ impl Node {
     /// catch up proposes it, and `apply` judges it.
     /// Spec: <https://calimero-network.github.io/core/protocol/system-group/#judged-before-it-is-proposed>
     async fn sys_prejudge(&self, cmd: &SystemCmd) -> Result<(), ApiError> {
-        // Judged on the shard that will apply it: with the cutover on, an
-        // organization's commands apply on its tenant group, whose membership and
+        // Judged on the shard that will apply it: an organization's commands apply on its tenant group, whose membership and
         // invites root's copy does not hold.
         let routed = self.shard_of(cmd);
         if let crate::system::shard::ShardId::Session(k) = &routed {
@@ -2389,17 +2346,15 @@ impl Node {
     /// [`Node::sys_write`] past the gate: only for `SetClusterVersion`, which
     /// the gate itself logs ([`Node::raise_cluster_version_once`] checks it on
     /// what every node supports).
-    /// The shard a system command's state belongs to: its org's tenant group
-    /// when its area has moved there (`shard::flipped`) and the cutover is on
-    /// (`shard::ACTIVE`), otherwise the root group. While the cutover is off this
-    /// is always the root group, so routing is behaviour-preserving. Both the
+    /// The shard a system command's state belongs to: its session's group, its
+    /// org's tenant group when its area lives there (`shard::flipped`), else the
+    /// root group. Both the
     /// local propose path ([`Node::sys_propose`]) and the peer-forward handler
     /// (`api::internal::internal_system`) resolve it this way, so a command that
     /// forwards to another node's leader still lands on the right shard
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     pub(crate) fn shard_of(&self, cmd: &SystemCmd) -> crate::system::shard::ShardId {
-        use crate::system::shard;
-        self.sys(|s| cmd.shard_in(s, shard::ACTIVE))
+        self.sys(|s| cmd.shard_in(s))
     }
 
     pub(crate) async fn sys_propose(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
@@ -3629,10 +3584,8 @@ impl Node {
         // these groups until the routing flip; forming them early lets a tenant
         // group be ready the moment its org's first command is routed to it.
         // The session groups (sessions sharded by session id), hosted on the
-        // system voters as tenant groups are; only with the cutover on.
-        if crate::system::shard::ACTIVE
-            && self.system.status().voters.contains(&self.config.node_id)
-        {
+        // system voters as tenant groups are.
+        if self.system.status().voters.contains(&self.config.node_id) {
             for k in 0..crate::system::shard::SESSION_SHARDS {
                 if let Err(e) = self.ensure_session_group(k).await {
                     let error_kind = crate::log_safe::kind(e.as_ref());
@@ -3643,7 +3596,7 @@ impl Node {
         // Every system-family group this node still leads is tended, a system
         // voter or not: a node replaced out of the system group hands its groups
         // to the new voters before it goes, or they die with it.
-        if crate::system::shard::ACTIVE {
+        {
             let sessions: Vec<(u32, Arc<Group<SystemMachine>>)> = self
                 .sessions
                 .read()
@@ -3709,9 +3662,8 @@ impl Node {
         let seeded = g.read_local(|m, _| m.state.orgs.contains_key(&org));
         // Bring the tenant to root's cluster-wide marks (cluster version,
         // rule marks), which its `apply` judges by: without them a
-        // tenant applies under the earliest rules. Only while the cutover
-        // is on, when tenants apply commands at all.
-        if seeded && crate::system::shard::ACTIVE && g.status().is_leader {
+        // tenant applies under the earliest rules.
+        if seeded && g.status().is_leader {
             let lag = g.read_local(|m, _| {
                 self.sys(|root| crate::system::tenant_marks_lag(&org, &m.state, root))
             });
@@ -3881,14 +3833,11 @@ impl Node {
         }
     }
 
-    /// App `app_id`'s record from its organization's tenant group, when the
-    /// cutover is on and this node hosts that group: its organization as root's
+    /// App `app_id`'s record from its organization's tenant group, when this
+    /// node hosts that group: its organization as root's
     /// mirror names it, else any hosted tenant holding it (an app made a moment
     /// ago, not mirrored yet).
     pub(crate) fn tenant_app(&self, app_id: &str) -> Option<AppRecord> {
-        if !crate::system::shard::ACTIVE {
-            return None;
-        }
         let named = self.sys(|s| s.apps.get(app_id).map(|a| a.org.clone()));
         if let Some(app) = named
             .and_then(|org| self.hosted_tenant(&org))

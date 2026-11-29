@@ -436,7 +436,7 @@ pub(super) async fn request(
         _ => &[],
     };
     node.require_features(features).await?;
-    // An organization's invites live on its tenant group (with the cutover on):
+    // An organization's invites live on its tenant group:
     // a revocation is judged where they are.
     if let OrgAsk::RevokeInvite(sub) = ask {
         let org = sub.org.clone();

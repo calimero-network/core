@@ -5,8 +5,6 @@
 //! ([design note](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md),
 //! "The `Apps` flip: tenants authoritative, root mirrors").
 //!
-//! With the cutover off (`shard::ACTIVE`, `Node::sharding_active`) the same
-//! flow runs on the one system group, and only the shard checks are skipped.
 
 use calimero_client::types::OrgRole;
 use calimero_client::Client;
@@ -107,9 +105,8 @@ async fn each_organizations_apps_live_on_its_tenant_and_move_with_their_data() {
     holds(&alice, &a, "alpha").await;
     holds(&bob, &b, "beta").await;
 
-    let sharded = calimero_node::Node::sharding_active();
     let group = |app: &str| c.nodes[0].as_ref().unwrap().node.sys(|s| s.apps[app].group);
-    if sharded {
+    {
         // Each tenant allocates its apps' groups from its own block.
         let (ga, gb) = (group(&a), group(&b));
         assert!(ga >= 1 << 40 && gb >= 1 << 40, "{ga} {gb}");
@@ -143,7 +140,7 @@ async fn each_organizations_apps_live_on_its_tenant_and_move_with_their_data() {
         .unwrap();
     assert_eq!(moved["org"], json!(globex), "{moved}");
     holds(&alice, &a, "alpha").await;
-    if sharded {
+    {
         let in_globex = Some(globex.clone());
         crate::harness::poll::eventually(
             crate::harness::poll::EVENTUALLY,

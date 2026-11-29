@@ -3529,8 +3529,8 @@ impl SystemState {
                     .get(key)
                     .is_some_and(|org| self.orgs.contains_key(org))
                 {
-                    // The invite lives on its organization's tenant group (the
-                    // cutover on): root admits by its routing directory, and the
+                    // The invite lives on its organization's tenant group (
+                    // sharded): root admits by its routing directory, and the
                     // redemption is the tenant's, after the account exists.
                     Admission::OrgInvite
                 } else {
@@ -4612,8 +4612,7 @@ impl SystemState {
     /// judges who acts in it: the `standing` the command carries
     /// ([`crate::types::Org::standing_of`], read from the organization's tenant
     /// group at propose) when it is this organization's, else this state's own
-    /// copy — what every command read before tenant sharding, and still reads
-    /// with the cutover off, when no standing is carried. A standing of another
+    /// copy, when no standing is carried. A standing of another
     /// organization is never used.
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>)
     #[must_use]
@@ -6631,8 +6630,7 @@ impl SystemCmd {
         self.scope_of()
     }
 
-    /// Whether this command applies on its organization's tenant group once the
-    /// cutover is on: every command of the areas moved there (`shard::flipped`:
+    /// Whether this command applies on its organization's tenant group: every command of the areas moved there (`shard::flipped`:
     /// the organization's structure, its apps and their updates), and the
     /// organization-scoped commands of the governance areas that write the
     /// organization's or its apps' records (egress, its release and outbound
@@ -6688,18 +6686,14 @@ impl SystemCmd {
         }
     }
 
-    /// The shard this command applies on under the sharding (`active`): its
-    /// session's group, its organization's tenant group (read from `s`,
-    /// [`Self::tenant_in`]), or root.
+    /// The shard this command applies on: its session's group, its
+    /// organization's tenant group (read from `s`, [`Self::tenant_in`]), or root.
     #[must_use]
-    pub(crate) fn shard_in(&self, s: &SystemState, active: bool) -> shard::ShardId {
-        if !active {
-            return shard::ShardId::Root;
-        }
+    pub(crate) fn shard_in(&self, s: &SystemState) -> shard::ShardId {
         if let Some(k) = self.session_group() {
             return shard::ShardId::Session(k);
         }
-        shard::shard_for(true, self.tenant_in(s))
+        shard::shard_for(self.tenant_in(s))
     }
 
     /// The organization whose tenant group applies this command
@@ -6764,7 +6758,7 @@ impl SystemCmd {
             // An invite and its redemption live in the organization's tenant
             // group: the invite carries its org directly; the redemption's org is
             // resolved from the root `invite_org` directory at propose and baked
-            // in (`None` only with the cutover off, then cluster-routed to root).
+            // in (`None`: cluster-routed to root, where the invite is not).
             Self::CreateInvite { invite, .. } => Scope::Org(invite.org.clone()),
             Self::RedeemInvite { org: Some(org), .. } => Scope::Org(org.clone()),
             // The invite routing directory is cluster-wide root state.
@@ -7315,8 +7309,7 @@ pub enum SystemCmd {
         /// same organization — the resolve-at-propose the sharded control plane
         /// needs, since `apply` cannot read another shard
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-        /// Absent in an entry logged before sharding, or with the cutover off; the
-        /// checks then read the organization from this (root) state as before.
+        /// Absent: the checks read the organization from this state.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         org: Option<Box<crate::types::Org>>,
         /// A unit's member created from its instance's deployment (`app.deployment`): the
@@ -7440,8 +7433,8 @@ pub enum SystemCmd {
         /// read at propose from the organization's own shard (its tenant group
         /// once the control plane is sharded): `apply` runs on the root group,
         /// whose copy of the organization holds only what `CreateOrg` wrote, so
-        /// it judges the actor against this instead. Absent with the cutover
-        /// off, then read from root as before
+        /// it judges the actor against this instead. Absent: read from this state's
+        /// own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
@@ -7470,8 +7463,8 @@ pub enum SystemCmd {
         /// read at propose from the organization's own shard (its tenant group
         /// once the control plane is sharded): `apply` runs on the root group,
         /// whose copy of the organization holds only what `CreateOrg` wrote, so
-        /// it judges the actor against this instead. Absent with the cutover
-        /// off, then read from root as before
+        /// it judges the actor against this instead. Absent: read from this state's
+        /// own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
@@ -7502,8 +7495,8 @@ pub enum SystemCmd {
         /// read at propose from the organization's own shard (its tenant group
         /// once the control plane is sharded): `apply` runs on the root group,
         /// whose copy of the organization holds only what `CreateOrg` wrote, so
-        /// it judges the actor against this instead. Absent with the cutover
-        /// off, then read from root as before
+        /// it judges the actor against this instead. Absent: read from this state's
+        /// own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
@@ -7532,8 +7525,8 @@ pub enum SystemCmd {
         /// The app's organization as its own shard (its tenant group) holds it,
         /// baked at propose: `apply` runs on the root group and cannot read
         /// another shard, so it judges the owner's and the new owner's membership
-        /// against this rather than root's copy. Absent with the cutover off,
-        /// then read from root as before
+        /// against this rather than root's copy. Absent: read from this
+        /// state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         org: Option<Box<crate::types::Org>>,
@@ -7582,12 +7575,12 @@ pub enum SystemCmd {
         /// limits, as that release did.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         org_quotas: bool,
-        /// With the cutover on, the move applies on the target organization's
+        /// The move applies on the target organization's
         /// tenant group, which holds neither the app nor its source: the app's
         /// record, the source organization's record and its members' accounts,
         /// read at propose from the source's tenant, so the target judges the
-        /// move whole; the source then lets the app go (`ReleaseApp`). Absent
-        /// with the cutover off, when one group holds both
+        /// move whole; the source then lets the app go (`ReleaseApp`). Absent:
+        /// judged on this state's own records
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         app: Option<Box<AppRecord>>,
@@ -7602,7 +7595,7 @@ pub enum SystemCmd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payer: Option<Box<MovePayer>>,
     },
-    /// The second half of a `MoveApp` with the cutover on: the source
+    /// The second half of a `MoveApp`: the source
     /// organization's tenant group lets app `app_id` go to `to_org`, once the
     /// target applied the move. Carries the move's own consent, judged again
     /// here against the source's records (the actor manages the app where it
@@ -7719,8 +7712,8 @@ pub enum SystemCmd {
         owner_in_team: bool,
         /// The app's organization from its own shard (its tenant group), baked
         /// at propose so `apply` on the root group judges who may set access and
-        /// validates the grants against it, not root's copy. Absent with the
-        /// cutover off
+        /// validates the grants against it, not root's copy. Absent: read from
+        /// this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         org: Option<Box<crate::types::Org>>,
@@ -8153,8 +8146,8 @@ pub enum SystemCmd {
         /// read at propose from the organization's own shard (its tenant group
         /// once the control plane is sharded): `apply` runs on the root group,
         /// whose copy of the organization holds only what `CreateOrg` wrote, so
-        /// it judges the actor against this instead. Absent with the cutover
-        /// off, then read from root as before
+        /// it judges the actor against this instead. Absent: read from this state's
+        /// own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
@@ -8213,7 +8206,7 @@ pub enum SystemCmd {
         /// propose from each organization's own shard: `apply` runs on the root
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor against these (keyed by their own
-        /// `org_id`). Empty with the cutover off, then read from root as before
+        /// `org_id`). Empty: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
@@ -8235,7 +8228,7 @@ pub enum SystemCmd {
         /// propose from each organization's own shard: `apply` runs on the root
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor against these (keyed by their own
-        /// `org_id`). Empty with the cutover off, then read from root as before
+        /// `org_id`). Empty: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
@@ -8311,7 +8304,7 @@ pub enum SystemCmd {
         /// propose from each organization's own shard: `apply` runs on the root
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor against these (keyed by their own
-        /// `org_id`). Empty with the cutover off, then read from root as before
+        /// `org_id`). Empty: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
@@ -8333,8 +8326,8 @@ pub enum SystemCmd {
         /// The organizations the offered release serves, each read from its own
         /// shard (its tenant group) at propose, so `apply` on the root group can
         /// judge whether the manager sees the release (a member of an
-        /// organization it serves) without reading another shard. Empty with the
-        /// cutover off, then the check reads root as before
+        /// organization it serves) without reading another shard. Empty: the
+        /// check reads this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         serving: Vec<crate::types::Org>,
@@ -8344,7 +8337,7 @@ pub enum SystemCmd {
         /// propose from each organization's own shard: `apply` runs on the root
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor against these (keyed by their own
-        /// `org_id`). Empty with the cutover off, then read from root as before
+        /// `org_id`). Empty: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
@@ -8364,7 +8357,7 @@ pub enum SystemCmd {
         /// propose from each organization's own shard: `apply` runs on the root
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor against these (keyed by their own
-        /// `org_id`). Empty with the cutover off, then read from root as before
+        /// `org_id`). Empty: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
@@ -8435,7 +8428,7 @@ pub enum SystemCmd {
         /// propose from each organization's own shard: `apply` runs on the root
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor against these (keyed by their own
-        /// `org_id`). Empty with the cutover off, then read from root as before
+        /// `org_id`). Empty: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
@@ -8457,7 +8450,7 @@ pub enum SystemCmd {
         /// propose from each organization's own shard: `apply` runs on the root
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor against these (keyed by their own
-        /// `org_id`). Empty with the cutover off, then read from root as before
+        /// `org_id`). Empty: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
@@ -8475,7 +8468,7 @@ pub enum SystemCmd {
         /// propose from each organization's own shard: `apply` runs on the root
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor against these (keyed by their own
-        /// `org_id`). Empty with the cutover off, then read from root as before
+        /// `org_id`). Empty: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
@@ -8493,7 +8486,7 @@ pub enum SystemCmd {
         /// propose from each organization's own shard: `apply` runs on the root
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor against these (keyed by their own
-        /// `org_id`). Empty with the cutover off, then read from root as before
+        /// `org_id`). Empty: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
@@ -8523,7 +8516,7 @@ pub enum SystemCmd {
         /// propose from each organization's own shard: `apply` runs on the root
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor against these (keyed by their own
-        /// `org_id`). Empty with the cutover off, then read from root as before
+        /// `org_id`). Empty: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
@@ -8543,7 +8536,7 @@ pub enum SystemCmd {
         /// propose from each organization's own shard: `apply` runs on the root
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor against these (keyed by their own
-        /// `org_id`). Empty with the cutover off, then read from root as before
+        /// `org_id`). Empty: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
@@ -8566,16 +8559,16 @@ pub enum SystemCmd {
         /// read at propose from each one's own shard: `apply` runs on the root
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor, and which release it reads, against
-        /// these (keyed by their own `org_id`). Empty with the cutover off, then
-        /// read from root as before
+        /// these (keyed by their own `org_id`). Empty: read from this
+        /// state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
         /// The newest release of the package the actor reads, as root's mirror
         /// of every organization finds it at propose: an actor may read a
         /// private release through an instance in another organization, which
-        /// this organization's tenant group (where it applies, the cutover on)
-        /// does not hold. Absent with the cutover off
+        /// this organization's tenant group (where it applies)
+        /// does not hold. Absent: none is read
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reads_version: Option<String>,
@@ -8599,8 +8592,8 @@ pub enum SystemCmd {
         /// read at propose from the organization's own shard (its tenant group
         /// once the control plane is sharded): `apply` runs on the root group,
         /// whose copy of the organization holds only what `CreateOrg` wrote, so
-        /// it judges the actor against this instead. Absent with the cutover
-        /// off, then read from root as before
+        /// it judges the actor against this instead. Absent: read from this state's
+        /// own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
@@ -8759,7 +8752,7 @@ pub enum SystemCmd {
         owner_in_team: bool,
         /// The app's organization from its own shard (its tenant group), baked
         /// at propose so `apply` on root judges owner and admin against it.
-        /// Absent with the cutover off
+        /// Absent: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         org: Option<Box<crate::types::Org>>,
@@ -8812,10 +8805,10 @@ pub enum SystemCmd {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         owner_approves: bool,
         /// A publisher's run covers instances in many organizations, which
-        /// the publisher's tenant group (where the run applies, the cutover on)
+        /// the publisher's tenant group (where the run applies)
         /// does not hold: the apps it covers, as root's mirror finds them at
-        /// propose ([`SystemState::published_run_apps`]). Absent with the
-        /// cutover off, when one group holds them all
+        /// propose ([`SystemState::published_run_apps`]). Absent: the
+        /// apps this state holds
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         published: Option<Vec<AppId>>,
@@ -8826,7 +8819,7 @@ pub enum SystemCmd {
     },
     /// Node-written: record on run `run_id` of organization `org` how one of
     /// its apps in **another** organization fared (`error`: why it failed;
-    /// none: done). With the cutover on, that app's upgrade applies on its own
+    /// none: done). That app's upgrade applies on its own
     /// organization's tenant group, which notes it only on its copy of the run;
     /// the run's own tenant learns it from this. Applied only where the run is
     /// and the app is one of it
@@ -8853,10 +8846,10 @@ pub enum SystemCmd {
         #[serde(default)]
         consent: Value,
         /// The account's identity (its passkeys), read from the root account
-        /// directory at propose: with the cutover on this applies on the
+        /// directory at propose: this applies on the
         /// organization's tenant group, which holds only its members' accounts
         /// (`SeedTenant`), so it registers a new member from the entry, as
-        /// `RedeemInvite` registers its redeemer. Absent with the cutover off
+        /// `RedeemInvite` registers its redeemer. Absent: none is registered
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         member: Option<Box<Account>>,
@@ -9059,8 +9052,7 @@ pub enum SystemCmd {
         /// The organization this invite belongs to, resolved at propose from the
         /// root `invite_org` directory so the command routes to that org's tenant
         /// group (the invite record and the membership both live there). Absent
-        /// in an entry proposed with the cutover off, which stays on root as
-        /// before
+        /// when the directory names none: it then routes to root
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         org: Option<OrgId>,
@@ -9070,8 +9062,7 @@ pub enum SystemCmd {
         /// a seeded member, so the tenant does not hold their account. Trusted at
         /// the same attestation boundary as the tenant seed's member projection;
         /// the redemption itself is authorized by the bearer token, re-verified
-        /// on the tenant against its own invite record. Absent with the cutover
-        /// off.
+        /// on the tenant against its own invite record.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         redeemer: Option<Box<Account>>,
         /// A redemption that changes nothing for `account` (a member at the
@@ -9335,9 +9326,27 @@ pub struct SystemMachine {
     /// Which shard this machine is: the cluster-wide `Root` (group 1), or an
     /// organization's `Tenant` group. `apply` judges each command against this —
     /// a command routes to, and so applies on, exactly the shard that owns it
-    /// ([`shard::owns`]); one that reaches the wrong shard is a routing bug,
+    /// ([`SystemCmd::shard_in`]); one that reaches the wrong shard is a routing bug,
     /// refused rather than applied. Defaults to `Root`.
     role: shard::ShardId,
+    /// Unit tests only: a machine made with `default()` applies every shard's
+    /// commands, so one machine exercises every area's rules; one made with
+    /// [`Self::new`] checks its role as a node's does.
+    #[cfg(test)]
+    every_shard: EveryShard,
+}
+
+/// Whether a unit test's machine applies every shard's commands (see
+/// `SystemMachine::every_shard`): yes unless it was made for a role.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+struct EveryShard(bool);
+
+#[cfg(test)]
+impl Default for EveryShard {
+    fn default() -> Self {
+        Self(true)
+    }
 }
 
 impl SystemMachine {
@@ -9347,7 +9356,32 @@ impl SystemMachine {
         Self {
             cluster,
             role,
+            #[cfg(test)]
+            every_shard: EveryShard(false),
             ..Self::default()
+        }
+    }
+
+    /// Unit tests only: the machine of the cluster named `cluster` that applies
+    /// every shard's commands, as `default()`'s does.
+    #[cfg(test)]
+    pub(crate) fn every_shard(cluster: &str) -> Self {
+        Self {
+            cluster: cluster.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether `apply` checks that a command routed to this machine's role
+    /// (always, but for a unit test's `default()` machine).
+    const fn checks_its_shard(&self) -> bool {
+        #[cfg(test)]
+        {
+            !self.every_shard.0
+        }
+        #[cfg(not(test))]
+        {
+            true
         }
     }
 
@@ -9411,23 +9445,24 @@ impl SystemMachine {
     fn run(&mut self, mut cmd: SystemCmd) -> Result<Value, Rejection> {
         // This command routed to this shard, so this shard owns it: one that
         // reaches the wrong system shard is a routing bug, refused not applied
-        // ([`shard::owns`]). `SeedTenant` is the node's own seed, written
-        // straight to its tenant group. While the cutover is off every command
-        // owns on root, so this is behaviour-preserving.
+        // ([`SystemCmd::shard_in`]). `SeedTenant` and the sync commands are the
+        // node's own, written straight to the group they keep in step.
         // On a tenant, a command for an app (or invite) it does not hold is its
         // own still, and is refused by its own rules (`no such app`).
-        let mut routed = cmd.shard_in(&self.state, shard::ACTIVE);
+        let mut routed = cmd.shard_in(&self.state);
         if let (shard::ShardId::Tenant(org), shard::ShardId::Root) = (&self.role, &routed) {
             if cmd.on_tenant() {
                 routed = shard::ShardId::Tenant(org.clone());
             }
         }
-        if !matches!(
-            cmd,
-            SystemCmd::SeedTenant { .. }
-                | SystemCmd::SyncTenantMarks { .. }
-                | SystemCmd::SyncTenantRoot { .. }
-        ) && routed != self.role
+        if self.checks_its_shard()
+            && !matches!(
+                cmd,
+                SystemCmd::SeedTenant { .. }
+                    | SystemCmd::SyncTenantMarks { .. }
+                    | SystemCmd::SyncTenantRoot { .. }
+            )
+            && routed != self.role
         {
             return Err("this command reached the wrong system shard".into());
         }

@@ -579,8 +579,7 @@ fn authorize_replicas(
 
 /// Load what a `MoveApp` carries for the target's tenant group to judge it:
 /// the app and its source organization where this state lacks them, and the
-/// source's members' accounts. `None` for a move that carries nothing (the
-/// cutover off); else whether the app was loaded, and the source loaded.
+/// source's members' accounts. `None` for a move that carries nothing; else whether the app was loaded, and the source loaded.
 fn moved_in(
     state: &mut SystemState,
     app_id: &str,
@@ -865,7 +864,7 @@ fn create_app(
     // membership, capability, installer, grant and team checks all judge against
     // this one rather than root's copy
     // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    // `None` (an entry logged before sharding, or with the cutover off) reads
+    // `None` (the entry carries none) reads
     // the organization from this state as before.
     let org = org.as_ref().or_else(|| state.orgs.get(&app.org));
     check_bundle(

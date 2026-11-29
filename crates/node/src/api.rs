@@ -1074,11 +1074,9 @@ async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal
     let (claims, issuer) = signed_session(node, token).await?;
     let (sys_index, _caught_up) = node.sys_fresh_index().await;
     let issuer_release = session_issuer_serves(node, &claims, issuer)?;
-    // A session's revocation is its session group's once sessions shard
-    // (root's otherwise), judged at that group's read index.
-    if crate::system::shard::ACTIVE {
-        let _caught_up = node.session_fresh(&claims.session).await;
-    }
+    // A session's revocation is its session group's, judged at that group's
+    // read index.
+    let _caught_up = node.session_fresh(&claims.session).await;
     if node.session_sys(&claims.session, |s| {
         s.revoked_sessions.contains(&claims.session)
     }) {
@@ -1366,12 +1364,8 @@ pub struct NewSession {
 /// the token alone; opaque to clients either way.
 pub(crate) fn refresh_token_for(session: &str) -> String {
     let random = b64url(&random::<32>());
-    if crate::system::shard::ACTIVE {
-        let k = crate::system::shard::session_shard(session);
-        format!("{}{random}", crate::system::shard::refresh_prefix(k))
-    } else {
-        format!("rt_{random}")
-    }
+    let k = crate::system::shard::session_shard(session);
+    format!("{}{random}", crate::system::shard::refresh_prefix(k))
 }
 
 impl NewSession {
@@ -2206,10 +2200,10 @@ pub(crate) async fn still_admitted(node: &Node, p: &Principal, app_id: &str) -> 
 }
 
 /// Whether `p`'s session (if it is one) is still unrevoked where its records
-/// live: its session group once sessions shard, at that group's read index
-/// (root's check is [`Principal::admitted_on`]'s).
+/// live: its session group, at that group's read index (root's check is
+/// [`Principal::admitted_on`]'s).
 pub(crate) async fn session_live(node: &Node, p: &Principal) -> bool {
-    let Some(c) = p.session.as_ref().filter(|_| crate::system::shard::ACTIVE) else {
+    let Some(c) = p.session.as_ref() else {
         return true;
     };
     node.session_fresh(&c.session).await

@@ -9,8 +9,8 @@
 //!
 //! - the sign-up phase: sign-ups per second and their latency (a morning rush);
 //! - the load phase: actions per second, each kind's p50 / p99 and errors;
-//! - the system log's entries per second (and the session groups' with the
-//!   cutover on), the bound the control plane puts on a cluster's users;
+//! - the root system log's and the session groups' entries per second, the
+//!   bound the control plane puts on a cluster's users;
 //! - this process's resident memory after the sign-ups and at the end;
 //! - the root system state's snapshot (one JSON document, written at every
 //!   checkpoint and sent whole to a node that joins or falls behind): its size
@@ -178,7 +178,7 @@ impl Target {
     }
 
     /// The entries the session groups hold, summed, as the first running node
-    /// sees them (here only; 0 with the cutover off).
+    /// sees them (here only).
     fn session_log(&self) -> Option<u64> {
         let c = self.local.as_ref()?;
         c.nodes
@@ -445,15 +445,8 @@ async fn main() {
     );
     if o.urls.is_empty() {
         println!(
-            "{} organizations, {} people, {} nodes here, cutover {}",
-            o.orgs,
-            o.users,
-            o.nodes,
-            if calimero_node::Node::sharding_active() {
-                "on"
-            } else {
-                "off"
-            }
+            "{} organizations, {} people, {} nodes here",
+            o.orgs, o.users, o.nodes
         );
     } else {
         println!(
@@ -666,7 +659,6 @@ async fn main() {
         "signedUp": people.len(),
         "nodes": nodes,
         "urls": o.urls,
-        "cutover": c.local.as_ref().map(|_| calimero_node::Node::sharding_active()),
         "thinkMs": o.think.as_millis() as u64,
         "sysReadLeaseMs": o.sys_lease.as_millis() as u64,
         "signUp": {

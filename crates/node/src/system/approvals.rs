@@ -400,7 +400,7 @@ fn set_outbound_approval(
     // the newest of all); entries logged below private releases apply as they did.
     let gated = state.cluster_brings(cluster_version::Feature::PrivateReleases)
         && *scope != ReleaseScope::Cluster;
-    // With the cutover on, the release the actor reads comes with the entry,
+    // The release the actor reads comes with the entry,
     // as root's mirror of every organization found it.
     let newest = match reads_version {
         Some(version) if gated => record.versions.get(version),

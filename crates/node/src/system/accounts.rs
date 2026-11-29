@@ -228,7 +228,7 @@ fn check_sign_up_invite(
     account: &Account,
     redemption: &SignUpRedemption,
 ) -> Result<(), Rejection> {
-    // An organization invite on its tenant group (the cutover on) is named by
+    // An organization invite on its tenant group is named by
     // root's routing directory; the tenant judges it when it redeems it.
     if !state.invites.contains_key(&redemption.invite_key)
         && !state.sign_up_invites.contains_key(&redemption.invite_key)

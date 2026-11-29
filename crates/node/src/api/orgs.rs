@@ -645,11 +645,7 @@ pub(crate) async fn set_member_role(
     let args = json!({ "account": account, "role": role });
     let consent = org_consent(node, p, &org, "__set_org_role", &args, confirm).await?;
     // The member's account, from the root directory, for the tenant to register.
-    let member = if crate::system::shard::ACTIVE {
-        node.sys(|s| s.accounts.get(&account).cloned().map(Box::new))
-    } else {
-        None
-    };
+    let member = node.sys(|s| s.accounts.get(&account).cloned().map(Box::new));
     let _ok = node
         .sys_write(&SystemCmd::SetOrgRole {
             org,
@@ -1371,14 +1367,12 @@ pub(crate) async fn create_invite(
     // in the root routing directory first, so the redeem path can find the
     // invite's tenant from the token alone; the directory carries no authority
     // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    if crate::system::shard::ACTIVE {
-        let _ok = node
-            .sys_write(&SystemCmd::BindInvite {
-                invite_key: invite_key.clone(),
-                org: org.clone(),
-            })
-            .await?;
-    }
+    let _ok = node
+        .sys_write(&SystemCmd::BindInvite {
+            invite_key: invite_key.clone(),
+            org: org.clone(),
+        })
+        .await?;
     let _ok = node
         .sys_write(&SystemCmd::CreateInvite {
             invite_key,
@@ -1498,20 +1492,16 @@ pub(crate) async fn redeem_invite(node: &Node, account: String, token: &str) -> 
     // new member from the entry alone (they are not yet a seeded member). The
     // redemption stays authorized by the bearer token, re-checked on the tenant
     // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    let (org, redeemer) = if crate::system::shard::ACTIVE {
-        // The invite's `BindInvite` may have committed through another node: read
-        // the directory at a read index, or the redemption finds no org and
-        // routes to root, where the invite is not.
-        let _caught_up = node.sys_fresh().await;
-        node.sys(|s| {
-            (
-                s.invite_org.get(&invite_key).cloned(),
-                s.accounts.get(&account).cloned().map(Box::new),
-            )
-        })
-    } else {
-        (None, None)
-    };
+    // The invite's `BindInvite` may have committed through another node: read
+    // the directory at a read index, or the redemption finds no org and routes
+    // to root, where the invite is not.
+    let _caught_up = node.sys_fresh().await;
+    let (org, redeemer) = node.sys(|s| {
+        (
+            s.invite_org.get(&invite_key).cloned(),
+            s.accounts.get(&account).cloned().map(Box::new),
+        )
+    });
     let v = node
         .sys_write(&SystemCmd::RedeemInvite {
             invite_key,
