@@ -306,21 +306,6 @@ async fn the_usage_routes_answer_identified_peers_only() {
 
 // ---------------------------------------------------------- decision proofs
 
-/// The system leader, by index.
-async fn system_leader(c: &Cluster) -> usize {
-    for _ in 0..100 {
-        if let Some(i) = (0..c.nodes.len()).find(|i| {
-            c.nodes[*i]
-                .as_ref()
-                .is_some_and(|r| r.node.system.status().is_leader)
-        }) {
-            return i;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("no system leader");
-}
-
 /// The node that leads organization `org`'s tenant group.
 async fn org_leader(c: &Cluster, org: &str) -> usize {
     for _ in 0..100 {
