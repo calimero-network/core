@@ -995,8 +995,11 @@ Building it surfaced one constraint that decides the key:
   sessions root holds).
 
 **What landed.** `shard::SESSION_SHARDS` (16) session groups at the top of the
-tenant id range, hosted on the system voters and following them, each led by its
-preferred voter (`shard % voters`) so the session load spreads; a group the first
+tenant id range, voted on by the system voters and following them, and held by
+every other member of the system group as a learner (so no node reads a session
+from root's copy). Each is meant to be led by its preferred voter
+(`shard % voters`) so the session load spreads, but `calimero_log::Group::transfer_leader`
+is a stub today, so leadership stays where elections put it; a group the first
 voter could not initialize yet (voters not all known at start) is initialized on a
 later reconcile. Refresh tokens of a sharded session are `rt_s<shard>.<random>`
 (`shard::refresh_prefix`, opaque to clients); `UseRefresh`, `CreateRefresh`,
