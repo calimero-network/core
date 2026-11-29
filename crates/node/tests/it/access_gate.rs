@@ -197,6 +197,29 @@ impl ProxiedCluster {
             .find(|i| self.nodes[*i].node.system.status().is_leader)
             .expect("a system leader")
     }
+
+    /// A node that leads neither root nor `org`'s tenant group: holding it holds back no
+    /// leader. Their leaders spread over the voters, so the node that leads root need not
+    /// lead the organization's group.
+    async fn follower_of(&self, org: &str) -> usize {
+        let mut found = None;
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            "the organization's group has a leader",
+            || {
+                let leads = |i: usize| {
+                    let n = &self.nodes[i].node;
+                    n.system.status().is_leader || n.leads_org(org)
+                };
+                found = (0..3).any(|i| self.nodes[i].node.leads_org(org)).then(|| {
+                    (0..3).find(|i| !leads(*i))
+                }).flatten();
+                found.is_some()
+            },
+        )
+        .await;
+        found.expect("a node that leads neither")
+    }
 }
 
 async fn signed_up(c: &ProxiedCluster, i: usize, name: &str) -> (Client, SoftAuthenticator) {
@@ -312,14 +335,16 @@ async fn anyone_means_any_signed_in_account() {
 async fn a_grant_is_honoured_by_a_follower_that_has_not_applied_it_yet() {
     let c = ProxiedCluster::start().await;
     let leader = c.system_leader();
-    let follower = (0..3).find(|i| *i != leader).unwrap();
     let (alice, mut a) = signed_up(&c, leader, "alice").await;
-    let (bob, _b) = signed_up(&c, follower, "bob").await;
+    let (bob, mut b) = signed_up(&c, leader, "bob").await;
     let bob_id = bob.auth().me().await.map(wire).unwrap()["accountId"]
         .as_str()
         .unwrap()
         .to_owned();
     let org = shared_org(&alice, &mut a, &bob).await;
+    let follower = c.follower_of(&org).await;
+    let bob = c.client(follower);
+    let _s = bob.sign_in(&mut b).await.unwrap();
     let bundle = alice
         .packages()
         .bundle_put(kv_wasm())
@@ -390,14 +415,16 @@ async fn a_grant_is_honoured_by_a_follower_that_has_not_applied_it_yet() {
 async fn a_revocation_holds_on_a_follower_that_has_not_applied_it_yet() {
     let c = ProxiedCluster::start().await;
     let leader = c.system_leader();
-    let follower = (0..3).find(|i| *i != leader).unwrap();
     let (alice, mut a) = signed_up(&c, leader, "alice").await;
-    let (bob, _b) = signed_up(&c, follower, "bob").await;
+    let (bob, mut b) = signed_up(&c, leader, "bob").await;
     let bob_id = bob.auth().me().await.map(wire).unwrap()["accountId"]
         .as_str()
         .unwrap()
         .to_owned();
     let org = shared_org(&alice, &mut a, &bob).await;
+    let follower = c.follower_of(&org).await;
+    let bob = c.client(follower);
+    let _s = bob.sign_in(&mut b).await.unwrap();
     let bundle = alice
         .packages()
         .bundle_put(kv_wasm())
@@ -486,14 +513,16 @@ async fn a_revocation_holds_on_a_follower_that_has_not_applied_it_yet() {
 async fn a_former_owner_does_not_manage_the_app_on_a_follower_behind_the_transfer() {
     let c = ProxiedCluster::start().await;
     let leader = c.system_leader();
-    let follower = (0..3).find(|i| *i != leader).unwrap();
     let (alice, mut a) = signed_up(&c, leader, "alice").await;
-    let (bob, mut b) = signed_up(&c, follower, "bob").await;
+    let (bob, mut b) = signed_up(&c, leader, "bob").await;
     let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
         .as_str()
         .unwrap()
         .to_owned();
     let org = shared_org(&alice, &mut a, &bob).await;
+    let follower = c.follower_of(&org).await;
+    let bob = c.client(follower);
+    let _s = bob.sign_in(&mut b).await.unwrap();
     let bob_account = bob.auth().me().await.map(wire).unwrap()["accountId"]
         .as_str()
         .unwrap()

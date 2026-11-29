@@ -4088,6 +4088,14 @@ impl Node {
         }
     }
 
+    /// Whether this node leads organization `org`'s tenant group. The system-family groups'
+    /// leaders spread over the system voters (`initialize_on_system_voters`), so the node that
+    /// leads root need not lead an organization's group.
+    #[must_use]
+    pub fn leads_org(&self, org: &str) -> bool {
+        self.hosted_tenant(org).is_some_and(|g| g.status().is_leader)
+    }
+
     /// The tenant group of organization `org`, when this node hosts it.
     fn hosted_tenant(&self, org: &str) -> Option<Arc<Group<SystemMachine>>> {
         self.tenants

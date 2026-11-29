@@ -321,6 +321,21 @@ async fn system_leader(c: &Cluster) -> usize {
     panic!("no system leader");
 }
 
+/// The node that leads organization `org`'s tenant group.
+async fn org_leader(c: &Cluster, org: &str) -> usize {
+    for _ in 0..100 {
+        if let Some(i) = (0..c.nodes.len()).find(|i| {
+            c.nodes[*i]
+                .as_ref()
+                .is_some_and(|r| r.node.leads_org(org))
+        }) {
+            return i;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no leader of the organization's group");
+}
+
 /// Append `cmd` to the system log directly, as a system leader's own code
 /// would (decision 7: an unapproved node may lead the system group), and read
 /// what `apply` answered.
@@ -436,12 +451,14 @@ async fn forged_decisions_are_refused_where_they_apply_on_every_node() {
         let e = append(&c, cmd).await.unwrap_err();
         assert!(!e.is_empty(), "{what}");
     }
-    // Proposed by node 3 through a peer's route: refused where it applies.
-    let node3 = as_node(&c, 2, system_leader(&c).await);
+    // Proposed by node 3 through a peer's route to the leader of the organization's group,
+    // where it applies (the groups' leaders spread over the voters): refused there.
+    let org_leader = org_leader(&c, &mine).await;
+    let node3 = as_node(&c, 2, org_leader);
     let (status, v) = peer_send(
         &c,
         &node3,
-        system_leader(&c).await,
+        org_leader,
         false,
         "internal/system",
         &approve(Value::Null),
@@ -635,7 +652,7 @@ async fn forged_credentials_memberships_and_redemptions_are_refused() {
 async fn sign_ins(
     c: &Cluster,
     alice: &str,
-    hashes: &[String],
+    tokens: &[&str],
     key_id: &str,
     account: &str,
 ) -> Vec<Value> {
@@ -644,10 +661,19 @@ async fn sign_ins(
         .iter()
         .flatten()
         .map(|r| {
+            // A session lives in its session group, which the token names; root keeps none.
+            let refresh: Vec<_> = tokens
+                .iter()
+                .map(|t| {
+                    r.node.refresh_sys(t, |s| {
+                        s.refresh.get(&refresh_hash(t)).map(|r| r.account.clone())
+                    })
+                })
+                .collect();
             r.node.sys(|s| {
                 json!({
                     "counter": s.accounts[alice].passkeys[0].sign_count,
-                    "refresh": hashes.iter().map(|h| s.refresh.get(h).map(|r| r.account.clone())).collect::<Vec<_>>(),
+                    "refresh": refresh,
                     "key": s.api_keys.values().any(|k| k.key_id == key_id),
                     "account": s.accounts.contains_key(account),
                 })
@@ -702,12 +728,8 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
     let victims =
         calimero_identity::verify_registration(&rp, &challenge, &victim.register(&challenge))
             .unwrap();
-    let hashes = [
-        refresh_hash(theirs),
-        refresh_hash(also_theirs),
-        refresh_hash(&alices_refresh),
-    ];
-    let before = sign_ins(&c, &alice, &hashes, &key_id, "made-by-the-leader").await;
+    let tokens = [theirs, also_theirs, alices_refresh.as_str()];
+    let before = sign_ins(&c, &alice, &tokens, &key_id, "made-by-the-leader").await;
     assert_eq!(before[0]["key"], json!(true));
     assert_eq!(before[0]["refresh"][2], json!(alice));
 
@@ -750,7 +772,7 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
         assert!(!e.starts_with("malformed"), "{what}: {e}");
     }
     assert_eq!(
-        sign_ins(&c, &alice, &hashes, &key_id, "made-by-the-leader").await,
+        sign_ins(&c, &alice, &tokens, &key_id, "made-by-the-leader").await,
         before,
         "nothing applied anywhere"
     );
