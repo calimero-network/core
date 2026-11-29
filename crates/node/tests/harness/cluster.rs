@@ -131,7 +131,7 @@ pub fn node_config(id: u64, peers: &BTreeMap<u64, String>, dir: &std::path::Path
         },
         read_wait: Duration::from_secs(2),
         sys_read_lease: Duration::ZERO,
-        app_read_lease: Some(true),
+        app_read_lease: Some(std::env::var_os("MEASURE_NO_LEASE").is_none()),
         // Every refresh exchanges its token in the log, as the tests of
         // rotation and reuse expect; `tests/it/refresh.rs` runs the production
         // `api::REFRESH_ROTATE_AFTER`.

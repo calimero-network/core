@@ -109,6 +109,10 @@ harness = false
 name = "cluster_throughput"
 harness = false
 
+[[bench]]
+name = "request_latency"
+harness = false
+
 [features]
 # DEV/TEST ONLY: accept `[outbound.testing]` in the settings file (answers
 # `.test` hosts in-process, literal secrets). A release build refuses it.
