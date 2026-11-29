@@ -1015,6 +1015,7 @@ fn an_output_that_is_already_a_file_or_listed_twice_is_refused() {
     w.start("r1");
     let _a = w.assign("r1", &k);
     let held = Box::new(CallEntry {
+        base_digest: None,
         outcome: Outcome {
             files: vec![out(1)],
             ..Outcome::default()
@@ -1051,6 +1052,7 @@ fn an_output_whose_id_is_not_a_blob_id_is_refused() {
 }
 
 fn call_entry(base: u64) -> CallEntry {
+    base_digest: None,
     let ComponentCmd::Call(c) =
         serde_json::from_slice(&super::call(base, None, Vec::new())).unwrap()
     else {

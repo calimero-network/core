@@ -48,7 +48,7 @@ use calimero_app_host::{
     Budget, Engine as _, HostCore, Invocation, InvocationKind, MethodKind, Prepared, Runs,
     TimerCtx, TrapKind,
 };
-use calimero_log::{Group, GroupId, Proposal, Stage, Staged, WriteError};
+use calimero_log::{Basis, Group, GroupId, Proposal, Stage, Staged, WriteError};
 use serde_json::{json, Value};
 use tracing::debug;
 
@@ -1735,8 +1735,11 @@ impl Node {
         let mut ran_for = None;
         let mut proposed_at = None;
         let mut moved_runs = false;
-        let p = g
-            .propose_led_staged(|stage, leadership| {
+        // Built before the calls ahead of it commit, once every replica refuses such a call on
+        // a state it did not run on (`CallEntry::base_digest`).
+        let pipelined = self.pipelines_calls();
+        let mut build = |stage: Stage<'_, AppMachine, LoggedRun>, basis: Basis| {
+                let leadership = basis.leadership;
                 let (m, applied) = match stage {
                     Stage::Read(m, applied) => (m, applied),
                     Stage::Run(run) => {
@@ -1845,6 +1848,7 @@ impl Node {
                             )));
                         }
                         let cmd = ComponentCmd::Call(Box::new(CallEntry {
+                            base_digest: None,
                             method: req.method.clone(),
                             args: req.args.clone(),
                             caller: req.caller.clone(),
@@ -1856,6 +1860,7 @@ impl Node {
                             id_seq,
                             outcome,
                             xcall: req.xcall.clone(),
+                            base_digest: pipelined.then(|| hex::encode(basis.digest)),
                         }));
                         // The files are on a majority of the replicas before the entry that marks
                         // them is proposed; if not, nothing is logged and the key is not spent.
@@ -1959,9 +1964,22 @@ impl Node {
                     compute_component: m.state.component.head.compute_bundle.is_some(),
                     secrets: m.instance_secrets(),
                 })
+            };
+        let p = if pipelined {
+            g.propose_pipelined(&mut build).await
+        } else {
+            g.propose_led_staged(|stage, leadership| {
+                build(
+                    stage,
+                    Basis {
+                        leadership,
+                        digest: [0; 32],
+                    },
+                )
             })
             .await
-            .inspect_err(|e| self.discard_failed(&req.app_id, std::mem::take(&mut persisted), e))?;
+        }
+        .inspect_err(|e| self.discard_failed(&req.app_id, std::mem::take(&mut persisted), e))?;
         if let Some(e) = refused {
             return Err(LocalError::Refused(e));
         }
@@ -3294,6 +3312,20 @@ impl Node {
         })
     }
 
+    /// Whether a call is built before the calls ahead of it commit
+    /// (`calimero_log::Group::propose_pipelined`): from the logged cluster version that
+    /// brings `Feature::PipelinedCalls` on, so every replica refuses such a call on a state it
+    /// did not run on (`CallEntry::base_digest`).
+    fn pipelines_calls(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::PipelinedCalls],
+            )
+            .is_ok()
+        })
+    }
+
     /// Whether a run's entry marks its xcalls to keep the outbox's queue when it is full
     /// (`Outcome::keep_queue`): for a run that sent any, from the logged cluster version that
     /// brings `Feature::XcallKeepsQueue` on, so every replica keeps it alike.
@@ -3868,6 +3900,7 @@ mod tests {
             size: 7,
         };
         let cmd = ComponentCmd::Call(Box::new(crate::component::CallEntry {
+            base_digest: None,
             outcome: Outcome {
                 published: vec![
                     publish("aa", "s1"),

@@ -70,6 +70,18 @@ pub trait Machine: Send + Sync + 'static {
     /// install, or its group's Raft core stopping, when what it applied in
     /// memory may be ahead of the disk).
     fn restore(&mut self, data: &[u8]) -> eyre::Result<()>;
+
+    /// A copy of this machine that reads `state` (the group's state with the rows of entries
+    /// not yet committed over it), for building and applying entries ahead of the log
+    /// ([`crate::Group::propose_pipelined`]). Applying to it must change nothing the group's
+    /// own machine or its readers see: no events to subscribers, no shared counters. `None`:
+    /// the machine does not pipeline, and `propose_pipelined` proposes one at a time.
+    fn fork(&self, _state: GroupState) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 /// The applied state of a group, shared between the Raft core and readers.
@@ -575,7 +587,7 @@ impl<M: Machine> StateMachine<M> {
     ) -> Result<(Vec<Bytes>, u64), StorageError> {
         let mut out = Vec::new();
         let mut last = 0;
-        let mut tx = StateTx::new(&self.state);
+        let mut tx = StateTx::at(&self.state, st.digest);
         let mut recorded = Vec::new();
         for entry in entries {
             st.last_applied = Some(entry.log_id);

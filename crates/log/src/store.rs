@@ -1075,7 +1075,14 @@ pub struct GroupState {
     /// when the engine removes the group: a snapshot build still running then
     /// writes and records nothing more for it.
     pub(crate) removed: Arc<AtomicBool>,
+    /// The rows a speculative copy of the machine wrote ahead of the log (a pipelined
+    /// proposal's, [`crate::Group::propose_pipelined`]), read before the database. `None`
+    /// for the group's own state.
+    overlay: Option<Arc<Overlay>>,
 }
+
+/// Rows written ahead of the log, by key: `None` deletes.
+pub type Overlay = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
 
 impl GroupState {
     pub(crate) fn new(db: Arc<Db>, group: GroupId, generation: u32) -> Self {
@@ -1085,7 +1092,25 @@ impl GroupState {
             generation: Arc::new(AtomicU32::new(generation)),
             snapshot_record: Arc::default(),
             removed: Arc::default(),
+            overlay: None,
         }
+    }
+
+    /// This state with `overlay`'s rows over it: what a speculative copy of the machine reads.
+    #[must_use]
+    pub(crate) fn with_overlay(&self, overlay: Arc<Overlay>) -> Self {
+        Self {
+            overlay: Some(overlay),
+            ..self.clone()
+        }
+    }
+
+    /// One row: the overlay's if it holds the key, else the database's.
+    fn read(&self, key: &[u8]) -> eyre::Result<Option<Vec<u8>>> {
+        if let Some(v) = self.overlay.as_ref().and_then(|o| o.get(key)) {
+            return Ok(v.clone());
+        }
+        self.db.get_state(self.group, self.generation(), key)
     }
 
     #[must_use]
@@ -1112,7 +1137,7 @@ impl GroupState {
     /// that decides state (a machine's `restore`) reads with this, never
     /// [`GroupState::get`].
     pub fn try_get(&self, key: &[u8]) -> eyre::Result<Option<Vec<u8>>> {
-        self.db.get_state(self.group, self.generation(), key)
+        self.read(key)
     }
 
     /// One row, for a reader that only answers (a view, a route). A storage
@@ -1120,7 +1145,7 @@ impl GroupState {
     /// (an apply reads through its [`StateTx`], which fails the batch instead).
     #[must_use]
     pub fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
-        match self.db.get_state(self.group, self.generation(), key) {
+        match self.read(key) {
             Ok(v) => v,
             Err(e) => {
                 tracing::error!(group = self.group, error = %e, "state read failed");
@@ -1141,9 +1166,45 @@ impl GroupState {
     pub fn scan(
         &self,
         from: &[u8],
-        f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
+        mut f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
     ) -> eyre::Result<()> {
-        self.db.scan_state(self.group, self.generation(), from, f)
+        let Some(overlay) = &self.overlay else {
+            return self.db.scan_state(self.group, self.generation(), from, f);
+        };
+        // The database's rows and the overlay's, merged in key order; the overlay's win.
+        let mut ahead = overlay
+            .range::<[u8], _>((std::ops::Bound::Included(from), std::ops::Bound::Unbounded))
+            .peekable();
+        let mut stopped = false;
+        self.db
+            .scan_state(self.group, self.generation(), from, |k, v| {
+                while let Some((ok, ov)) = ahead.next_if(|(ok, _)| ok.as_slice() < k) {
+                    if let Some(ov) = ov {
+                        if !f(ok, ov)? {
+                            stopped = true;
+                            return Ok(false);
+                        }
+                    }
+                }
+                let go = match ahead.next_if(|(ok, _)| ok.as_slice() == k) {
+                    Some((_, Some(ov))) => f(k, ov)?,
+                    Some((_, None)) => true,
+                    None => f(k, v)?,
+                };
+                stopped = !go;
+                Ok(go)
+            })?;
+        if stopped {
+            return Ok(());
+        }
+        for (ok, ov) in ahead {
+            if let Some(ov) = ov {
+                if !f(ok, ov)? {
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Visit every row hidden under `tag`: `(key, value)` as they were written.
@@ -1182,6 +1243,8 @@ pub struct StateTx<'a> {
     /// How the batch's writes so far move the group's state digest
     /// ([`crate::digest`]): each row it writes less the row that write replaces.
     delta: crate::digest::StateDigest,
+    /// The state's digest before the batch ([`StateTx::digest`]).
+    base: crate::digest::StateDigest,
 }
 
 impl<'a> StateTx<'a> {
@@ -1192,7 +1255,34 @@ impl<'a> StateTx<'a> {
             staged: BTreeMap::new(),
             error: Mutex::new(None),
             delta: crate::digest::StateDigest::default(),
+            base: crate::digest::StateDigest::default(),
         }
+    }
+
+    /// A batch over a state whose digest is `base`, so [`StateTx::digest`] answers the
+    /// state's digest as the batch leaves it.
+    #[must_use]
+    pub(crate) fn at(state: &'a GroupState, base: crate::digest::StateDigest) -> Self {
+        Self {
+            base,
+            ..Self::new(state)
+        }
+    }
+
+    /// The state's digest as this batch leaves it so far ([`crate::digest`]): what the
+    /// group's applied state will read once the entries before the one applying now commit.
+    /// A machine compares it with the digest a pipelined entry was built on
+    /// ([`crate::Group::propose_pipelined`]); a batch made outside a running group
+    /// ([`StateTx::new`]) starts from the empty digest.
+    #[must_use]
+    pub fn digest(&self) -> [u8; 32] {
+        self.base.plus(self.delta).to_bytes()
+    }
+
+    /// The writes so far, and the state's digest as they leave it.
+    pub(crate) fn into_staged(self) -> (Overlay, crate::digest::StateDigest, bool) {
+        let failed = self.failed();
+        (self.staged, self.base.plus(self.delta), failed)
     }
 
     /// How this batch's writes so far move the group's state digest.
@@ -1209,11 +1299,7 @@ impl<'a> StateTx<'a> {
         if let Some(v) = self.staged.get(key) {
             return v.clone();
         }
-        match self
-            .state
-            .db
-            .get_state(self.state.group, self.state.generation(), key)
-        {
+        match self.state.read(key) {
             Ok(v) => v,
             Err(e) => {
                 self.fail(format_args!("state read failed: {e}"));
@@ -1234,11 +1320,7 @@ impl<'a> StateTx<'a> {
     pub fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
         match self.staged.get(key) {
             Some(v) => v.clone(),
-            None => match self
-                .state
-                .db
-                .get_state(self.state.group, self.state.generation(), key)
-            {
+            None => match self.state.read(key) {
                 Ok(v) => v,
                 Err(e) => {
                     self.fail(format_args!("state read failed: {e}"));
