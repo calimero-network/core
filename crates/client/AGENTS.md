@@ -105,13 +105,6 @@ restart keeps its key, and a stopped node's sessions verify on the others
 (node `AGENTS.md`, "Sessions are node-signed"). Test:
 `a_removed_nodes_sessions_are_refused` (node `tests/it/cluster.rs`).
 
-A sealed handshake the node refuses `busy` (its rate of new sessions,
-merod's `--sealed-handshakes-per-second`) is tried again up to five times, after
-the `Retry-After` it names or a pause doubling from 1 s to 4 s
-(`calimero_sealed::client`; test `a_rush_of_clients_past_the_handshake_rate_all_open_their_sessions`).
-Every retry of a `503` waits a jittered pause (half to all of its backoff), so
-clients a busy node refused together do not come back together.
-
 Calls are retried with the same key: `client.apps().call` (and
 `apps().method`, the routes the document marks `x-calimero-retry-requires:
 idempotencyKey`) always sends an idempotency key (the caller's, else a new

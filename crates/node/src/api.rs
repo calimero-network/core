@@ -3048,45 +3048,7 @@ pub fn router(node: Arc<Node>) -> Router {
         .layer(axum::extract::DefaultBodyLimit::max(
             calimero_sealed::server::MAX_SEALED_BYTES,
         ))
-        // Past its bound of client requests at once, a node answers `503` at
-        // once (clients retry it) rather than queueing without end.
-        .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), admit))
         .with_state(node)
-}
-
-/// Client requests a node serves at once by default (merod's
-/// `--max-inflight-requests`): past it a request is answered `503` at once.
-/// Load past what a node can serve made one in the scale test queue until its
-/// latency reached tens of seconds and its rate fell to a few percent
-/// ([core performance](https://github.com/calimero-network/core/blob/master/docs/design/core-performance.md)).
-pub const MAX_INFLIGHT_REQUESTS: usize = 512;
-
-/// Admit a client request within the node's bound of requests at once
-/// (`Node::inflight`), else answer `503 UNAVAILABLE` at once, which clients
-/// retry. The cluster's own traffic (`internal/*`: Raft, forwards), health,
-/// the attestation and the operator's routes are never refused here: shedding
-/// them would make an overloaded cluster lose its leaders.
-async fn admit(
-    State(node): State<Arc<Node>>,
-    req: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
-    let path = req.uri().path();
-    let exempt = path.starts_with("/internal")
-        || path.starts_with("/ops")
-        || path == "/health"
-        || path == "/attestation";
-    let Some(limit) = node.inflight.as_ref().filter(|_| !exempt) else {
-        return next.run(req).await;
-    };
-    let Ok(_permit) = Arc::clone(limit).try_acquire_owned() else {
-        crate::metrics::request_shed();
-        return ApiError::unavailable(
-            "this node is serving as many requests as it takes; retry shortly",
-        )
-        .into_response();
-    };
-    next.run(req).await
 }
 
 /// A new id people type as an argument (accounts, apps, organizations, teams,

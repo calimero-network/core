@@ -38,10 +38,6 @@ The sealed transport (wire format v2) between clients and the node.
   length is read first. Tests:
   `a_flood_of_anonymous_handshakes_leaves_peers_their_own`,
   `session::tests::anonymous_sessions_never_displace_a_peers`.
-  The anonymous rate is `SealedOptions::handshakes_per_second` (`None`:
-  `HANDSHAKES_PER_SECOND`, burst twice it), merod's
-  `--sealed-handshakes-per-second`; the client tries a `busy` handshake again
-  up to five times. Test: `a_rush_of_clients_past_the_handshake_rate_all_open_their_sessions`.
 - A refused envelope (`Refusal`: too large, unknown session, busy) is answered in
   the clear, after the rest of its body is read and dropped (`discard`, up to
   `MAX_DISCARDED_BYTES`): a server that answers and closes with the body unread

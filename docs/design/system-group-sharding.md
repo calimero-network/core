@@ -1103,7 +1103,7 @@ session groups' entries, summed:
 
 ### At scale: many organizations and people (`scale_load`)
 
-`cargo bench -p calimero-node --bench scale_load` makes `--orgs`
+`cargo bench -p calimero-node --bench scale_load` (added in [calimero-network/core#5584](https://github.com/calimero-network/core/pull/5584)) makes `--orgs`
 organizations, each with an owner, its own kv app and an invite. `--users`
 people then sign up with those invites, all at once, 64 in flight. Each person
 then waits about two seconds (jittered) and acts: a write or a read on their

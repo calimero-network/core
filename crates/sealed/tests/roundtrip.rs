@@ -299,7 +299,6 @@ async fn required_mode_refuses_plain_requests() {
     let options = SealedOptions {
         required: true,
         unsealed_paths: vec!["/attestation".into()],
-        handshakes_per_second: None,
     };
     let (url, _transport, _h) = serve(options).await;
     let plain = reqwest::get(url.join("apps/x/intents").unwrap())
@@ -651,38 +650,4 @@ async fn an_opened_request_names_its_session() {
         .await
         .unwrap();
     assert_eq!(plain["session"], serde_json::Value::Null);
-}
-
-/// A rush of new clients past the node's handshake rate (`handshakes_per_second`,
-/// here 2 a second, 4 at once) all get their sessions: each refused `busy`
-/// waits and tries again, rather than failing at its first refusal.
-#[tokio::test]
-async fn a_rush_of_clients_past_the_handshake_rate_all_open_their_sessions() {
-    let (url, transport, _h) = serve(SealedOptions {
-        handshakes_per_second: Some(2),
-        ..SealedOptions::default()
-    })
-    .await;
-    let http = reqwest::Client::new();
-    let opened = futures_util::future::join_all((0..10).map(|i| {
-        let (url, http) = (url.clone(), http.clone());
-        let key = transport.public_key();
-        async move {
-            let client = Client::with_key(url.clone(), http.clone(), key);
-            let req = http
-                .post(url.join("apps/x/intents").unwrap())
-                .body(format!("hello {i}"))
-                .build()
-                .unwrap();
-            client.execute(req).await.map(|r| r.status())
-        }
-    }))
-    .await;
-    for (i, o) in opened.iter().enumerate() {
-        assert_eq!(
-            o.as_ref().ok().copied(),
-            Some(reqwest::StatusCode::OK),
-            "client {i}: {o:?}"
-        );
-    }
 }

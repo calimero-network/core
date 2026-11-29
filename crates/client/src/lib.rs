@@ -100,13 +100,6 @@ fn new_call_key() -> String {
 
 /// Runs `attempt` until it succeeds, fails for good, or [`CALL_RETRIES`] retries
 /// are spent; only [`Error::is_unavailable`] is retried.
-/// `wait` scaled to a random point between half and all of it, so clients a
-/// busy node refused together do not all come back together.
-fn jittered(wait: std::time::Duration) -> std::time::Duration {
-    let [r] = calimero_identity::random::<1>();
-    wait.mul_f64(0.5 + f64::from(r) / 510.0)
-}
-
 async fn retry_unavailable<T, F, Fut>(mut attempt: F) -> Result<T>
 where
     F: FnMut() -> Fut,
@@ -116,7 +109,7 @@ where
     for _ in 0..CALL_RETRIES {
         match attempt().await {
             Err(e) if e.is_unavailable() => {
-                tokio::time::sleep(jittered(wait)).await;
+                tokio::time::sleep(wait).await;
                 wait = (wait * 2).min(CALL_RETRY_MAX);
             }
             done => return done,

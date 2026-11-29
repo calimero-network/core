@@ -50,11 +50,6 @@ use zeroize::Zeroizing;
 
 use crate::identity::{StaticKey, IDENTIFIED_VERSION};
 
-/// How many times a handshake refused `busy` is tried again before the
-/// refusal is returned, and the longest pause between tries.
-const HANDSHAKE_BUSY_RETRIES: u32 = 5;
-const MAX_HANDSHAKE_BACKOFF: Duration = Duration::from_secs(4);
-
 /// Produces the transport key a sealed session is opened to, after verifying
 /// the node's attestation. Called on first use and again after a node restart.
 pub trait Attest: Send + Sync + std::fmt::Debug {
@@ -370,25 +365,20 @@ impl SealedTransport {
     }
 
     async fn handshake(&self, transport_key: &[u8; 32]) -> Result<Session> {
-        // The node limits how fast sessions open. A refused handshake opened
-        // nothing, so trying again after the pause it asks for (else one that
-        // doubles from a second) is safe; a rush of clients spreads out rather
-        // than failing at its first refusal.
-        let mut backoff = Duration::from_secs(1);
-        for _ in 0..HANDSHAKE_BUSY_RETRIES {
-            match self.handshake_once(transport_key).await {
-                Err(err) if refusal_code(&err) == Some("busy") => {
-                    let pause = err
-                        .downcast_ref::<SealedRefusal>()
-                        .and_then(|refusal| refusal.retry_after)
-                        .unwrap_or(backoff);
-                    tokio::time::sleep(pause).await;
-                    backoff = (backoff * 2).min(MAX_HANDSHAKE_BACKOFF);
-                }
-                outcome => return outcome,
+        match self.handshake_once(transport_key).await {
+            // The node limits how fast sessions open. A refused handshake
+            // opened nothing, so trying once more after the pause it asks for
+            // is safe.
+            Err(err) if refusal_code(&err) == Some("busy") => {
+                let pause = err
+                    .downcast_ref::<SealedRefusal>()
+                    .and_then(|refusal| refusal.retry_after)
+                    .unwrap_or(Duration::from_secs(1));
+                tokio::time::sleep(pause).await;
+                self.handshake_once(transport_key).await
             }
+            outcome => outcome,
         }
-        self.handshake_once(transport_key).await
     }
 
     /// One handshake: identified with this node's key (Noise IK) on a

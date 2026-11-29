@@ -59,7 +59,7 @@ pub(crate) const fn tenant_app_groups(tenant_group: GroupId) -> GroupId {
 /// than voters, so their leaders (and the write load) spread over the voters,
 /// but few: each group's read-index round is shared only by the requests on that
 /// group, and at 16 groups a kept refresh ran at 4,330/s against 6,319/s at 4
-/// (`cluster_throughput`, [core performance](https://github.com/calimero-network/core/blob/master/docs/design/core-performance.md)).
+/// (`cluster_throughput`, [design note](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md)).
 pub(crate) const SESSION_SHARDS: u32 = 4;
 
 /// The first session group id: the [`SESSION_SHARDS`] ids just below
