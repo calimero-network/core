@@ -35,9 +35,9 @@ node.
 | 7 | A binary log entry format (`ENTRY_FORMAT` 2), then a larger argument cap | SQL 4, SQL 6 | Not started |
 | 8 | Clients send to the leader the `421` names | SQL 6 | Not started |
 | 9 | The test harness copies an app's state per call | Docs 5 | Not started |
-| 10 | Fix the read lease's exchanged-refresh errors before any lease is turned on | sharding | Not started |
-| 11 | Admission control: refuse early (`503`) rather than collapse past saturation | sharding | Not started |
-| 12 | The sealed handshake cap (100/s per node) and the client's retry of `busy` | sharding | Not started |
+| 10 | Fix the read lease's exchanged-refresh errors before any lease is turned on | sharding | **Fixed** (`refresh::a_lease_never_hides_the_token_the_last_refresh_issued`) |
+| 11 | Admission control: refuse early (`503`) rather than collapse past saturation | sharding | **Built**: `--max-inflight-requests` (512), jittered client retries |
+| 12 | The sealed handshake cap (100/s per node) and the client's retry of `busy` | sharding | **Built**: `--sealed-handshakes-per-second`, five retries |
 | 13 | The sign-up rate default (30 per node per minute) | sharding | Decision |
 | 14 | Size-aware snapshots (`snapshot_scale_bytes`) are off by default | this note | Measure, then decide |
 | 15 | The system state is one JSON document (~100 MB per 100,000 people) | sharding | Not started |

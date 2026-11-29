@@ -11,6 +11,9 @@
 //! - the load phase: actions per second, each kind's p50 / p99 and errors;
 //! - the root system log's and the session groups' entries per second, the
 //!   bound the control plane puts on a cluster's users;
+//! - organization writes: every owner sets its organization's metadata back
+//!   to back, all organizations at once, for `--org-write-secs` (rate, latency,
+//!   the root log's entries per second);
 //! - this process's resident memory after the sign-ups and at the end;
 //! - the root system state's snapshot (one JSON document, written at every
 //!   checkpoint and sent whole to a node that joins or falls behind): its size
@@ -84,6 +87,9 @@ struct Opts {
     sign_up_retries: u32,
     sys_lease: Duration,
     project_users: usize,
+    /// How long every organization's owner writes its organization's
+    /// metadata back to back, all at once (0: no such phase).
+    org_write_secs: Duration,
     out: Option<String>,
     /// A real cluster's nodes; none: start one here.
     urls: Vec<String>,
@@ -122,6 +128,7 @@ impl Opts {
             sign_up_retries: num("--sign-up-retries", 0) as u32,
             sys_lease: Duration::from_millis(num("--sys-read-lease-ms", 0)),
             project_users: num("--project-users", 100_000) as usize,
+            org_write_secs: Duration::from_secs(num("--org-write-secs", 15)),
             out: arg("--out"),
             urls: arg("--urls")
                 .map(|u| u.split(',').map(str::to_owned).collect())
@@ -206,6 +213,8 @@ fn rate(first: Option<u64>, last: Option<u64>, secs: f64) -> Option<f64> {
 
 /// One organization: its id, its app and the invite its people sign up with.
 struct Org {
+    id: String,
+    owner: Arc<Client>,
     app: String,
     invite: String,
 }
@@ -401,7 +410,12 @@ async fn make_org(c: &Target, o: usize, node: usize, uses: usize) -> Org {
         .as_str()
         .unwrap()
         .to_owned();
-    Org { app, invite }
+    Org {
+        id: org,
+        owner: Arc::new(owner),
+        app,
+        invite,
+    }
 }
 
 /// Person `u` signs up on node `node` with their organization's invite.
@@ -630,6 +644,52 @@ async fn main() {
         reads.merge(rd);
         refreshes.merge(rf);
     }
+    // Organization writes: every owner sets its organization's metadata back
+    // to back, all organizations at once. Each lands on its organization's
+    // tenant group, so they spread over many logs rather than queue on one.
+    let org_writes = if o.org_write_secs.is_zero() {
+        Value::Null
+    } else {
+        let stop = Arc::new(AtomicBool::new(false));
+        let sys_first = c.system_log();
+        let started = Instant::now();
+        let writers: Vec<_> = orgs
+            .iter()
+            .map(|org| {
+                let (owner, id, stop) = (Arc::clone(&org.owner), org.id.clone(), Arc::clone(&stop));
+                tokio::spawn(async move {
+                    let mut kind = Kind::default();
+                    let mut n = 0_u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        n += 1;
+                        let t = Instant::now();
+                        let outcome = owner
+                            .orgs()
+                            .metadata(&id, json!({ "n": n }))
+                            .await
+                            .map(drop)
+                            .map_err(|e| e.to_string());
+                        if !stop.load(Ordering::Relaxed) {
+                            kind.add(t.elapsed(), outcome);
+                        }
+                    }
+                    kind
+                })
+            })
+            .collect();
+        tokio::time::sleep(o.org_write_secs).await;
+        stop.store(true, Ordering::Relaxed);
+        let secs = started.elapsed().as_secs_f64();
+        let sys_rate = rate(sys_first, c.system_log(), secs);
+        let mut all = Kind::default();
+        for w in writers {
+            all.merge(w.await.unwrap());
+        }
+        let mut summary = all.summary(secs);
+        summary["systemEntriesPerSecond"] = json!(sys_rate);
+        println!("organization writes: {summary}");
+        summary
+    };
     let rss_end = rss_mib();
     // The root state's snapshot, as measured and projected.
     let (measured_snapshot, projected_snapshot) = match c.root() {
@@ -681,6 +741,7 @@ async fn main() {
         },
         "rssMib": c.local.as_ref().map(|_| json!({ "signedUp": rss_signed_up, "end": rss_end })),
         "rootSnapshot": { "measured": measured_snapshot, "projected": projected_snapshot },
+        "orgWrites": org_writes,
     });
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
     if let Some(out) = o.out {

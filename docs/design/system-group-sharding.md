@@ -1166,6 +1166,27 @@ What it shows:
   100,000 takes about 18 hours unless the operator raises it. Signing in again
   is not limited by it.
 
+**Organization writes (measured later, `scale_load --org-write-secs`).** 100
+organizations' owners each setting their organization's metadata back to back,
+all at once, 1,000 people signed up, same machine:
+
+| | single group (rc.39's path, commit `60a0864`) | sharded |
+|---|---|---|
+| organization writes/s | 1,814 | 741 |
+| p50 / p99 | 49 / 120 ms | 135 / 201 ms |
+| root log entries/s | 1,814 | 1,072 |
+| sign-ups/s (organization invites) | 346 | 316 |
+
+Sharding makes organization writes 2.4× slower here, for two reasons. Every
+tenant write is mirrored to root (`MirrorTenant`) before it answers, so root
+still takes about 1.4 entries per organization write and each write pays two
+consensus rounds. And every tenant group lives on the same three system voters,
+so splitting the log adds per-group cost without adding machines: sharding can
+only pay once tenant groups are placed on other nodes than the system voters
+(the design's "Membership and placement", not built), and once root stops taking
+a write for each tenant write (a mirror of only what root reads, written in the
+background).
+
 Verdict, for the target of 100,000 people per cluster: the cutover is **not**
 switched on. It does not raise capacity on these measurements and it slows
 sign-ups. The limits found are app work per node (with a collapse past

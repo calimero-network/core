@@ -369,6 +369,7 @@ async fn receive(config: &Config, listener: TcpListener) -> eyre::Result<([u8; 3
             &calimero_sealed::SealedOptions {
                 required: config.sealed_required,
                 unsealed_paths: vec!["/attestation".into(), "/health".into()],
+                handshakes_per_second: None,
             },
         )),
         quoter: Quoter::new(config.attestation),
