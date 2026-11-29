@@ -107,6 +107,64 @@ const fn run_kind(kind: InvocationKind) -> &'static str {
     }
 }
 
+/// Bounds for [`run_phase`]: a run's parts take microseconds.
+const PHASE_BUCKETS: [f64; 15] = [
+    0.000_005, 0.000_01, 0.000_02, 0.000_04, 0.000_08, 0.000_16, 0.000_32, 0.000_64, 0.001_28,
+    0.002_56, 0.005_12, 0.010_24, 0.020_48, 0.040_96, 0.081_92,
+];
+
+/// A part of one WASM run's time ([`run_phase`]): the node's two before a view's run, then the
+/// engine's four (`calimero_app_engine_wasmtime::RunPhase`).
+#[derive(Clone, Copy, Debug)]
+pub enum RunPhase {
+    /// A view's setup before its run: the state view, its search index and the invocation.
+    Setup,
+    /// A view's hand-off to a blocking thread (`spawn_blocking`), until its run begins there.
+    Dispatch,
+    /// The engine's store, host state, memory limiter, epoch deadline and fuel.
+    Store,
+    /// The component's instance, from its pre-linked form.
+    Instantiate,
+    /// The guest's export: its own work and its host calls.
+    Call,
+    /// The host core's finish (the diff, the events, the answer) and the store's drop.
+    Finish,
+}
+
+impl RunPhase {
+    const ALL: [Self; 6] = [
+        Self::Setup,
+        Self::Dispatch,
+        Self::Store,
+        Self::Instantiate,
+        Self::Call,
+        Self::Finish,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Setup => "setup",
+            Self::Dispatch => "dispatch",
+            Self::Store => "store",
+            Self::Instantiate => "instantiate",
+            Self::Call => "call",
+            Self::Finish => "finish",
+        }
+    }
+}
+
+impl From<calimero_app_engine_wasmtime::RunPhase> for RunPhase {
+    fn from(p: calimero_app_engine_wasmtime::RunPhase) -> Self {
+        use calimero_app_engine_wasmtime::RunPhase as Engine;
+        match p {
+            Engine::Store => Self::Store,
+            Engine::Instantiate => Self::Instantiate,
+            Engine::Call => Self::Call,
+            Engine::Finish => Self::Finish,
+        }
+    }
+}
+
 /// The two parts of a logged call's time on the app's leader ([`call_phase`]).
 #[derive(Clone, Copy, Debug)]
 pub enum CallPhase {
@@ -140,6 +198,8 @@ struct Registry {
     wasm_runs: BTreeMap<&'static str, Histogram<{ RUN_BUCKETS.len() }>>,
     /// A logged call's time by [`CallPhase`].
     call_phases: [Histogram<{ RUN_BUCKETS.len() }>; CallPhase::ALL.len()],
+    /// A WASM run's time by [`RunPhase`].
+    run_phases: [Histogram<{ PHASE_BUCKETS.len() }>; RunPhase::ALL.len()],
     /// group → requests being handled now.
     in_flight: BTreeMap<&'static str, i64>,
     /// group → request body bytes, as each body's length says (capped).
@@ -299,6 +359,11 @@ pub fn wasm_run(kind: InvocationKind, wall: Duration) {
 /// Note one part of a logged call's time on the app's leader.
 pub fn call_phase(phase: CallPhase, took: Duration) {
     registry().call_phases[phase as usize].observe(&RUN_BUCKETS, took.as_secs_f64());
+}
+
+/// Note how long one part of a WASM run took ([`RunPhase`]).
+pub fn run_phase(phase: RunPhase, took: Duration) {
+    registry().run_phases[phase as usize].observe(&PHASE_BUCKETS, took.as_secs_f64());
 }
 
 /// Read the process's start time; called once when the node starts serving.
@@ -592,6 +657,18 @@ pub fn render(out: &mut String) {
             "calimero_call_phase_duration_seconds",
             &format!("phase=\"{}\"", phase.label()),
             &RUN_BUCKETS,
+        );
+    }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_wasm_run_phase_seconds A WASM run's time by part: setup and dispatch (a view's, before its run), store, instantiate, call (the guest's own work and its host calls) and finish.\n# TYPE calimero_wasm_run_phase_seconds histogram"
+    );
+    for (phase, h) in RunPhase::ALL.iter().zip(&r.run_phases) {
+        h.render(
+            out,
+            "calimero_wasm_run_phase_seconds",
+            &format!("phase=\"{}\"", phase.label()),
+            &PHASE_BUCKETS,
         );
     }
     let _w = writeln!(

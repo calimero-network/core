@@ -2427,6 +2427,7 @@ impl Node {
         if args.len() > MAX_ARGS_BYTES {
             return Err(args_too_large());
         }
+        let setup = Instant::now();
         // The state, its blobs and the search index as of one applied index; an upgrade
         // applied since the bundle was read runs on its own bundle next time.
         let (bundle_now, state, applied, ts_ms, search) = g.read_local(|m, applied| {
@@ -2467,7 +2468,10 @@ impl Node {
         let via = req.via.clone();
         let searches = searches.cloned();
         // A view may run up to its deadline: off the async workers.
+        let handed = Instant::now();
+        crate::metrics::run_phase(crate::metrics::RunPhase::Setup, handed - setup);
         let (out, run) = tokio::task::spawn_blocking(move || {
+            crate::metrics::run_phase(crate::metrics::RunPhase::Dispatch, handed.elapsed());
             crate::usage::measure(|| {
                 node.run_with(
                     &prepared,
