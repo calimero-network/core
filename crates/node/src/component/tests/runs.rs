@@ -1052,7 +1052,6 @@ fn an_output_whose_id_is_not_a_blob_id_is_refused() {
 }
 
 fn call_entry(base: u64) -> CallEntry {
-    base_digest: None,
     let ComponentCmd::Call(c) =
         serde_json::from_slice(&super::call(base, None, Vec::new())).unwrap()
     else {

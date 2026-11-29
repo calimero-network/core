@@ -1848,7 +1848,6 @@ impl Node {
                             )));
                         }
                         let cmd = ComponentCmd::Call(Box::new(CallEntry {
-                            base_digest: None,
                             method: req.method.clone(),
                             args: req.args.clone(),
                             caller: req.caller.clone(),
