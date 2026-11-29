@@ -868,7 +868,7 @@ dependencies = [
  "calimero-tee-release",
  "camino",
  "clap",
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek 5.1.0",
  "eyre",
  "hex",
  "libp2p-identity",
@@ -934,7 +934,7 @@ dependencies = [
  "calimero-tee-release",
  "camino",
  "ciborium",
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek 5.1.0",
  "ed25519-dalek 3.0.0",
  "eyre",
  "flate2",
@@ -1076,7 +1076,7 @@ dependencies = [
  "bytes",
  "calimero-identity",
  "criterion",
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek 5.1.0",
  "eyre",
  "futures-util",
  "hex",
@@ -1854,9 +1854,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
@@ -2316,7 +2316,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek 5.1.0",
  "ed25519 3.0.0",
  "rand_core 0.10.1",
  "sha2 0.11.1",

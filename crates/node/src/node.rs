@@ -4093,7 +4093,8 @@ impl Node {
     /// leads root need not lead an organization's group.
     #[must_use]
     pub fn leads_org(&self, org: &str) -> bool {
-        self.hosted_tenant(org).is_some_and(|g| g.status().is_leader)
+        self.hosted_tenant(org)
+            .is_some_and(|g| g.status().is_leader)
     }
 
     /// The tenant group of organization `org`, when this node hosts it.

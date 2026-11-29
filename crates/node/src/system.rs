@@ -9414,6 +9414,13 @@ impl SystemMachine {
         }
     }
 
+    /// The root group's machine of the cluster named `cluster`: what group 1, the system
+    /// group, applies with (the fuzz targets drive it).
+    #[must_use]
+    pub fn root(cluster: String) -> Self {
+        Self::new(cluster, shard::ShardId::Root)
+    }
+
     /// Unit tests only: the machine of the cluster named `cluster` that applies
     /// every shard's commands, as `default()`'s does.
     #[cfg(test)]

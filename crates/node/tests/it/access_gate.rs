@@ -211,9 +211,10 @@ impl ProxiedCluster {
                     let n = &self.nodes[i].node;
                     n.system.status().is_leader || n.leads_org(org)
                 };
-                found = (0..3).any(|i| self.nodes[i].node.leads_org(org)).then(|| {
-                    (0..3).find(|i| !leads(*i))
-                }).flatten();
+                found = (0..3)
+                    .any(|i| self.nodes[i].node.leads_org(org))
+                    .then(|| (0..3).find(|i| !leads(*i)))
+                    .flatten();
                 found.is_some()
             },
         )

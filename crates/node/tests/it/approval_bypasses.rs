@@ -309,11 +309,9 @@ async fn the_usage_routes_answer_identified_peers_only() {
 /// The node that leads organization `org`'s tenant group.
 async fn org_leader(c: &Cluster, org: &str) -> usize {
     for _ in 0..100 {
-        if let Some(i) = (0..c.nodes.len()).find(|i| {
-            c.nodes[*i]
-                .as_ref()
-                .is_some_and(|r| r.node.leads_org(org))
-        }) {
+        if let Some(i) =
+            (0..c.nodes.len()).find(|i| c.nodes[*i].as_ref().is_some_and(|r| r.node.leads_org(org)))
+        {
             return i;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
