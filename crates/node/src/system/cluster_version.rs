@@ -980,6 +980,7 @@ impl SystemCmd {
             // Node-written seed and invite routing directory; hard cutover,
             // never gated.
             Self::SeedTenant { .. }
+            | Self::RestoreTenant { .. }
             | Self::SyncTenantMarks { .. }
             | Self::SyncTenantRoot { .. }
             | Self::MirrorTenant { .. }

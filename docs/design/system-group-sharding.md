@@ -1185,10 +1185,14 @@ and session groups afresh and seeds each tenant from root's mirror. The recovery
 disk's system file holds root's state with the sessions folded in
 (`Node::sys_with_sessions`). A session root holds but its group does not moves
 into its group on its first refresh (`PutSession`); one root holds revoked stays
-refused, and the gate checks root's revocations as well as the group's. Two
-gaps remain: a refresh token exchanged before the backup and presented again
-afterwards is refused without revoking its session, and an organization's
-pending invites and used proofs are not in any backup (below).
+refused, and the gate checks root's revocations as well as the group's. A
+refresh token exchanged before the backup and presented again afterwards goes
+into its group as exchanged and its reuse is logged there (`RefreshReused`),
+which ends the session, as before the backup. Each tenant group is backed up
+too (`backup::tenant_subject`); the founder puts back what root's mirror does
+not hold, the organization's pending invites and used proofs, once the tenant
+is seeded (`RestoreTenant`). Regression:
+`restore::a_cluster_founded_again_keeps_invites_and_ends_a_reused_session`.
 
 The `Apps` flip changes what S7 needs. **No snapshot format change**: a tenant
 group snapshots and restores as any group does (`calimero-log`'s in-memory

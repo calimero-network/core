@@ -829,7 +829,7 @@ async fn refresh(
         found = node.refresh_sys(token, |s| s.refresh.get(&old_hash).cloned());
     }
     if found.is_none() && crate::system::shard::refresh_shard(token).is_some() {
-        found = rehome_root_session(&node, &old_hash).await?;
+        found = rehome_root_session(&node, &old_hash, body.holder_proof.as_ref()).await?;
     }
     let Some(rec) = found else {
         // A token already exchanged, presented again: someone else holds a
@@ -993,22 +993,41 @@ async fn refresh(
 /// again from its backups folded into root's state (`system::fold_sessions`).
 /// It moves into its group (`PutSession`) and is exchanged there as any other.
 /// `None` when root does not hold it either; refused when root holds it
-/// revoked, or holds the token as one already exchanged (a reused copy, which
-/// is refused but, its session living nowhere else yet, revokes nothing).
+/// revoked. A token root holds as already exchanged is a reused copy: it goes
+/// into the group as exchanged and its reuse is logged there (`RefreshReused`),
+/// which ends its session, as it would have before the backup.
 async fn rehome_root_session(
     node: &Node,
     hash: &str,
+    holder_proof: Option<&crate::types::HolderProof>,
 ) -> Result<Option<crate::types::RefreshRecord>, ApiError> {
     let _caught_up = node.sys_fresh_with(std::time::Duration::ZERO).await;
     let (live, rotated) = node.sys(|s| {
         (
             s.refresh.get(hash).cloned(),
-            s.rotated_refresh.contains_key(hash),
+            s.rotated_refresh.get(hash).cloned(),
         )
     });
-    if rotated {
+    if let Some(old) = rotated {
+        check_holder(&old, hash, holder_proof)?;
+        let session = old.session.clone();
+        let _put = node
+            .sys_write(&SystemCmd::PutSession {
+                hash: hash.to_owned(),
+                record: old,
+                exchanged: true,
+            })
+            .await?;
+        let _revoked = node
+            .sys_write(&SystemCmd::RefreshReused {
+                hash: hash.to_owned(),
+                now: now_secs(),
+                holder_proof: holder_proof.cloned(),
+                session: Some(session),
+            })
+            .await?;
         return Err(ApiError::unauthenticated(
-            "refresh token already used; sign in again",
+            "refresh token already used; the session is revoked",
         ));
     }
     let Some(rec) = live else {
@@ -1021,6 +1040,7 @@ async fn rehome_root_session(
         .sys_write(&SystemCmd::PutSession {
             hash: hash.to_owned(),
             record: rec.clone(),
+            exchanged: false,
         })
         .await?;
     let token_shard = crate::system::shard::session_shard(&rec.session);

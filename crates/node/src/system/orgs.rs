@@ -622,6 +622,20 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
     match cmd {
         cmd @ SystemCmd::CreateOrg { .. } => create_org(state, cmd),
         SystemCmd::DeleteOrg { org, actor, .. } => delete_org(state, &org, &actor),
+        SystemCmd::RestoreTenant {
+            org,
+            invites,
+            used_proofs,
+        } => {
+            if m.role == crate::system::shard::ShardId::Root {
+                return Err("a tenant's records are restored only on its tenant group".into());
+            }
+            for (key, invite) in invites.into_iter().filter(|(_, i)| i.org == org) {
+                let _kept = state.invites.entry(key).or_insert(invite);
+            }
+            state.used_proofs.extend(used_proofs);
+            Ok(Value::Null)
+        }
         SystemCmd::SeedTenant {
             org,
             members,

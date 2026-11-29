@@ -175,6 +175,36 @@ impl Node {
             };
             crate::system::fold_sessions(&mut state, &session);
         }
+        // Each tenant group's pending invites and used proofs, put back once
+        // the new fleet has seeded it (`Node::restore_tenant`).
+        let tenants: Vec<(String, u64)> = state
+            .tenant_groups
+            .iter()
+            .map(|(o, g)| (o.clone(), *g))
+            .collect();
+        for (org, group) in tenants {
+            let subject = crate::backup::tenant_subject(&org);
+            let Ok(tenant) = super::off_workers(|| {
+                crate::backup::find(&dir, &key, &subject, None)
+                    .map_err(|e| eyre::eyre!("{e}"))
+                    .and_then(|f| state_of_group(&key, &f, group))
+            }) else {
+                continue;
+            };
+            let invites: Vec<(String, crate::types::Invite)> = tenant
+                .invites
+                .into_iter()
+                .filter(|(_, i)| i.org == org)
+                .collect();
+            let used: Vec<String> = tenant.used_proofs.into_iter().collect();
+            if !invites.is_empty() || !used.is_empty() {
+                let _prev = self
+                    .tenant_restores
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(org, (invites, used));
+            }
+        }
         self.check_same_deployment(&state)?;
         self.refuse_while_old_nodes_answer(&state).await?;
         let code = super::off_workers(|| crate::backup::code(&dir, &key))?;

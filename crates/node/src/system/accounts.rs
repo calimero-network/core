@@ -393,9 +393,18 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             note_sign_in(state, &record);
             Ok(Value::Null)
         }
-        SystemCmd::PutSession { hash, record } => {
-            if !state.refresh_known(&hash) {
-                let _prev = state.refresh.insert(hash, record);
+        SystemCmd::PutSession {
+            hash,
+            record,
+            exchanged,
+        } => {
+            // A session this group revoked stays out.
+            if !state.refresh_known(&hash) && !state.revoked_sessions.contains(&record.session) {
+                if exchanged {
+                    let _prev = state.rotated_refresh.insert(hash, record);
+                } else {
+                    let _prev = state.refresh.insert(hash, record);
+                }
             }
             Ok(Value::Null)
         }

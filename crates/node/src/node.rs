@@ -608,6 +608,10 @@ pub struct Node {
     /// Each session group's read-index rounds, shared by the callers that
     /// arrive together and leased as root's are (`ReadRounds`), by shard.
     session_reads: Vec<ReadRounds>,
+    /// On the founder of a cluster founded again from its backups: each
+    /// organization's pending invites and used proofs from its tenant group's
+    /// backup, written back (`RestoreTenant`) once its tenant group is seeded.
+    pub(crate) tenant_restores: Mutex<BTreeMap<crate::types::OrgId, TenantRestore>>,
     apps: RwLock<HashMap<GroupId, Arc<Group<AppMachine>>>>,
     /// Runs the apps whose bundle is a `calimero:app` component (one wasmtime
     /// engine for all of them); compiled artifacts cached under
@@ -836,6 +840,10 @@ impl ReadRounds {
         index
     }
 }
+
+/// What a tenant group's backup holds that root's mirror does not: its pending
+/// invites (by key) and the proofs it used.
+pub(crate) type TenantRestore = (Vec<(String, crate::types::Invite)>, Vec<String>);
 
 /// Work that runs to the end in a task of its own, whoever still waits on it.
 type Detached<T> = futures_util::future::Shared<futures_util::future::BoxFuture<'static, T>>;
@@ -1242,6 +1250,7 @@ impl Node {
             system,
             tenants: RwLock::new(HashMap::new()),
             sessions: RwLock::new(BTreeMap::new()),
+            tenant_restores: Mutex::new(BTreeMap::new()),
             session_reads: (0..crate::system::shard::SESSION_SHARDS)
                 .map(|_| ReadRounds::default())
                 .collect(),
@@ -1924,6 +1933,7 @@ impl Node {
             .sys_write(&SystemCmd::PutSession {
                 hash: hash.to_owned(),
                 record,
+                exchanged: false,
             })
             .await?;
         Ok(())
@@ -3718,6 +3728,11 @@ impl Node {
         // from the root directory); apply is idempotent, so a re-seed on
         // a later reconcile or another node changes nothing.
         let seeded = g.read_local(|m, _| m.state.orgs.contains_key(&org));
+        // A cluster founded again from its backups puts back, once, what the
+        // tenant's own backup held and root's mirror does not.
+        if seeded {
+            self.restore_tenant(&org).await;
+        }
         // Bring the tenant to root's cluster-wide marks (cluster version,
         // rule marks), which its `apply` judges by: without them a
         // tenant applies under the earliest rules.
@@ -3965,6 +3980,33 @@ impl Node {
             if let Err(e) = g.add_learner(id, addr).await {
                 debug!(error = %e, "session group learner not yet added");
             }
+        }
+    }
+
+    /// Write organization `org`'s restore (`RestoreTenant`) when this node, the
+    /// founder of a cluster founded again, holds one; kept for the next
+    /// reconcile when the write does not land.
+    async fn restore_tenant(&self, org: &str) {
+        let pending = self
+            .tenant_restores
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(org);
+        let Some((invites, used_proofs)) = pending else {
+            return;
+        };
+        let cmd = SystemCmd::RestoreTenant {
+            org: org.to_owned(),
+            invites: invites.clone(),
+            used_proofs: used_proofs.clone(),
+        };
+        if let Err(e) = Box::pin(self.sys_write(&cmd)).await {
+            debug!(org = %org, error = %e.message, "tenant restore not yet written");
+            let _prev = self
+                .tenant_restores
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(org.to_owned(), (invites, used_proofs));
         }
     }
 
@@ -5467,6 +5509,21 @@ impl Node {
             for (k, g) in self.hosted_sessions_by_shard() {
                 let _caught_up = self.session_group_fresh(k).await;
                 let subject = crate::backup::session_subject(k);
+                if self.back_up_group(&dir, &subject, &g).await? {
+                    written += 1;
+                }
+            }
+            // Each tenant group too: its pending invites and used proofs are in
+            // no other backup (root mirrors its records, not those).
+            let tenants: Vec<(crate::types::OrgId, Arc<Group<SystemMachine>>)> = self
+                .tenants
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|(o, g)| (o.clone(), Arc::clone(g)))
+                .collect();
+            for (org, g) in tenants {
+                let subject = crate::backup::tenant_subject(&org);
                 if self.back_up_group(&dir, &subject, &g).await? {
                     written += 1;
                 }

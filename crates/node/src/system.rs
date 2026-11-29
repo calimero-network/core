@@ -6607,7 +6607,7 @@ impl SystemCmd {
             Self::SetOutboundApproval { .. } => Area::Approvals,
             Self::SetEgress { .. } => Area::Approvals,
             Self::DeleteOrg { .. } => Area::Orgs,
-            Self::SeedTenant { .. } => Area::Orgs,
+            Self::SeedTenant { .. } | Self::RestoreTenant { .. } => Area::Orgs,
             Self::SyncTenantMarks { .. } => Area::Orgs,
             Self::SyncTenantRoot { .. } | Self::MirrorTenant { .. } => Area::Orgs,
             Self::MarkGroupsFormed { .. } => Area::Orgs,
@@ -6784,6 +6784,7 @@ impl SystemCmd {
             | Self::FinishRecovery { org, .. } => Scope::Org(org.clone()),
             // Seeded into the organization's own tenant group.
             Self::SeedTenant { org, .. } => Scope::Org(org.org_id.clone()),
+            Self::RestoreTenant { org, .. } => Scope::Org(org.clone()),
             Self::SyncTenantMarks { org, .. } | Self::SyncTenantRoot { org, .. } => {
                 Scope::Org(org.clone())
             }
@@ -7834,6 +7835,12 @@ pub enum SystemCmd {
     PutSession {
         hash: String,
         record: RefreshRecord,
+        /// The token was exchanged already (root holds it among its exchanged
+        /// tokens, after a cluster was founded again from its backups): it goes
+        /// to the group's exchanged tokens, so a copy presented again is a
+        /// reuse there (`RefreshReused`), as it was before the backup.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        exchanged: bool,
     },
     /// Node-written after a sign-in's `CreateRefresh` applied on its session
     /// group: its account's half on root — the passkey's last sign-in and the
@@ -8659,6 +8666,17 @@ pub enum SystemCmd {
         /// authoritative for them from here on.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         apps: Vec<crate::types::AppRecord>,
+    },
+    /// Node-written, never from a client, once: what a cluster founded again
+    /// from its backups puts back into an organization's tenant group after
+    /// seeding it from root's mirror (`SeedTenant`), which holds neither: its
+    /// pending invites and the proofs it had used, as the tenant's own backup
+    /// held them (`Node::refound`). Trusted at the same attestation boundary as
+    /// the seed; idempotent (an invite already there is kept).
+    RestoreTenant {
+        org: OrgId,
+        invites: Vec<(String, Invite)>,
+        used_proofs: Vec<String>,
     },
     /// Node-written, never from a client: brings an organization's tenant group
     /// to the cluster-wide marks its root group logged — the cluster version and
