@@ -203,7 +203,7 @@ pub struct Config {
     /// <https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh>
     pub sys_read_lease: Duration,
     /// Whether an app's leader serves strong reads from a read lease, without a majority round
-    /// per read (`calimero_log::Engine::set_read_lease`): `Some(on)` as set, `None` (auto)
+    /// per read (`calimero_log::Group::set_read_lease`): `Some(on)` as set, `None` (auto)
     /// only where this node's clock source is the CPU's own counter (`tsc`, which a TDX
     /// guest's host cannot slow), since the lease assumes the nodes' clocks run at one rate.
     /// <https://calimero-network.github.io/core/protocol/reads/#strong-views-use-a-lease>
@@ -768,6 +768,9 @@ pub struct Node {
     pub checkpoints: Option<Arc<crate::rollback::Checkpoints>>,
     /// The system group's read-index rounds, shared by concurrent `sys_fresh`.
     sys_reads: ReadRounds,
+    /// Whether this node's app groups serve strong reads from a read lease
+    /// (`Config::app_read_lease`, resolved once at start).
+    app_read_lease: bool,
     /// Read-index rounds this node began on the system group
     /// (`calimero_system_read_rounds_total`).
     pub sys_rounds: std::sync::atomic::AtomicU64,
@@ -1146,9 +1149,6 @@ impl Node {
             Arc::clone(&peer_transport) as Arc<dyn Transport>,
             config.raft.clone(),
         )?;
-        let lease = config.app_read_lease.unwrap_or_else(trusted_clock);
-        engine.set_read_lease(lease);
-        info!(lease, "app read lease");
         // Before any group starts: a store older than mero-kms has seen
         // never serves (`rollback`).
         let checkpoints = match &config.rollback {
@@ -1196,6 +1196,8 @@ impl Node {
         #[cfg(feature = "testing")]
         let compiler = compiler.for_node(&config.public_url);
         let sign_up_limit = crate::api::SignUpLimit::new(config.sign_ups_per_minute);
+        let app_read_lease = config.app_read_lease.unwrap_or_else(trusted_clock);
+        info!(lease = app_read_lease, "app groups' read lease");
         let node = Arc::new(Self {
             cluster_secret: cluster_secret(&cluster_key, &config.cluster),
             cluster_key,
@@ -1274,6 +1276,7 @@ impl Node {
             compute: component::ComputeState::default(),
             runs_kick: Arc::new(tokio::sync::Notify::new()),
             sys_reads: ReadRounds::default(),
+            app_read_lease,
             sys_rounds: std::sync::atomic::AtomicU64::new(0),
             replica_strong_views: std::sync::atomic::AtomicU64::new(0),
             conflicts: std::sync::atomic::AtomicU64::new(0),
@@ -2328,6 +2331,7 @@ impl Node {
         }
         let machine = AppMachine::new(app.app_id.clone());
         let g = self.engine.start_group(app.group, machine).await?;
+        g.set_read_lease(self.app_read_lease);
         let _prev = self
             .apps
             .write()

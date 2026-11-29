@@ -230,9 +230,9 @@ struct Reopen {
     /// Set once the engine stops or removes the group: no restart after that.
     closed: AtomicBool,
     restarts: AtomicU64,
-    /// Whether a leader serves strong reads from a lease ([`Engine::set_read_lease`]),
-    /// shared by every group of the engine.
-    read_lease: Arc<AtomicBool>,
+    /// Whether this group's leader serves strong reads from a lease
+    /// ([`Group::set_read_lease`]).
+    read_lease: AtomicBool,
     /// When this group's current Raft core started: it refuses to vote for
     /// [`vote_hold`] after ([`Group::holds_votes`]).
     core_started: std::sync::Mutex<std::time::Instant>,
@@ -468,6 +468,23 @@ impl<M: Machine> Group<M> {
                 }
                 Err(e) => return Err(WriteError::Unavailable(e.to_string())),
             }
+        }
+    }
+
+    /// Have this group's leader serve strong reads from a lease, without a majority round,
+    /// for a while after each round ([`Group::read_strong`]), and its Raft core refuse to vote
+    /// for the longest election timeout after it starts. Off by default: the lease assumes
+    /// this node's monotonic clock runs at the followers' rate, which the caller vouches for
+    /// (the node checks its clock source). Every replica of a group must set it alike: the
+    /// vote hold is what keeps another leader from being elected inside a lease.
+    /// ([Strong views](https://calimero-network.github.io/core/protocol/reads/))
+    pub fn set_read_lease(&self, on: bool) {
+        self.reopen.read_lease.store(on, Ordering::Release);
+        if !on {
+            *self
+                .lease
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
     }
 
@@ -1241,8 +1258,6 @@ pub struct Engine {
     pacing: Arc<network::HeartbeatPacing>,
     config: Config,
     groups: Arc<RwLock<HashMap<GroupId, Arc<dyn RpcTarget>>>>,
-    /// Whether leaders serve strong reads from a lease ([`Engine::set_read_lease`]).
-    read_lease: Arc<AtomicBool>,
     /// Whether the heartbeat ticker ([`heartbeat_ticker`]) runs.
     ticking: AtomicBool,
     /// Whether the size-aware snapshot supervisor ([`snapshot_supervisor`])
@@ -1334,7 +1349,6 @@ impl Engine {
             groups: Arc::new(RwLock::new(HashMap::new())),
             ticking: AtomicBool::new(false),
             snapshotting: AtomicBool::new(false),
-            read_lease: Arc::new(AtomicBool::new(false)),
             factory: RwLock::new(None),
             removals: Removals::default(),
         }))
@@ -1521,7 +1535,7 @@ impl Engine {
                 applied_tx,
                 closed: AtomicBool::new(false),
                 restarts: AtomicU64::new(0),
-                read_lease: Arc::clone(&self.read_lease),
+                read_lease: AtomicBool::new(false),
                 core_started: std::sync::Mutex::new(std::time::Instant::now()),
             },
             shared,
@@ -1653,16 +1667,6 @@ impl Engine {
             });
         }
         out
-    }
-
-    /// Have every group's leader serve strong reads from a lease, without a majority round,
-    /// for a while after each round ([`Group::read_strong`]), and every group's Raft core
-    /// refuse to vote for the longest election timeout after it starts. Off by default: the
-    /// lease assumes this node's monotonic clock runs at the followers' rate, which the
-    /// caller vouches for (the node checks its clock source).
-    /// ([Strong views](https://calimero-network.github.io/core/protocol/reads/))
-    pub fn set_read_lease(&self, on: bool) {
-        self.read_lease.store(on, Ordering::Release);
     }
 
     /// Dispatch an RPC that arrived from a peer.

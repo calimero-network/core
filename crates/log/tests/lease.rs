@@ -1,4 +1,4 @@
-//! A leader's read lease (`Engine::set_read_lease`, `Group::read_strong`): for a while after a
+//! A leader's read lease (`Group::set_read_lease`, `Group::read_strong`): for a while after a
 //! majority round, a leader serves strong reads without one, and never after another leader
 //! could have been elected; a Raft core that just started refuses to vote meanwhile.
 
@@ -108,8 +108,8 @@ async fn cluster(lease: bool) -> Cluster {
             config.clone(),
         )
         .unwrap();
-        engine.set_read_lease(lease);
         let g = engine.start_group(1, Kv::default()).await.unwrap();
+        g.set_read_lease(lease);
         let _prev = net.engines.write().unwrap().insert(id, Arc::clone(&engine));
         let _prev = engines.insert(id, engine);
         let _prev = groups.insert(id, g);

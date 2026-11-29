@@ -188,7 +188,7 @@ up.
 
 ### Strong views use a lease
 
-(`calimero_log::Engine::set_read_lease`, `Group::read_strong`, `Config::app_read_lease`,
+(`calimero_log::Group::set_read_lease`, `Group::read_strong`, `Config::app_read_lease`,
 `--app-read-lease`.)
 
 A leader that confirmed its leadership with a majority at time T serves strong reads with no
@@ -211,6 +211,8 @@ Two things it rests on, and how each is kept:
   turns leases on only where `/sys/devices/system/clocksource/clocksource0/current_clocksource`
   is `tsc`; `on` and `off` decide for the operator.
 
+Only app groups use it: the system family keeps a round per read (the access check's own
+`--sys-read-lease-ms` is a separate, unbounded trade-off).
 A follower's strong view still asks the leader for a read index, which a leader with a lease
 answers at once.
 Regressions (`crates/log/tests/lease.rs`): `a_cut_off_leader_serves_strong_reads_only_while_its_lease_holds`
