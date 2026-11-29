@@ -3316,6 +3316,9 @@ impl Node {
     /// brings `Feature::PipelinedCalls` on, so every replica refuses such a call on a state it
     /// did not run on (`CallEntry::base_digest`).
     fn pipelines_calls(&self) -> bool {
+        if std::env::var_os("MEASURE_NO_PIPELINE").is_some() {
+            return false;
+        }
         self.sys(|s| {
             crate::system::cluster_version::check(
                 s.cluster_version.as_deref(),
