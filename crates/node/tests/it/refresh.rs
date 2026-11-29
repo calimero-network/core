@@ -493,3 +493,42 @@ async fn alice_record(c: &Cluster, hash: &str) -> calimero_node::types::RefreshR
     }
     panic!("no node holds the refresh record");
 }
+
+/// With a system read-index lease (`Config::sys_read_lease`), refreshes made
+/// back to back by many sessions at once all succeed: the lookup of a token this
+/// node has not applied yet catches up by a round of its own, never a leased
+/// index from before the exchange that issued it, which would call the new
+/// token unknown and end the client's session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lease_never_hides_the_token_the_last_refresh_issued() {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.sys_read_lease = Duration::from_millis(50);
+    })
+    .await;
+    let (_alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let mut sessions = Vec::new();
+    for s in 0..24 {
+        let cl = c.client(s % 3);
+        let _s = cl.sign_in(&mut pk).await.unwrap();
+        sessions.push(cl);
+    }
+    let refreshing = sessions.into_iter().enumerate().map(|(s, cl)| async move {
+        for i in 0..25 {
+            if let Err(e) = cl.refresh().await {
+                return Err(format!("session {s}, refresh {i}: {e}"));
+            }
+        }
+        Ok(())
+    });
+    let failed: Vec<String> = futures_util::future::join_all(refreshing)
+        .await
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "{} failed, first: {:?}",
+        failed.len(),
+        failed.first()
+    );
+}

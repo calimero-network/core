@@ -392,16 +392,17 @@ async fn account_recovery_finish(
         // A sign-in: its activity entry comes from its session's opening.
         at: 0,
     };
+    let record = RefreshRecord {
+        opened_at: at,
+        ..session.record(&account, &passkey, None, None, String::new())
+    };
     let _ok = node
         .sys_write(&SystemCmd::FinishAccountRecovery {
             account: account.clone(),
             at,
             refresh: RefreshGrant {
                 hash: session.hash(),
-                record: RefreshRecord {
-                    opened_at: at,
-                    ..session.record(&account, &passkey, None, None, String::new())
-                },
+                record: record.clone(),
             },
             consent: super::consent_value(&consent)?,
             revoke_api_keys: true,
@@ -410,7 +411,7 @@ async fn account_recovery_finish(
     // With sessions sharded: the account's earlier sessions, in the session
     // groups, end with the recovery; the one it opened goes into its group.
     let _revoked = node.revoke_sessions_everywhere(&account, at, None).await;
-    node.put_root_session(&session.hash()).await?;
+    node.put_session(&session.hash(), record).await?;
     Ok(session_answer(&account, &token, &session))
 }
 

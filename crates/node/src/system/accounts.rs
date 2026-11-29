@@ -531,10 +531,9 @@ fn create_account(
             .insert(credential.id.clone(), account.account_id.clone());
     }
     stamp_sign_up_times(&mut account, refresh.as_mut(), at);
+    // The session lives in its session group, where the node puts it
+    // (`PutSession`); root records only the sign-in it made.
     let signed_in = refresh.as_ref().and_then(|grant| sign_in_of(&grant.record));
-    if let Some(RefreshGrant { hash, record }) = refresh {
-        let _prev = state.refresh.insert(hash, record);
-    }
     let id = account.account_id.clone();
     let _prev = state.accounts.insert(id.clone(), account);
     if let Some(seed) = personal_org {

@@ -1843,11 +1843,14 @@ impl Node {
     }
 
     /// Bring the state holding refresh token `token`'s session up to its
-    /// group's committed state ([`Node::sys_fresh`] for root).
+    /// group's committed state ([`Node::sys_fresh`] for root), by a round of
+    /// its own, never a leased one: it is asked when the token is not found
+    /// here, and a leased index can predate the exchange that issued it (this
+    /// client's previous refresh, a moment ago), which would call it unknown.
     pub(crate) async fn refresh_fresh(&self, token: &str) -> bool {
         match crate::system::shard::refresh_shard(token) {
-            Some(k) => self.session_group_fresh(k).await,
-            None => self.sys_fresh().await,
+            Some(k) => self.session_group_fresh_with(k, Duration::ZERO).await,
+            None => self.sys_fresh_with(Duration::ZERO).await.1,
         }
     }
 
@@ -1862,6 +1865,13 @@ impl Node {
     /// once it confirmed it leads (asked of the leader when this node is not
     /// it), applied here; reused within `Config::sys_read_lease`.
     async fn session_group_fresh(&self, k: u32) -> bool {
+        self.session_group_fresh_with(k, self.config.sys_read_lease)
+            .await
+    }
+
+    /// [`Node::session_group_fresh`] with a read-index lease of `lease` (zero:
+    /// a round of its own).
+    async fn session_group_fresh_with(&self, k: u32, lease: Duration) -> bool {
         // A system voter that has not opened the group since it started (its
         // reconcile has not run yet) opens it now, as a write does.
         self.host_session_now(k).await;
@@ -1890,9 +1900,7 @@ impl Node {
                     Err(_) => None,
                 }
             };
-            let index = rounds
-                .round(self.config.sys_read_lease, Box::pin(read))
-                .await;
+            let index = rounds.round(lease, Box::pin(read)).await;
             if let Some(i) = index {
                 return g.wait_applied(i, self.config.read_wait).await;
             }
@@ -1903,22 +1911,15 @@ impl Node {
         }
     }
 
-    /// After root opened a session (a sign-up's, an account recovery's): put it
-    /// into its session group, where its exchanges and revocation go once
-    /// sessions shard (`PutSession`).
-    pub(crate) async fn put_root_session(&self, hash: &str) -> Result<(), ApiError> {
-        // A root write this node forwarded to the leader answers before it
-        // applies here: catch up first, or the session is never put.
-        let mut found = self.sys(|s| s.refresh.get(hash).cloned());
-        if found.is_none() {
-            let _caught_up = self.sys_fresh().await;
-            found = self.sys(|s| s.refresh.get(hash).cloned());
-        }
-        let Some(record) = found else {
-            return Err(ApiError::unavailable(
-                "the session root opened has not reached this node yet; sign in again",
-            ));
-        };
+    /// After root admitted a sign-up or finished an account recovery: put the
+    /// session it opened into its session group (`PutSession`), where it lives
+    /// (root keeps no copy: `CreateAccount` and `FinishAccountRecovery` carry
+    /// the record for this, and the request knows it whole).
+    pub(crate) async fn put_session(
+        &self,
+        hash: &str,
+        record: crate::types::RefreshRecord,
+    ) -> Result<(), ApiError> {
         let _put = self
             .sys_write(&SystemCmd::PutSession {
                 hash: hash.to_owned(),
@@ -2040,7 +2041,7 @@ impl Node {
     async fn ensure_session_group(&self, k: u32) -> eyre::Result<Arc<Group<SystemMachine>>> {
         if let Some(g) = self.hosted_session(k) {
             // Hosted but never initialized (the voters were not all known yet
-            // when it was first hosted): the first voter initializes it now,
+            // when it was first hosted): its founding voter initializes it now,
             // unless root records it formed (then it is joined, never refounded).
             if g.status().voters.is_empty() {
                 self.initialize_on_system_voters(&g).await;
@@ -2083,7 +2084,7 @@ impl Node {
     }
 
     /// Initialize a system-family group (a tenant or session group) on the
-    /// system voters, on the first of them, once every voter's address is
+    /// system voters, on its founding voter (`group % voters`), once every voter's address is
     /// known, and record it formed on root (`MarkGroupsFormed`); a group root
     /// records formed is never initialized again, and one whose voters are not
     /// all known yet is left for the next reconcile.
@@ -2096,7 +2097,12 @@ impl Node {
         }
         let mut members = self.system.status().voters;
         members.sort_unstable();
-        if members.first() != Some(&self.config.node_id) {
+        // Founded by the voter at `group % voters`, which becomes its first
+        // leader: the groups' leadership (and their write load) spreads over
+        // the voters from the start, since leadership cannot be handed over
+        // later (`calimero_log::Group::transfer_leader` has no transfer).
+        let founder = members.get(usize::try_from(group).unwrap_or(0) % members.len().max(1));
+        if founder != Some(&self.config.node_id) {
             return;
         }
         let voters: BTreeMap<NodeId, String> = self.sys(|s| {
@@ -2346,7 +2352,7 @@ impl Node {
         if let crate::system::shard::ShardId::Tenant(org) = &routed {
             if !keeps_shards_in_step(cmd) {
                 let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
-                let named = self.sys(|s| crate::system::tenant_sync::named_accounts(cmd, s));
+                let named = self.sys(|s| tenant_accounts(cmd, s));
                 if let Some(through) = self.sync_tenant(org, deadline, &named, true).await {
                     self.await_tenant_through(org, through).await;
                 }
@@ -2356,7 +2362,7 @@ impl Node {
         // names, synced first.
         if let crate::system::shard::ShardId::Session(k) = &routed {
             if !keeps_shards_in_step(cmd) {
-                let named = self.sys(|s| crate::system::tenant_sync::named_accounts(cmd, s));
+                let named = self.sys(|s| session_accounts(cmd, s));
                 if let (Some(through), Some(g)) =
                     (self.sync_session(*k, &named).await, self.hosted_session(*k))
                 {
@@ -2420,7 +2426,7 @@ impl Node {
         if let crate::system::shard::ShardId::Session(k) = &shard {
             self.host_session_now(*k).await;
             if !keeps_shards_in_step(cmd) {
-                let named = self.sys(|s| crate::system::tenant_sync::named_accounts(cmd, s));
+                let named = self.sys(|s| session_accounts(cmd, s));
                 let _through = self.sync_session(*k, &named).await;
             }
         }
@@ -2429,7 +2435,7 @@ impl Node {
             // The tenant applies it against its replica of root's registries:
             // bring that replica to the root state this request read first.
             if !keeps_shards_in_step(cmd) {
-                let named = self.sys(|s| crate::system::tenant_sync::named_accounts(cmd, s));
+                let named = self.sys(|s| tenant_accounts(cmd, s));
                 let _through = self.sync_tenant(org, deadline, &named, true).await;
             }
         }
@@ -2582,7 +2588,13 @@ impl Node {
     /// when no leader answered), for a request to carry to the other checks it
     /// makes ([`Node::sys_fresh_from`]), here or on the app's leader.
     pub async fn sys_fresh_index(&self) -> (Option<u64>, bool) {
-        let index = self.sys_round().await;
+        self.sys_fresh_with(self.config.sys_read_lease).await
+    }
+
+    /// [`Node::sys_fresh_index`] with a read-index lease of `lease` (zero: a
+    /// round of its own).
+    pub(crate) async fn sys_fresh_with(&self, lease: Duration) -> (Option<u64>, bool) {
+        let index = self.sys_round(lease).await;
         let caught_up = match index {
             Some(i) => self.system.wait_applied(i, self.config.read_wait).await,
             None => false,
@@ -2636,7 +2648,7 @@ impl Node {
 
     /// The index of a read-index round begun after this caller arrived,
     /// shared with the callers waiting at the same moment (`ReadRounds`).
-    async fn sys_round(&self) -> Option<u64> {
+    async fn sys_round(&self, lease: Duration) -> Option<u64> {
         #[cfg(feature = "testing")]
         if self
             .probes
@@ -2649,7 +2661,7 @@ impl Node {
         // A check served from a leased index runs no round of its own
         // (`Config::sys_read_lease`).
         self.sys_reads
-            .round(self.config.sys_read_lease, Box::pin(self.sys_read_index()))
+            .round(lease, Box::pin(self.sys_read_index()))
             .await
     }
 
@@ -5797,6 +5809,44 @@ pub(crate) const fn keeps_shards_in_step(cmd: &SystemCmd) -> bool {
             | SystemCmd::SyncTenantRoot { .. }
             | SystemCmd::MirrorTenant { .. }
     )
+}
+
+/// The accounts tenant command `cmd` needs synced to its tenant group before it
+/// is judged: every account it names, but the one it carries whole (a
+/// redemption's redeemer, a new member's account), which the tenant registers
+/// from the entry, so a sign-up through an organization invite costs no sync
+/// write.
+fn tenant_accounts(cmd: &SystemCmd, root: &SystemState) -> std::collections::BTreeSet<String> {
+    let mut named = crate::system::tenant_sync::named_accounts(cmd, root);
+    match cmd {
+        SystemCmd::RedeemInvite {
+            account,
+            redeemer: Some(_),
+            ..
+        }
+        | SystemCmd::SetOrgRole {
+            account,
+            member: Some(_),
+            ..
+        } => {
+            let _carried = named.remove(account);
+        }
+        _ => {}
+    }
+    named
+}
+
+/// The accounts session group command `cmd` needs root's copy of to be judged:
+/// a sign-in's (`CreateRefresh`, whose passkey assertion is checked against
+/// the account's passkeys). Every other session command is judged by the token
+/// it names and its own records, so it syncs no account (`Node::sync_session`
+/// then brings only root's marks), saving a write per sign-up and refresh.
+fn session_accounts(cmd: &SystemCmd, root: &SystemState) -> std::collections::BTreeSet<String> {
+    if matches!(cmd, SystemCmd::CreateRefresh { .. }) {
+        crate::system::tenant_sync::named_accounts(cmd, root)
+    } else {
+        std::collections::BTreeSet::new()
+    }
 }
 
 /// `cmd` (a `SyncTenantMarks`) addressed to session group `k`.

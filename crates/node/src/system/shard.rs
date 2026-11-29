@@ -55,9 +55,12 @@ pub(crate) const fn tenant_app_groups(tenant_group: GroupId) -> GroupId {
 
 /// How many session groups the session family (refresh tokens, revoked
 /// sessions) shards into, by session id ([`session_shard`]). Fixed for a
-/// cluster's life: changing it would move sessions between groups. Generous,
-/// since an idle Raft group costs about nothing (heartbeats batch per peer).
-pub(crate) const SESSION_SHARDS: u32 = 16;
+/// cluster's life: changing it would move sessions between groups. More groups
+/// than voters, so their leaders (and the write load) spread over the voters,
+/// but few: each group's read-index round is shared only by the requests on that
+/// group, and at 16 groups a kept refresh ran at 4,330/s against 6,319/s at 4
+/// (`cluster_throughput`, [core performance](https://github.com/calimero-network/core/blob/master/docs/design/core-performance.md)).
+pub(crate) const SESSION_SHARDS: u32 = 4;
 
 /// The first session group id: the [`SESSION_SHARDS`] ids just below
 /// [`TENANT_APP_GROUP_BASE`], at the top of the tenant group range, which the

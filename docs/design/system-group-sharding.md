@@ -994,12 +994,13 @@ Building it surfaced one constraint that decides the key:
   judged on root's directory (a passkey removed on root revokes only the
   sessions root holds).
 
-**What landed.** `shard::SESSION_SHARDS` (16) session groups at the top of the
+**What landed.** `shard::SESSION_SHARDS` (4; 16 at first, cut to 4 because each group's read-index round is shared only by its own requests) session groups at the top of the
 tenant id range, voted on by the system voters and following them, and held by
 every other member of the system group as a learner (so no node reads a session
-from root's copy). Each is meant to be led by its preferred voter
-(`shard % voters`) so the session load spreads, but `calimero_log::Group::transfer_leader`
-is a stub today, so leadership stays where elections put it; a group the first
+from root's copy). Each is founded by the voter at `group % voters`,
+which becomes its first leader, so the session load spreads from the start;
+`calimero_log::Group::transfer_leader` is a stub, so leadership is not moved
+back after an election puts it elsewhere; a group the founding
 voter could not initialize yet (voters not all known at start) is initialized on a
 later reconcile. Refresh tokens of a sharded session are `rt_s<shard>.<random>`
 (`shard::refresh_prefix`, opaque to clients); `UseRefresh`, `CreateRefresh`,
@@ -1018,7 +1019,8 @@ marks and the accounts its commands name, synced before prejudge. Measured at
 **Membership of the system-family groups.** Tenant and session groups follow
 the system voters; while they converge:
 
-- A group is initialized once, by the first system voter, and root records it
+- A group is initialized once, by its founding voter (`group % voters`, so the
+  groups' first leaders spread over the voters), and root records it
   (`MarkGroupsFormed`, `SystemState::formed_groups`); a node that starts hosting
   a group root records is never its founder, so a new voter hosting a group
   before its members added it cannot found a second, empty group under the same

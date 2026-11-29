@@ -559,7 +559,8 @@ fn finish_account_recovery(
     if let Some(entry) = sign_in_of(&refresh.record) {
         state.record_activity(&account, entry);
     }
-    let _prev = state.refresh.insert(refresh.hash, refresh.record);
+    // The session lives in its session group, where the node puts it
+    // (`PutSession`).
     Ok(json!({
         "accountId": account,
         "revoked": revoked,

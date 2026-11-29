@@ -464,22 +464,30 @@ async fn sign_up_confirmed(
     let redeem_on_tenant = invite
         .as_ref()
         .map(|r| (r.invite_key.clone(), r.signature.clone()));
+    let record = session.record(&account_id, &passkey, app, origin, registration);
     let _ok = node
         .sys_write(&SystemCmd::CreateAccount {
             account: *account,
             invite,
             refresh: Some(RefreshGrant {
                 hash: session.hash(),
-                record: session.record(&account_id, &passkey, app, origin, registration),
+                record: record.clone(),
             }),
             consent: super::consent_value(&consent)?,
             at: now,
             personal_org,
         })
         .await?;
-    // The session the sign-up opened lives in its session group once sessions
-    // shard: put it there.
-    node.put_root_session(&session.hash()).await?;
+    // The session the sign-up opened lives in its session group: put it there,
+    // opened when the entry says (`accounts::stamp_sign_up_times`).
+    node.put_session(
+        &session.hash(),
+        crate::types::RefreshRecord {
+            opened_at: now,
+            ..record
+        },
+    )
+    .await?;
     // An organization invite lives on its tenant group:
     // root admitted the account by its directory, the tenant redeems it now.
     if let Some((invite_key, signature)) = redeem_on_tenant {
@@ -991,7 +999,7 @@ async fn rehome_root_session(
     node: &Node,
     hash: &str,
 ) -> Result<Option<crate::types::RefreshRecord>, ApiError> {
-    let _caught_up = node.sys_fresh().await;
+    let _caught_up = node.sys_fresh_with(std::time::Duration::ZERO).await;
     let (live, rotated) = node.sys(|s| {
         (
             s.refresh.get(hash).cloned(),

@@ -2833,7 +2833,9 @@ fn passkey_and_session_times_come_from_their_entries() {
             last_sign_in_at: Some(70),
         }
     );
-    assert_eq!(m.state.refresh[&dave_hash].opened_at, 70);
+    // The session lives in its session group, where the node puts it, opened
+    // at the entry's time (`api::auth`).
+    assert!(!m.state.refresh.contains_key(&dave_hash));
 }
 
 /// An account and a refresh record as an earlier release wrote them read
@@ -3081,7 +3083,11 @@ fn an_account_is_created_by_its_own_passkey() {
     let real = consent(&mut dave, "account:dave", "__create_account", &args);
     let _ok = m.run(create(Some(grant.clone()), real)).unwrap();
     assert!(m.state.accounts.contains_key("dave"));
-    assert_eq!(m.state.refresh[&grant.hash].account, "dave");
+    // The session lives in its session group, where the node puts it.
+    assert!(
+        !m.state.refresh.contains_key(&grant.hash),
+        "root keeps no copy"
+    );
 }
 
 /// An API key is revoked only with its account's passkey consent over
@@ -7489,7 +7495,8 @@ fn an_account_recovery_finishes_after_the_delay_with_the_new_passkey() {
         "the old session ended"
     );
     assert!(m.state.revoked_sessions.contains("s1"));
-    assert_eq!(m.state.refresh[&hash].session, "s2", "the new session");
+    // The new session lives in its session group, where the node puts it.
+    assert!(!m.state.refresh.contains_key(&hash), "root keeps no copy");
     // Replay: nothing is pending any more.
     assert_eq!(m.run(finish).unwrap_err(), NO_ACCOUNT_RECOVERY_PENDING);
     // The new passkey signs in as any of the account's.
