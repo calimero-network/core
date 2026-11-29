@@ -568,7 +568,11 @@ impl<M: Machine> Group<M> {
                 .map_err(|e| WriteError::Unavailable(e.to_string()))?;
             let applied = st.applied_index();
             let digest = st.digest.to_bytes();
-            (build(Stage::Read(&st.machine, applied), digest), applied, digest)
+            (
+                build(Stage::Read(&st.machine, applied), digest),
+                applied,
+                digest,
+            )
         };
         Ok((finish(staged, |stage| build(stage, digest))?, applied))
     }

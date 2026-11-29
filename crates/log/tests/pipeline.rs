@@ -121,9 +121,14 @@ async fn cluster(n: u64) -> Cluster {
     let mut groups = HashMap::new();
     for id in 1..=n {
         let dir = tempfile::tempdir().unwrap();
-        let engine =
-            Engine::open(id, dir.path(), &[7; 32], Arc::new(Wire(Arc::clone(&net))), config.clone())
-                .unwrap();
+        let engine = Engine::open(
+            id,
+            dir.path(),
+            &[7; 32],
+            Arc::new(Wire(Arc::clone(&net))),
+            config.clone(),
+        )
+        .unwrap();
         let g = engine
             .start_group(1, Counters { state: None })
             .await
