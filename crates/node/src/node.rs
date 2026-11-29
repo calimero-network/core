@@ -1933,6 +1933,45 @@ impl Node {
         }
     }
 
+    /// This node's applied index of organization `org`'s tenant group, once it confirmed it
+    /// leads that group: what `internal/tenant/index` answers a peer.
+    pub(crate) async fn tenant_read_index(&self, org: &str) -> Result<u64, WriteError> {
+        let g = self
+            .hosted_tenant(org)
+            .ok_or_else(|| WriteError::Unavailable("no such tenant group here".into()))?;
+        g.read_strong(|_, applied| applied).await
+    }
+
+    /// A read-index round on organization `org`'s tenant group: its leader's applied index once
+    /// it confirmed it leads (asked of the leader when this node is not it), applied here.
+    /// `false` when this node holds no such group or could not catch up within `read_wait`.
+    pub(crate) async fn tenant_group_fresh(&self, org: &str) -> bool {
+        let Some(g) = self.hosted_tenant(org) else {
+            return false;
+        };
+        let deadline = tokio::time::Instant::now() + self.config.read_wait;
+        loop {
+            let index = match g.read_strong(|_, applied| applied).await {
+                Ok(i) => Some(i),
+                Err(WriteError::NotLeader {
+                    leader: Some((id, addr)),
+                }) if id != self.config.node_id && !addr.is_empty() => self
+                    .peer_forward(&addr, "internal/tenant/index", &json!({ "org": org }))
+                    .await
+                    .ok()
+                    .and_then(|v| v["index"].as_u64()),
+                Err(_) => None,
+            };
+            if let Some(i) = index {
+                return g.wait_applied(i, self.config.read_wait).await;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(SYS_FRESH_RETRY).await;
+        }
+    }
+
     /// After root admitted a sign-up or finished an account recovery: put the
     /// session it opened into its session group (`PutSession`), where it lives
     /// (root keeps no copy: `CreateAccount` and `FinishAccountRecovery` carry
@@ -2421,7 +2460,10 @@ impl Node {
         // applied on this node's replica yet, which root's round does not wait for.
         let caught_up = match &routed {
             crate::system::shard::ShardId::Session(k) => self.session_group_fresh(*k).await,
-            _ => self.sys_fresh().await,
+            // An organization's write (an invite made through its leader, redeemed here) may
+            // likewise not have applied on this node's replica of its tenant group.
+            crate::system::shard::ShardId::Tenant(org) => self.tenant_group_fresh(org).await,
+            crate::system::shard::ShardId::Root => self.sys_fresh().await,
         };
         if !caught_up {
             return Ok(synced);

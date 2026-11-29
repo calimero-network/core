@@ -967,6 +967,27 @@ async fn internal_session_index(
 }
 
 #[derive(Deserialize)]
+struct TenantIndexBody {
+    org: String,
+}
+
+/// An organization's tenant group leader's applied index, once it confirmed it leads
+/// (`Node::tenant_group_fresh`), as `internal/session/index` answers a session group's.
+async fn internal_tenant_index(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(body): Json<TenantIndexBody>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    let index = node
+        .tenant_read_index(&body.org)
+        .await
+        .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+    Ok(Json(json!({ "index": index })))
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AppIndexBody {
     app_id: String,
@@ -1107,6 +1128,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/system", post(internal_system))
         .route("/internal/system/index", post(internal_system_index))
         .route("/internal/session/index", post(internal_session_index))
+        .route("/internal/tenant/index", post(internal_tenant_index))
         .route("/internal/app/index", post(internal_app_index))
         .route("/internal/runtime", post(internal_runtime))
         .route("/internal/digests", post(internal_digests))
