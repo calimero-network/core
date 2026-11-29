@@ -1092,6 +1092,79 @@ session groups' entries, summed:
   so 16 groups' heartbeats share its CPU. Separate machines need the
   multi-node measurement before the flip.
 
+### At scale: many organizations and people (`scale_load`)
+
+`cargo bench -p calimero-node --bench scale_load` makes `--orgs`
+organizations, each with an owner, its own kv app and an invite. `--users`
+people then sign up with those invites, all at once, 64 in flight. Each person
+then waits about two seconds (jittered) and acts: a write or a read on their
+organization's app, now and then a session refresh. The bench reports:
+
+- the sign-up rush and the load's rate, latency and errors;
+- the root and session log rates;
+- the root snapshot, measured and projected to `--project-users` by copying
+  each person's records under new ids.
+
+`--urls` points the same load at a real cluster. Runs on a 4-core, 15 GB
+machine, three nodes in one process, 100 organizations, 30 s of load:
+
+| people | cutover | sign-ups/s (errors) | actions/s of offered | write p50 / p99 | read p99 |
+|---|---|---|---|---|---|
+| 1,000 | off | 477 (0) | 496 / 500 | 5 / 21 ms | 16 ms |
+| 1,000 | on | 195 (0) | 495 / 500 | 5 / 376 ms | 28 ms |
+| 3,000 | off | 336 (115) | 1054 / 1442 | 761 / 2879 ms | 1489 ms |
+| 3,000 | on | 156 (0) | 1030 / 1500 | 893 / 3215 ms | 3676 ms |
+| 6,000 | off | 65 (1193) | 32 / 2404 | 10.7 / 18.7 s | 10.2 s |
+| 6,000 | on | 169 (1191) | 50 / 2404 | 8.2 / 20.5 s | 17.3 s |
+
+Root snapshot projected to 100,000 people (one session each), either mode:
+about **100 MB** of JSON, written in about 270 ms and read in about 420 ms, and
+about **570 MB** of memory for each in-memory copy of the state.
+
+What it shows:
+
+- **One machine tops out near 1,000 actions/s, and it collapses past it.**
+  Three nodes and every simulated client share 4 cores. Twice the offered load
+  past the knee does not hold the rate; it drops to 30–50 actions/s with
+  10–20 s latency. Nothing sheds load or pushes back, so an overloaded node
+  falls over instead of saturating. This must be measured on separate
+  machines before any capacity is promised. If it holds there, the API needs
+  admission control (refuse early with `503`, which clients retry) rather than
+  queueing without bound.
+- **The cutover buys nothing here, and costs sign-ups.** At every size the
+  action rate is the same within noise. Sign-ups are 2.4× slower with it on:
+  a sign-up writes root, then puts the session into its group, then notes the
+  sign-in back on root. The write p99 is worse at 1,000 people (376 against
+  21 ms). The app work, on the app groups, is what loads the nodes, and the
+  control plane is far from its limit at these sizes.
+- **Root keeps every sign-up's session with the cutover on.** `PutSession`
+  copies a session root opened into its group but leaves root's copy, which
+  stays until it expires (30 days). So root's snapshot is as large with the
+  cutover as without (about 100 MB per 100,000 people). Moving sessions out of
+  root needs root to drop its copy once the group holds it.
+- **New connections are capped per node.** The sealed transport answers at most
+  100 new client sessions per second per node, with a burst of 200
+  (`HANDSHAKES_PER_SECOND`, `HANDSHAKE_BURST` in `calimero-sealed`). A sign-up
+  rush past that gets `503 busy`, and `calimero-client` does not retry it.
+  Three nodes open about 300 per second: 100,000 people arriving within 15
+  minutes is 111 per second (fine), within 5 minutes 333 (refused in part).
+
+- **Sign-ups are rate-limited per node.** merod takes 30 sign-ups per node per
+  minute by default (`api::SIGN_UPS_PER_MINUTE`, `--sign-ups-per-minute`), and
+  refuses the rest `429 RATE_LIMITED`. The in-process harness sets no such
+  limit; `--urls` against `merod local` showed it (117 of 200 sign-ups refused).
+  At the default, three nodes onboard about 5,400 new accounts an hour, so
+  100,000 takes about 18 hours unless the operator raises it. Signing in again
+  is not limited by it.
+
+Verdict, for the target of 100,000 people per cluster: the cutover is **not**
+switched on. It does not raise capacity on these measurements and it slows
+sign-ups. The limits found are app work per node (with a collapse past
+saturation), the per-node handshake cap, and the root snapshot's size, which the
+cutover as built does not shrink. Before the cutover is worth flipping:
+root drops the sessions it hands to groups, and sign-ups write root once.
+Before any capacity is promised: a run on separate machines with `--urls`.
+
 ## S7 under the mirror design: snapshots, backup, recovery
 
 The `Apps` flip changes what S7 needs. **No snapshot format change**: a tenant
