@@ -114,6 +114,11 @@ harness = false
 name = "scale_load"
 harness = false
 
+# One client, one request at a time: each kind of request's latency.
+[[bench]]
+name = "request_latency"
+harness = false
+
 [features]
 # DEV/TEST ONLY: accept `[outbound.testing]` in the settings file (answers
 # `.test` hosts in-process, literal secrets). A release build refuses it.
