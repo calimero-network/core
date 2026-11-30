@@ -319,7 +319,7 @@ impl ResponseSink for Streamed<'_> {
 /// its completion and status. For tests and tools that hold a recorded stream.
 ///
 /// # Errors
-/// As [`ChatStream::push`] and [`ChatStream::finish`].
+/// As `ChatStream::push` and `ChatStream::finish`.
 pub fn chat_completion_from_stream(stream: &[u8]) -> EyreResult<(u16, Vec<u8>)> {
     let none = Redactor::new(&[])?;
     let mut chat = ChatStream::new(&none);
