@@ -298,6 +298,10 @@ pub enum Feature {
     /// a state it did not run on. An app's entry, not a system one: the leader pipelines from
     /// the logged version.
     PipelinedCalls,
+    /// `pipelineStart` in an app's log whose `caller` is another app: a run a linked app starts
+    /// ([Runs an app starts](https://calimero-network.github.io/core/protocol/compute-actions/#runs-an-app-starts)).
+    /// An app's entry, not a system one: the node reads the logged version before the start.
+    PipelineAppCaller,
     /// An app group's leader serves strong reads from a read lease, and its replicas refuse to
     /// vote for the longest election timeout after their Raft core starts
     /// (`calimero_log::Group::set_read_lease`): the lease is safe only once every replica holds
@@ -307,7 +311,7 @@ pub enum Feature {
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 65] = [
+pub const FEATURES: [Feature; 66] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -372,6 +376,7 @@ pub const FEATURES: [Feature; 65] = [
     Feature::AppOrigins,
     Feature::XcallKeepsQueue,
     Feature::PipelinedCalls,
+    Feature::PipelineAppCaller,
     Feature::AppReadLease,
 ];
 
@@ -444,15 +449,16 @@ impl Feature {
             Self::AppOrigins => "appOrigins",
             Self::XcallKeepsQueue => "xcallKeepsQueue",
             Self::PipelinedCalls => "pipelinedCalls",
+            Self::PipelineAppCaller => "pipelineAppCaller",
             Self::AppReadLease => "appReadLease",
         }
     }
 
     /// Whether a system entry carries it ([`SystemCmd::features`] names it). `HeldTeamGrants`,
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
-    /// the logged version, and `MeteredBlobs`, `XcallBudget` and `XcallKeepsQueue` are fields
-    /// of an app's entry,
-    /// which the leader shapes from the logged version: no system entry names them.
+    /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
+    /// `PipelinedCalls` and `PipelineAppCaller` shape an app's entry, which the node writes by
+    /// the logged version: no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
         !matches!(
@@ -465,6 +471,7 @@ impl Feature {
                 | Self::XcallBudget
                 | Self::XcallKeepsQueue
                 | Self::PipelinedCalls
+                | Self::PipelineAppCaller
                 | Self::AppReadLease
         )
     }
@@ -536,8 +543,7 @@ impl Feature {
             | Self::PinnedLineage
             | Self::AppOrigins
             | Self::XcallKeepsQueue => "1.0.0-rc.39",
-            Self::PipelinedCalls => "1.0.0-rc.40",
-            Self::AppReadLease => "1.0.0-rc.40",
+            Self::PipelinedCalls | Self::PipelineAppCaller | Self::AppReadLease => "1.0.0-rc.40",
         }
     }
 }
@@ -1561,6 +1567,7 @@ mod tests {
             | Feature::XcallBudget
             | Feature::XcallKeepsQueue
             | Feature::PipelinedCalls
+            | Feature::PipelineAppCaller
             | Feature::AppReadLease => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "app": "app", "run": "r", "payer": "p", "fuel": 1,
