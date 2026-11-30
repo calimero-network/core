@@ -151,6 +151,19 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_SIGN_UPS_PER_MINUTE", value_parser = clap::value_parser!(u32).range(1..))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_ups_per_minute: Option<u32>,
+    /// Anonymous sealed handshakes (new client sessions) this node answers per
+    /// second [default: 100], twice that at once; past it a handshake is refused
+    /// `503 busy` with `Retry-After`, which clients wait out. Raise it for a
+    /// cluster many people reach at once.
+    #[arg(long, env = "MEROD_SEALED_HANDSHAKES_PER_SECOND", value_parser = clap::value_parser!(u32).range(1..))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sealed_handshakes_per_second: Option<u32>,
+    /// Client requests this node serves at once [default: 512]; past it a request
+    /// is answered `503 UNAVAILABLE` at once, which clients retry, rather than
+    /// queued. 0: no bound. The cluster's own traffic is never refused.
+    #[arg(long, env = "MEROD_MAX_INFLIGHT_REQUESTS")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_inflight_requests: Option<usize>,
     /// The passkey (WebAuthn) relying party id [default: localhost]. It must
     /// be a registrable suffix of every host that runs a passkey ceremony:
     /// each `--origins` host and `--apps-domain` must equal it or be a
@@ -436,6 +449,10 @@ impl NodeArgs {
             app_read_lease: self.app_read_lease.or(base.app_read_lease),
             snapshot_scale_bytes: self.snapshot_scale_bytes.or(base.snapshot_scale_bytes),
             sign_ups_per_minute: self.sign_ups_per_minute.or(base.sign_ups_per_minute),
+            sealed_handshakes_per_second: self
+                .sealed_handshakes_per_second
+                .or(base.sealed_handshakes_per_second),
+            max_inflight_requests: self.max_inflight_requests.or(base.max_inflight_requests),
             storage_key: self.storage_key.or(base.storage_key),
             rp_id: self.rp_id.or(base.rp_id),
             origins: list(self.origins, base.origins),
