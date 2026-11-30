@@ -405,7 +405,7 @@ public protocol APIProtocol: Sendable {
     func appOutboundLog(_ input: Operations.AppOutboundLog.Input) async throws -> Operations.AppOutboundLog.Output
     /// An app's pipeline runs
     ///
-    /// The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
+    /// The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Each run as `GET /apps/{app}/pipeline-runs/{run}` shows it to the caller: in full only for the run's starter, its organization's owners and the accounts granted it. A pipeline key lists the runs of its pipelines.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -414,7 +414,7 @@ public protocol APIProtocol: Sendable {
     func pipelinesList(_ input: Operations.PipelinesList.Input) async throws -> Operations.PipelinesList.Output
     /// One pipeline run
     ///
-    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). All of it only for the run's starter, its organization's owners and the accounts granted it; everyone else who reaches the app gets the status, timing and step states.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -448,9 +448,27 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/{run}/export`.
     /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)`.
     func exportsExportRun(_ input: Operations.ExportsExportRun.Input) async throws -> Operations.ExportsExportRun.Output
+    /// Let an account read a pipeline run
+    ///
+    /// An owner of the app's organization lets the account read the run's files, results and text, as its starter does. At most 32 accounts per run; the grant goes with the run's record.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `PUT /apps/{app}/pipeline-runs/{run}/readers/{account}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/readers/{account}/put(pipelines_grant_reader)`.
+    func pipelinesGrantReader(_ input: Operations.PipelinesGrantReader.Input) async throws -> Operations.PipelinesGrantReader.Output
+    /// Take an account's read of a pipeline run back
+    ///
+    /// An owner of the app's organization; the account reads the run no more unless it started it or owns the organization.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/readers/{account}/delete(pipelines_revoke_reader)`.
+    func pipelinesRevokeReader(_ input: Operations.PipelinesRevokeReader.Input) async throws -> Operations.PipelinesRevokeReader.Output
     /// A pipeline run's receipt
     ///
-    /// The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
+    /// The run's starter, its organization's owners and the accounts granted it (`403 FORBIDDEN` otherwise). For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -459,7 +477,7 @@ public protocol APIProtocol: Sendable {
     func pipelineReceiptReceipt(_ input: Operations.PipelineReceiptReceipt.Input) async throws -> Operations.PipelineReceiptReceipt.Output
     /// Retry a pipeline run
     ///
-    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+    /// The run's starter and its organization's owners (`403 FORBIDDEN` otherwise): an account granted the run reads it and does not retry it. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2585,7 +2603,7 @@ extension APIProtocol {
     }
     /// An app's pipeline runs
     ///
-    /// The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
+    /// The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Each run as `GET /apps/{app}/pipeline-runs/{run}` shows it to the caller: in full only for the run's starter, its organization's owners and the accounts granted it. A pipeline key lists the runs of its pipelines.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -2604,7 +2622,7 @@ extension APIProtocol {
     }
     /// One pipeline run
     ///
-    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). All of it only for the run's starter, its organization's owners and the accounts granted it; everyone else who reaches the app gets the status, timing and step states.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -2672,9 +2690,43 @@ extension APIProtocol {
             body: body
         ))
     }
+    /// Let an account read a pipeline run
+    ///
+    /// An owner of the app's organization lets the account read the run's files, results and text, as its starter does. At most 32 accounts per run; the grant goes with the run's record.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `PUT /apps/{app}/pipeline-runs/{run}/readers/{account}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/readers/{account}/put(pipelines_grant_reader)`.
+    public func pipelinesGrantReader(
+        path: Operations.PipelinesGrantReader.Input.Path,
+        headers: Operations.PipelinesGrantReader.Input.Headers = .init()
+    ) async throws -> Operations.PipelinesGrantReader.Output {
+        try await pipelinesGrantReader(Operations.PipelinesGrantReader.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Take an account's read of a pipeline run back
+    ///
+    /// An owner of the app's organization; the account reads the run no more unless it started it or owns the organization.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/readers/{account}/delete(pipelines_revoke_reader)`.
+    public func pipelinesRevokeReader(
+        path: Operations.PipelinesRevokeReader.Input.Path,
+        headers: Operations.PipelinesRevokeReader.Input.Headers = .init()
+    ) async throws -> Operations.PipelinesRevokeReader.Output {
+        try await pipelinesRevokeReader(Operations.PipelinesRevokeReader.Input(
+            path: path,
+            headers: headers
+        ))
+    }
     /// A pipeline run's receipt
     ///
-    /// The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
+    /// The run's starter, its organization's owners and the accounts granted it (`403 FORBIDDEN` otherwise). For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2693,7 +2745,7 @@ extension APIProtocol {
     }
     /// Retry a pipeline run
     ///
-    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+    /// The run's starter and its organization's owners (`403 FORBIDDEN` otherwise): an account granted the run reads it and does not retry it. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -8119,6 +8171,37 @@ public enum Components {
                 case missing
             }
         }
+        /// What `PUT` and `DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}` answer: whether the account reads the run now.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PipelineReaderSet`.
+        public struct PipelineReaderSet: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PipelineReaderSet/run`.
+            public var run: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PipelineReaderSet/account`.
+            public var account: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PipelineReaderSet/grant`.
+            public var grant: Swift.Bool
+            /// Creates a new `PipelineReaderSet`.
+            ///
+            /// - Parameters:
+            ///   - run:
+            ///   - account:
+            ///   - grant:
+            public init(
+                run: Swift.String,
+                account: Swift.String,
+                grant: Swift.Bool
+            ) {
+                self.run = run
+                self.account = account
+                self.grant = grant
+            }
+            public enum CodingKeys: String, CodingKey {
+                case run
+                case account
+                case grant
+            }
+        }
         /// `GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineRunList`.
@@ -8293,7 +8376,7 @@ public enum Components {
                 case worstCase
             }
         }
-        /// A file a pipeline step made: its size and hash only to those who handle the app's files.
+        /// A file a pipeline step made: its size and hash only to those who read the run in full.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineRunOutput`.
         public struct PipelineRunOutput: Codable, Hashable, Sendable {
@@ -8324,7 +8407,7 @@ public enum Components {
                 case sha256
             }
         }
-        /// One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap.
+        /// One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list, and only to those who read the run in full; to everyone else a step has its status, counters and `fan` alone. `reason` is capped at 512 bytes and holds no control character. `cost` is a decimal string, under a cost cap.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineRunStep`.
         public struct PipelineRunStep: Codable, Hashable, Sendable {
@@ -8506,7 +8589,7 @@ public enum Components {
                 case results
             }
         }
-        /// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap.
+        /// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader: files, hashes, results, error text, params, limits and cost only to those who read the run in full (its starter, its organization's owners and the accounts in `readers`), and everyone else gets its status, timing and step states. A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineRunView`.
         public struct PipelineRunView: Codable, Hashable, Sendable {
@@ -8734,6 +8817,8 @@ public enum Components {
             public var limits: Components.Schemas.PipelineRunView.LimitsPayload?
             /// - Remark: Generated from `#/components/schemas/PipelineRunView/secretParams`.
             public var secretParams: [Swift.String]?
+            /// - Remark: Generated from `#/components/schemas/PipelineRunView/readers`.
+            public var readers: [Swift.String]?
             /// Creates a new `PipelineRunView`.
             ///
             /// - Parameters:
@@ -8761,6 +8846,7 @@ public enum Components {
             ///   - retryOf:
             ///   - limits:
             ///   - secretParams:
+            ///   - readers:
             public init(
                 id: Swift.String,
                 pipeline: Swift.String,
@@ -8785,7 +8871,8 @@ public enum Components {
                 costSoFar: Swift.String? = nil,
                 retryOf: Swift.String? = nil,
                 limits: Components.Schemas.PipelineRunView.LimitsPayload? = nil,
-                secretParams: [Swift.String]? = nil
+                secretParams: [Swift.String]? = nil,
+                readers: [Swift.String]? = nil
             ) {
                 self.id = id
                 self.pipeline = pipeline
@@ -8811,6 +8898,7 @@ public enum Components {
                 self.retryOf = retryOf
                 self.limits = limits
                 self.secretParams = secretParams
+                self.readers = readers
             }
             public enum CodingKeys: String, CodingKey {
                 case id
@@ -8837,6 +8925,7 @@ public enum Components {
                 case retryOf
                 case limits
                 case secretParams
+                case readers
             }
         }
         /// What a pipeline run's start (and retry) answers: its id, its worst-case cost under a cap, and the run it retries.
@@ -28125,7 +28214,7 @@ public enum Operations {
     }
     /// An app's pipeline runs
     ///
-    /// The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
+    /// The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Each run as `GET /apps/{app}/pipeline-runs/{run}` shows it to the caller: in full only for the run's starter, its organization's owners and the accounts granted it. A pipeline key lists the runs of its pipelines.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -28273,7 +28362,7 @@ public enum Operations {
     }
     /// One pipeline run
     ///
-    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). All of it only for the run's starter, its organization's owners and the accounts granted it; everyone else who reaches the app gets the status, timing and step states.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -28861,9 +28950,297 @@ public enum Operations {
             }
         }
     }
+    /// Let an account read a pipeline run
+    ///
+    /// An owner of the app's organization lets the account read the run's files, results and text, as its starter does. At most 32 accounts per run; the grant goes with the run's record.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `PUT /apps/{app}/pipeline-runs/{run}/readers/{account}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/readers/{account}/put(pipelines_grant_reader)`.
+    public enum PipelinesGrantReader {
+        public static let id: Swift.String = "pipelines_grant_reader"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/readers/{account}/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/readers/{account}/PUT/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/readers/{account}/PUT/path/run`.
+                public var run: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/readers/{account}/PUT/path/account`.
+                public var account: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - run:
+                ///   - account:
+                public init(
+                    app: Swift.String,
+                    run: Swift.String,
+                    account: Swift.String
+                ) {
+                    self.app = app
+                    self.run = run
+                    self.account = account
+                }
+            }
+            public var path: Operations.PipelinesGrantReader.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/readers/{account}/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PipelinesGrantReader.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PipelinesGrantReader.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PipelinesGrantReader.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.PipelinesGrantReader.Input.Path,
+                headers: Operations.PipelinesGrantReader.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/readers/{account}/PUT/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/readers/{account}/PUT/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PipelineReaderSet)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PipelineReaderSet {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PipelinesGrantReader.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PipelinesGrantReader.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/readers/{account}/put(pipelines_grant_reader)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PipelinesGrantReader.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PipelinesGrantReader.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Take an account's read of a pipeline run back
+    ///
+    /// An owner of the app's organization; the account reads the run no more unless it started it or owns the organization.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/readers/{account}/delete(pipelines_revoke_reader)`.
+    public enum PipelinesRevokeReader {
+        public static let id: Swift.String = "pipelines_revoke_reader"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/readers/{account}/DELETE/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/readers/{account}/DELETE/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/readers/{account}/DELETE/path/run`.
+                public var run: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/readers/{account}/DELETE/path/account`.
+                public var account: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - run:
+                ///   - account:
+                public init(
+                    app: Swift.String,
+                    run: Swift.String,
+                    account: Swift.String
+                ) {
+                    self.app = app
+                    self.run = run
+                    self.account = account
+                }
+            }
+            public var path: Operations.PipelinesRevokeReader.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/readers/{account}/DELETE/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PipelinesRevokeReader.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PipelinesRevokeReader.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PipelinesRevokeReader.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.PipelinesRevokeReader.Input.Path,
+                headers: Operations.PipelinesRevokeReader.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/readers/{account}/DELETE/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/readers/{account}/DELETE/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PipelineReaderSet)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PipelineReaderSet {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PipelinesRevokeReader.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PipelinesRevokeReader.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/readers/{account}/delete(pipelines_revoke_reader)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PipelinesRevokeReader.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PipelinesRevokeReader.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// A pipeline run's receipt
     ///
-    /// The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
+    /// The run's starter, its organization's owners and the accounts granted it (`403 FORBIDDEN` otherwise). For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -29018,7 +29395,7 @@ public enum Operations {
     }
     /// Retry a pipeline run
     ///
-    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+    /// The run's starter and its organization's owners (`403 FORBIDDEN` otherwise): an account granted the run reads it and does not retry it. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
