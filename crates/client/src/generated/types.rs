@@ -1225,6 +1225,17 @@ pub struct PipelineRunExport {
     pub extra: Map<String, Value>,
 }
 
+/// What `PUT` and `DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}` answer: whether the account reads the run now.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelineReaderSet {
+    pub run: String,
+    pub account: String,
+    pub grant: bool,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineRunList {
@@ -1289,7 +1300,7 @@ pub struct PipelineRunCost {
     pub extra: Map<String, Value>,
 }
 
-/// A file a pipeline step made: its size and hash only to those who handle the app's files.
+/// A file a pipeline step made: its size and hash only to those who read the run in full.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineRunOutput {
     pub id: String,
@@ -1371,7 +1382,7 @@ pub struct PipelineRunStepFan {
     pub extra: Map<String, Value>,
 }
 
-/// One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap.
+/// One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list, and only to those who read the run in full; to everyone else a step has its status, counters and `fan` alone. `reason` is capped at 512 bytes and holds no control character. `cost` is a decimal string, under a cost cap.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PipelineRunStep {
     pub status: PipelineRunStepStatus,
@@ -1493,7 +1504,7 @@ pub struct PipelineRunViewLimitsValue {
     pub extra: Map<String, Value>,
 }
 
-/// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap.
+/// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader: files, hashes, results, error text, params, limits and cost only to those who read the run in full (its starter, its organization's owners and the accounts in `readers`), and everyone else gets its status, timing and step states. A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PipelineRunView {
     pub id: String,
@@ -1537,6 +1548,8 @@ pub struct PipelineRunView {
     #[serde(rename = "secretParams")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_params: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readers: Option<Vec<String>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
