@@ -30,11 +30,14 @@ from __future__ import annotations
 
 import base64
 import functools
+import gzip
 import hashlib
+import io
 import json
 import re
 import socket
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.parse
@@ -589,6 +592,28 @@ def install(p: Person, w, name):
     package, version = w.registry.publish(fixture(w, name))
     p.raw("post", "packages/install", {"package": package, "version": version})
     return package, version
+
+
+def pack(p, w, package: str, version: str, wasm: bytes, extra: dict) -> Path:
+    """A `.mpk` of `wasm` whose manifest adds `extra` (`secrets`, `uses`), signed with the
+    development key by the meroctl the case runs with (this tree's, after the roll)."""
+    d = scratch(w, f"{package}-{version}")
+    manifest = {
+        "version": "1.0", "package": package, "appVersion": version, "minRuntimeVersion": "0.1.0",
+        "wasm": {"path": "app.wasm", "hash": hashlib.sha256(wasm).hexdigest(), "size": len(wasm)},
+        **extra,
+    }
+    (d / "manifest.json").write_text(json.dumps(manifest))
+    p.cli("app", "sign", str(d / "manifest.json"), "--dev")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name, data in (("manifest.json", (d / "manifest.json").read_bytes()), ("app.wasm", wasm)):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    out = d / f"{package}-{version}.mpk"
+    out.write_bytes(gzip.compress(buf.getvalue()))
+    return out
 
 
 def new_org(p: Person, name):
