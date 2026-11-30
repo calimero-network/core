@@ -18365,3 +18365,78 @@ fn an_import_carries_its_passkeys_sites() {
         assert_eq!(done.get("lockedPasskeys"), answer, "origins: {origins}");
     }
 }
+
+/// A site grant admits the sessions opened under one of its own instance's origin
+/// registrations while it holds: no account, no package's own origin, no other instance's.
+#[test]
+fn a_site_grant_admits_its_own_instances_site_sessions_only() {
+    use crate::origins::SiteSession;
+    use crate::types::{Access, Grant};
+
+    let mut m = instance_of_a_shared_bundle();
+    let _ok = m.run_unproven(add_app_origin()).unwrap();
+    let mut other = m.state.apps["a"].clone();
+    other.app_id = "b".into();
+    other.access = Access::new(vec![Grant::Site]);
+    let _prev = m.state.apps.insert("b".into(), other);
+    let site = SiteSession {
+        origin: NOTES.into(),
+        package: Some("q".into()),
+        registration: "r".into(),
+    };
+    let reaches =
+        |m: &SystemMachine, site: &SiteSession| m.state.site_reaches(&m.state.apps["a"], site);
+    assert!(!reaches(&m, &site), "not granted yet");
+
+    m.state.apps.get_mut("a").unwrap().access = Access::new(vec![Grant::Site]);
+    assert!(reaches(&m, &site));
+    assert!(
+        !m.state.may_reach(&m.state.apps["a"], Some("bob")),
+        "no account"
+    );
+    assert!(
+        !m.state.site_reaches(&m.state.apps["b"], &site),
+        "another instance's"
+    );
+    for stale in [
+        SiteSession {
+            registration: "r2".into(),
+            ..site.clone()
+        },
+        SiteSession {
+            package: Some("p".into()),
+            ..site.clone()
+        },
+        SiteSession {
+            package: None,
+            ..site.clone()
+        },
+    ] {
+        assert!(!reaches(&m, &stale), "{stale:?}");
+    }
+
+    let _ok = m
+        .run_unproven(SystemCmd::RemoveAppOrigin {
+            app_id: "a".into(),
+            origin: NOTES.into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+        })
+        .unwrap();
+    assert!(!reaches(&m, &site), "the origin removed");
+}
+
+/// A grant list names its site grant once, as it does `anyone`.
+#[test]
+fn a_site_grant_is_listed_once() {
+    use crate::types::Grant;
+
+    let m = instance_of_a_shared_bundle();
+    let org = m.state.apps["a"].org.clone();
+    assert!(m.state.check_grants(&org, &[Grant::Site]).is_ok());
+    let refused = m
+        .state
+        .check_grants(&org, &[Grant::Site, Grant::Site])
+        .unwrap_err();
+    assert!(refused.message().contains("twice"), "{refused}");
+}

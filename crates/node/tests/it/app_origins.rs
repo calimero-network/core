@@ -11,6 +11,7 @@
 use calimero_client::types::TeamJoin;
 use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
+use futures_util::StreamExt;
 use reqwest::Method;
 use serde_json::json;
 
@@ -705,5 +706,140 @@ async fn assert_site_gone(manager: &Client, store: &str, person: &Client) {
     let listed = wire(manager.apps().origins(store).await.unwrap());
     assert!(listed["origins"].as_array().unwrap().is_empty(), "{listed}");
     let e = person.auth().me().await.unwrap_err();
+    assert_eq!(status(&e), 401, "{e}");
+}
+
+/// A site grant lets in the people who signed in on the instance's own site, while that
+/// registration holds: no console session, no other instance's site, nobody once it is removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_site_grant_admits_the_instances_own_site_sessions_only() {
+    const OTHER_SITE: &str = "https://other.acme.example";
+    let c = Cluster::start(3).await;
+    into_catalog(&c, release(KV, "1.0.0")).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let org = wire(alice.orgs().create("acme", None, None).await.unwrap())["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let new_store = |name: &str| typed(json!({ "name": name, "package": KV, "org": org }));
+    let store = alice
+        .apps()
+        .create(new_store("flags"))
+        .await
+        .unwrap()
+        .app_id;
+    let other = alice
+        .apps()
+        .create(new_store("other"))
+        .await
+        .unwrap()
+        .app_id;
+    for app in [&store, &other] {
+        let _ok = alice
+            .apps()
+            .access(app, typed(json!([{ "kind": "site" }])))
+            .await
+            .unwrap();
+    }
+    let carol = signed_in_at_site(&c, &alice, &mut alice_pk, &store, "carol").await;
+    let get = || json!({ "key": "dark" });
+
+    // Her site session writes, reads and streams the store, events included.
+    let set = wire(
+        carol
+            .apps()
+            .call(
+                &store,
+                "set",
+                Some(json!({ "key": "dark", "value": "on" })),
+                None,
+                None,
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(set["events"].as_array().map(Vec::len), Some(1), "{set}");
+    let read = wire(
+        carol
+            .apps()
+            .view(&store, "get", Some(get()), None, None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(read["result"], "on", "{read}");
+    let mut events = carol.events(&store, 0).await.unwrap();
+    let (_id, kind, _data) =
+        tokio::time::timeout(std::time::Duration::from_secs(10), events.next())
+            .await
+            .expect("the store's event reaches her stream")
+            .unwrap();
+    assert!(!kind.is_empty());
+
+    // A console session of another account is not a site session.
+    let (bob, _bob_pk) = signed_up(&c, 1, "bob").await;
+    let e = bob
+        .apps()
+        .view(&store, "get", Some(get()), None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(status(&e), 404, "{e}");
+    // Another instance's site reaches that instance, not this one.
+    let _ok = alice
+        .apps()
+        .origin_add(&other, OTHER_SITE, None, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let dave = c.client(2);
+    let mut dave_pk = SoftAuthenticator::new("other.acme.example", OTHER_SITE);
+    let _s = dave
+        .sign_up_at(&mut dave_pk, "dave", Some(OTHER_SITE))
+        .await
+        .unwrap();
+    let _ok = dave
+        .apps()
+        .view(&other, "get", Some(get()), None, None)
+        .await
+        .unwrap();
+    let e = dave
+        .apps()
+        .view(&store, "get", Some(get()), None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(status(&e), 404, "{e}");
+
+    // The grant taken away, her session no longer reaches the store.
+    let _ok = alice
+        .apps()
+        .access(&store, typed(json!([{ "kind": "org" }])))
+        .await
+        .unwrap();
+    let e = carol
+        .apps()
+        .view(&store, "get", Some(get()), None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(status(&e), 404, "{e}");
+    let _ok = alice
+        .apps()
+        .access(&store, typed(json!([{ "kind": "site" }])))
+        .await
+        .unwrap();
+    let _ok = carol
+        .apps()
+        .view(&store, "get", Some(get()), None, None)
+        .await
+        .unwrap();
+
+    // The origin removed, the session ends.
+    let _ok = alice
+        .apps()
+        .origin_remove(&store, SITE, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let e = carol
+        .apps()
+        .view(&store, "get", Some(get()), None, None)
+        .await
+        .unwrap_err();
     assert_eq!(status(&e), 401, "{e}");
 }

@@ -336,6 +336,9 @@ pub enum Feature {
     /// `passkeySites` on a `CreateAccount`'s account or an `ImportHolder`'s slice: the frontend
     /// origin a passkey was registered on, which sign-in holds it to. An earlier release drops it.
     PasskeyScopes,
+    /// A `site` grant (`Grant::Site`) in `SetAccess` or `CreateApp`: an earlier release cannot
+    /// decode it.
+    SiteGrants,
 }
 
 /// Every feature, oldest first.
@@ -412,6 +415,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::RunScopedFiles,
     Feature::SignInApprovals,
     Feature::PasskeyScopes,
+    Feature::SiteGrants,
 ];
 
 impl Feature {
@@ -491,6 +495,7 @@ impl Feature {
             Self::RunScopedFiles => "runScopedFiles",
             Self::SignInApprovals => "signInApprovals",
             Self::PasskeyScopes => "passkeyScopes",
+            Self::SiteGrants => "siteGrants",
         }
     }
 
@@ -594,7 +599,8 @@ impl Feature {
             | Self::FileRetention
             | Self::RunScopedFiles
             | Self::SignInApprovals
-            | Self::PasskeyScopes => "1.0.0-rc.40",
+            | Self::PasskeyScopes
+            | Self::SiteGrants => "1.0.0-rc.40",
         }
     }
 }
@@ -977,7 +983,13 @@ impl SystemCmd {
             Self::CreateAppInvite { .. } | Self::RedeemAppInvite { .. } => {
                 vec![Feature::Guests, Feature::AccessGrants]
             }
-            Self::SetAccess { .. } => vec![Feature::AccessGrants],
+            Self::SetAccess { access, .. } => {
+                let mut f = vec![Feature::AccessGrants];
+                if access.site() {
+                    f.push(Feature::SiteGrants);
+                }
+                f
+            }
             Self::DeleteTeam {
                 keep_apps: true, ..
             } => vec![Feature::KeepTeamApps],
@@ -1152,6 +1164,9 @@ impl SystemCmd {
                 }
                 if !app.access.grants().is_empty() {
                     f.push(Feature::AccessGrants);
+                }
+                if app.access.site() {
+                    f.push(Feature::SiteGrants);
                 }
                 if *offers_only {
                     f.push(Feature::OffersOnly);
@@ -1685,6 +1700,8 @@ mod tests {
                 "passkeySites": { "k": "https://site.example.com" } } })),
             Feature::SessionHolders => entry(json!({ "op": "createRefresh", "hash": "h",
                 "record": { "account": "a", "session": "s", "expiresAt": 1, "holder": "BA" } })),
+            Feature::SiteGrants => entry(json!({ "op": "setAccess", "app_id": "app",
+                "grants": [{ "kind": "site" }], "actor": "alice" })),
             Feature::AppOrigins => entry(json!({ "op": "addAppOrigin", "app_id": "app",
                 "origin": "https://kv.example.com", "rp_id": "kv.example.com", "actor": "alice",
                 "at": 1 })),
@@ -2081,6 +2098,7 @@ mod tests {
                 Feature::UnclassifiedUpdates => Feature::UpgradePolicies,
                 Feature::UndoToInstalledRelease => Feature::RestorePoints,
                 Feature::AutoUpdateMembersStay => Feature::AutoUpdates,
+                Feature::SiteGrants => Feature::AccessGrants,
                 _ => feature,
             };
             assert_eq!(
@@ -2408,13 +2426,14 @@ mod tests {
         }
         propose(&mut nodes, &pinned_import(true)).unwrap();
         // rc.40's wait past rc.39: an rc.39 node drops a key's `pipelines`, refuses a sign-in
-        // stating `then`, and drops a passkey's site.
+        // stating `then`, drops a passkey's site, and cannot decode a site grant.
         assert_eq!(
             rc40,
             [
                 Feature::PipelineKeyScope,
                 Feature::SignInApprovals,
-                Feature::PasskeyScopes
+                Feature::PasskeyScopes,
+                Feature::SiteGrants
             ]
         );
         for &feature in &rc40 {
@@ -2436,6 +2455,29 @@ mod tests {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
         assert!(same_state(&nodes));
+    }
+
+    /// A grant list holding a site grant needs its feature, on an instance made or changed.
+    #[test]
+    fn a_site_grant_needs_its_feature() {
+        let grants = json!([{ "kind": "org" }, { "kind": "site" }]);
+        let set = entry(
+            json!({ "op": "setAccess", "app_id": "app", "grants": grants,
+            "actor": "alice" }),
+        );
+        assert_eq!(set.features(), [Feature::AccessGrants, Feature::SiteGrants]);
+        let create = entry(json!({ "op": "createApp", "app": {
+            "appId": "app", "name": "notes", "group": 0, "bundle": "b", "owner": "a",
+            "org": "org", "confirmMethods": [], "replicas": [1],
+            "createdAt": 1, "initArgs": null, "metadata": null, "grants": grants,
+        } }));
+        assert_eq!(
+            create.features(),
+            [Feature::AccessGrants, Feature::SiteGrants]
+        );
+        let plain = entry(json!({ "op": "setAccess", "app_id": "app",
+            "grants": [{ "kind": "anyone" }], "actor": "alice" }));
+        assert_eq!(plain.features(), [Feature::AccessGrants]);
     }
 
     /// Between rc.15 and rc.16 the rc.15 features stay on: the floor is

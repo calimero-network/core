@@ -128,6 +128,11 @@ pub enum Grant {
     /// account: those come in only through a public link, which admits the holders of its
     /// token and only to public methods.
     Anyone,
+    /// The sessions opened under one of the instance's own origin registrations
+    /// (`Feature::SiteGrants`), while it holds: a property of the session, not the account,
+    /// so it admits no account ([`crate::system::SystemState::may_reach`]); judged by
+    /// [`crate::system::SystemState::site_reaches`].
+    Site,
     /// A public link (`Feature::PublicLinks`): the holders of its token call the instance's
     /// `#[app::public]` methods as anonymous visitors (`Caller::Visitor`), nothing else. It
     /// admits no account ([`crate::system::SystemState::may_reach`]); visitors are judged by
@@ -249,6 +254,12 @@ impl Access {
     #[must_use]
     pub fn anyone(&self) -> bool {
         self.0.contains(&Grant::Anyone)
+    }
+
+    /// Whether it admits its own site's sessions ([`Grant::Site`]).
+    #[must_use]
+    pub fn site(&self) -> bool {
+        self.0.contains(&Grant::Site)
     }
 
     /// Whether it names `account`.
