@@ -233,6 +233,47 @@ async fn sessions_survive_a_restart_of_the_node_that_issued_them() {
     }
 }
 
+/// A node that does not vote in the system group (a fourth node: the system
+/// group has three voters) holds the session groups too, as a learner, so a
+/// session signed out through a voter is refused there at once: judged on its
+/// session group's state, not on root's copy, which knows nothing of the
+/// sign-out ([design note](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_signed_out_session_is_refused_on_a_node_that_does_not_vote() {
+    let mut c = Cluster::start(3).await;
+    let fourth = c.join().await;
+    let fourth_id = fourth as u64 + 1;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let session = without_refresh(alice.session().await.unwrap());
+    let there = c.client(fourth);
+    there.use_session(session).await;
+    let mut admitted = false;
+    for _ in 0..100 {
+        if there.auth().me().await.is_ok() {
+            admitted = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(admitted, "the fourth node takes alice's session");
+    let voters = c.nodes[fourth]
+        .as_ref()
+        .unwrap()
+        .node
+        .system
+        .status()
+        .voters;
+    assert!(
+        !voters.contains(&fourth_id),
+        "node {fourth_id} must not vote in the system group: {voters:?}"
+    );
+
+    let _ok = alice.auth().logout().await.unwrap();
+    let answer = there.auth().me().await.map(wire);
+    let e = answer.expect_err("a signed-out session must be refused on a node that does not vote");
+    assert!(e.to_string().starts_with("401"), "{e}");
+}
+
 /// Once a node is removed, the sessions it issued verify nowhere: no node
 /// keeps a removed node's signing key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -2769,6 +2810,16 @@ async fn org_metadata_labels_and_deletion_work_like_v1() {
     assert!(alice.apps().get(&app).await.is_err());
     let (carol, _cpk) = signed_up(&c, 2, "carol").await;
     assert!(carol.orgs().invite_redeem(&invite).await.is_err());
+    // Its tenant group is hosted, served and backed up by no node any more.
+    for i in 0..3 {
+        let node = std::sync::Arc::clone(&c.nodes[i].as_ref().unwrap().node);
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            "the deleted organization's tenant group is dropped",
+            || !node.hosts_tenant(&org),
+        )
+        .await;
+    }
 }
 
 // ---------------------------------------------------------------- blobs, storage
@@ -8658,4 +8709,51 @@ async fn a_node_past_its_request_bound_answers_503_and_calls_go_through() {
     for (i, call) in calls.iter().enumerate() {
         assert!(call.is_ok(), "call {i}: {:?}", call.as_ref().err());
     }
+}
+
+/// One system voter down does not stop organizations from being made and used: the voter
+/// that would found a new organization's tenant group first (`group % voters`) is stopped,
+/// and another voter founds it, with the membership root recorded for it, once the founder
+/// has not within the grace period. Before, only that voter could, and the organization's
+/// every write waited for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_organization_is_usable_while_the_voter_that_would_found_its_group_is_down() {
+    let mut c = Cluster::start(3).await;
+    let node = |c: &Cluster, i: usize| std::sync::Arc::clone(&c.nodes[i].as_ref().unwrap().node);
+    let n0 = node(&c, 0);
+    let gid = n0.sys(|s| s.next_tenant_group.max(1 << 32));
+    let mut voters = n0.system.status().voters;
+    voters.sort_unstable();
+    let founder_id = voters[usize::try_from(gid % 3).unwrap()];
+    let founder = (0..3)
+        .find(|i| node(&c, *i).config.node_id == founder_id)
+        .unwrap();
+    let other = (0..3).find(|i| *i != founder).unwrap();
+    let (alice, mut a) = signed_up(&c, other, "alice").await;
+    c.stop(founder).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let org = loop {
+        match alice.orgs().create("Acme", None, None).await {
+            Ok(o) => break wire(o)["orgId"].as_str().unwrap().to_owned(),
+            Err(e) => {
+                assert!(std::time::Instant::now() < deadline, "never made: {e}");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    };
+    let renamed = loop {
+        match alice.orgs().rename(&org, "Acme Two", Some(&mut a)).await {
+            Ok(r) => break r,
+            Err(e) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the organization's writes never went through: {e}"
+                );
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    };
+    let _ = renamed;
+    let n = node(&c, other);
+    assert_eq!(n.org_of(&org).map(|o| o.name), Some("Acme Two".to_owned()));
 }

@@ -101,8 +101,8 @@ mod update_policies;
 pub(crate) mod upgrades;
 
 pub(crate) use approvals::{
-    outbound_release, refuse_egress_off, set_egress, set_outbound_approval, set_release_approval,
-    EgressBody, OutboundApprovalBody, ReleaseApprovalBody,
+    outbound_release_fresh, refuse_egress_off, set_egress, set_outbound_approval,
+    set_release_approval, EgressBody, OutboundApprovalBody, ReleaseApprovalBody,
 };
 // `POST /apps/{app}/egress`, routed beside its `GET` in `upgrades::routes`.
 use approvals::app_set_egress;
@@ -758,7 +758,13 @@ impl Principal {
     /// key's own scope) is not. A visitor opens no stream (`*` refuses it). A session token's
     /// own expiry does not end a stream: it is a refresh, not a revocation. For a stream,
     /// through [`still_admitted`].
-    fn admitted_on(&self, s: &SystemState, app_id: &str, now: u64) -> bool {
+    fn admitted_on(
+        &self,
+        s: &SystemState,
+        app_id: &str,
+        now: u64,
+        org: Option<&crate::types::Org>,
+    ) -> bool {
         let Some(app) = s.apps.get(app_id) else {
             return false;
         };
@@ -782,7 +788,7 @@ impl Principal {
             }
             (None, None) => !matches!(self.caller, Caller::Visitor { .. }),
         };
-        credential && s.may_reach(app, self.caller.account())
+        credential && s.may_reach(app, self.caller.account(), org)
     }
 
     /// Whether the caller is an upgrade key ([`ApiKeyRecord::upgrades`]).
@@ -864,10 +870,8 @@ impl Principal {
         if !node.sys(|s| self.origin_admits(s, None)) {
             return Err(refused());
         }
-        let (own, app_team, apps) = node.sys(|s| {
-            let Some((package, app_team)) = s
-                .orgs
-                .get(org)
+        let (own, app_team, apps) = node.sys_with_org(org, |s, o| {
+            let Some((package, app_team)) = o
                 .and_then(|o| o.package_of_team(team))
                 .map(|(p, top)| (p == pkg, top))
             else {
@@ -875,7 +879,7 @@ impl Principal {
             };
             let apps = match reach {
                 OwnTeam::BelowHoldingOwnApps => s
-                    .team_apps(org, team)
+                    .team_apps_at(o, team)
                     .iter()
                     .filter_map(|a| s.apps.get(a).cloned())
                     .collect(),
@@ -1070,7 +1074,13 @@ async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal
     let (claims, issuer) = signed_session(node, token).await?;
     let (sys_index, _caught_up) = node.sys_fresh_index().await;
     let issuer_release = session_issuer_serves(node, &claims, issuer)?;
-    if node.sys(|s| s.revoked_sessions.contains(&claims.session)) {
+    // A session's revocation is its session group's, judged at that group's
+    // read index.
+    let _caught_up = node.session_fresh(&claims.session).await;
+    // Root's too: a cluster founded again from its backups holds the sessions
+    // revoked before it on root (`system::fold_sessions`).
+    let revoked = |s: &SystemState| s.revoked_sessions.contains(&claims.session);
+    if node.session_sys(&claims.session, revoked) || node.sys(revoked) {
         return Err(ApiError::unauthenticated("session revoked"));
     }
     // A session opened with a passkey the account no longer has is over.
@@ -1350,13 +1360,23 @@ pub struct NewSession {
     holder: Option<String>,
 }
 
+/// A new refresh token for session `session`: once sessions shard, it names
+/// the session's group (`shard::refresh_prefix`), so its exchange routes from
+/// the token alone; opaque to clients either way.
+pub(crate) fn refresh_token_for(session: &str) -> String {
+    let random = b64url(&random::<32>());
+    let k = crate::system::shard::session_shard(session);
+    format!("{}{random}", crate::system::shard::refresh_prefix(k))
+}
+
 impl NewSession {
     /// A session bound to `holder` when one is given ([`RefreshRecord::holder`]), whose
     /// refresh token then lives [`crate::types::HOLDER_REFRESH_TTL_SECS`].
     fn new(holder: Option<String>) -> Self {
+        let session = b64url(&random::<16>());
         Self {
-            refresh: format!("rt_{}", b64url(&random::<32>())),
-            session: b64url(&random::<16>()),
+            refresh: refresh_token_for(&session),
+            session,
             expires_at: now_secs() + crate::types::refresh_ttl(holder.is_some()),
             holder,
         }
@@ -1538,8 +1558,16 @@ async fn attestation(
             // which release it runs. Read at once after the round: an unknown id
             // does not wait for the directory to name it.
             let _fresh = node.sys_fresh().await;
+            let org = node
+                .sys(|s| s.apps.get(app).map(|a| a.org.clone()))
+                .and_then(|o| node.org_of(&o));
             let rec = node
-                .sys(|s| s.apps.get(app).filter(|a| s.may_reach(a, None)).cloned())
+                .sys(|s| {
+                    s.apps
+                        .get(app)
+                        .filter(|a| s.may_reach(a, None, org.as_ref()))
+                        .cloned()
+                })
                 .ok_or_else(|| ApiError::not_found("no such app"))?;
             hex::decode(&rec.bundle)
                 .ok()
@@ -1714,20 +1742,31 @@ const fn manifest() -> calimero_primitives::outbound::OutboundSelection {
 /// many it holds and when the latest was last exchanged
 /// ([`RefreshRecord::issued_at`]), by account. One pass over the refresh
 /// records, each session counted once.
-fn session_use(s: &SystemState, now: u64) -> BTreeMap<&str, (usize, u64)> {
-    let mut seen: BTreeMap<&str, (&str, u64)> = BTreeMap::new();
-    for r in s.refresh.values() {
-        if r.expires_at <= now || s.revoked_sessions.contains(&r.session) {
+fn session_use(node: &Node, now: u64) -> BTreeMap<String, (usize, u64)> {
+    // With sessions sharded they live in the session groups, root keeping the
+    // ones it opened (a sign-up's) too: each session counted once, revoked
+    // wherever it is revoked.
+    let mut seen: BTreeMap<String, (String, u64)> = BTreeMap::new();
+    let mut revoked: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut take = |s: &SystemState| {
+        revoked.extend(s.revoked_sessions.iter().cloned());
+        for r in s.refresh.values().filter(|r| r.expires_at > now) {
+            let at = r.issued_at();
+            let _prev = seen
+                .entry(r.session.clone())
+                .and_modify(|(_, t)| *t = (*t).max(at))
+                .or_insert((r.account.clone(), at));
+        }
+    };
+    node.sys(&mut take);
+    for g in node.hosted_sessions() {
+        g.read_local(|m, _| take(&m.state));
+    }
+    let mut out: BTreeMap<String, (usize, u64)> = BTreeMap::new();
+    for (session, (account, at)) in seen {
+        if revoked.contains(&session) {
             continue;
         }
-        let at = r.issued_at();
-        let _prev = seen
-            .entry(r.session.as_str())
-            .and_modify(|(_, t)| *t = (*t).max(at))
-            .or_insert((r.account.as_str(), at));
-    }
-    let mut out: BTreeMap<&str, (usize, u64)> = BTreeMap::new();
-    for (account, at) in seen.into_values() {
         let e = out.entry(account).or_insert((0, 0));
         e.0 += 1;
         e.1 = e.1.max(at);
@@ -1738,7 +1777,11 @@ fn session_use(s: &SystemState, now: u64) -> BTreeMap<&str, (usize, u64)> {
 /// When `account` was last active, as far as the node knows (Unix seconds):
 /// its passkeys' latest sign-in or its sessions' latest exchange
 /// ([`session_use`]); `None` when it knows neither.
-fn last_active(s: &SystemState, account: &str, used: &BTreeMap<&str, (usize, u64)>) -> Option<u64> {
+fn last_active(
+    s: &SystemState,
+    account: &str,
+    used: &BTreeMap<String, (usize, u64)>,
+) -> Option<u64> {
     let signed_in = s.accounts.get(account).and_then(|a| {
         a.passkey_times
             .values()
@@ -1824,8 +1867,11 @@ pub async fn read_only_in(
     let Some(a) = account else {
         return false;
     };
+    // The caller's team membership lives in the app's organization on its own
+    // shard (its tenant group), not in this root state, so read it there
+    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     let check = || {
-        node.sys(|s| {
+        node.sys_with_org(&app.org, |s, org| {
             let Some(app) = fresh_record(s, app) else {
                 return false;
             };
@@ -1834,9 +1880,7 @@ pub async fn read_only_in(
             if teams.is_empty() || a == app.owner || app.access.org_wide() || app.access.names(a) {
                 return false;
             }
-            s.orgs
-                .get(&app.org)
-                .is_some_and(|o| teams.iter().all(|t| !o.writes_team(a, t)))
+            org.is_some_and(|o| teams.iter().all(|t| !o.writes_team(a, t)))
         })
     };
     check() && {
@@ -1862,7 +1906,8 @@ fn fresh_record<'s>(
 /// read, so the record in hand can predate a grant or revocation committed
 /// through another node; this reads it again.
 fn reaches(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
-    node.sys(|s| fresh_record(s, app).is_some_and(|now| s.may_reach(now, account)))
+    let org = node.org_of(&app.org);
+    node.sys(|s| fresh_record(s, app).is_some_and(|now| s.may_reach(now, account, org.as_ref())))
 }
 
 async fn gate(
@@ -1872,7 +1917,10 @@ async fn gate(
     method: &str,
     write: bool,
 ) -> Result<Principal, ApiError> {
-    let p = credential(node, headers).await?;
+    // The organization's own state (members, roles, teams) lives in its tenant group, which
+    // root's round in `credential` does not cover: both rounds run together.
+    let (p, _org_fresh) = tokio::join!(credential(node, headers), node.org_fresh(&app.org));
+    let p = p?;
     if p.as_ref().is_some_and(Principal::upgrade_key) {
         return Err(upgrade_key_only());
     }
@@ -2147,7 +2195,25 @@ async fn step_up(
 /// `a_revoked_key_or_session_stops_its_event_and_presence_streams`,
 /// `a_removed_member_stops_receiving_a_runs_events`.
 pub(crate) async fn still_admitted(node: &Node, p: &Principal, app_id: &str) -> bool {
-    node.sys_caught_up().await && node.sys(|s| p.admitted_on(s, app_id, now_secs()))
+    let org = node
+        .sys(|s| s.apps.get(app_id).map(|a| a.org.clone()))
+        .and_then(|o| node.org_of(&o));
+    node.sys_caught_up().await
+        && node.sys(|s| p.admitted_on(s, app_id, now_secs(), org.as_ref()))
+        && session_live(node, p).await
+}
+
+/// Whether `p`'s session (if it is one) is still unrevoked where its records
+/// live: its session group, at that group's read index (root's check is
+/// [`Principal::admitted_on`]'s).
+pub(crate) async fn session_live(node: &Node, p: &Principal) -> bool {
+    let Some(c) = p.session.as_ref() else {
+        return true;
+    };
+    let revoked = |s: &SystemState| s.revoked_sessions.contains(&c.session);
+    node.session_fresh(&c.session).await
+        && !node.session_sys(&c.session, revoked)
+        && !node.sys(revoked)
 }
 
 /// How many events that reached this replica together one freshness round
@@ -2205,10 +2271,18 @@ fn local_events(
             if !node.sys_caught_up().await {
                 return None;
             }
+            if let Some(p) = principal.as_ref() {
+                if !session_live(&node, p).await {
+                    return None;
+                }
+            }
+            let org = node
+                .sys(|s| s.apps.get(&app).map(|a| a.org.clone()))
+                .and_then(|o| node.org_of(&o));
             node.sys(|s| {
                 if principal
                     .as_ref()
-                    .is_some_and(|p| !p.admitted_on(s, &app, now_secs()))
+                    .is_some_and(|p| !p.admitted_on(s, &app, now_secs(), org.as_ref()))
                 {
                     return None;
                 }
@@ -2218,7 +2292,13 @@ fn local_events(
                         .filter(|e| match &e.audience {
                             None => true,
                             Some(audience) => s.apps.get(&app).is_some_and(|a| {
-                                s.receives(a, audience, e.caller.as_deref(), subscriber.as_deref())
+                                s.receives(
+                                    a,
+                                    audience,
+                                    e.caller.as_deref(),
+                                    subscriber.as_deref(),
+                                    org.as_ref(),
+                                )
                             }),
                         })
                         .collect::<Vec<_>>(),
@@ -2340,7 +2420,7 @@ fn may_handle_files(
         return false;
     };
     account.is_some_and(|a| {
-        s.owner_acts(app, a)
+        s.owner_acts_self(app, a)
             || s.orgs
                 .get(&app.org)
                 .is_some_and(|o| o.role(a).is_some_and(|r| r >= OrgRole::Member))
@@ -2352,8 +2432,9 @@ fn may_handle_files(
 /// blobs ([`crate::system::SystemState::manages_app`]). Judged on the record as applied
 /// now ([`fresh_record`]), not the one in hand.
 fn manages_app(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
+    let org = node.org_of(&app.org);
     account.is_some_and(|a| {
-        node.sys(|s| fresh_record(s, app).is_some_and(|app| s.manages_app(app, a)))
+        node.sys(|s| fresh_record(s, app).is_some_and(|app| s.manages_app(app, a, org.as_ref())))
     })
 }
 
@@ -2635,6 +2716,17 @@ async fn scope_report(
     let runtimes = node.runtimes(&nodes).await;
     let bound = p.bound_app();
     let key_apps = p.api_key.as_ref().and_then(|k| k.apps.as_ref());
+    // Each app's organization, read from its shard, for the reach check below.
+    let org_recs: std::collections::HashMap<crate::types::OrgId, crate::types::Org> = node
+        .sys(|s| {
+            s.apps
+                .values()
+                .map(|a| a.org.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+        })
+        .into_iter()
+        .filter_map(|o| node.org_of(&o).map(|r| (o, r)))
+        .collect();
     let mut out = node.sys(|s| {
         let owner_approves = s.owner_approves(false);
         let keep = |a: &crate::types::AppRecord| {
@@ -2645,7 +2737,8 @@ async fn scope_report(
                 None => a.owner == account,
             };
             in_scope
-                && (s.may_reach(a, Some(account)) || s.may_upgrade(a, account, owner_approves))
+                && (s.may_reach(a, Some(account), org_recs.get(&a.org))
+                    || s.may_upgrade(a, account, owner_approves))
                 && bound.is_none_or(|pkg| {
                     report::release_of_app(s, a, Reader::Account(account))
                         .is_some_and(|r| r.package == pkg)

@@ -389,6 +389,15 @@ async fn ops_remove_node(
         ));
     }
     let in_membership = st.voters.iter().chain(&st.learners).any(|m| *m == id);
+    // With the control plane sharded, every tenant and session group follows
+    // the system voters a reconcile later: a node is removed only once they all
+    // have, or removing several in turn could leave one of them without a
+    // quorum, which no membership change can then repair.
+    if let Some(group) = node.system_family_lagging() {
+        return Err(ApiError::unavailable(&format!(
+            "group {group} has not yet followed the system voters: retry in a moment"
+        )));
+    }
     let _ok = node.sys_write(&SystemCmd::RemoveNode { id, proof }).await?;
     if !in_membership {
         return Ok(Json(json!(NodeRemoved {

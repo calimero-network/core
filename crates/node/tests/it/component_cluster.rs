@@ -2714,7 +2714,7 @@ async fn an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_
         held.sys(|s| s
             .apps
             .get(&app)
-            .is_some_and(|r| s.may_reach(r, Some(&bob_id)))),
+            .is_some_and(|r| s.may_reach_self(r, Some(&bob_id)))),
         "the held replica must still hold Bob's membership"
     );
     let _r = alice
@@ -5627,13 +5627,18 @@ async fn component_xcalls_are_delivered_in_order_or_dead_lettered() {
         json!(null),
         "another owner's app was reached"
     );
-    // The source's onXcallFailed heard of the dead letters.
+    // The source's onXcallFailed heard of the dead letters: it keeps the last failure per
+    // method, and both went to `setFromApp`, so wait for the second (Bob's app) rather than
+    // take whichever the view reads first.
     let failures = crate::harness::poll::eventually(
         crate::harness::poll::EVENTUALLY,
-        "onXcallFailed heard of the dead letters",
+        "onXcallFailed heard of both dead letters",
         || async {
             let failures = strong_view(&alice, &source, "xcallFailures", json!({})).await;
-            if failures.as_object().is_some_and(|f| !f.is_empty()) {
+            if failures["setFromApp"]
+                .as_str()
+                .is_some_and(|f| f.contains(&bobs))
+            {
                 Ok(failures)
             } else {
                 Err(failures)
@@ -7518,9 +7523,11 @@ async fn a_deployment_sets_a_secret_its_offers_use_and_their_apps_send_it() {
     member.deployment = Some(d.clone());
     member.release = None;
     let carried = member.app_id.clone();
+    let baked_org = node.org_of(&member.org).map(Box::new);
     let _ = node
         .sys_write(&SystemCmd::CreateApp {
             app: Box::new(member),
+            org: baked_org,
             unit_offer: None,
             offers_only: false,
         })

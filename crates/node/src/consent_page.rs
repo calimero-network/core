@@ -100,9 +100,9 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::api::{
-    consent, create_invite, create_org, outbound_release, owner_holds, peer_only, person,
-    redeem_invite, set_outbound_approval, set_release_approval, signed_in, upgrade_app,
-    ConfirmBody, InviteBody, OutboundApprovalBody, Principal, ReleaseApprovalBody, UpgradeBody,
+    consent, create_invite, create_org, owner_holds, peer_only, person, redeem_invite,
+    set_outbound_approval, set_release_approval, signed_in, upgrade_app, ConfirmBody, InviteBody,
+    OutboundApprovalBody, Principal, ReleaseApprovalBody, UpgradeBody,
 };
 use crate::error::ApiError;
 use crate::node::Node;
@@ -2597,8 +2597,7 @@ async fn outbound_request(
             ))
         }
     };
-    let latest = node
-        .sys(|s| outbound_release(s, &package, account).cloned())
+    let latest = crate::api::outbound_release_fresh(node, &package, account)
         .ok_or_else(|| ApiError::not_found("no such package"))?;
     let (scope, scope_json) = scope_of(node, account, scope)?;
     if let ReleaseScope::Org { org } = &scope {
@@ -2973,14 +2972,20 @@ fn accept_invite_request(
             model,
         ));
     }
-    let (invite, org_name, current) = node
-        .sys(|s| {
-            let inv = s.invites.get(&key)?;
-            let o = s.orgs.get(&inv.org)?;
-            Some((inv.clone(), o.name.clone(), o.role(account)))
-        })
-        .filter(|(inv, _, _)| inv.expires_at > now && inv.uses_left > 0)
-        .ok_or_else(|| ApiError::not_found("no such invite, or it expired or was used up"))?;
+    // The invite lives on its organization's tenant group once the control
+    // plane is sharded: found there through root's routing directory.
+    let invite_org = node.sys(|s| s.invite_org.get(&key).cloned());
+    let read = |s: &crate::system::SystemState| {
+        let inv = s.invites.get(&key)?;
+        let o = s.orgs.get(&inv.org)?;
+        Some((inv.clone(), o.name.clone(), o.role(account)))
+    };
+    let (invite, org_name, current) = match &invite_org {
+        Some(org) => node.sys_org(org, read),
+        None => node.sys(read),
+    }
+    .filter(|(inv, _, _)| inv.expires_at > now && inv.uses_left > 0)
+    .ok_or_else(|| ApiError::not_found("no such invite, or it expired or was used up"))?;
     let teams = team_names(node, &invite.org, None, &invite.teams);
     let role_text = role_words(invite.role);
     let joins = if teams.is_empty() {
@@ -3042,13 +3047,21 @@ fn app_invite_model(
     key: &str,
     now: u64,
 ) -> Option<Result<Value, ApiError>> {
+    let org = node
+        .sys(|s| {
+            s.app_invites
+                .get(key)
+                .and_then(|inv| s.apps.get(&inv.app))
+                .map(|a| a.org.clone())
+        })
+        .and_then(|o| node.org_of(&o));
     let found = node.sys(|s| {
         let inv = s.app_invites.get(key)?.clone();
         let app = s.apps.get(&inv.app)?;
-        let o = s.orgs.get(&app.org);
+        let o = org.as_ref();
         let org_name = o.map(|o| o.name.clone());
         let member = o.and_then(|o| o.role(account)).is_some();
-        let allowed = member || s.guests_allowed(app);
+        let allowed = member || s.guests_allowed(app, o);
         Some((inv, app.clone(), org_name, allowed, member))
     })?;
     let (inv, app, org_name, allowed, member) = found;
@@ -3602,7 +3615,7 @@ fn still_current(node: &Node, req: &ConsentRequest) -> Result<(), ApiError> {
             ..
         } => {
             let latest =
-                node.sys(|s| outbound_release(s, package, &req.account).map(|v| v.mpk.clone()));
+                crate::api::outbound_release_fresh(node, package, &req.account).map(|v| v.mpk);
             if latest.as_ref() == Some(latest_mpk) {
                 Ok(())
             } else {
@@ -4026,7 +4039,7 @@ mod tests {
                     "services": { "": "b2" }, "installedBy": "alice", "installedAt": 2 },
             }),
         );
-        let shown = outbound_release(&s, "p", "bob").map(|v| v.version.clone());
+        let shown = s.newest_read("p", "bob", false).map(|v| v.version.clone());
         assert_eq!(shown.as_deref(), Some("1.0.0"));
     }
 

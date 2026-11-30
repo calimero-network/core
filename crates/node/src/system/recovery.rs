@@ -559,7 +559,8 @@ fn finish_account_recovery(
     if let Some(entry) = sign_in_of(&refresh.record) {
         state.record_activity(&account, entry);
     }
-    let _prev = state.refresh.insert(refresh.hash, refresh.record);
+    // The session lives in its session group, where the node puts it
+    // (`PutSession`).
     Ok(json!({
         "accountId": account,
         "revoked": revoked,
@@ -766,7 +767,9 @@ fn import_holder(
         let _kept = state.packages.entry(name).or_insert(package);
     }
     if let Some(org) = slice.org {
-        let _prev = state.orgs.insert(org.org_id.clone(), org);
+        let org_id = org.org_id.clone();
+        let _prev = state.orgs.insert(org_id.clone(), org);
+        super::orgs::bind_tenant_group(state, &org_id);
     }
     let mut groups = Vec::new();
     for app in apps {
