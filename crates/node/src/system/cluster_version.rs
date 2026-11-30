@@ -333,8 +333,6 @@ pub enum Feature {
     /// assertion also approves outbound prefixes. An earlier release rebuilds the sign-in's
     /// statement without `then` and takes no sign-in's consent for an approval, so refuses both.
     SignInApprovals,
-    /// `passkeyRpIds` on a `CreateAccount`'s account: the rp-id its passkey was registered
-    /// under on a registered origin, which sign-in holds it to. An earlier release drops it.
     /// `passkeySites` on a `CreateAccount`'s account or an `ImportHolder`'s slice: the frontend
     /// origin a passkey was registered on, which sign-in holds it to. An earlier release drops it.
     PasskeyScopes,
@@ -2411,7 +2409,14 @@ mod tests {
         propose(&mut nodes, &pinned_import(true)).unwrap();
         // rc.40's wait past rc.39: an rc.39 node drops a key's `pipelines`, refuses a sign-in
         // stating `then`, and drops a passkey's site.
-        assert_eq!(rc40, [Feature::PipelineKeyScope, Feature::SignInApprovals, Feature::PasskeyScopes]);
+        assert_eq!(
+            rc40,
+            [
+                Feature::PipelineKeyScope,
+                Feature::SignInApprovals,
+                Feature::PasskeyScopes
+            ]
+        );
         for &feature in &rc40 {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
             assert_eq!(

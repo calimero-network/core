@@ -18247,7 +18247,6 @@ fn only_a_write_that_may_change_a_registry_moves_the_registries_epoch() {
     );
 }
 
-/// A passkey removed takes its relying party with it: the credential id, used again, is the
 /// A passkey removed takes its site with it: the credential id, used again, is the cluster's own.
 #[test]
 fn a_removed_passkey_forgets_its_site() {
