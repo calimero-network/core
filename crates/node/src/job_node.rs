@@ -443,15 +443,14 @@ async fn attestation(
 }
 
 /// `GET /job/load`: how many runs this node has and how many it takes, to a request the
-/// cluster identity signed.
+/// cluster identity signed for this node or one that carries no signature.
 async fn load(
     State(job): State<Arc<JobNode>>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let signature = headers
         .get(LOAD_SIGNATURE_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
+        .map(|v| v.to_str().unwrap_or_default());
     admission::admit_load(&job.config, signature)?;
     #[cfg(feature = "testing")]
     if job.frozen.load(Ordering::Relaxed) {

@@ -40,10 +40,15 @@ pub(super) fn admit_bundle(
     )
 }
 
-/// Accepts a load request only if the cluster identity signed it.
-pub(super) fn admit_load(config: &JobConfig, signature: &str) -> Result<(), ApiError> {
+/// Accepts a load request that carries no signature, which a leader of the release before this
+/// one sends, or one the cluster identity signed for this node.
+/// A later release refuses the unsigned request, once no such leader remains.
+pub(super) fn admit_load(config: &JobConfig, signature: Option<&str>) -> Result<(), ApiError> {
+    let Some(signature) = signature else {
+        return Ok(());
+    };
     forbid_unless(
-        verify_load(&config.cluster_identity, signature),
+        verify_load(&config.cluster_identity, config.node_id, signature),
         "load request",
     )
 }

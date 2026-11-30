@@ -243,15 +243,19 @@ pub fn verify_bundle(identity: &[u8; 32], hash: &str, signature: &str) -> bool {
     verify(identity, &bundle_message(hash), signature)
 }
 
-/// The signature (hex) that lets a leader ask a job node for its load.
-pub fn sign_load(key: &SigningKey) -> String {
-    hex::encode(key.sign(LOAD_LABEL).to_bytes())
+fn load_message(node: u64) -> Vec<u8> {
+    [LOAD_LABEL, &node.to_be_bytes()].concat()
 }
 
-/// Whether `signature` (hex) is the cluster identity's load signature.
+/// The signature (hex) that lets a leader ask job node `node` for its load.
+pub fn sign_load(key: &SigningKey, node: u64) -> String {
+    hex::encode(key.sign(&load_message(node)).to_bytes())
+}
+
+/// Whether `signature` (hex) is the cluster identity's load signature for job node `node`.
 #[must_use]
-pub fn verify_load(identity: &[u8; 32], signature: &str) -> bool {
-    verify(identity, LOAD_LABEL, signature)
+pub fn verify_load(identity: &[u8; 32], node: u64, signature: &str) -> bool {
+    verify(identity, &load_message(node), signature)
 }
 
 fn verify(key: &[u8; 32], message: &[u8], signature_hex: &str) -> bool {

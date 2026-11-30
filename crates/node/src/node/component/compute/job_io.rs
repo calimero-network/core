@@ -567,6 +567,7 @@ mod tests {
                 reqwest::Client::new(),
                 [0; 32],
             )),
+            load_signature: String::new(),
         }
     }
 
