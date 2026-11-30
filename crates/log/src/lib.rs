@@ -40,7 +40,8 @@ pub mod types;
 pub use digest::{Comparison, DigestAt, Digests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
 pub use machine::{
-    read_snapshot_file, read_snapshot_rows, Applied, Machine, PortableRow, Shared, SNAPSHOT_FORMAT,
+    filter_snapshot_file, read_snapshot_file, read_snapshot_rows, Applied, Machine, PortableRow,
+    Shared, SNAPSHOT_FORMAT,
 };
 use network::Batcher;
 pub use network::{
