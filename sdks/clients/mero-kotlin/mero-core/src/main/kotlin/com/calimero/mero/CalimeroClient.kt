@@ -998,14 +998,14 @@ class CalimeroClient(
                 app: String,
                 id: String,
                 recipient: String,
-            ): JsonElement = raw(defaultApi.apps.exportsExportRequestConfig(app, id, ExportsExportRequest(recipient = recipient)))
+            ): JsonElement = raw(defaultApi.apps.exportsExportRequestConfig(app, id, ExportsExportRequest(recipient = recipient), null))
 
             // The generated segment method buffers the whole body, so this stays on the streaming response.
             override suspend fun segment(
                 app: String,
                 id: String,
                 k: Int,
-            ): Response = dispatch("GET", configPath(defaultApi.apps.exportsSegmentRequestConfig(app, id, k.toString())), null, stepUp(StepUp()))
+            ): Response = dispatch("GET", configPath(defaultApi.apps.exportsSegmentRequestConfig(app, id, k.toString(), null)), null, stepUp(StepUp()))
         }
 
     /**
