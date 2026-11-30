@@ -415,7 +415,7 @@ pub struct CallRequest {
 /// request: they change what the app is (its bundle, its blob marks), so
 /// authority over them is the API's (`run_upgrade`, the blob routes), never
 /// the app's or a caller's.
-pub const HOST_METHODS: [&str; 8] = [
+pub const HOST_METHODS: [&str; 9] = [
     "__upgrade",
     "__blob",
     "__blob_forget",
@@ -424,11 +424,15 @@ pub const HOST_METHODS: [&str; 8] = [
     "__pipeline_cancel",
     "__secret_set",
     "__secret_clear",
+    "__pipeline_settings",
 ];
 
 /// The reserved view of an instance's own secrets, answered by its leader: what each holds
 /// (fingerprint, who set it and when), never a value.
 pub const SECRETS_VIEW: &str = "__secrets";
+
+/// The reserved view of an instance's pipeline settings (`{ resultDays }`), answered by its leader.
+pub const PIPELINE_SETTINGS_VIEW: &str = "__pipeline_settings";
 
 /// Whether a method name is reserved: the node's commands and the runtime's
 /// own exports (`__calimero_*`) are not methods a client, an xcall or a
@@ -5622,6 +5626,9 @@ impl Node {
         {
             return self.component_secret_cmd(g, req).await;
         }
+        if executor == Some(Kind::Component) && req.host && req.method == "__pipeline_settings" {
+            return self.component_pipeline_settings_cmd(g, req).await;
+        }
         if executor == Some(Kind::Component)
             && req.host
             && matches!(
@@ -5965,13 +5972,14 @@ impl Node {
         }
         if !matches!(
             req.method.as_str(),
-            component::RUN_VIEW | component::PIPELINE_VIEW
+            component::RUN_VIEW | component::PIPELINE_VIEW | PIPELINE_SETTINGS_VIEW
         ) {
             app.require_app_component()?;
         }
         if req.method != component::RUN_VIEW
             && req.method != component::PIPELINE_VIEW
             && req.method != SECRETS_VIEW
+            && req.method != PIPELINE_SETTINGS_VIEW
         {
             self.abi_gate(
                 &app,

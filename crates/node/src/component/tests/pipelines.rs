@@ -2447,3 +2447,82 @@ fn a_cached_step_run_finishing_after_its_run_ended_is_held_by_the_cache_alone() 
     let _w = sweep(&mut w, end + 8 * DAY + HOUR + 1);
     assert!(!has_file(&w, 1), "gone once the cache let it go");
 }
+
+fn set_result_days(w: &mut World, days: u32) -> Applied {
+    let cmd = serde_json::json!({ "op": "componentResultDays", "days": days });
+    w.last += 1;
+    w.r.apply(w.last, &serde_json::to_vec(&cmd).unwrap())
+}
+
+/// Ends a run whose only step is its final output, and returns the end time.
+fn ended_final_run(w: &mut World, id: &str) -> u64 {
+    let _a = begin_retaining(w, id, &["a"], &["a"]);
+    let _s = start_step(w, id, "a");
+    let _r = run_done(w, &format!("{id}.a.0"), 2);
+    end_ms(w, id)
+}
+
+#[test]
+fn results_are_kept_seven_days_until_a_setting_says_otherwise() {
+    let mut w = World::new();
+    assert_eq!(w.r.machine.result_days(), 7);
+    let end = ended_final_run(&mut w, PIPE);
+    let _w = sweep(&mut w, end + 7 * DAY - 1);
+    assert_eq!(refs(&w, 2), 1, "inside the default");
+    let _w = sweep(&mut w, end + 7 * DAY);
+    assert_eq!(refs(&w, 2), 0, "released at the default");
+}
+
+#[test]
+fn one_day_releases_results_after_one_day() {
+    let mut w = World::new();
+    let a = set_result_days(&mut w, 1);
+    assert_eq!(a.status, Status::Ok, "{a:?}");
+    assert_eq!(w.r.machine.result_days(), 1);
+    let end = ended_final_run(&mut w, PIPE);
+    let _w = sweep(&mut w, end + DAY - 1);
+    assert_eq!(refs(&w, 2), 1);
+    let _w = sweep(&mut w, end + DAY);
+    assert_eq!(refs(&w, 2), 0);
+}
+
+#[test]
+fn shortening_the_setting_releases_results_already_older_than_it_at_the_next_sweep() {
+    let mut w = World::new();
+    let end = ended_final_run(&mut w, PIPE);
+    let _w = sweep(&mut w, end + 3 * DAY);
+    assert_eq!(refs(&w, 2), 1, "held under the default");
+    let _a = set_result_days(&mut w, 2);
+    assert!(
+        w.r.machine.sweep_due(end + 3 * DAY + SWEEP_EVERY_MS),
+        "the next sweep has something to release"
+    );
+    let _w = sweep(&mut w, end + 3 * DAY + SWEEP_EVERY_MS);
+    assert_eq!(refs(&w, 2), 0);
+}
+
+#[test]
+fn lengthening_the_setting_keeps_results_not_yet_released() {
+    let mut w = World::new();
+    let end = ended_final_run(&mut w, PIPE);
+    let _a = set_result_days(&mut w, 30);
+    let _w = sweep(&mut w, end + 7 * DAY);
+    assert_eq!(refs(&w, 2), 1, "kept past the old default");
+    let _w = sweep(&mut w, end + 30 * DAY);
+    assert_eq!(refs(&w, 2), 0, "released at the new setting");
+}
+
+#[test]
+fn a_setting_outside_one_to_ninety_days_changes_nothing() {
+    let mut w = World::new();
+    for days in [0, 91, u32::MAX] {
+        let a = set_result_days(&mut w, days);
+        assert_ne!(a.status, Status::Ok, "{days}: {a:?}");
+        assert_eq!(w.r.machine.result_days(), 7, "{days}");
+    }
+    for days in [1, 90] {
+        let a = set_result_days(&mut w, days);
+        assert_eq!(a.status, Status::Ok, "{days}: {a:?}");
+        assert_eq!(w.r.machine.result_days(), days);
+    }
+}

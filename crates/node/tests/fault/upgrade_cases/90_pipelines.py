@@ -67,7 +67,8 @@ class Pipelines(DeepCase):
                 "byte and its receipt verifying; on the new release a run over a new file completes and a re-run "
                 "is still answered from the cache; a retry of the run seeded on the old release, whose inputs the old "
                 "release holds until its record is dropped, and of the run made on the new one, whose inputs it holds for "
-                "24 hours, both succeed")
+                "24 hours, both succeed; the app's result retention reads 7 days, is set to 30 by its owner, refused for "
+                "91 days and for a stranger")
 
     def _retry(self, p, s, run):
         started = p.cli("cloud", "compute", "pipeline", "retry", s["app"], run["id"])["run"]
@@ -201,6 +202,16 @@ class Pipelines(DeepCase):
         check(s["files"][6]["id"] not in listed, "the input of a run started on the new release is listed")
         self._retry(pax, s, s["runs"][0])
         self._retry(pax, s, s["runs"][3])
+        self._result_days(w, pax, s)
+
+    def _result_days(self, w, pax, s):
+        zeb = person(w, "zeb")
+        url = f"apps/{s['app']}/pipeline-settings"
+        eq(pax.get(url), {"resultDays": 7}, "the default result retention")
+        refused(("BAD_RESULT_DAYS",), lambda: pax.raw("put", url, {"resultDays": 91}), "91 days")
+        refused(REFUSED, lambda: zeb.raw("put", url, {"resultDays": 30}), "a stranger's setting")
+        pax.raw("put", url, {"resultDays": 30})
+        eq(pax.get(url), {"resultDays": 30}, "the set result retention")
 
 
 def _calling_kv(w, since):

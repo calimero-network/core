@@ -2860,6 +2860,63 @@ async fn below_the_file_retention_version_nothing_is_swept() {
     assert_eq!(swept, 0, "a sweep was logged");
 }
 
+/// An app's managers set how long its pipeline results are kept: 7 days until set, 1 to 90,
+/// by the app's owner or an org manager and nobody else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_result_retention_is_set_by_the_apps_managers_within_its_range() {
+    let mut rig = Rig::start(&[]).await;
+    let apps = rig.alice.apps();
+    assert_eq!(
+        apps.pipeline_settings(&rig.app).await.unwrap().result_days,
+        7
+    );
+    for days in [0, 91] {
+        let e = apps
+            .pipeline_settings_set(&rig.app, days, Some(&mut rig.pk))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), Some("BAD_RESULT_DAYS"), "{days}: {e}");
+    }
+    let (bob, mut bob_pk) = signed_up(&rig.c, 1, "bob").await;
+    let e = bob
+        .apps()
+        .pipeline_settings_set(&rig.app, 30, Some(&mut bob_pk))
+        .await
+        .unwrap_err();
+    assert!(matches!(e.code(), Some("FORBIDDEN" | "NOT_FOUND")), "{e}");
+    let e = bob.apps().pipeline_settings(&rig.app).await.unwrap_err();
+    assert!(matches!(e.code(), Some("FORBIDDEN" | "NOT_FOUND")), "{e}");
+    let set = apps
+        .pipeline_settings_set(&rig.app, 30, Some(&mut rig.pk))
+        .await
+        .unwrap();
+    assert_eq!(set.result_days, 30);
+    assert_eq!(
+        apps.pipeline_settings(&rig.app).await.unwrap().result_days,
+        30
+    );
+}
+
+/// The setting is a `fileRetention` entry: a cluster with a node below it refuses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_result_retention_waits_for_the_cluster_version() {
+    let mut rig = Rig::start_with(&[], |cfg| {
+        if cfg.node_id == 3 {
+            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0-rc.39"));
+        }
+    })
+    .await;
+    let e = rig
+        .alice
+        .apps()
+        .pipeline_settings_set(&rig.app, 30, Some(&mut rig.pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("FEATURE_NOT_ACTIVE"), "{e}");
+    let held = rig.alice.apps().pipeline_settings(&rig.app).await.unwrap();
+    assert_eq!(held.result_days, 7, "the refusal logged nothing");
+}
+
 /// The operator's prices, signed as mdma does: `check` then costs 2020 per run at worst.
 /// Sets the operator's price table, once per rig.
 async fn set_prices(rig: &Rig) {

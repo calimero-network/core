@@ -1763,6 +1763,27 @@ pub struct RunLogs {
     pub extra: Map<String, Value>,
 }
 
+/// `GET /apps/{app}/pipeline-settings`: the days a pipeline run's final outputs are held after it ends.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelineSettings {
+    #[serde(rename = "resultDays")]
+    pub result_days: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `PUT /apps/{app}/pipeline-settings` answers: the days and the app log's entry.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelineSettingsSet {
+    #[serde(rename = "resultDays")]
+    pub result_days: u64,
+    pub index: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// What `DELETE /apps/{app}/secrets/{name}` answers: the app log's entry.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SecretCleared {

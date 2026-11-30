@@ -601,6 +601,39 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// An app's pipeline settings.
+    ///
+    /// `GET /apps/{app}/pipeline-settings` (`app_pipeline_settings`). Who: signed in (a session or an API key).
+    pub async fn pipeline_settings(self, app: &str) -> Result<PipelineSettings> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/pipeline-settings", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Set how long an app's pipeline results are kept.
+    ///
+    /// `PUT /apps/{app}/pipeline-settings` (`app_pipeline_settings_set`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn pipeline_settings_set(
+        self,
+        app: &str,
+        result_days: u64,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<PipelineSettingsSet> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "resultDays", &result_days)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::PUT,
+            format!("apps/{}/pipeline-settings", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
     /// Cancel a pipeline run.
     ///
     /// `POST /apps/{app}/pipeline-runs/{run}/cancel` (`pipelines_cancel`). Who: signed in (a session or an API key).

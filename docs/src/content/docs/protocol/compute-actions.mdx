@@ -346,8 +346,13 @@ Its quota is given back when the leader collects it.
 | Files | Held until |
 | --- | --- |
 | Inputs | at least 24 hours after the run ended (`INPUT_RETRY_WINDOW_MS`, then the idle hour), so a retry inside that window finds them; a retry holds them again for its own run |
-| Outputs of a step the pipeline's `outputs` names (the final outputs; a pipeline with no `outputs` has none) | 7 days after the run ended (`FINAL_OUTPUT_RETENTION_MS`); no organization setting changes it |
+| Outputs of a step the pipeline's `outputs` names (the final outputs; a pipeline with no `outputs` has none) | the app's `resultDays` after the run ended: 1 to 90, 7 (`DEFAULT_RESULT_DAYS`) until set; see below |
 | Outputs of every other step (intermediates) | the end of the run; the [step cache](#step-cache) holds a cached step's outputs on for its own 7 days and no longer |
+
+An app's owner, or whoever manages its organization's apps, sets `resultDays` for every pipeline of the app (`PUT /apps/{app}/pipeline-settings`, a passkey step-up over `{ resultDays }`, `meroctl cloud compute pipeline settings`).
+It is one `componentResultDays` entry in the app's log, and a sweep reads the value current when it runs: shortening it releases results already older than the new value at the next sweep, lengthening it keeps the results not yet released.
+Inputs keep their 24 hours whatever it says.
+The route answers `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `fileRetention`.
 
 A record that is dropped before its time (the last 64 finished runs are kept) releases what it still holds, once.
 A run started before the cluster version brings `fileRetention` holds its inputs and outputs until its record is dropped.
@@ -823,7 +828,7 @@ A start with an idempotency key stores the key's hash (over the caller and the k
 It also names its `secretParams`, the params the pipeline declares `secret`: `run_json` and `build_receipt` show each as `{ hmacSha256 }` (`shown_params`), and only the node's own retry and idempotency check read `__pipeline_run` with `secrets: true` for the values.
 Per step a `StepState` keeps counters and flags only (`status`, `started`, `fan`, `finished`, `failed_items`, `cost`, `run_cost`, `capped`, `results_bytes`, `results_too_large`, `reason`).
 The head keeps `active_pipelines` (at most `MAX_ACTIVE_PIPELINE_RUNS`) and the last `FINISHED_PIPELINE_RUNS_KEPT` finished ids.
-A run's `retention` (`Retention`: which holds were released) is set by the leader beside the run's `final_steps` (from the pipeline's `outputs`); `settle_pipeline` releases the intermediates at the run's end, and `ComponentCmd::Sweep` (`sweep_pipelines`) the inputs and the final outputs when their time came.
+A run's `retention` (`Retention`: which holds were released) is set by the leader beside the run's `final_steps` (from the pipeline's `outputs`); `settle_pipeline` releases the intermediates at the run's end, and `ComponentCmd::Sweep` (`sweep_pipelines`) the inputs and the final outputs when their time came (the outputs by `ComponentHead::result_days`, set by `ComponentCmd::ResultDays`).
 
 Item rows (`rows::CITEM`, key `<pipeline run>/<step>/<index as 8 digits>`) hold `ItemRow { cached_key, outputs, result }`.
 A run's id is `run_id(pipeline, step, index)` and `RunRecord::pipeline` carries the index, so a run's end finds its row without a search.
