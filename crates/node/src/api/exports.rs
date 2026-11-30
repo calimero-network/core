@@ -17,6 +17,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
 use super::files::{files_gate_p, reach_file, reach_segment};
+use super::pipeline_access::{private_files, reader};
 use super::pipeline_receipt::ended_run;
 use super::pipelines::component_app;
 use super::{gate, may_handle_files, parse_blob_id, ApiResult};
@@ -24,6 +25,7 @@ use crate::component::StepState;
 use crate::error::ApiError;
 use crate::files::unwrap_key;
 use crate::node::Node;
+use crate::types::Caller;
 
 const MAX_EXPORTS_PER_MINUTE: f64 = 30.0; // exports one account may ask of one node per minute
 const MAX_TRACKED_ACCOUNTS: usize = 4096; // accounts whose bucket is kept at once
@@ -83,13 +85,16 @@ fn recipient_key(hex_key: &str) -> Result<[u8; 32], ApiError> {
         .ok_or_else(|| ApiError::bad_request(BAD_RECIPIENT, "the recipient is 64 hex characters"))
 }
 
-/// The app's sealed file `id` as its leader holds it, else 404.
+/// The app's sealed file `id` as its leader holds it, else 404. A run-private file
+/// (`FileSeal::private`) is judged for `who`, unless `who` is `None`: a whole-run export has
+/// judged the caller against the run that made the file already.
 async fn sealed_file(
     node: &Node,
     app: &crate::types::AppRecord,
     raw: &[u8; 32],
+    who: Option<&Caller>,
 ) -> Result<(u64, crate::component::blobs::FileSeal), ApiError> {
-    match node.file_record_strong(app, raw).await {
+    let record = match node.file_record_strong(app, raw).await {
         // A run's log an earlier release kept may hold user data: it leaves the node no more.
         Some(Some((_, seal))) if seal.log || !seal.leaves() => {
             Err(ApiError::not_found("no such file in this app"))
@@ -97,7 +102,13 @@ async fn sealed_file(
         Some(Some(record)) => Ok(record),
         Some(None) => Err(ApiError::not_found("no such file in this app")),
         None => Err(ApiError::unavailable("the app's leader did not answer")),
+    }?;
+    if let Some(who) = who.filter(|_| record.1.private) {
+        if !private_files(node, app, who).await?.may(raw) {
+            return Err(ApiError::not_found("no such file in this app"));
+        }
     }
+    Ok(record)
 }
 
 /// Takes one export from `account`'s budget, else `429 TOO_MANY_EXPORTS`.
@@ -118,8 +129,9 @@ async fn wrapped_file(
     app: &crate::types::AppRecord,
     raw: [u8; 32],
     recipient: &[u8; 32],
+    who: Option<&Caller>,
 ) -> Result<FileExport, ApiError> {
-    let (size, seal) = sealed_file(node, app, &raw).await?;
+    let (size, seal) = sealed_file(node, app, &raw, who).await?;
     let opening = node
         .wrap_key_of(&app.app_id, &seal)
         .ok_or_else(|| ApiError::new(410, FILE_LOST, crate::component::blobs::LOST_IN_RESTORE))?;
@@ -160,7 +172,9 @@ pub async fn export(
     reach_file(&node, &app, &p, &raw).await?;
     let recipient = recipient_key(&body.recipient)?;
     spend_export(&node, &account)?;
-    Ok(Json(wrapped_file(&node, &app, raw, &recipient).await?))
+    Ok(Json(
+        wrapped_file(&node, &app, raw, &recipient, Some(&reader(&p))).await?,
+    ))
 }
 
 /// Every file an ended pipeline run's steps made, each as [`export`] answers it, all for one
@@ -183,7 +197,7 @@ pub async fn export_run(
     };
     let recipient = recipient_key(&body.recipient)?;
     spend_export(&node, &account)?;
-    let source = ended_run(&node, &app_id, &run, &p, false).await?;
+    let source = ended_run(&node, &app, &run, &p, false).await?;
     let ids: BTreeSet<String> = match &source.run.final_steps {
         // A run that holds its other files hands out only the finals it counted.
         Some(_) => source.run.final_files.keys().cloned().collect(),
@@ -194,11 +208,14 @@ pub async fn export_run(
     };
     let (node, app) = (&*node, &app);
     let ids: Vec<String> = ids.into_iter().collect();
-    let results: Vec<_> = futures_util::stream::iter(ids.clone())
-        .map(|id| async move { wrapped_file(node, app, parse_blob_id(&id)?, &recipient).await })
-        .buffered(RUN_EXPORT_READS)
-        .collect()
-        .await;
+    let results: Vec<_> =
+        futures_util::stream::iter(ids.clone())
+            .map(|id| async move {
+                wrapped_file(node, app, parse_blob_id(&id)?, &recipient, None).await
+            })
+            .buffered(RUN_EXPORT_READS)
+            .collect()
+            .await;
     let (files, missing) = sort_exports(&ids, results)?;
     Ok(Json(PipelineRunExport { files, missing }))
 }
@@ -229,7 +246,7 @@ pub async fn segment(
     let (app, _account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
     let raw = parse_blob_id(&id)?;
     reach_segment(&node, &app, &p, &raw).await?;
-    let (_, seal) = sealed_file(&node, &app, &raw).await?;
+    let (_, seal) = sealed_file(&node, &app, &raw, Some(&reader(&p))).await?;
     let hash = k
         .parse::<usize>()
         .ok()

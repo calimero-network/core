@@ -77,8 +77,9 @@ def sync_detailed(
     """One pipeline run
 
      Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`,
-    `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap).
-    Sizes, hashes and results only for callers who may list the app's files.
+    `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). All
+    of it only for the run's starter, its organization's owners and the accounts granted it; everyone
+    else who reaches the app gets the status, timing and step states.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -115,8 +116,9 @@ def sync(
     """One pipeline run
 
      Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`,
-    `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap).
-    Sizes, hashes and results only for callers who may list the app's files.
+    `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). All
+    of it only for the run's starter, its organization's owners and the accounts granted it; everyone
+    else who reaches the app gets the status, timing and step states.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -148,8 +150,9 @@ async def asyncio_detailed(
     """One pipeline run
 
      Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`,
-    `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap).
-    Sizes, hashes and results only for callers who may list the app's files.
+    `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). All
+    of it only for the run's starter, its organization's owners and the accounts granted it; everyone
+    else who reaches the app gets the status, timing and step states.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -184,8 +187,9 @@ async def asyncio(
     """One pipeline run
 
      Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`,
-    `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap).
-    Sizes, hashes and results only for callers who may list the app's files.
+    `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). All
+    of it only for the run's starter, its organization's owners and the accounts granted it; everyone
+    else who reaches the app gets the status, timing and step states.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
