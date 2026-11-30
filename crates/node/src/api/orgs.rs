@@ -314,6 +314,11 @@ async fn org_get(
     }
     let teams_next = page_teams(&mut v, q.teams_after.as_deref(), limit);
     let members_next = page_members(&mut v, &o, &account, q.members_after.as_deref(), limit);
+    // Root's mirror holds a placeholder of the organization's metadata, never its value:
+    // read from there (its tenant not hosted here in time), the metadata is left out.
+    if !node.tenant_holds(&org) && node.sys(|s| s.tenant_groups.contains_key(&org)) {
+        v["metadata"] = Value::Null;
+    }
     // Its settings, whatever they are: the state leaves a default out.
     v["allowGuests"] = json!(o.allow_guests);
     v["allowPublicLinks"] = json!(o.allow_public_links);

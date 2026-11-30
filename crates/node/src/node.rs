@@ -1613,6 +1613,15 @@ impl Node {
             .read_local(|m, _| f(m))
     }
 
+    /// Whether this node holds organization `org`'s own record: it hosts the tenant group
+    /// and the group is seeded. Otherwise [`Node::sys_org`] reads root's mirror, whose
+    /// metadata is a same-size placeholder (`tenant_sync::root_view`), never served.
+    #[must_use]
+    pub(crate) fn tenant_holds(&self, org: &str) -> bool {
+        self.hosted_tenant(org)
+            .is_some_and(|g| g.read_local(|m, _| m.state.orgs.contains_key(org)))
+    }
+
     /// Read the system state that holds organization `org`'s own data: its
     /// tenant group, or root for an organization root no longer has. The reader a request or a
     /// page uses to look up an org's members, teams, metadata or settings, so it
@@ -1995,6 +2004,13 @@ impl Node {
     pub(crate) async fn org_fresh(&self, org: &str) -> bool {
         if !self.sys(|s| s.tenant_groups.contains_key(org)) {
             return true;
+        }
+        // A tenant this node does not host or has not seeded yet (an organization made a
+        // moment ago) is hosted and waited for now, as a write does, so the read is the
+        // tenant's and not root's mirror of it (`Node::tenant_holds`).
+        if !self.tenant_holds(org) {
+            let deadline = tokio::time::Instant::now() + self.config.read_wait;
+            self.await_tenant_ready(&org.to_owned(), deadline).await;
         }
         self.tenant_fresh_with(org, self.config.sys_read_lease)
             .await
