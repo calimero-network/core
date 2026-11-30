@@ -168,7 +168,9 @@ impl Node {
                 // answer rather than after the ones queued behind it.
                 Some(me) => {
                     let addr = addr.to_owned();
-                    drop(tokio::spawn(async move { me.send_leader_indexes(&addr).await }));
+                    drop(tokio::spawn(
+                        async move { me.send_leader_indexes(&addr).await },
+                    ));
                 }
                 // No handle on the node (not yet set, or it is being dropped): this caller
                 // sends the queue itself, so it is never left with its turn on and no sender.
@@ -278,7 +280,10 @@ mod tests {
     #[test]
     fn the_first_request_sends_and_the_rest_wait_for_its_turn() {
         let q = LeaderIndexes::default();
-        assert!(q.push("a", waiting(IndexOf::Root)), "an idle peer's first request sends");
+        assert!(
+            q.push("a", waiting(IndexOf::Root)),
+            "an idle peer's first request sends"
+        );
         assert!(!q.push("a", waiting(IndexOf::Session { shard: 1 })));
         assert!(
             q.push("b", waiting(IndexOf::Root)),
@@ -310,7 +315,10 @@ mod tests {
         q.refuses_batches("a");
         let (rest, together) = q.next("a").expect("one left");
         assert_eq!(rest.len(), 1);
-        assert!(!together, "a peer that answered 404 is asked group by group");
+        assert!(
+            !together,
+            "a peer that answered 404 is asked group by group"
+        );
     }
 
     #[test]

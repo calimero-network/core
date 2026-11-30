@@ -733,7 +733,9 @@ impl Node {
     /// route does. Tests only.
     #[cfg(feature = "testing")]
     pub fn set_read_index_route_gone(&self, on: bool) {
-        self.probes.read_index_route_gone.store(on, Ordering::Relaxed);
+        self.probes
+            .read_index_route_gone
+            .store(on, Ordering::Relaxed);
     }
 
     /// Whether [`Node::set_read_index_route_gone`] is on.
