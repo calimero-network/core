@@ -704,9 +704,13 @@ impl Runs {
     }
 }
 
-/// A caller as [`Watches::callers`] counts it.
+/// A caller as [`Watches::callers`] counts it: by account, so an account's API keys draw
+/// on its one share; a caller without an account by itself.
 fn caller_key(caller: &Caller) -> String {
-    serde_json::to_string(caller).unwrap_or_default()
+    match caller.account() {
+        Some(account) => format!("account:{account}"),
+        None => serde_json::to_string(caller).unwrap_or_default(),
+    }
 }
 
 impl Watches {
@@ -1219,6 +1223,26 @@ mod tests {
         let (streams, held) = watches.held_by(&holder_of("ada").caller);
         assert_eq!(streams, MAX_WATCH_STREAMS_PER_CALLER - 1);
         assert_eq!(held, MAX_WATCHES_PER_CALLER - 1 - MAX_WATCHES_PER_STREAM);
+    }
+
+    /// An account's API keys draw on the account's one share: a new key buys no more.
+    #[test]
+    fn an_accounts_api_keys_share_its_watch_streams() {
+        let watches = Watches::default();
+        let key = |i: usize| Holder {
+            caller: Caller::ApiKey {
+                key: format!("k{i}"),
+                account: "ada".into(),
+            },
+            ..holder()
+        };
+        for i in 0..MAX_WATCH_STREAMS_PER_CALLER {
+            assert!(watches.open(format!("s{i}"), "app".into(), key(i)).is_ok());
+        }
+        let over = watches.open("s-over".into(), "app".into(), key(999));
+        assert_eq!(over.err(), Some(Full::Caller));
+        let over = watches.open("s-ada".into(), "app".into(), holder_of("ada"));
+        assert_eq!(over.err(), Some(Full::Caller));
     }
 
     /// The last entry of a burst is always run for: one that lands while the view runs
