@@ -687,15 +687,15 @@ async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
     app_origin(node, &origin)
 }
 
-/// The relying party for a ceremony that may come from `app`'s frontend
-/// origin: a served one as well as the cluster's own origins; a registered
-/// one alone, under its own rp-id.
 /// Whether a passkey registered on `site` (none: not on a package's frontend) answers a ceremony
 /// on `app`: a site's passkey on its own frontend alone, whose code may hold its key outright.
 fn site_admits(site: Option<&str>, app: Option<&AppOrigin>) -> bool {
     site.is_none_or(|site| app.is_some_and(|a| a.origin == site))
 }
 
+/// The relying party for a ceremony that may come from `app`'s frontend
+/// origin: a served one as well as the cluster's own origins; a registered
+/// one alone, under its own rp-id.
 fn rp_with(base: RelyingParty, app: Option<&AppOrigin>) -> RelyingParty {
     let mut rp = base;
     match app {
