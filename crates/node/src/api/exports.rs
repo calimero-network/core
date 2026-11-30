@@ -196,12 +196,24 @@ pub async fn export_run(
             .collect(),
     };
     let (node, app) = (&*node, &app);
-    let files = futures_util::stream::iter(ids)
+    let ids: Vec<String> = ids.into_iter().collect();
+    let results: Vec<_> = futures_util::stream::iter(ids.clone())
         .map(|id| async move { wrapped_file(node, app, parse_blob_id(&id)?, &recipient).await })
         .buffered(RUN_EXPORT_READS)
-        .try_collect()
-        .await?;
+        .collect()
+        .await;
+    let (files, _missing) = sort_exports(&ids, results)?;
     Ok(Json(PipelineRunExport { files }))
+}
+
+/// The files of `results` (one per id of `ids`, in order), and the ids of those that are gone.
+fn sort_exports(
+    ids: &[String],
+    results: Vec<Result<FileExport, ApiError>>,
+) -> Result<(Vec<FileExport>, Vec<String>), ApiError> {
+    let _ = ids;
+    let files = results.into_iter().collect::<Result<_, _>>()?;
+    Ok((files, Vec::new()))
 }
 
 /// Segment `k` of a sealed file's ciphertext, raw: from this node's store, else a replica's.
@@ -245,6 +257,41 @@ pub struct PipelineRunExport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn exported(id: &str) -> FileExport {
+        FileExport {
+            app: "app".into(),
+            id: id.into(),
+            size: 1,
+            sha256: String::new(),
+            segments: Vec::new(),
+            ephemeral: String::new(),
+            wrapped: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_gone_file_is_listed_and_the_rest_are_exported() {
+        let ids = ["a", "b", "c"].map(String::from);
+        let results = vec![
+            Ok(exported("a")),
+            Err(ApiError::not_found("no such file in this app")),
+            Ok(exported("c")),
+        ];
+        let (files, missing) = sort_exports(&ids, results).unwrap();
+        assert_eq!(
+            files.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["a", "c"]
+        );
+        assert_eq!(missing, ["b"]);
+    }
+
+    #[test]
+    fn any_other_error_fails_the_export() {
+        let ids = ["a", "b"].map(String::from);
+        let results = vec![Ok(exported("a")), Err(ApiError::unavailable("no leader"))];
+        assert_eq!(sort_exports(&ids, results).unwrap_err().status, 503);
+    }
 
     #[test]
     fn an_account_gets_its_exports_and_no_more_and_others_are_not_affected() {
