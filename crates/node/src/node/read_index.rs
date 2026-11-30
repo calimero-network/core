@@ -1,0 +1,296 @@
+//! Read-index requests to a peer that leads several system-family groups, sent together.
+//!
+//! An access check takes a read index of root and of the request's session or tenant group
+//! ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)).
+//! Each group's rounds are shared on this node (`ReadRounds`), but a node that does not lead a
+//! group asks its leader, and before this every round of every group was its own sealed request
+//! (`internal/system/index`, `internal/session/index`, `internal/tenant/index`). With the
+//! control plane sharded into root, the session groups and a tenant group per organization, a
+//! follower asking one leader about several groups at once sent one request each.
+//!
+//! [`Node::leader_index`] queues a round's request per leader address. While no request to that
+//! leader is in flight the queue goes at once, as one `internal/read-index` naming every group in
+//! it; requests that arrive while one is in flight go together as the next, when it answers. The
+//! leader answers each group from a round of that group begun after the request arrived
+//! (`led_read_index`), so every index is as fresh as a request of its own would have named.
+//!
+//! A queue of one goes by the group's own route, as before. A peer that has no
+//! `internal/read-index` (a release before it, through a rollout) answers `404`: the queue is then
+//! sent group by group, and so is every queue to that peer for [`NO_BATCH_FOR`].
+
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::sync::oneshot;
+
+use super::{Node, FORWARD_TIMEOUT};
+
+/// The most groups one `internal/read-index` names; a longer queue goes as several requests,
+/// one after another. Root, the session groups and one tenant group per organization a request
+/// arrived for: a few at a time in practice.
+pub const MAX_READ_INDEXES: usize = 256;
+
+/// How long a peer that answered `internal/read-index` with `404` is asked group by group
+/// instead: a peer still on a release before the route, through a rollout.
+pub const NO_BATCH_FOR: Duration = Duration::from_secs(60);
+
+/// A system-family group whose leader is asked for its read index.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "group", rename_all = "camelCase")]
+pub enum IndexOf {
+    /// The root system group (`internal/system/index`).
+    Root,
+    /// Session group `shard` (`internal/session/index`).
+    Session { shard: u32 },
+    /// Organization `org`'s tenant group (`internal/tenant/index`).
+    Tenant { org: String },
+}
+
+impl IndexOf {
+    /// The route that asks for this group's index alone, and its body.
+    fn route(&self) -> (&'static str, Value) {
+        match self {
+            Self::Root => ("internal/system/index", json!({})),
+            Self::Session { shard } => ("internal/session/index", json!({ "shard": shard })),
+            Self::Tenant { org } => ("internal/tenant/index", json!({ "org": org })),
+        }
+    }
+}
+
+/// The body of `internal/read-index`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReadIndexRequest {
+    pub groups: Vec<IndexOf>,
+}
+
+/// The answer of `internal/read-index`: one index per group asked, in order; `null` for a group
+/// the peer could not confirm it leads (not its leader, not hosted, no majority).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReadIndexAnswer {
+    pub indexes: Vec<Option<u64>>,
+}
+
+type Waiting = (IndexOf, oneshot::Sender<Option<u64>>);
+
+/// One leader address's queue.
+#[derive(Default)]
+struct Queue {
+    /// A request to this leader is in flight; what arrives meanwhile waits for it.
+    busy: bool,
+    waiting: Vec<Waiting>,
+    /// Until when this peer is asked group by group (it answered `404`).
+    no_batch_until: Option<Instant>,
+}
+
+/// The queues of read-index requests, per leader address (`Node::leader_index`).
+#[derive(Default)]
+pub struct LeaderIndexes {
+    queues: Mutex<HashMap<String, Queue>>,
+}
+
+impl LeaderIndexes {
+    /// Queue `waiting` for `addr`; whether the caller is to start sending (no request in flight).
+    fn push(&self, addr: &str, waiting: Waiting) -> bool {
+        let mut queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
+        let q = queues.entry(addr.to_owned()).or_default();
+        q.waiting.push(waiting);
+        !std::mem::replace(&mut q.busy, true)
+    }
+
+    /// The next requests for `addr` (at most [`MAX_READ_INDEXES`]) and whether the peer takes
+    /// them together; none when its queue is empty, which also ends its turn (`busy` off), under
+    /// the same lock a `push` takes, so nothing queued is left without a sender.
+    fn next(&self, addr: &str) -> Option<(Vec<Waiting>, bool)> {
+        let mut queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
+        let q = queues.get_mut(addr)?;
+        if q.waiting.is_empty() {
+            q.busy = false;
+            return None;
+        }
+        let take = q.waiting.len().min(MAX_READ_INDEXES);
+        let batch: Vec<Waiting> = q.waiting.drain(..take).collect();
+        let together = q.no_batch_until.is_none_or(|t| Instant::now() >= t);
+        Some((batch, together))
+    }
+
+    /// `addr` answered `internal/read-index` with `404`.
+    fn refuses_batches(&self, addr: &str) {
+        let mut queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(q) = queues.get_mut(addr) {
+            q.no_batch_until = Some(Instant::now() + NO_BATCH_FOR);
+        }
+    }
+}
+
+impl Node {
+    /// Group `of`'s read index as its leader at `addr` names it once it confirmed it leads,
+    /// asked together with this node's other requests to that leader (the module doc). `None`
+    /// when the leader did not answer for it; the caller's round then tries again, as it did
+    /// when every request went on its own.
+    pub(crate) async fn leader_index(&self, addr: &str, of: IndexOf) -> Option<u64> {
+        let (tx, rx) = oneshot::channel();
+        if self.leader_indexes.push(addr, (of, tx)) {
+            match self.this.lock().ok().and_then(|w| w.upgrade()) {
+                // Sent from a task of its own, so this caller returns with its own batch's
+                // answer rather than after the ones queued behind it.
+                Some(me) => {
+                    let addr = addr.to_owned();
+                    drop(tokio::spawn(async move { me.send_leader_indexes(&addr).await }));
+                }
+                // No handle on the node (not yet set, or it is being dropped): this caller
+                // sends the queue itself, so it is never left with its turn on and no sender.
+                None => self.send_leader_indexes(addr).await,
+            }
+        }
+        rx.await.ok().flatten()
+    }
+
+    /// Send `addr`'s queue until it is empty, one request at a time.
+    async fn send_leader_indexes(&self, addr: &str) {
+        while let Some((batch, together)) = self.leader_indexes.next(addr) {
+            let groups: Vec<IndexOf> = batch.iter().map(|(of, _)| of.clone()).collect();
+            let indexes = match (groups.len(), together) {
+                (1, _) | (_, false) => self.indexes_one_by_one(addr, &groups).await,
+                _ => match self.indexes_together(addr, &groups).await {
+                    Together::Answered(indexes) => indexes,
+                    Together::NoRoute => {
+                        self.leader_indexes.refuses_batches(addr);
+                        self.indexes_one_by_one(addr, &groups).await
+                    }
+                    Together::Failed => vec![None; groups.len()],
+                },
+            };
+            for ((_, tx), index) in batch.into_iter().zip(indexes) {
+                let _gone = tx.send(index);
+            }
+        }
+    }
+
+    /// Each of `groups` by its own route, all at once.
+    async fn indexes_one_by_one(&self, addr: &str, groups: &[IndexOf]) -> Vec<Option<u64>> {
+        futures_util::future::join_all(groups.iter().map(|of| async move {
+            let (path, body) = of.route();
+            self.peer_forward(addr, path, &body)
+                .await
+                .ok()
+                .and_then(|v| v["index"].as_u64())
+        }))
+        .await
+    }
+
+    /// `groups` in one `internal/read-index`.
+    async fn indexes_together(&self, addr: &str, groups: &[IndexOf]) -> Together {
+        let body = ReadIndexRequest {
+            groups: groups.to_vec(),
+        };
+        let asked = tokio::time::timeout(
+            FORWARD_TIMEOUT,
+            self.peer_post_answer(addr, "internal/read-index", &body),
+        )
+        .await;
+        match asked {
+            Ok(Ok((status, _))) if status == reqwest::StatusCode::NOT_FOUND => Together::NoRoute,
+            Ok(Ok((status, v))) if status.is_success() => {
+                match serde_json::from_value::<ReadIndexAnswer>(v) {
+                    Ok(a) if a.indexes.len() == groups.len() => Together::Answered(a.indexes),
+                    _ => Together::Failed,
+                }
+            }
+            _ => Together::Failed,
+        }
+    }
+
+    /// What `internal/read-index` answers a peer: each group's index from a round begun after
+    /// the request arrived (`led_read_index`), all at once; `None` for a group this node does
+    /// not lead or could not confirm.
+    pub(crate) async fn read_indexes_here(&self, groups: &[IndexOf]) -> Vec<Option<u64>> {
+        futures_util::future::join_all(groups.iter().map(|of| async move {
+            match of {
+                IndexOf::Root => self.system_read_index().await.ok(),
+                IndexOf::Session { shard } => self.session_read_index(*shard).await.ok(),
+                IndexOf::Tenant { org } => self.tenant_read_index(org).await.ok(),
+            }
+        }))
+        .await
+    }
+}
+
+/// How a peer answered `internal/read-index`.
+enum Together {
+    Answered(Vec<Option<u64>>),
+    /// It has no such route (`404`): a release before it.
+    NoRoute,
+    /// No usable answer (unreachable, timed out, refused, malformed): no index for any group,
+    /// so each caller's round tries again as one that failed on its own would.
+    Failed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IndexOf, LeaderIndexes, MAX_READ_INDEXES};
+
+    fn waiting(of: IndexOf) -> super::Waiting {
+        (of, tokio::sync::oneshot::channel().0)
+    }
+
+    #[test]
+    fn the_first_request_sends_and_the_rest_wait_for_its_turn() {
+        let q = LeaderIndexes::default();
+        assert!(q.push("a", waiting(IndexOf::Root)), "an idle peer's first request sends");
+        assert!(!q.push("a", waiting(IndexOf::Session { shard: 1 })));
+        assert!(
+            q.push("b", waiting(IndexOf::Root)),
+            "another peer has its own queue"
+        );
+        let (batch, together) = q.next("a").expect("two waiting");
+        assert_eq!(batch.len(), 2);
+        assert!(together);
+        // Its turn is still on while it sends: a new request waits for the next batch.
+        assert!(!q.push("a", waiting(IndexOf::Root)));
+        assert_eq!(q.next("a").map(|(b, _)| b.len()), Some(1));
+        // Empty: the turn ends, so the next request sends again.
+        assert!(q.next("a").is_none());
+        assert!(q.push("a", waiting(IndexOf::Root)));
+    }
+
+    #[test]
+    fn a_long_queue_goes_in_bounded_requests_and_a_peer_without_the_route_one_by_one() {
+        let q = LeaderIndexes::default();
+        for k in 0..=MAX_READ_INDEXES {
+            let _send = q.push(
+                "a",
+                waiting(IndexOf::Tenant {
+                    org: format!("o{k}"),
+                }),
+            );
+        }
+        assert_eq!(q.next("a").map(|(b, _)| b.len()), Some(MAX_READ_INDEXES));
+        q.refuses_batches("a");
+        let (rest, together) = q.next("a").expect("one left");
+        assert_eq!(rest.len(), 1);
+        assert!(!together, "a peer that answered 404 is asked group by group");
+    }
+
+    #[test]
+    fn the_wire_names_each_group() {
+        let body = serde_json::to_value(super::ReadIndexRequest {
+            groups: vec![
+                IndexOf::Root,
+                IndexOf::Session { shard: 3 },
+                IndexOf::Tenant { org: "o".into() },
+            ],
+        })
+        .unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "groups": [
+                { "group": "root" },
+                { "group": "session", "shard": 3 },
+                { "group": "tenant", "org": "o" },
+            ] })
+        );
+    }
+}

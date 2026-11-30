@@ -32,6 +32,7 @@ mod component;
 pub mod digests;
 pub(crate) mod disk;
 mod job;
+pub(crate) mod read_index;
 pub(crate) mod recovery_disk;
 pub(crate) mod restore;
 mod restore_points;
@@ -621,6 +622,9 @@ pub struct Node {
     /// Each organization's tenant read-index rounds, shared by the callers that arrive
     /// together and leased as root's are (`ReadRounds`), by organization.
     tenant_reads: Mutex<HashMap<crate::types::OrgId, Arc<ReadRounds>>>,
+    /// This node's read-index requests to other groups' leaders, sent together per leader
+    /// (`read_index`).
+    leader_indexes: read_index::LeaderIndexes,
     /// When this node first found each system-family group it hosts unformed
     /// (`Node::initialize_on_system_voters`, `founding_grace`).
     founding_seen: Mutex<HashMap<GroupId, tokio::time::Instant>>,
@@ -1328,6 +1332,7 @@ impl Node {
                 .map(|_| ReadRounds::default())
                 .collect(),
             tenant_reads: Mutex::default(),
+            leader_indexes: read_index::LeaderIndexes::default(),
             founding_seen: Mutex::default(),
             inflight,
             apps: RwLock::new(HashMap::new()),
@@ -1569,6 +1574,24 @@ impl Node {
         path: &str,
         body: &(impl Serialize + ?Sized),
     ) -> eyre::Result<Value> {
+        let (status, v) = self.peer_post_answer(addr, path, body).await?;
+        if !status.is_success() {
+            let err: ApiError = serde_json::from_value(v.clone())
+                .unwrap_or_else(|_| ApiError::unavailable(&format!("peer answered {status}")));
+            return Err(err.into());
+        }
+        Ok(v)
+    }
+
+    /// [`Self::peer_post`] answering the status and body as the peer sent them, refusals
+    /// included (a body that is not JSON reads as `null`), for a caller that tells a route
+    /// the peer lacks (`404`) from one it refused.
+    pub(crate) async fn peer_post_answer(
+        &self,
+        addr: &str,
+        path: &str,
+        body: &(impl Serialize + ?Sized),
+    ) -> eyre::Result<(reqwest::StatusCode, Value)> {
         let peer = self.connected(addr).await?;
         let url = calimero_sealed::client::resolve_path(&addr.parse()?, path)?;
         let req = self
@@ -1581,12 +1604,7 @@ impl Node {
         let resp = peer.execute(req).await?;
         let status = resp.status();
         let v: Value = resp.json().await.unwrap_or(Value::Null);
-        if !status.is_success() {
-            let err: ApiError = serde_json::from_value(v.clone())
-                .unwrap_or_else(|_| ApiError::unavailable(&format!("peer answered {status}")));
-            return Err(err.into());
-        }
-        Ok(v)
+        Ok((status, v))
     }
 
     /// A raw-body request to a peer's internal route; the refusal a peer answers is the error.
@@ -2003,11 +2021,10 @@ impl Node {
                     Ok(i) => Some(i),
                     Err(WriteError::NotLeader {
                         leader: Some((id, addr)),
-                    }) if id != self.config.node_id && !addr.is_empty() => self
-                        .peer_forward(&addr, "internal/session/index", &json!({ "shard": k }))
-                        .await
-                        .ok()
-                        .and_then(|v| v["index"].as_u64()),
+                    }) if id != self.config.node_id && !addr.is_empty() => {
+                        self.leader_index(&addr, read_index::IndexOf::Session { shard: k })
+                            .await
+                    }
                     Err(_) => None,
                 }
             };
@@ -2114,11 +2131,15 @@ impl Node {
                     Ok(i) => Some(i),
                     Err(WriteError::NotLeader {
                         leader: Some((id, addr)),
-                    }) if id != self.config.node_id && !addr.is_empty() => self
-                        .peer_forward(&addr, "internal/tenant/index", &json!({ "org": org }))
+                    }) if id != self.config.node_id && !addr.is_empty() => {
+                        self.leader_index(
+                            &addr,
+                            read_index::IndexOf::Tenant {
+                                org: org.to_owned(),
+                            },
+                        )
                         .await
-                        .ok()
-                        .and_then(|v| v["index"].as_u64()),
+                    }
                     Err(_) => None,
                 }
             };
@@ -3050,11 +3071,9 @@ impl Node {
             Ok(i) => Some(i),
             Err(WriteError::NotLeader {
                 leader: Some((id, addr)),
-            }) if id != self.config.node_id && !addr.is_empty() => self
-                .peer_forward(&addr, "internal/system/index", &json!({}))
-                .await
-                .ok()
-                .and_then(|v| v["index"].as_u64()),
+            }) if id != self.config.node_id && !addr.is_empty() => {
+                self.leader_index(&addr, read_index::IndexOf::Root).await
+            }
             Err(_) => None,
         }
     }

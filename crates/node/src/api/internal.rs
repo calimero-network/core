@@ -987,6 +987,34 @@ async fn internal_tenant_index(
     Ok(Json(json!({ "index": index })))
 }
 
+/// Several system-family groups' read indexes in one request, from a follower that asks this
+/// node about all of them at once (`Node::leader_index`): each from a round begun after the
+/// request arrived, `null` for a group this node does not lead. At most
+/// `read_index::MAX_READ_INDEXES` groups.
+async fn internal_read_index(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(body): Json<crate::node::read_index::ReadIndexRequest>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    if body.groups.len() > crate::node::read_index::MAX_READ_INDEXES {
+        return Err(ApiError::new(
+            413,
+            "TOO_MANY_GROUPS",
+            &format!(
+                "{} groups in one request; at most {}",
+                body.groups.len(),
+                crate::node::read_index::MAX_READ_INDEXES
+            ),
+        ));
+    }
+    let indexes = node.read_indexes_here(&body.groups).await;
+    Ok(Json(json!(crate::node::read_index::ReadIndexAnswer {
+        indexes
+    })))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AppIndexBody {
@@ -1129,6 +1157,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/system/index", post(internal_system_index))
         .route("/internal/session/index", post(internal_session_index))
         .route("/internal/tenant/index", post(internal_tenant_index))
+        .route("/internal/read-index", post(internal_read_index))
         .route("/internal/app/index", post(internal_app_index))
         .route("/internal/runtime", post(internal_runtime))
         .route("/internal/digests", post(internal_digests))
