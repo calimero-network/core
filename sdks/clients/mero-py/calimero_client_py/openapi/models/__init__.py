@@ -334,6 +334,8 @@ from .grant_type_3 import GrantType3
 from .grant_type_3_kind import GrantType3Kind
 from .grant_type_4 import GrantType4
 from .grant_type_4_kind import GrantType4Kind
+from .grant_type_5 import GrantType5
+from .grant_type_5_kind import GrantType5Kind
 from .group_status import GroupStatus
 from .health import Health
 from .holder_recovered import HolderRecovered
@@ -1103,6 +1105,8 @@ __all__ = (
     "GrantType3Kind",
     "GrantType4",
     "GrantType4Kind",
+    "GrantType5",
+    "GrantType5Kind",
     "GroupStatus",
     "Health",
     "HolderRecovered",
