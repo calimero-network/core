@@ -1174,6 +1174,10 @@ impl Node {
             crate::metrics::run_phase(phase.into(), took);
         }));
         let compute_wasm = Arc::new(calimero_app_engine_wasmtime::WasmtimeEngine::for_compute()?);
+        // A compute component's runs are timed by part as an app's are.
+        compute_wasm.observe_phases(Arc::new(|phase, took| {
+            crate::metrics::run_phase(phase.into(), took);
+        }));
         let clock = Clock::new(config.clock_offset_ms);
         let quoter = crate::attest::Quoter::new(config.attestation);
         let http_timeout = SHARED_HTTP_TIMEOUT;
