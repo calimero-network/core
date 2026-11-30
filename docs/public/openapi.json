@@ -5543,7 +5543,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "An app's pipeline runs",
-        "description": "The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
+        "description": "The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Each run as `GET /apps/{app}/pipeline-runs/{run}` shows it to the caller: in full only for the run's starter, its organization's owners and the accounts granted it. A pipeline key lists the runs of its pipelines.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
         "security": [
           {
             "session": []
@@ -5647,7 +5647,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "One pipeline run",
-        "description": "Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
+        "description": "Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). All of it only for the run's starter, its organization's owners and the accounts granted it; everyone else who reaches the app gets the status, timing and step states.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
         "security": [
           {
             "session": []
@@ -6099,6 +6099,290 @@
         }
       }
     },
+    "/apps/{app}/pipeline-runs/{run}/readers/{account}": {
+      "put": {
+        "operationId": "pipelines_grant_reader",
+        "tags": [
+          "Apps"
+        ],
+        "x-calimero-group": "apps",
+        "summary": "Let an account read a pipeline run",
+        "description": "An owner of the app's organization lets the account read the run's files, results and text, as its starter does. At most 32 accounts per run; the grant goes with the run's record.\n\n**Who:** signed in (a session or an API key).",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "x-calimero-who": "signed in (a session or an API key)",
+        "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineReaderSet"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_READER`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_READER"
+            ]
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND"
+            ]
+          },
+          "409": {
+            "description": "`FEATURE_NOT_ACTIVE`; `READERS_REFUSED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FEATURE_NOT_ACTIVE",
+              "READERS_REFUSED"
+            ],
+            "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
+          },
+          "421": {
+            "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "WRONG_NODE"
+            ]
+          }
+        }
+      },
+      "delete": {
+        "operationId": "pipelines_revoke_reader",
+        "tags": [
+          "Apps"
+        ],
+        "x-calimero-group": "apps",
+        "summary": "Take an account's read of a pipeline run back",
+        "description": "An owner of the app's organization; the account reads the run no more unless it started it or owns the organization.\n\n**Who:** signed in (a session or an API key).",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "x-calimero-who": "signed in (a session or an API key)",
+        "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineReaderSet"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_READER`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_READER"
+            ]
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND"
+            ]
+          },
+          "409": {
+            "description": "`FEATURE_NOT_ACTIVE`; `READERS_REFUSED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FEATURE_NOT_ACTIVE",
+              "READERS_REFUSED"
+            ],
+            "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
+          },
+          "421": {
+            "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "WRONG_NODE"
+            ]
+          }
+        }
+      }
+    },
     "/apps/{app}/pipeline-runs/{run}/receipt": {
       "get": {
         "operationId": "pipeline_receipt_receipt",
@@ -6107,7 +6391,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "A pipeline run's receipt",
-        "description": "The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.\n\n**Who:** signed in (a session or an API key).",
+        "description": "The run's starter, its organization's owners and the accounts granted it (`403 FORBIDDEN` otherwise). For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
             "session": []
@@ -6246,7 +6530,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Retry a pipeline run",
-        "description": "The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.\n\n**Who:** signed in (a session or an API key).",
+        "description": "The run's starter and its organization's owners (`403 FORBIDDEN` otherwise): an account granted the run reads it and does not retry it. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
             "session": []
@@ -31213,6 +31497,26 @@
         ],
         "description": "What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files of the run's final steps, each as a file export answers it, and the ids of those the app no longer holds (`missing`)."
       },
+      "PipelineReaderSet": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string"
+          },
+          "grant": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run",
+          "account",
+          "grant"
+        ],
+        "description": "What `PUT` and `DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}` answer: whether the account reads the run now."
+      },
       "PipelineRunList": {
         "type": "object",
         "properties": {
@@ -31438,7 +31742,7 @@
         "required": [
           "id"
         ],
-        "description": "A file a pipeline step made: its size and hash only to those who handle the app's files."
+        "description": "A file a pipeline step made: its size and hash only to those who read the run in full."
       },
       "PipelineRunStep": {
         "type": "object",
@@ -31572,7 +31876,7 @@
           "cachedItems",
           "cached"
         ],
-        "description": "One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap."
+        "description": "One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list, and only to those who read the run in full; to everyone else a step has its status, counters and `fan` alone. `reason` is capped at 512 bytes and holds no control character. `cost` is a decimal string, under a cost cap."
       },
       "PipelineRunView": {
         "type": "object",
@@ -31735,6 +32039,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "readers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -31756,7 +32066,7 @@
           "steps",
           "endTsMs"
         ],
-        "description": "A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap."
+        "description": "A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader: files, hashes, results, error text, params, limits and cost only to those who read the run in full (its starter, its organization's owners and the accounts in `readers`), and everyone else gets its status, timing and step states. A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap."
       },
       "PipelineStarted": {
         "type": "object",

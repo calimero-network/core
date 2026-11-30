@@ -90,8 +90,9 @@ def sync_detailed(
 ) -> Response[Union[Error, PipelineRunList]]:
     """An app's pipeline runs
 
-     The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for
-    callers who may list the app's files. A pipeline key lists the runs of its pipelines.
+     The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Each run as `GET
+    /apps/{app}/pipeline-runs/{run}` shows it to the caller: in full only for the run's starter, its
+    organization's owners and the accounts granted it. A pipeline key lists the runs of its pipelines.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -127,8 +128,9 @@ def sync(
 ) -> Optional[Union[Error, PipelineRunList]]:
     """An app's pipeline runs
 
-     The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for
-    callers who may list the app's files. A pipeline key lists the runs of its pipelines.
+     The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Each run as `GET
+    /apps/{app}/pipeline-runs/{run}` shows it to the caller: in full only for the run's starter, its
+    organization's owners and the accounts granted it. A pipeline key lists the runs of its pipelines.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -159,8 +161,9 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, PipelineRunList]]:
     """An app's pipeline runs
 
-     The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for
-    callers who may list the app's files. A pipeline key lists the runs of its pipelines.
+     The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Each run as `GET
+    /apps/{app}/pipeline-runs/{run}` shows it to the caller: in full only for the run's starter, its
+    organization's owners and the accounts granted it. A pipeline key lists the runs of its pipelines.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -194,8 +197,9 @@ async def asyncio(
 ) -> Optional[Union[Error, PipelineRunList]]:
     """An app's pipeline runs
 
-     The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for
-    callers who may list the app's files. A pipeline key lists the runs of its pipelines.
+     The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Each run as `GET
+    /apps/{app}/pipeline-runs/{run}` shows it to the caller: in full only for the run's starter, its
+    organization's owners and the accounts granted it. A pipeline key lists the runs of its pipelines.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
