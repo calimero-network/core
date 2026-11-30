@@ -252,7 +252,7 @@ outputs: [total.outputs]
 | `limits` | `fuel`, `memoryMib`, `wallSecs`: only lower than the method's caps. |
 | `pool` | Run this step's runs on that pool's job nodes. |
 | `cache` | `false` turns the step cache off for this step (default on). |
-| `outputs`, `failFast` | The run's outputs; `failFast: true` cancels the other steps at the first failed one. |
+| `outputs`, `failFast` | The run's outputs: the `<step>.outputs` whose files the run hands out, and only those (none when `outputs` is absent or empty). A run's view shows the `result` and `results` of those steps only, so a pipeline that returns values names the step that returns them. `failFast: true` cancels the other steps at the first failed one. |
 
 `when`, `runIf`, `uses`, `loops`, `variables`, `sources`, `sinks`, `publish`,
 `notify` and an input's `accept`, `maxFileSize`, `format` and `schema` are
@@ -373,8 +373,13 @@ What happens to the run:
 - Each step's work is ordinary compute runs with ids `<run>.<step>.<index>`,
   under the app's owner, payer and file keys.
   They have **no result method**: the step keeps each run's result (at most
-  64 KiB) and outputs, held by the pipeline run's record until it is dropped
-  (an app keeps its last 64 finished runs).
+  64 KiB) and outputs.
+  Only the files of the steps the pipeline's `outputs` names leave the app.
+  The run's inputs and every other step's outputs are held: they are not listed, exported or published, by the run's starter, the app's owner or any member, and only the steps read them.
+  A run started before the cluster version that brings `finalOutputsOnly` keeps the files it made as before.
+  Inputs are held for at least 24 hours after the run ends so a retry can use them,
+  the outputs named in the pipeline's `outputs` for 7 days (a pipeline without `outputs` hands out none), and the other
+  steps' outputs only while the step cache keeps them (7 days).
   Download the outputs you need, or have a call keep them.
 - A step run whose method, arguments and input contents match an earlier
   successful run in the app is answered from the **step cache**, at no cost.
@@ -383,6 +388,7 @@ What happens to the run:
 - `maxCost` caps what the run may owe under the operator's price table: no step
   run starts that could take it past the cap, and the step that hits it fails
   with `COST_CAP`.
+  Starts by an API key or another app must give it.
 - A start or retry with an `idempotencyKey` is the same run each time it is
   sent by the same caller: a repeat answers the first one's `{ run }`, ended
   or not, while the app keeps the run (its last 64 finished).
@@ -396,6 +402,19 @@ The step and run rules (fan-out waves, `allowFailures`, `failFast`, pools,
 cache lifetime, cost) are in [Pipeline runs](/protocol/compute-actions/#pipeline-runs);
 receipts, events and exports are also covered in
 [Compute actions](/build/guides/compute-actions/#pipeline-run-receipts).
+
+## Start a run from a backend
+
+Give the backend a [pipeline key](/protocol/identities/#pipeline-keys), which starts, reads and cancels runs of the pipelines it names and nothing else:
+
+```bash
+meroctl account api-key create --label ingest --instance docs --pipelines wordcount \
+  --methods __blob --dev-passkey ./dev-passkey.json   # __blob: the key also uploads inputs
+```
+
+Every start and retry with a key takes a `maxCost`, a ceiling the caller chooses and the node does not bound.
+To upload inputs the key also names `methods: ["__blob"]`, the only method it may name; it then reads only the files its pipelines' runs took in or made, starts runs only over those or its own uploads, and uploads at most 1000 files and 1 GiB (`429 KEY_UPLOAD_LIMIT`).
+`meroctl` resolves no alias for a pipeline key, so name the instance by its id.
 
 ## Start a run from another app
 
@@ -461,6 +480,7 @@ These calls are not typed by the pipeline: no client is generated from a pipelin
 
 - The files are the pipeline app's own (`meroctl file upload ... -i <pipeline app>`), named by id. An app cannot pass a file of its own to a pipeline.
 - The app reads and cancels only the runs it started, and sees their results.
+- Every start gives a `max_cost`: without one it is refused `MAX_COST_REQUIRED`.
 - Your code decides which of the app's users may start, read or cancel a run: check the caller before each call. Each run is paid by the pipeline app's payer.
 - A re-run of the calling method answers the run it already started. Set `idempotency_key` to make separate calls share one run.
 - Nothing tells the app that a run ended: read it again, from a timer or when a user asks.
@@ -478,11 +498,12 @@ In the test harness, `mock_app` plays the pipeline app: it is called with the me
 | `410 INPUT_EXPIRED` | an input (or, on a retry, an original input) is not a file the app holds |
 | `400 BAD_PARAMS` | a param of the wrong type, outside `min`/`max`/`enum`, or undeclared |
 | `409 NO_PRICE_TABLE`, `400 BAD_MAX_COST` | `maxCost` given and the operator set no prices, or it is not a whole number of micro-units |
+| `400 MAX_COST_REQUIRED` | a start or retry by an API key or an app without `maxCost` |
 | `409 IDEMPOTENCY_KEY_REUSED` | an `idempotencyKey` that already started a run with another pipeline, inputs, params, limits or cost cap |
 | `400 BAD_IDEMPOTENCY_KEY` | an `idempotencyKey` that is empty or longer than 256 bytes |
 | `429 TOO_MANY_PIPELINE_RUNS` | 8 runs already going in this app |
 | `403 FORBIDDEN` | the caller is not the app's owner or a member of its organization (start, cancel, retry, receipt), even where an `anyone` grant admits others; or a calling app is not linked to the pipeline app |
-| `409 FEATURE_NOT_ACTIVE` | a calling app's start before every node runs a release that has it (`pipelineAppCaller`) |
+| `409 FEATURE_NOT_ACTIVE` | a calling app's start (`pipelineAppCaller`), or making a pipeline key (`pipelineKeyScope`), before every node runs a release that has it |
 | `409 STILL_RUNNING`, `400 LIMIT_EXCEEDS_CAP`, `400 BAD_LIMITS` | a retry of a running run, or with limits above the method's caps or for a step the pipeline lacks |
 | `409 RUN_NOT_ENDED` | a receipt asked for before the run ended |
 | `429 TOO_MANY_EXPORTS` | more than 30 exports a minute by one account on one node |

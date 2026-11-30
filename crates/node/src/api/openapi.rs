@@ -2178,7 +2178,7 @@ fn components() -> Vec<Component> {
         component(
             "ApiKey",
             "An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key.",
-            "{ keyId: string, account: string, label: string, apps: string[] | null, methods: string[] | null, readOnly: bool, allowConfirm: bool, expiresAt: uint, upgrades?: { app: string, package: string, signer: string, proofKey: string } }",
+            "{ keyId: string, account: string, label: string, apps: string[] | null, methods: string[] | null, pipelines?: string[], readOnly: bool, allowConfirm: bool, expiresAt: uint, upgrades?: { app: string, package: string, signer: string, proofKey: string } }",
         )
         .of::<crate::types::ApiKeyRecord>(),
         component(
@@ -2506,11 +2506,11 @@ fn operations() -> Vec<Op> {
             .errors(&[(404, "NOT_FOUND")]),
         delete("/auth/aliases/{alias}", "alias_delete", SignedIn, "Remove an alias").ok("{}"),
         post("/auth/apikeys", "apikey_create", AccountHolder, "Make an API key")
-            .about("Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. A node before 1.0.0-rc.36 ignores `then` and makes a plain key: a client checks that the `412` lists `then` and that the answer's `then` is as long as its own. `412` first. The key is shown once.")
-            .json::<super::ApiKeyBody>("{ label?: string, apps?: string[], methods?: string[], readOnly?: bool, allowConfirm?: bool, ttlSecs?: uint, upgrades?: { app: string, package?: string }, then?: { app: string, method: string, args?: any }[], confirm?: #Confirm }")
+            .about("Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `pipelines` (1 to 64 names, with `apps`: `400 BAD_PIPELINE_SCOPE`) makes a pipeline key, which runs those pipelines of those apps, calls no app method (`methods` may name only `__blob`, to upload the files a run takes in, at most 1000 files and 1 GiB per key, `429 KEY_UPLOAD_LIMIT`: it then reads only the files its pipelines' runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is `403 PIPELINE_KEY_ONLY` off the pipeline and method routes (cluster version 1.0.0-rc.40, else `409 FEATURE_NOT_ACTIVE`); `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. A node before 1.0.0-rc.36 ignores `then` and makes a plain key: a client checks that the `412` lists `then` and that the answer's `then` is as long as its own. `412` first. The key is shown once.")
+            .json::<super::ApiKeyBody>("{ label?: string, apps?: string[], methods?: string[], pipelines?: string[], readOnly?: bool, allowConfirm?: bool, ttlSecs?: uint, upgrades?: { app: string, package?: string }, then?: { app: string, method: string, args?: any }[], confirm?: #Confirm }")
             .ok("#ApiKeyMade")
             .step_up()
-            .errors(&[(400, "BAD_FOLLOW_UP"), (400, "BAD_UPGRADE_KEY"), (400, "RESERVED_METHOD"), (400, "WRONG_CHALLENGE"), (409, "FEATURE_NOT_ACTIVE"), (413, "ARGS_TOO_LARGE"), (422, "FOLLOW_UP_FAILED"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(400, "BAD_FOLLOW_UP"), (400, "BAD_PIPELINE_SCOPE"), (400, "BAD_UPGRADE_KEY"), (400, "RESERVED_METHOD"), (400, "WRONG_CHALLENGE"), (409, "FEATURE_NOT_ACTIVE"), (413, "ARGS_TOO_LARGE"), (422, "FOLLOW_UP_FAILED"), (429, "QUOTA_EXCEEDED")]),
         get("/auth/apikeys", "apikey_list", AccountHolder, "The account's API keys").ok("#ApiKeyList"),
         delete("/auth/apikeys/{key}", "apikey_revoke", AccountHolder, "Revoke an API key")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
@@ -2838,14 +2838,14 @@ fn operations() -> Vec<Op> {
             .about("Up to 16 MiB in one request; the owner and the organization's members.")
             .raw("application/octet-stream", "the file")
             .ok("#FileStored")
-            .errors(&[(403, "FORBIDDEN"), (413, "TOO_LARGE"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(403, "FORBIDDEN"), (413, "TOO_LARGE"), (429, "KEY_UPLOAD_LIMIT"), (429, "QUOTA_EXCEEDED")]),
         get("/apps/{app}/files", "files_list", SignedIn, "List an app's sealed files")
             .ok("#FileList"),
         post("/apps/{app}/files/uploads", "upload_begin", SignedIn, "Begin a file upload")
             .about("A session for a file of `size` bytes, sent in parts of `partBytes`.")
             .json::<super::BeginUpload>("{ size: uint }")
             .ok("#UploadView")
-            .errors(&[(413, "TOO_LARGE"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(413, "TOO_LARGE"), (429, "KEY_UPLOAD_LIMIT"), (429, "QUOTA_EXCEEDED")]),
         get("/apps/{app}/files/uploads/{upload}", "upload_status", SignedIn, "Where an upload is")
             .ok("#UploadStatus"),
         delete("/apps/{app}/files/uploads/{upload}", "upload_abort", SignedIn, "Abort an upload")
@@ -2896,13 +2896,13 @@ fn operations() -> Vec<Op> {
             .ok("#RunEstimate")
             .errors(&[(400, "BAD_INPUTS"), (400, "BAD_PARAMS"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE")]),
         post("/apps/{app}/pipelines/{name}/runs", "pipelines::start", SignedIn, "Start a pipeline run")
-            .about("The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it. With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).")
+            .about("The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).")
             .json::<super::pipelines::StartBody>("{ inputs?: { [string]: string[] }, params?: { [string]: any }, maxCost?: string, idempotencyKey?: string }")
             .ok("#PipelineStarted")
-            .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_INPUTS"), (400, "BAD_MAX_COST"), (400, "BAD_PARAMS"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE"), (409, "CLUSTER_NOT_UPGRADED"), (409, "IDEMPOTENCY_KEY_REUSED"), (409, "NO_PRICE_TABLE"), (410, "INPUT_EXPIRED"), (422, "PIPELINES_NEED_ONE_SERVICE"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])
+            .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_INPUTS"), (400, "BAD_MAX_COST"), (400, "BAD_PARAMS"), (400, "MAX_COST_REQUIRED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE"), (409, "CLUSTER_NOT_UPGRADED"), (409, "IDEMPOTENCY_KEY_REUSED"), (409, "NO_PRICE_TABLE"), (410, "INPUT_EXPIRED"), (422, "PIPELINES_NEED_ONE_SERVICE"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])
             .retry_safe_with("idempotencyKey"),
         get("/apps/{app}/pipeline-runs", "pipelines::list", AppAccess, "An app's pipeline runs")
-            .about("The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files.")
+            .about("The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.")
             .query::<super::pipelines::ListQuery>("{ limit?: string }")
             .ok("#PipelineRunList")
             .errors(&[(400, "BAD_LIMIT"), (404, "NOT_FOUND")]),
@@ -2924,10 +2924,10 @@ fn operations() -> Vec<Op> {
             .ok("#PipelineCancelled")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/pipeline-runs/{run}/retry", "pipelines::retry", SignedIn, "Retry a pipeline run")
-            .about("The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `idempotencyKey` as on a start.")
+            .about("The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.")
             .json::<super::pipelines::RetryBody>("{ limits?: { [string]: { fuel?: uint, memoryMib?: uint, wallSecs?: uint } }, maxCost?: string, idempotencyKey?: string }")
             .ok("#PipelineStarted")
-            .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_LIMITS"), (400, "BAD_MAX_COST"), (400, "LIMIT_EXCEEDS_CAP"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CLUSTER_NOT_UPGRADED"), (409, "IDEMPOTENCY_KEY_REUSED"), (409, "NO_PRICE_TABLE"), (409, "STILL_RUNNING"), (410, "INPUT_EXPIRED"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])
+            .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_LIMITS"), (400, "BAD_MAX_COST"), (400, "LIMIT_EXCEEDS_CAP"), (400, "MAX_COST_REQUIRED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CLUSTER_NOT_UPGRADED"), (409, "IDEMPOTENCY_KEY_REUSED"), (409, "NO_PRICE_TABLE"), (409, "STILL_RUNNING"), (410, "INPUT_EXPIRED"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])
             .retry_safe_with("idempotencyKey"),
         get("/apps/{app}/xcalls", "app_xcalls", SignedIn, "An app's cross-app calls")
             .about("The owner or an organization admin: how many calls wait in its outbox for delivery (`pending`, a count), and its dead letters, oldest first (`atMs`: the entry time it was dead-lettered at, Unix milliseconds).")

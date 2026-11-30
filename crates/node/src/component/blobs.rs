@@ -99,6 +99,8 @@ impl BlobRecord {
                 segments: mark.segments.clone(),
                 output: false,
                 log: false,
+                held: false,
+                final_refs: 0,
                 uploader: None,
             }),
             charged: false,
@@ -127,10 +129,46 @@ pub struct FileSeal {
     /// gate, never published, never an input of a run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub log: bool,
+    /// Set once the file is an input or a non-final output of a pipeline run that started under
+    /// `Feature::FinalOutputsOnly`. It stays set; [`Self::leaves`] says whether the file may
+    /// still leave the app.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+    /// How many pipeline run records name the file as a final output. While one does, a held
+    /// file may still leave: a run's final output is not hidden by another run's use of it.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub final_refs: u32,
     /// The account that uploaded the file, as the authenticated upload route saw it; none for a
     /// file a call or a run made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uploader: Option<String>,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+impl FileSeal {
+    /// Whether a caller whose uploads are recorded under any of `uploaders` may name the file as
+    /// an input of a new run: any file that may leave, or a held upload of its own. Another run's
+    /// held output, and another caller's held upload, are never an input, so no pipeline passes
+    /// them on as a final output.
+    #[must_use]
+    pub fn named_by(&self, uploaders: &[&str]) -> bool {
+        self.leaves()
+            || (!self.output
+                && self
+                    .uploader
+                    .as_deref()
+                    .is_some_and(|u| uploaders.contains(&u)))
+    }
+
+    /// Whether the file may be listed, exported or published: no pipeline run holds it, or some
+    /// run's record names it a final output.
+    #[must_use]
+    pub fn leaves(&self) -> bool {
+        !self.held || self.final_refs > 0
+    }
 }
 
 /// A blob forgotten by retention: its id, the quota it held, and the segments of a sealed file.
@@ -157,6 +195,14 @@ impl BlobTable {
     #[must_use]
     pub fn holds_segment(&self, hash: &str) -> bool {
         self.segments.contains_key(hash)
+    }
+
+    /// Whether a blob has been idle for [`BLOB_IDLE_MS`] at `now_ms`.
+    #[must_use]
+    pub fn idle_due(&self, now_ms: u64) -> bool {
+        self.idle
+            .first()
+            .is_some_and(|(since, _)| since.saturating_add(BLOB_IDLE_MS) <= now_ms)
     }
 
     fn index_segments(&mut self, id: &[u8; 32], record: &BlobRecord) {
@@ -278,6 +324,38 @@ impl BlobTable {
         self.add_sealed(tx, mark, ts_ms, |seal| seal.output = true);
     }
 
+    /// Holds the sealed file `id` inside the pipeline run that reads or made it, for good.
+    pub fn hold(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32]) {
+        let Some(mut record) = self.records.get(id).cloned() else {
+            return;
+        };
+        match record.file.as_mut() {
+            Some(seal) if !seal.held => seal.held = true,
+            _ => return,
+        }
+        self.put(tx, *id, record);
+    }
+
+    /// Adds `delta` to the count of run records that name the sealed file `id` a final output;
+    /// whether the app holds the file.
+    pub fn count_final(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32], delta: i64) -> bool {
+        let Some(mut record) = self.records.get(id).cloned() else {
+            return false;
+        };
+        let Some(seal) = record.file.as_mut() else {
+            return false;
+        };
+        let was = seal.final_refs;
+        let next = i64::from(was)
+            .saturating_add(delta)
+            .clamp(0, i64::from(u32::MAX));
+        seal.final_refs = u32::try_from(next).unwrap_or(u32::MAX);
+        if seal.final_refs != was {
+            self.put(tx, *id, record);
+        }
+        true
+    }
+
     /// [`Self::add_file`] for the module log of a run attempt.
     pub fn add_log(&mut self, tx: &mut StateTx<'_>, mark: &FileMark, ts_ms: u64) {
         self.add_sealed(tx, mark, ts_ms, |seal| seal.log = true);
@@ -293,7 +371,9 @@ impl BlobTable {
         let Some((id, mut record)) = BlobRecord::sealed(mark, ts_ms) else {
             return;
         };
-        if self.records.get(&id).is_some_and(|r| r.file.is_none()) {
+        if self.records.contains_key(&id) {
+            // A plain blob keeps its record; a sealed file keeps its seal, which a re-applied
+            // entry must not reset (`held`, `final_refs`).
             return;
         }
         if let Some(seal) = record.file.as_mut() {
@@ -311,7 +391,7 @@ impl BlobTable {
             r.size == size
                 && r.file
                     .as_ref()
-                    .is_some_and(|f| f.output && f.sha256.0 == sha256)
+                    .is_some_and(|f| f.output && f.leaves() && f.sha256.0 == sha256)
         })
     }
 
@@ -616,6 +696,8 @@ mod tests {
                 segments: vec![hex::encode([7; 32])],
                 output: false,
                 log: false,
+                held: false,
+                final_refs: 0,
                 uploader: None,
             }),
             charged: false,

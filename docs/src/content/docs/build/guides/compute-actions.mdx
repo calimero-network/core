@@ -171,7 +171,7 @@ pub fn submit(&mut self, file: BlobRef, rows_per_part: Option<u32>) -> app::Resu
 }
 ```
 
-`files::uploader(&file)` is the account the node recorded from the authenticated upload.
+`files::uploader(&file)` is the account the node recorded from the authenticated upload; for a file a pipeline key uploaded it is `account#keyId`, so only an admin submits that one.
 It is `None` for a file a call or a run made, and cannot be called inside a compute run.
 
 ## Exporting a file

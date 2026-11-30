@@ -438,10 +438,11 @@ Each step prints `PASS` or `FAIL`, and the exit code is 1 if any failed.
 
 ```bash
 scripts/pipeline-e2e.py --local                          # 3 replicas and a job node of this tree's merod
-CALIMERO_API_KEY=... scripts/pipeline-e2e.py --api https://node.example --timeout 300
+CALIMERO_API_KEY=... scripts/pipeline-e2e.py --api https://node.example --max-cost 5000000
 ```
 
 Credentials are meroctl's: `CALIMERO_API_KEY` in the environment, or the session saved under `--home`.
+An API key's runs need `--max-cost`, and so a price table on the cluster.
 The cluster needs a job node, and `--key` must be a publisher key it trusts.
 `--keep` leaves the app and the work directory; `--package-file` installs a built package.
 Binaries come from `RV2_BIN_DIR` as for the other process tests; its `meroctl` builds and packs the fixture.

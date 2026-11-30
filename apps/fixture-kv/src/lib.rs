@@ -522,9 +522,11 @@ impl Kv {
         inputs: std::collections::BTreeMap<String, Vec<String>>,
         key: Option<String>,
         stall: Option<bool>,
+        max_cost: Option<u64>,
     ) -> app::Result<String> {
         let start = pipeline_runs::Start {
             inputs,
+            max_cost,
             idempotency_key: key,
             ..Default::default()
         };

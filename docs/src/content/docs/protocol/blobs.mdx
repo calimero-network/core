@@ -169,6 +169,7 @@ The reason is that a file's SHA-256 is the plaintext's, and would let anyone con
 
 The committed entry also records the account that uploaded the file, taken from the authenticated session or API key of the upload, never from a field of the request; a node that forwards the upload to the leader names it, and the leader refuses a name that is no account id.
 The app reads it with `runs.uploader` (`files::uploader` in the Rust SDK), which answers none for a file a call or a run made and for an unknown id.
+For a file a pipeline key uploaded it answers the account and the key's id, `account#keyId`, so that file is not the account's own.
 Every upload is sealed under a key of its own, so the same bytes uploaded twice are two files with two ids and two uploaders; the entry of an id the app already holds is refused, so a later upload never replaces the first uploader.
 A compute run does not see it.
 Everyone else gets the list without files, and `404` for a file's info, as for an id the app does not hold.
@@ -283,7 +284,7 @@ Code: `component/blobs.rs`.
 - The mime is at most `MAX_BLOB_MIME_BYTES`, and an app holds at most `MAX_COMPONENT_BLOBS` and `MAX_APP_BLOB_BYTES` of plain blobs (`refuse_full_app`, in `api/files.rs`).
 - From `Feature::MeteredBlobs` (`Node::require_features`), `blob_upload` charges the size with `ChargeFileBytes` before storing, and `componentBlob { metered }` sets `BlobRecord::metered`. `BlobTable::upload` answers whether the record took the charge (not when it already held one, metered or published); the API refunds a charge the entry did not take. `forget_blob` and `expire` queue a metered record's size in `collect_files`, released by `BlobsCollected` like a file's.
 - The `BlobRef` CBOR tag is `calimero_app_host::BLOB_REF_TAG`; `apply` counts references with `ref_deltas`.
-- Idle blobs are forgotten by `expiry_now` at most `BLOB_EXPIRY_STEP` per entry and queued in `ComponentHead::collect`; the leader's timer poll collects them.
+- Idle blobs are forgotten by `expiry_now` at most `BLOB_EXPIRY_STEP` per entry and queued in `ComponentHead::collect`; the leader's timer poll collects them, for a compute-only app too, and logs a `componentSweep` when a hold is due so an app with no other entries still expires its files ([file retention](/protocol/compute-actions/#file-retention)).
 - Runs see the records through `RunBlobs` (`HostCore::with_blobs`); grants are keyed with `grant_key(K_c)`.
 
 ### The sealed file format
@@ -420,6 +421,6 @@ Code: `node/component/uploads.rs`.
 - A follower forwards session requests one hop over `internal/upload*`, raw bodies, within `PART_FORWARD_TIMEOUT`.
 - The single request is a one-part session run through the same steps (`Node::upload_file`).
 - `StorageStats::files` carries each file's id, size and SHA-256, and `internal/storage` sends it to a peer.
-- The uploader comes from the API's `principal`; `internal/upload*` refuse anything but an account id (`valid_uploader`).
+- The uploader comes from the API's `principal` (`Principal::uploader`: the account, or `account#keyId` for a pipeline key); `internal/upload*` refuse anything but printable ASCII of at most 128 bytes (`valid_uploader`).
 - `BlobTable::add_uploaded` stores it as `FileSeal::uploader`, and `NodeFiles::uploader` answers `runs.uploader`.
 - A failed commit is settled with a `componentBarrier` entry, then a read of the record: present succeeded, absent undone, no barrier possible kept.

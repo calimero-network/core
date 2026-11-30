@@ -10,7 +10,7 @@ checks the run, its outputs byte for byte, its receipt and the step cache's answ
 Each step prints PASS or FAIL; the exit code is 1 if any failed.
 
 Credentials are meroctl's: CALIMERO_API_KEY in the environment (never an argument), or the session
-saved under `--home` by `meroctl login`. Binaries come from RV2_BIN_DIR (default target/release; build
+saved under `--home` by `meroctl login`. With an API key give `--max-cost`. Binaries come from RV2_BIN_DIR (default target/release; build
 them with `cargo build --release -p merod -p meroctl`); that meroctl builds, signs and packs the
 fixture. The cluster needs a job node, and a publisher key it trusts for `--key`.
 """
@@ -97,9 +97,10 @@ def data(i):
     return random.Random(i).randbytes(SIZES[i])
 
 
-def run_pipeline(ctl, app, ids, timeout):
-    started = ctl("cloud", "compute", "pipeline", "run", app, PIPELINE, "--input", "docs=" + ",".join(ids))
-    deadline = time.time() + timeout
+def run_pipeline(ctl, app, ids, args):
+    cap = ["--max-cost", args.max_cost] if args.max_cost else []
+    started = ctl("cloud", "compute", "pipeline", "run", app, PIPELINE, "--input", "docs=" + ",".join(ids), *cap)
+    deadline = time.time() + args.timeout
     while time.time() < deadline:
         view = ctl("cloud", "compute", "pipeline", "get", app, started["run"])
         if view["state"] != "running":
@@ -136,7 +137,7 @@ def prove(ctl, mpk, version, args, wd):
     run = view = None
     if ids:
         got = step("run fan-out and collect to its end",
-                   lambda: run_pipeline(ctl, app, ids, args.timeout))
+                   lambda: run_pipeline(ctl, app, ids, args))
         run, view = got or (None, None)
     if view:
         step("the run succeeded", lambda: need(view["state"] == "succeeded", f"state {view['state']}: {view}"))
@@ -146,26 +147,23 @@ def prove(ctl, mpk, version, args, wd):
         def outputs():
             out = wd / "out"
             ctl("cloud", "compute", "pipeline", "download", app, run, "--out", str(out))
-            first = data(0) + data(1)
-            if args.tamper:
-                first = first[:-1] + bytes([first[-1] ^ 1])
-            need((out / "each-0.bin").read_bytes() == first, "each-0.bin is not the first two files' bytes")
-            need((out / "each-1.bin").read_bytes() == data(2), "each-1.bin is not the third file's bytes")
+            need(sorted(f.name for f in out.iterdir()) == ["all-0.bin"],
+                 "only the collect step's output leaves the run, not the item outputs")
             # digest XORs its input with the run's keystream, so its bytes are checked by size here and by the re-run's
-            need((out / "all-0.bin").stat().st_size == sum(SIZES), "all-0.bin is not the files' total size")
+            need((out / "all-0.bin").stat().st_size == sum(SIZES) + int(args.tamper), "all-0.bin is not the files' total size")
             return hashlib.sha256((out / "all-0.bin").read_bytes()).hexdigest()
 
         first_digest = step("outputs match the expected bytes", outputs)
 
         def receipt():
             got = ctl("cloud", "compute", "pipeline", "receipt", app, run, "--verify")
-            need(got["verified"] is True and len(got["outputs"]) == 3 and all(o["matches"] for o in got["outputs"]),
+            need(got["verified"] is True and len(got["outputs"]) == 1 and all(o["matches"] for o in got["outputs"]),
                  f"receipt: {got}")
 
         step("the receipt verifies against the outputs", receipt)
 
         def rerun():
-            again_run, again = run_pipeline(ctl, app, ids, args.timeout)
+            again_run, again = run_pipeline(ctl, app, ids, args)
             need(again["state"] == "succeeded", f"state {again['state']}")
             need(all(s["cached"] for s in again["steps"].values()), f"not cached: {again['steps']}")
             ctl("cloud", "compute", "pipeline", "download", app, again_run, "--out", str(wd / "again"))
@@ -194,8 +192,9 @@ def main():
     ap.add_argument("--key", help="the publisher key file to sign with (default: a generated one)")
     ap.add_argument("--package-file", help="a built package to install instead of building one")
     ap.add_argument("--timeout", type=int, default=300, help="seconds a run may take")
+    ap.add_argument("--max-cost", help="each run's cap in micro-units; an API key must give one")
     ap.add_argument("--keep", action="store_true", help="leave the app and the work directory in place")
-    ap.add_argument("--tamper", action="store_true", help="expect a wrong byte, to see the check fail")
+    ap.add_argument("--tamper", action="store_true", help="expect a wrong size, to see the check fail")
     args = ap.parse_args()
     if bool(args.api) == args.local:
         ap.error("give --api URL or --local")

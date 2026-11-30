@@ -6,7 +6,9 @@
 use crate::common;
 use crate::component_cluster::mpk_using;
 use common::UploadBytes as _;
+use futures_util::StreamExt as _;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use calimero_client::pipeline_events::PipelineEvent;
@@ -14,7 +16,8 @@ use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::component::blobs::BLOB_IDLE_MS;
 use calimero_node::component::{
-    FailedReason, FinalOutcome, RunRecord, FINISHED_PIPELINE_RUNS_KEPT, MAX_ACTIVE_PIPELINE_RUNS,
+    FailedReason, FinalOutcome, RunRecord, FINISHED_PIPELINE_RUNS_KEPT, INPUT_RETRY_WINDOW_MS,
+    MAX_ACTIVE_PIPELINE_RUNS, SWEEP_EVERY_MS,
 };
 use calimero_node::node::ComputeLimits;
 use calimero_node::Node;
@@ -27,6 +30,7 @@ const JOB_B: u64 = 5;
 const WAIT: Duration = Duration::from_secs(180);
 const QUEUED_TIMEOUT: Duration = Duration::from_secs(3); // far below the 10 minutes a node waits
 const INPUT_LEN: usize = 3 * 1024 * 1024 + 512 * 1024; // 3.5 MiB
+const AMPLE_COST: u64 = 1_000_000_000; // a cap no test run reaches
 
 const CHAIN: &str = "apiVersion: compute.calimero.network/v1
 kind: Pipeline
@@ -37,6 +41,7 @@ steps:
   a: { method: digest, inputs: [inputs.docs] }
   b: { method: digest, inputs: [a.outputs] }
   c: { method: echo, args: { value: b.result } }
+outputs: [b.outputs, c.outputs]
 ";
 
 const BROKEN: &str = "apiVersion: compute.calimero.network/v1
@@ -94,6 +99,7 @@ inputs:
   docs: { kind: files }
 steps:
   each: { method: check, forEach: inputs.docs, maxItems: 2 }
+outputs: [each.outputs]
 ";
 
 const EAGER: &str = "apiVersion: compute.calimero.network/v1
@@ -137,6 +143,7 @@ params:
   tag: { type: string, default: plain }
 steps:
   a: { method: echo, args: { value: [params.salt, params.tag] } }
+outputs: [a.outputs]
 ";
 
 const FRESH: &str = "apiVersion: compute.calimero.network/v1
@@ -226,6 +233,7 @@ struct Rig {
     app: String,
     compute: Vec<u8>,
     jobs: Vec<JobNode>,
+    priced: AtomicBool,
 }
 
 impl Rig {
@@ -234,6 +242,16 @@ impl Rig {
     }
 
     async fn start_with(job_ids: &[u64], configure: impl Fn(&mut calimero_node::Config)) -> Self {
+        Self::start_full(job_ids, false, configure).await
+    }
+
+    /// [`Rig::start_with`]; `with_app_code` also ships the fixture app, whose methods publish a
+    /// run's output and grant a download.
+    async fn start_full(
+        job_ids: &[u64],
+        with_app_code: bool,
+        configure: impl Fn(&mut calimero_node::Config),
+    ) -> Self {
         let c = Cluster::start_with(3, |cfg| {
             cfg.allow_unsigned_bundles = false;
             configure(cfg);
@@ -245,9 +263,9 @@ impl Rig {
         }
         let (alice, pk) = signed_up(&c, 0, "alice").await;
         let _org = alice.orgs().create("alice org", None, None).await.unwrap();
-        let compute = common::components("fixture-compute")
-            .compute
-            .expect("a compute component");
+        let both = common::components("fixture-compute");
+        let compute = both.compute.expect("a compute component");
+        let wasm = with_app_code.then_some(both.app);
         let pipelines = [
             ("pipelines/chain.yaml", CHAIN),
             ("pipelines/broken.yaml", BROKEN),
@@ -273,7 +291,7 @@ impl Rig {
                 mpk_with_pipelines(
                     "com.test.job",
                     "1.0.0",
-                    None,
+                    wasm.as_deref(),
                     Some(&compute),
                     &pipelines,
                     &key,
@@ -303,6 +321,7 @@ impl Rig {
             app,
             compute,
             jobs,
+            priced: AtomicBool::new(false),
         }
     }
 
@@ -407,6 +426,7 @@ impl Rig {
 
     /// Publishes `package`, an app that `uses` `jobs`, and creates an instance of it.
     async fn app_using(&self, package: &str, jobs: Value, name: &str) -> Value {
+        set_prices(self).await; // an app's start is capped
         let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
         let wasm = common::component("fixture-kv");
         let mpk = mpk_using(package, "1.0.0", &wasm, &key, &[], json!({ "jobs": jobs }));
@@ -435,7 +455,10 @@ impl Rig {
         inputs: Value,
         key: Option<&str>,
     ) -> Result<String, calimero_client::Error> {
-        let args = json!({ "app": self.app, "pipeline": pipeline, "inputs": inputs, "key": key });
+        let args = json!({
+            "app": self.app, "pipeline": pipeline, "inputs": inputs, "key": key,
+            "maxCost": AMPLE_COST.to_string()
+        });
         let answer = self
             .alice
             .apps()
@@ -633,14 +656,15 @@ async fn an_apps_idempotency_key_is_its_own() {
     rig.link(&site).await;
     let shop = rig.calling_app("shop").await;
     rig.link(&shop).await;
-    let file = rig.upload(b"some document").await;
-    let docs = json!({ "docs": [file] });
+    // A file a run took in is held, and only its uploader names it again: each start gets its own.
+    let fresh = async |text: &[u8]| json!({ "docs": [rig.upload(text).await] });
+    let docs = fresh(b"the site's document").await;
     let person = rig
         .alice
         .start_pipeline_run_with(
             &rig.app,
             "chain",
-            json!({ "inputs": docs, "idempotencyKey": "k" }),
+            json!({ "inputs": fresh(b"the person's document").await, "idempotencyKey": "k" }),
         )
         .await
         .unwrap()["run"]
@@ -650,7 +674,15 @@ async fn an_apps_idempotency_key_is_its_own() {
     let start = async |app: &str| rig.app_start(app, "chain", docs.clone(), Some("k")).await;
     let first = start(&site).await.unwrap();
     assert_eq!(start(&site).await.unwrap(), first, "the same app, again");
-    let other = start(&shop).await.unwrap();
+    let other = rig
+        .app_start(
+            &shop,
+            "chain",
+            fresh(b"the shop's document").await,
+            Some("k"),
+        )
+        .await
+        .unwrap();
     assert!(first != person && other != person && first != other);
 
     let changed = rig.upload(b"another document").await;
@@ -659,10 +691,14 @@ async fn an_apps_idempotency_key_is_its_own() {
         .await;
     assert_eq!(refusal(e.unwrap_err()).0, "IDEMPOTENCY_KEY_REUSED");
 
-    let keyless = || rig.app_start(&site, "chain", docs.clone(), None);
+    let keyless = async |text: &[u8]| {
+        rig.app_start(&site, "chain", fresh(text).await, None)
+            .await
+            .unwrap()
+    };
     assert_ne!(
-        keyless().await.unwrap(),
-        keyless().await.unwrap(),
+        keyless(b"one").await,
+        keyless(b"two").await,
         "two calls without a key are two runs"
     );
     assert_eq!(rig.runs().await.len(), 5);
@@ -684,7 +720,8 @@ async fn a_rerun_of_the_calling_method_answers_the_run_it_started() {
     rig.link(&site).await;
     let call = |stall: bool| {
         let args = json!({
-            "app": rig.app, "pipeline": "slow", "inputs": {}, "stall": stall
+            "app": rig.app, "pipeline": "slow", "inputs": {}, "stall": stall,
+            "maxCost": AMPLE_COST.to_string()
         });
         let (apps, site) = (rig.alice.apps(), &site);
         async move {
@@ -726,6 +763,670 @@ async fn an_apps_start_waits_for_the_cluster_version() {
     calimero_node::testing::advertise_cluster_version(&rig.c.urls[2], None);
     let _run = rig.app_start(&site, "slow", json!({}), None).await.unwrap();
     assert_eq!(rig.runs().await.len(), 2);
+}
+
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+impl Rig {
+    /// A client holding a new API key of alice's, made as `body` asks, with her passkey.
+    async fn key_client(&mut self, body: Value) -> Result<Client, calimero_client::Error> {
+        let req = Request::new(Method::POST, "auth/apikeys").json(body);
+        let made = self.alice.transport().confirmed(req, &mut self.pk).await?;
+        let client = self.c.client(1);
+        client.use_api_key(made["key"].as_str().unwrap()).await;
+        Ok(client)
+    }
+
+    /// `client`'s capped start of `pipeline` on `app`: the run's id.
+    async fn capped_start(
+        &self,
+        client: &Client,
+        app: &str,
+        pipeline: &str,
+    ) -> Result<String, calimero_client::Error> {
+        let body = json!({ "maxCost": AMPLE_COST.to_string() });
+        let started = client.start_pipeline_run_with(app, pipeline, body).await?;
+        Ok(started["run"].as_str().unwrap().to_owned())
+    }
+}
+
+/// The status and code of a refusal.
+fn refused<T: std::fmt::Debug>(r: Result<T, calimero_client::Error>) -> (u16, String) {
+    match r {
+        Err(calimero_client::Error::Api { status, code, .. }) => (status, code),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn not_this_key() -> (u16, String) {
+    (403, "FORBIDDEN".to_owned())
+}
+
+fn no_such_run() -> (u16, String) {
+    (404, "NOT_FOUND".to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_starts_reads_and_cancels_the_pipeline_it_names() {
+    let mut rig = Rig::start(&[]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["slow"] });
+    let key = rig.key_client(body).await.unwrap();
+
+    let e = key.estimate_pipeline(&rig.app, "slow", json!({})).await;
+    let _estimate = e.unwrap();
+    let run = rig.capped_start(&key, &rig.app, "slow").await.unwrap();
+    let seen = key.pipeline_run(&rig.app, &run).await.unwrap();
+    assert_eq!(seen["caller"]["kind"], "apiKey", "{seen}");
+    let newer = rig.start_run("empty", json!({}), json!({})).await;
+    let listed = key.apps().pipelines_list(&rig.app, Some("1")).await;
+    let listed: Value = wire(listed.unwrap());
+    assert_eq!(
+        listed["runs"][0]["id"],
+        json!(run),
+        "past {newer}: {listed}"
+    );
+    let mut events = Box::pin(key.pipeline_run_events(&rig.app, &run).await.unwrap());
+    assert!(events.next().await.is_some(), "the run's snapshot");
+    let e = key.pipeline_receipt(&rig.app, &run).await;
+    assert_eq!(refused(e).1, "RUN_NOT_ENDED");
+    let _c = key.cancel_pipeline_run(&rig.app, &run).await.unwrap();
+    rig.ended(&run).await;
+    let again = json!({ "maxCost": AMPLE_COST.to_string() });
+    let _retried = key.retry_pipeline_run(&rig.app, &run, again).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_reaches_no_other_pipeline() {
+    // With no job node the run keeps going, so every route has a run it could act on.
+    let mut rig = Rig::start(&[]).await;
+    set_prices(&rig).await;
+    let going = rig.start_run("empty", json!({}), json!({})).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["slow"] });
+    let key = rig.key_client(body).await.unwrap();
+    let app = &rig.app;
+
+    let e = rig.capped_start(&key, app, "empty").await;
+    assert_eq!(refused(e), not_this_key(), "start");
+    let e = key.estimate_pipeline(app, "empty", json!({})).await;
+    assert_eq!(refused(e), not_this_key(), "estimate");
+    let e = key.pipeline_run(app, &going).await;
+    assert_eq!(refused(e), no_such_run(), "read");
+    let e = key.pipeline_receipt(app, &going).await;
+    assert_eq!(refused(e), no_such_run(), "receipt");
+    let e = key.pipeline_run_events(app, &going).await.map(|_| ());
+    assert_eq!(refused(e), no_such_run(), "events");
+    let again = json!({ "maxCost": AMPLE_COST.to_string() });
+    let e = key.retry_pipeline_run(app, &going, again).await;
+    assert_eq!(refused(e), no_such_run(), "retry");
+    let e = key.cancel_pipeline_run(app, &going).await;
+    assert_eq!(refused(e), no_such_run(), "cancel");
+    let listed = key.pipeline_runs(app).await.unwrap();
+    assert_eq!(
+        listed["runs"],
+        json!([]),
+        "only runs of the key's pipelines"
+    );
+    assert_eq!(rig.run(&going).await["cancelRequested"], false);
+    assert_eq!(rig.runs().await.len(), 1, "nothing was started");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_reaches_no_other_app_and_nothing_else() {
+    let mut rig = Rig::start(&[]).await;
+    let site = rig.calling_app("site").await;
+    let body = json!({ "name": "second", "package": "com.test.job", "version": "1.0.0" });
+    let second = rig.alice.apps().create(typed(body)).await.unwrap().app_id;
+    let body = json!({ "apps": [rig.app, site], "pipelines": ["slow"] });
+    let key = rig.key_client(body).await.unwrap();
+    let unnamed = rig.capped_start(&key, &second, "slow").await;
+    assert_eq!(refused(unnamed), not_this_key(), "another app");
+
+    let args = json!({ "key": "k", "value": "v" });
+    let e = key.apps().call(&site, "set", Some(args), None, None).await;
+    assert_eq!(refused(e), not_this_key(), "an app method");
+    let args = json!({ "key": "k" });
+    let e = key.apps().view(&site, "get", Some(args), None, None).await;
+    assert_eq!(refused(e), not_this_key(), "an app view");
+    let e = key.upload_bytes(&rig.app, b"doc".to_vec()).await;
+    assert_eq!(refused(e).0, 403, "a file upload");
+    let only = (403, "PIPELINE_KEY_ONLY".to_owned());
+    assert_eq!(refused(key.auth().me().await), only, "the account");
+    assert_eq!(
+        refused(key.apps().get(&rig.app).await),
+        only,
+        "an app's record"
+    );
+    let e = key.auth().alias_set("mine", &rig.app).await;
+    assert_eq!(refused(e), only, "an alias");
+    let e = key.package_pipelines("com.test.job", "1.0.0").await;
+    assert_eq!(refused(e), only, "a release");
+}
+
+/// A pipeline key calls no app method; naming `__blob` lets it upload the files it starts runs over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_calls_only_the_methods_it_also_names() {
+    let mut rig = Rig::start(&[]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let up = key.upload_bytes(&rig.app, b"doc".to_vec()).await.unwrap();
+    let body = json!({
+        "inputs": { "docs": [up["id"]] }, "maxCost": AMPLE_COST.to_string()
+    });
+    let _run = key
+        .start_pipeline_run_with(&rig.app, "chain", body)
+        .await
+        .unwrap();
+    let e = rig.capped_start(&key, &rig.app, "slow").await;
+    assert_eq!(refused(e), not_this_key(), "another pipeline");
+}
+
+/// `__blob` on a pipeline key uploads, and reads only the files its pipelines' runs took in or
+/// made: not another run's files, nor a file someone else uploaded, and it deletes none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_with_blob_reaches_only_its_pipelines_files() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let id = |up: &Value| up["id"].as_str().unwrap().to_owned();
+
+    let theirs = id(&rig
+        .alice
+        .upload_bytes(&rig.app, b"theirs".to_vec())
+        .await
+        .unwrap());
+    let other = rig
+        .start_run("small", json!({ "docs": [theirs] }), json!({}))
+        .await;
+    let other = output_ids(&rig.ended(&other).await, "each");
+    assert!(!other.is_empty(), "the other pipeline made files");
+
+    let mine = id(&key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap());
+    let body = json!({ "inputs": { "docs": [mine] }, "maxCost": AMPLE_COST.to_string() });
+    let run = key
+        .start_pipeline_run_with(&rig.app, "chain", body)
+        .await
+        .unwrap();
+    let made = output_ids(&rig.ended(run["run"].as_str().unwrap()).await, "b");
+
+    let listed: Value = wire(key.apps().files_list(&rig.app).await.unwrap());
+    let listed: Vec<&str> = listed["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap())
+        .collect();
+    for file in &made {
+        assert!(listed.contains(&file.as_str()), "its own file {file}");
+        key.apps().file_info(&rig.app, file).await.unwrap();
+    }
+    let bytes = key.export_file(&rig.app, &made[0]).await.unwrap();
+    assert!(!bytes.is_empty(), "its run's output reads");
+    let e = key.apps().file_info(&rig.app, &mine).await;
+    assert_eq!(refused(e).0, 404, "its own upload a run took in is held");
+    for file in other.iter().chain([&theirs]) {
+        assert!(!listed.contains(&file.as_str()), "listed {file}");
+        let e = key.apps().file_info(&rig.app, file).await;
+        assert_eq!(refused(e).0, 404, "info of {file}");
+        let e = key.export_file(&rig.app, file).await;
+        assert_eq!(refused(e).0, 404, "export of {file}");
+        let e = key.apps().blob_info(&rig.app, file).await;
+        assert_eq!(refused(e).0, 404, "blob info of {file}");
+        let e = key.apps().blob_download(&rig.app, file, None).await;
+        assert_eq!(refused(e).0, 404, "download of {file}");
+    }
+    let blobs: Value = wire(key.apps().blob_list(&rig.app).await.unwrap());
+    let blobs = blobs["blobs"].as_array().unwrap();
+    assert!(blobs
+        .iter()
+        .all(|b| !other.contains(&b["id"].as_str().unwrap().to_owned())));
+
+    for file in made.iter().chain(&other).chain([&mine, &theirs]) {
+        let e = key.apps().blob_delete(&rig.app, file).await;
+        assert_eq!(refused(e).0, 403, "a pipeline key deletes {file}");
+        let e = key.apps().blob_revoke(&rig.app, file).await;
+        assert_eq!(refused(e).0, 403, "a pipeline key revokes {file}");
+    }
+    key.apps().file_info(&rig.app, &made[0]).await.unwrap();
+}
+
+/// The status a `GET` of `path` answers.
+async fn status_of(client: &Client, path: String) -> u16 {
+    let req = Request::new(Method::GET, path);
+    client
+        .transport()
+        .send(req)
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// A pipeline key starts, retries and starts again over its own upload, though a run holds it; the
+/// person's upload a run holds is refused to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_names_its_own_upload_again_and_not_the_persons() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
+    let mine = mine["id"].as_str().unwrap().to_owned();
+    let start = |docs: &str| {
+        let body = json!({ "inputs": { "docs": [docs] }, "maxCost": AMPLE_COST.to_string() });
+        key.start_pipeline_run_with(&rig.app, "chain", body)
+    };
+    let first = start(&mine).await.unwrap();
+    let first = first["run"].as_str().unwrap().to_owned();
+    let _done = rig.ended(&first).await;
+    let again = start(&mine).await;
+    assert!(
+        again.is_ok(),
+        "a second start over its own upload: {again:?}"
+    );
+    let cost = json!({ "maxCost": AMPLE_COST.to_string() });
+    let retry = key.retry_pipeline_run(&rig.app, &first, cost).await;
+    assert!(retry.is_ok(), "a retry of the first run: {retry:?}");
+
+    let theirs = rig.upload(b"the person's").await;
+    let _held = rig
+        .start_run("chain", json!({ "docs": [theirs.clone()] }), json!({}))
+        .await;
+    let e = start(&theirs).await;
+    assert_eq!(
+        refused(e),
+        (410, "INPUT_EXPIRED".to_owned()),
+        "the person's"
+    );
+}
+
+/// A pipeline key starts a run only over files its pipelines already took in or made, or that
+/// it uploaded itself: a file id it merely knows is not a way to read someone else's file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_takes_in_only_files_it_may_reach() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let theirs = rig
+        .alice
+        .upload_bytes(&rig.app, b"theirs".to_vec())
+        .await
+        .unwrap();
+    let theirs = theirs["id"].as_str().unwrap().to_owned();
+    let start = |docs: &str| {
+        let body = json!({ "inputs": { "docs": [docs] }, "maxCost": AMPLE_COST.to_string() });
+        key.start_pipeline_run_with(&rig.app, "chain", body)
+    };
+    let e = start(&theirs).await;
+    assert_eq!(
+        refused(e),
+        (410, "INPUT_EXPIRED".to_owned()),
+        "someone else's file"
+    );
+    assert!(rig.runs().await.is_empty(), "the refusal logged nothing");
+    let e = key.export_file(&rig.app, &theirs).await;
+    assert_eq!(refused(e).0, 404, "and it is no more readable");
+
+    let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
+    let mine = mine["id"].as_str().unwrap().to_owned();
+    let run = start(&mine).await.unwrap();
+    let done = rig.ended(run["run"].as_str().unwrap()).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let made = output_ids(&done, "b");
+    let again = start(&made[0]).await;
+    again.unwrap();
+    assert_eq!(
+        rig.runs().await.len(),
+        2,
+        "its own upload and its run's final output"
+    );
+}
+
+/// A pipeline key's uploads are bounded; a person's are not held to its cap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_keys_uploads_are_bounded() {
+    let mut rig = Rig::start(&[]).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let over = 2u64 << 30;
+    let e = key.apps().upload_begin(&rig.app, over).await;
+    assert_eq!(
+        refused(e),
+        (429, "KEY_UPLOAD_LIMIT".to_owned()),
+        "past the key's bytes"
+    );
+    let begun = rig.alice.apps().upload_begin(&rig.app, over).await;
+    assert_ne!(
+        begun
+            .map(|_| ())
+            .map_err(|e| e.code().map(str::to_owned))
+            .err(),
+        Some(Some("KEY_UPLOAD_LIMIT".to_owned())),
+        "a person is not held to it"
+    );
+}
+
+/// The deprecated run log route and the file segments are files' routes: a pipeline key reaches
+/// neither another file's segments nor a run's log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_reaches_no_segment_or_log_it_may_not() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let theirs = rig
+        .alice
+        .upload_bytes(&rig.app, b"theirs".to_vec())
+        .await
+        .unwrap();
+    let theirs = theirs["id"].as_str().unwrap().to_owned();
+    let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
+    let mine = mine["id"].as_str().unwrap().to_owned();
+    let body = json!({ "inputs": { "docs": [mine] }, "maxCost": AMPLE_COST.to_string() });
+    let run = key
+        .start_pipeline_run_with(&rig.app, "chain", body)
+        .await
+        .unwrap();
+    let done = rig.ended(run["run"].as_str().unwrap()).await;
+
+    let made = output_ids(&done, "b").remove(0);
+    let segment = |id: &str| format!("apps/{}/files/{id}/segments/0", rig.app);
+    assert_eq!(
+        status_of(&key, segment(&theirs)).await,
+        404,
+        "another file's segment"
+    );
+    assert_eq!(
+        status_of(&key, segment(&made)).await,
+        200,
+        "its run's output's segment"
+    );
+    let logs = format!("apps/{}/runs/{}/logs", rig.app, step_run(&done, "a"));
+    assert_eq!(status_of(&key, logs.clone()).await, 403, "a run's log");
+    assert_eq!(
+        status_of(&rig.alice, logs).await,
+        200,
+        "a person's is unchanged"
+    );
+}
+
+/// Begins from one key, all at once, never hold more than its cap: the check and the session
+/// are one step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn concurrent_begins_of_one_key_stay_within_its_cap() {
+    let mut rig = Rig::start(&[]).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let size = 400u64 << 20;
+    let begins = (0..4).map(|_| key.apps().upload_begin(&rig.app, size));
+    let results = futures_util::future::join_all(begins).await;
+    let admitted = results.iter().filter(|r| r.is_ok()).count();
+    assert!(
+        admitted <= 2,
+        "{admitted} begins of 400 MiB passed a 1 GiB cap"
+    );
+    assert!(admitted >= 1, "the cap still admits what fits");
+}
+
+/// A file read by a key checks its reach with the leader once per export, not per segment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_segment_of_an_authorised_export_does_not_rescan() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
+    let mine = mine["id"].as_str().unwrap().to_owned();
+    let body = json!({ "inputs": { "docs": [mine] }, "maxCost": AMPLE_COST.to_string() });
+    let run = key
+        .start_pipeline_run_with(&rig.app, "chain", body)
+        .await
+        .unwrap();
+    let done = rig.ended(run["run"].as_str().unwrap()).await;
+    let made = output_ids(&done, "b").remove(0);
+
+    let before = calimero_node::testing::key_scans();
+    let _bytes = key.export_file(&rig.app, &made).await.unwrap();
+    for _ in 0..5 {
+        let path = format!("apps/{}/files/{made}/segments/0", rig.app);
+        assert_eq!(status_of(&key, path).await, 200);
+    }
+    let scans = calimero_node::testing::key_scans() - before;
+    assert_eq!(
+        scans, 1,
+        "one scan for the export and none for its segments"
+    );
+}
+
+/// A key reaches nothing until a run of its pipelines takes a file in or makes it: whether it has
+/// no runs yet or a leader that does not list files (an older one) answers, a file is a 404, never
+/// a 503 to retry and never every file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_key_with_no_files_listed_reaches_none() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
+    let mine = mine["id"].as_str().unwrap().to_owned();
+    let theirs = rig
+        .alice
+        .upload_bytes(&rig.app, b"theirs".to_vec())
+        .await
+        .unwrap();
+    let theirs = theirs["id"].as_str().unwrap().to_owned();
+    for (why, file) in [
+        ("its own upload, before any run", &mine),
+        ("another's", &theirs),
+    ] {
+        let e = key.apps().file_info(&rig.app, file).await;
+        assert_eq!(refused(e).0, 404, "no runs yet: {why}");
+    }
+    let listed: Value = wire(key.apps().files_list(&rig.app).await.unwrap());
+    assert!(listed["files"].as_array().unwrap().is_empty(), "{listed}");
+
+    for url in &rig.c.urls {
+        calimero_node::testing::ignore_file_ids(url, true);
+    }
+    for file in [&mine, &theirs] {
+        let e = key.apps().file_info(&rig.app, file).await;
+        assert_eq!(refused(e).0, 404, "a leader that lists no files");
+    }
+    let listed: Value = wire(key.apps().files_list(&rig.app).await.unwrap());
+    assert!(listed["files"].as_array().unwrap().is_empty(), "{listed}");
+    for url in &rig.c.urls {
+        calimero_node::testing::ignore_file_ids(url, false);
+    }
+}
+
+/// The list the API answers keeps only the runs the key reaches, whatever the leader sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_run_list_is_filtered_again_by_the_api() {
+    let mut rig = Rig::start(&[]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["slow"] });
+    let key = rig.key_client(body).await.unwrap();
+    let theirs = rig.start_run("empty", json!({}), json!({})).await;
+    let mine = rig.capped_start(&key, &rig.app, "slow").await.unwrap();
+    let _c = rig
+        .alice
+        .cancel_pipeline_run(&rig.app, &mine)
+        .await
+        .unwrap();
+    for url in &rig.c.urls {
+        calimero_node::testing::list_every_run(url, true);
+    }
+    let listed: Value = wire(key.pipeline_runs(&rig.app).await.unwrap());
+    let ids: Vec<&str> = listed["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [mine.as_str()], "not {theirs}: {listed}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_start_by_an_api_key_needs_a_max_cost() {
+    let mut rig = Rig::start(&[]).await;
+    set_prices(&rig).await;
+    let unscoped = rig.key_client(json!({})).await.unwrap();
+    let scoped = json!({ "apps": [rig.app], "pipelines": ["slow"] });
+    let scoped = rig.key_client(scoped).await.unwrap();
+    let required = (400, "MAX_COST_REQUIRED".to_owned());
+    for key in [&unscoped, &scoped] {
+        let e = key
+            .start_pipeline_run(&rig.app, "slow", json!({}), json!({}))
+            .await;
+        assert_eq!(refused(e), required);
+    }
+    assert!(rig.runs().await.is_empty(), "the refusals logged nothing");
+
+    // A person's start is not held to a cap, and an unscoped key still reaches every pipeline.
+    let person = rig.start_run("slow", json!({}), json!({})).await;
+    let capped = rig.capped_start(&unscoped, &rig.app, "empty").await;
+    let _run = capped.unwrap();
+    let _c = rig
+        .alice
+        .cancel_pipeline_run(&rig.app, &person)
+        .await
+        .unwrap();
+    rig.ended(&person).await;
+    let e = unscoped
+        .retry_pipeline_run(&rig.app, &person, json!({}))
+        .await;
+    assert_eq!(refused(e), required, "a retry is a start");
+    let _person = rig
+        .alice
+        .retry_pipeline_run(&rig.app, &person, json!({}))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_start_by_an_app_needs_a_max_cost() {
+    let mut rig = Rig::start(&[]).await;
+    let site = rig.calling_app("site").await;
+    rig.link(&site).await;
+    let args = json!({ "app": rig.app, "pipeline": "slow", "inputs": {} });
+    let e = rig
+        .alice
+        .apps()
+        .call(&site, "pipelineStart", Some(args), None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(refusal(e).0, "MAX_COST_REQUIRED");
+    assert!(rig.runs().await.is_empty(), "the refusal logged nothing");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_scope_names_its_apps_and_pipelines() {
+    let mut rig = Rig::start(&[]).await;
+    let app = rig.app.clone();
+    let many: Vec<String> = (0..65).map(|i| format!("p{i}")).collect();
+    for (body, why) in [
+        (json!({ "pipelines": ["slow"] }), "no apps"),
+        (
+            json!({ "apps": [], "pipelines": ["slow"] }),
+            "an empty app list",
+        ),
+        (json!({ "apps": [app], "pipelines": [] }), "no pipeline"),
+        (json!({ "apps": [app], "pipelines": [""] }), "an empty name"),
+        (
+            json!({ "apps": [app], "pipelines": ["a".repeat(65)] }),
+            "a long name",
+        ),
+        (json!({ "apps": [app], "pipelines": many }), "too many"),
+        (
+            json!({ "apps": [app], "pipelines": ["slow"], "methods": ["*"] }),
+            "every method",
+        ),
+        (
+            json!({ "apps": [app], "pipelines": ["slow"], "methods": ["__blob", "set"] }),
+            "an app method",
+        ),
+    ] {
+        let e = rig.key_client(body).await.map(|_| ());
+        assert_eq!(refused(e), (400, "BAD_PIPELINE_SCOPE".to_owned()), "{why}");
+    }
+    let listed = rig.alice.auth().apikey_list().await.unwrap();
+    assert!(listed.keys.is_empty(), "no refused key was made");
+    let body = json!({ "apps": [app], "pipelines": ["slow"] });
+    let _key = rig.key_client(body).await.unwrap();
+    let listed: Value = wire(rig.alice.auth().apikey_list().await.unwrap());
+    assert_eq!(listed["keys"][0]["pipelines"], json!(["slow"]), "{listed}");
+}
+
+/// A node of an earlier release would take a pipeline key as one for every method, so none is
+/// made until the cluster version brings `pipelineKeyScope`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_waits_for_the_cluster_version() {
+    let mut rig = Rig::start_with(&[], |cfg| {
+        if cfg.node_id == 3 {
+            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0-rc.39"));
+        }
+    })
+    .await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["slow"] });
+    let req = Request::new(Method::POST, "auth/apikeys").json(body.clone());
+    let e = rig.alice.transport().json(req).await;
+    assert_eq!(
+        refused(e),
+        (409, "FEATURE_NOT_ACTIVE".to_owned()),
+        "before the passkey is asked"
+    );
+    let _plain = rig.key_client(json!({})).await.unwrap();
+
+    calimero_node::testing::advertise_cluster_version(&rig.c.urls[2], None);
+    let _key = rig.key_client(body).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_ends_with_its_accounts_access_and_when_revoked() {
+    let mut rig = Rig::start(&[]).await;
+    set_prices(&rig).await;
+    let org: Value = wire(rig.alice.apps().get(&rig.app).await.unwrap());
+    let org = org["org"].as_str().unwrap().to_owned();
+    let (bob, mut bpk) = signed_up(&rig.c, 1, "bob").await;
+    let invite = rig
+        .alice
+        .orgs()
+        .invite_create(&org, typed(json!({ "role": "member" })), Some(&mut rig.pk))
+        .await
+        .unwrap();
+    let _joined = bob.orgs().invite_redeem(&invite.token).await.unwrap();
+    let body = json!({ "apps": [rig.app], "pipelines": ["slow"] });
+    let req = Request::new(Method::POST, "auth/apikeys").json(body);
+    let made = bob.transport().confirmed(req, &mut bpk).await.unwrap();
+    let key = rig.c.client(2);
+    key.use_api_key(made["key"].as_str().unwrap()).await;
+    let run = rig.capped_start(&key, &rig.app, "slow").await.unwrap();
+
+    let bob_id = bob.auth().me().await.unwrap().account_id;
+    let _gone = rig
+        .alice
+        .orgs()
+        .remove_member(&org, &bob_id, Some(&mut rig.pk))
+        .await
+        .unwrap();
+    let e = rig.capped_start(&key, &rig.app, "slow").await;
+    assert_eq!(refused(e).0, 404, "a removed member's key starts");
+    let e = key.pipeline_run(&rig.app, &run).await;
+    assert_eq!(refused(e).0, 404, "a removed member's key reads");
+    let e = key.cancel_pipeline_run(&rig.app, &run).await;
+    assert_eq!(refused(e).0, 404, "a removed member's key cancels");
+
+    let key_id = made["keyId"].as_str().unwrap();
+    let _revoked = bob
+        .auth()
+        .apikey_revoke(key_id, Some(&mut bpk))
+        .await
+        .unwrap();
+    let e = key.pipeline_runs(&rig.app).await;
+    assert_eq!(refused(e).0, 401, "a revoked key");
+    assert_eq!(rig.runs().await.len(), 1);
 }
 
 fn step_run(v: &Value, step: &str) -> String {
@@ -782,17 +1483,6 @@ async fn a_pipeline_output_is_downloaded_by_its_owner() {
     let done = rig.ended(&run).await;
     assert_eq!(done["state"], "succeeded", "{done}");
 
-    // `a` made noise from its input and `b` hashed `a`'s output, so the downloaded bytes must hash
-    // to what `b` reported, and `b`'s own output must be what its record says.
-    let a_out = rig
-        .alice
-        .export_file(&rig.app, output_ids(&done, "a")[0].as_str())
-        .await
-        .unwrap();
-    assert_eq!(a_out.len(), INPUT_LEN);
-    assert_eq!(done["steps"]["b"]["result"], json!([sha256_hex(&a_out)]));
-    assert_ne!(a_out, vec![5u8; INPUT_LEN], "the output is not its input");
-
     let b_ref = &done["steps"]["b"]["outputs"][0];
     let b_out = rig
         .alice
@@ -801,6 +1491,207 @@ async fn a_pipeline_output_is_downloaded_by_its_owner() {
         .unwrap();
     assert_eq!(b_out.len(), INPUT_LEN);
     assert_eq!(b_ref["sha256"], json!(sha256_hex(&b_out)), "{b_ref}");
+}
+
+/// A second member of the app's organization, signed up on node `node`.
+async fn member(rig: &mut Rig, node: usize, name: &str) -> Client {
+    let org = wire(rig.alice.apps().get(&rig.app).await.unwrap())["org"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (member, _pk) = signed_up(&rig.c, node, name).await;
+    let token = wire(
+        rig.alice
+            .orgs()
+            .invite_create(&org, typed(json!({ "role": "member" })), Some(&mut rig.pk))
+            .await
+            .unwrap(),
+    )["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _r = member.orgs().invite_redeem(&token).await.unwrap();
+    member
+}
+
+/// A client on node `node` holding a read-only key for the app.
+async fn read_only_key(rig: &mut Rig, node: usize) -> Client {
+    let key = rig
+        .alice
+        .auth()
+        .apikey_create(
+            typed(json!({ "readOnly": true, "apps": [rig.app] })),
+            Some(&mut rig.pk),
+        )
+        .await
+        .map(|k| k.key)
+        .unwrap();
+    let client = rig.c.client(node);
+    client.use_api_key(&key).await;
+    client
+}
+
+fn listed_files(v: Value) -> Vec<String> {
+    let mut ids: Vec<String> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap().to_owned())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Only the files a pipeline's `outputs` name leave a run: its input and every other step's
+/// output are neither listed nor exported by anyone, the starter and a read-only key included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_a_runs_final_outputs_are_listed_and_exported() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&vec![5u8; INPUT_LEN]).await;
+    assert_eq!(
+        listed_files(wire(rig.alice.apps().files_list(&rig.app).await.unwrap())),
+        std::slice::from_ref(&file),
+        "before a run binds it, the upload is listed"
+    );
+    let run = rig
+        .start_run("chain", json!({ "docs": [file] }), json!({}))
+        .await;
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let a_out = output_ids(&done, "a")[0].clone();
+    let b_out = output_ids(&done, "b")[0].clone();
+
+    let bob = member(&mut rig, 1, "bob").await;
+    let key = read_only_key(&mut rig, 2).await;
+    for (who, client) in [("starter", &rig.alice), ("member", &bob), ("key", &key)] {
+        let listed = client.apps().files_list(&rig.app).await.map(wire).unwrap();
+        assert_eq!(
+            listed_files(listed),
+            std::slice::from_ref(&b_out),
+            "{who} lists"
+        );
+        for held in [&file, &a_out] {
+            let e = client.export_file(&rig.app, held).await.unwrap_err();
+            assert_eq!(e.code(), Some("NOT_FOUND"), "{who} exports {held}: {e}");
+            let e = client
+                .apps()
+                .exports_segment(&rig.app, held, "0")
+                .await
+                .unwrap_err();
+            assert_eq!(e.code(), Some("NOT_FOUND"), "{who} reads a segment: {e}");
+        }
+        let got = client.export_file(&rig.app, &b_out).await.unwrap();
+        assert_eq!(got.len(), INPUT_LEN, "{who} exports the final output");
+    }
+}
+
+/// What a start of `chain` over `docs` answers a client: its status and error code.
+async fn start_over(client: &Client, app: &str, docs: &[&str]) -> (u16, String) {
+    let req = Request::new(Method::POST, format!("apps/{app}/pipelines/chain/runs"))
+        .json(json!({ "inputs": { "docs": docs }, "params": {} }));
+    let resp = client.transport().send(req).await.unwrap();
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().await.unwrap();
+    (
+        status,
+        body["error"].as_str().unwrap_or_default().to_owned(),
+    )
+}
+
+/// A new run takes a file that may leave the app, or a held upload of its own, and nothing else:
+/// not another run's intermediate output, not another member's upload a run holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_takes_only_files_that_leave_or_the_callers_own_held_upload() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let bob = member(&mut rig, 1, "bob").await;
+    let mine = rig.upload(&vec![5u8; INPUT_LEN]).await;
+    let run = rig
+        .start_run("chain", json!({ "docs": [mine.clone()] }), json!({}))
+        .await;
+    let done = rig.ended(&run).await;
+    let a_out = output_ids(&done, "a")[0].clone();
+    let b_out = output_ids(&done, "b")[0].clone();
+    let theirs = bob.upload_bytes(&rig.app, vec![6u8; 1000]).await.unwrap();
+    let theirs = theirs["id"].as_str().unwrap().to_owned();
+    assert_eq!(start_over(&bob, &rig.app, &[&theirs]).await.0, 200);
+
+    let refused = |(status, code): (u16, String)| (status, code);
+    let gone = (410, "INPUT_EXPIRED".to_owned());
+    assert_eq!(
+        refused(start_over(&bob, &rig.app, &[&a_out]).await),
+        gone,
+        "another run's intermediate"
+    );
+    assert_eq!(
+        refused(start_over(&rig.alice, &rig.app, &[&a_out]).await),
+        gone,
+        "even its starter's"
+    );
+    assert_eq!(
+        refused(start_over(&rig.alice, &rig.app, &[&theirs]).await),
+        gone,
+        "another member's upload"
+    );
+    assert_eq!(
+        refused(start_over(&bob, &rig.app, &[&mine]).await),
+        gone,
+        "another member's upload, from the other side"
+    );
+    assert_eq!(
+        start_over(&bob, &rig.app, &[&theirs]).await.0,
+        200,
+        "one's own upload again"
+    );
+    assert_eq!(
+        start_over(&rig.alice, &rig.app, &[&mine]).await.0,
+        200,
+        "one's own upload again"
+    );
+    assert_eq!(
+        start_over(&bob, &rig.app, &[&b_out]).await.0,
+        200,
+        "a final output leaves"
+    );
+    let again = rig
+        .alice
+        .retry_pipeline_run(&rig.app, &run, json!({}))
+        .await;
+    assert!(
+        again.is_ok(),
+        "a retry over one's own upload works: {again:?}"
+    );
+}
+
+/// App code of the package cannot put a run's input or intermediate output behind a download:
+/// publishing one is refused, a final output still publishes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn app_code_publishes_a_final_output_and_no_other_file_of_a_run() {
+    let rig = Rig::start_full(&[JOB_A], true, |_| {}).await;
+    let file = rig.upload(&vec![5u8; INPUT_LEN]).await;
+    let run = rig
+        .start_run("chain", json!({ "docs": [file.clone()] }), json!({}))
+        .await;
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let rig = &rig;
+    let publish = |id: String| async move {
+        rig.alice
+            .apps()
+            .call(
+                &rig.app,
+                "publish",
+                Some(json!({ "output": id })),
+                None,
+                None,
+            )
+            .await
+    };
+    for held in [file, output_ids(&done, "a")[0].clone()] {
+        let e = publish(held).await.unwrap_err();
+        assert!(format!("{e:?}").contains("NOT_A_RUN_OUTPUT"), "{e:?}");
+    }
+    let blob = publish(output_ids(&done, "b")[0].clone()).await.unwrap();
+    assert!(blob.result.is_string(), "{blob:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -1154,6 +2045,8 @@ async fn a_pipeline_whose_definition_is_gone_fails() {
         limits: Default::default(),
         key: None,
         secret_params: Default::default(),
+        final_steps: None,
+        retention: None,
         ts_ms: 0,
     };
     let req = CallRequest::host(
@@ -1864,8 +2757,115 @@ async fn a_forgotten_file_releases_its_quota_in_a_compute_only_app() {
     .await;
 }
 
+/// An app nothing else writes to still forgets a run's input and intermediate output once the
+/// retry window passed, and its file quota comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_idle_compute_only_app_releases_a_runs_files_and_their_quota() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&vec![7u8; 4096]).await;
+    let run = rig
+        .start_run("fresh", json!({ "docs": [file.clone()] }), json!({}))
+        .await;
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let counted = || {
+        rig.c.nodes[0]
+            .as_ref()
+            .unwrap()
+            .node
+            .sys(|s| s.app_file_bytes.get(&rig.app).copied().unwrap_or(0))
+    };
+    assert!(counted() >= 4096, "the input is charged");
+    let step = i64::try_from(SWEEP_EVERY_MS).unwrap() + 1000;
+    rig.c
+        .advance_all(i64::try_from(INPUT_RETRY_WINDOW_MS).unwrap() + 1000);
+    // No write of any kind from here: only the leader's sweep can release anything.
+    crate::harness::poll::eventually(WAIT, "the idle app released its files", || async {
+        rig.c.advance_all(step);
+        let held = counted();
+        if held == 0 {
+            Ok(())
+        } else {
+            Err(held)
+        }
+    })
+    .await;
+    let refused = rig
+        .alice
+        .start_pipeline_run(&rig.app, "fresh", json!({ "docs": [file] }), json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Some("INPUT_EXPIRED"), "{refused}");
+}
+
+/// An idle app is asked whether a sweep is due once per interval, not on every timer poll.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_idle_app_is_checked_for_a_due_sweep_once_per_interval() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&vec![7u8; 1024]).await;
+    let run = rig
+        .start_run("fresh", json!({ "docs": [file] }), json!({}))
+        .await;
+    let _done = rig.ended(&run).await;
+    let scans = || -> u64 {
+        rig.c
+            .nodes
+            .iter()
+            .flatten()
+            .map(|n| n.node.sweep_scans())
+            .sum()
+    };
+    // The first poll after the run may check; every poll after it within the interval must not.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let before = scans();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(scans(), before, "a poll within the interval asked again");
+}
+
+/// Below the cluster version that brings `fileRetention` a run starts without it and the leader
+/// logs no sweep, whatever the clock says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn below_the_file_retention_version_nothing_is_swept() {
+    let rig = Rig::start_with(&[JOB_A], |cfg| {
+        if cfg.node_id == 3 {
+            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0-rc.39"));
+        }
+    })
+    .await;
+    let file = rig.upload(&vec![7u8; 1024]).await;
+    // Nothing refers to it, so a sweep would be due once the clock moves on.
+    let _idle = rig.upload(b"nothing refers to this").await;
+    let run = rig
+        .start_run("fresh", json!({ "docs": [file] }), json!({}))
+        .await;
+    let _done = rig.ended(&run).await;
+    let (retention, final_steps) = rig
+        .leader()
+        .hosted(&rig.app)
+        .unwrap()
+        .read_local(|m, _| m.pipeline_head(&run))
+        .map(|r| (r.retention, r.final_steps))
+        .unwrap();
+    assert!(
+        (retention.is_none()) && final_steps.is_none(),
+        "the run carries no retention"
+    );
+    rig.c.advance_all(30 * 24 * 60 * 60 * 1000);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let swept = rig
+        .leader()
+        .hosted(&rig.app)
+        .unwrap()
+        .read_local(|m, _| m.state.component.head.last_sweep_ms);
+    assert_eq!(swept, 0, "a sweep was logged");
+}
+
 /// The operator's prices, signed as mdma does: `check` then costs 2020 per run at worst.
+/// Sets the operator's price table, once per rig.
 async fn set_prices(rig: &Rig) {
+    if rig.priced.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let ops = rig.c.client(0);
     ops.use_api_key("ops-secret").await;
     let table = json!({ "table": {
@@ -2546,15 +3546,15 @@ async fn a_finished_run_has_a_receipt_signed_by_an_attested_node() {
     }
 
     // A downloaded output hashes to what the receipt names.
-    let calimero_client::receipt::RunEntry::Ran(a) = &receipt.steps["a"].runs[0] else {
-        panic!("a ran");
+    let calimero_client::receipt::RunEntry::Ran(b) = &receipt.steps["b"].runs[0] else {
+        panic!("b ran");
     };
     let bytes = rig
         .alice
-        .export_file(&rig.app, &a.outputs[0].id)
+        .export_file(&rig.app, &b.outputs[0].id)
         .await
         .unwrap();
-    assert_eq!(sha256_hex(&bytes), a.outputs[0].sha256);
+    assert_eq!(sha256_hex(&bytes), b.outputs[0].sha256);
 
     // Each job report is signed by a job key the receipt carries the job node's attestation of.
     assert_eq!(receipt.version, 2);

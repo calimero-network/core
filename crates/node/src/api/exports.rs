@@ -14,7 +14,7 @@ use calimero_sealed::server::LowOrder;
 use calimero_sealed::wrap::{wrap_export, ExportWrap};
 use serde::{Deserialize, Serialize};
 
-use super::files::files_gate;
+use super::files::{files_gate_p, reach_file, reach_segment};
 use super::{parse_blob_id, ApiResult};
 use crate::error::ApiError;
 use crate::files::unwrap_key;
@@ -84,7 +84,9 @@ async fn sealed_file(
 ) -> Result<(u64, crate::component::blobs::FileSeal), ApiError> {
     match node.file_record_strong(app, raw).await {
         // A run's log an earlier release kept may hold user data: it leaves the node no more.
-        Some(Some((_, seal))) if seal.log => Err(ApiError::not_found("no such file in this app")),
+        Some(Some((_, seal))) if seal.log || !seal.leaves() => {
+            Err(ApiError::not_found("no such file in this app"))
+        }
         Some(Some(record)) => Ok(record),
         Some(None) => Err(ApiError::not_found("no such file in this app")),
         None => Err(ApiError::unavailable("the app's leader did not answer")),
@@ -98,7 +100,9 @@ pub async fn export(
     Path((app_id, id)): Path<(String, String)>,
     Json(body): Json<ExportBody>,
 ) -> ApiResult<Json<FileExport>> {
-    let (app, account) = files_gate(&node, &headers, &app_id, false).await?;
+    let (app, account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
+    let raw = parse_blob_id(&id)?;
+    reach_file(&node, &app, &p, &raw).await?;
     let recipient = recipient_key(&body.recipient)?;
     if !node.export_limits.take(&account) {
         return Err(ApiError::new(
@@ -107,7 +111,6 @@ pub async fn export(
             "too many exports; try again in a minute",
         ));
     }
-    let raw = parse_blob_id(&id)?;
     let (size, seal) = sealed_file(&node, &app, &raw).await?;
     let data_key = unwrap_key(
         &node.file_key_of(&app.app_id),
@@ -144,8 +147,9 @@ pub async fn segment(
     headers: HeaderMap,
     Path((app_id, id, k)): Path<(String, String, String)>,
 ) -> Result<Response, ApiError> {
-    let (app, _account) = files_gate(&node, &headers, &app_id, false).await?;
+    let (app, _account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
     let raw = parse_blob_id(&id)?;
+    reach_segment(&node, &app, &p, &raw).await?;
     let (_, seal) = sealed_file(&node, &app, &raw).await?;
     let hash = k
         .parse::<usize>()

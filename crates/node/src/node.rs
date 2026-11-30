@@ -61,8 +61,8 @@ pub use component::{
     app_refusal, args_bytes, args_too_large, due_slot, timeout_error, Clock, BAD_BUNDLE, JOB_POLL,
     MAX_ARGS_BYTES, NOT_REACHED, TIMER_POLL, USAGE_REFRESH,
 };
+pub(crate) use component::{key_uploader, valid_uploader, UploadOp, Uploaded};
 pub(crate) use component::{secret_params_key, shown_params, PIPELINE_VIEW, RUN_VIEW};
-pub(crate) use component::{valid_uploader, UploadOp, Uploaded};
 /// The run view's types, which the API's OpenAPI registry names (`api::openapi`).
 #[cfg(test)]
 pub(crate) use component::{PartTaken, RunFileView, RunList, RunView, UploadStatus, UploadView};
@@ -93,6 +93,8 @@ struct StatsWire {
     blobs: Vec<(String, u64)>,
     #[serde(default)]
     files: Vec<(String, u64, String)>,
+    #[serde(default)]
+    hidden_files: u64,
 }
 
 impl From<StatsWire> for crate::app::StorageStats {
@@ -101,6 +103,7 @@ impl From<StatsWire> for crate::app::StorageStats {
             keys: w.keys,
             bytes: w.bytes,
             blob_bytes: w.blob_bytes,
+            hidden_files: w.hidden_files,
             blobs: w
                 .blobs
                 .into_iter()
@@ -206,6 +209,13 @@ pub struct Config {
     /// At most the shortest election timeout ([`max_sys_read_lease`]): a node does not start
     /// with a longer one.
     pub sys_read_lease: Duration,
+    /// Whether an app's leader serves strong reads from a read lease, without a majority round
+    /// per read (`calimero_log::Group::set_read_lease`): `Some(on)` as set, `None` (auto)
+    /// only while every registered node's clock source is the CPU's own counter (`tsc`, which
+    /// a TDX guest's host cannot slow), as each answers `internal/clock`: the lease assumes
+    /// the leader's clock and every follower's run at one rate.
+    /// <https://calimero-network.github.io/core/protocol/reads/#strong-views-use-a-lease>
+    pub app_read_lease: Option<bool>,
     /// How long a refresh token serves the refreshes that present it before
     /// one of them exchanges it in the system log
     /// (`api::REFRESH_ROTATE_AFTER` in production). Zero: every refresh
@@ -633,9 +643,10 @@ pub struct Node {
     /// organization's pending invites and used proofs from its tenant group's
     /// backup, written back (`RestoreTenant`) once its tenant group is seeded.
     pub(crate) tenant_restores: Mutex<BTreeMap<crate::types::OrgId, TenantRestore>>,
-    /// Per organization, the root index at which this node found its tenant's
-    /// replica of root's registries matching root's (`Node::sync_tenant`): at
-    /// that index they are not scanned again.
+    /// Per organization, root's registries epoch (`SystemMachine::registries_epoch`)
+    /// at which this node found its tenant's replica of root's registries
+    /// matching root's (`Node::sync_tenant`): until an entry that may change a
+    /// registry applies, they are not scanned again.
     registries_checked: Mutex<HashMap<crate::types::OrgId, u64>>,
     /// The client requests this node serves at once (`Config::max_inflight_requests`;
     /// `None`: no bound), taken by `api::admit`.
@@ -689,6 +700,8 @@ pub struct Node {
     /// Component app groups whose timer ticks are being run now (one round per
     /// app at a time).
     ticking: Mutex<HashSet<GroupId>>,
+    /// When this node last asked each app it leads whether a sweep is due (app clock).
+    swept: Mutex<HashMap<GroupId, u64>>,
     /// What each peer's replicas last said its apps used today, for the fuel cap
     /// (`component::USAGE_REFRESH`).
     peer_usage: Mutex<component::PeerUsage>,
@@ -806,6 +819,13 @@ pub struct Node {
     pub checkpoints: Option<Arc<crate::rollback::Checkpoints>>,
     /// The system group's read-index rounds, shared by concurrent `sys_fresh`.
     sys_reads: ReadRounds,
+    /// The operator's choice of the app groups' read lease (`Config::app_read_lease`):
+    /// `None` is `auto`, on only while every node's clock is one its host cannot slow
+    /// (`Node::clocks_trusted`).
+    app_read_lease: Option<bool>,
+    /// Each registered node's answer to `internal/clock` (its clock source is `tsc`), and
+    /// when it was asked: what `auto` decides the read lease by.
+    clock_sources: Mutex<HashMap<NodeId, (bool, tokio::time::Instant)>>,
     /// Each app group's read-index rounds: strong views that arrive together share one
     /// leadership confirmation (`Node::app_round`).
     app_reads: Mutex<HashMap<GroupId, Arc<ReadRounds>>>,
@@ -1076,6 +1096,9 @@ pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// leader answered one.
 pub const SYS_FRESH_RETRY: Duration = Duration::from_millis(100);
 
+/// How often a node asks each other node for its clock source (`Node::clocks_trusted`).
+pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
+
 /// How long a system write may take, election and forwarding included, before
 /// it answers `503 UNAVAILABLE`. A system group that cannot commit (too few
 /// voters answering, or a membership change waiting on members that do not)
@@ -1318,6 +1341,8 @@ impl Node {
         #[cfg(feature = "testing")]
         let compiler = compiler.for_node(&config.public_url);
         let sign_up_limit = crate::api::SignUpLimit::new(config.sign_ups_per_minute);
+        let app_read_lease = config.app_read_lease;
+        info!(lease = ?app_read_lease, own_clock_tsc = trusted_clock(), "app groups' read lease (None: auto)");
         let node = Arc::new(Self {
             cluster_secret: cluster_secret(&cluster_key, &config.cluster),
             cluster_key,
@@ -1361,6 +1386,7 @@ impl Node {
             clock,
             id_seqs: Mutex::new(HashMap::new()),
             ticking: Mutex::new(HashSet::new()),
+            swept: Mutex::new(HashMap::new()),
             peer_usage: Mutex::default(),
             xcall_retry: Mutex::new(HashMap::new()),
             actions_running: Mutex::new(HashSet::new()),
@@ -1407,6 +1433,8 @@ impl Node {
             compute: component::ComputeState::default(),
             runs_kick: Arc::new(tokio::sync::Notify::new()),
             sys_reads: ReadRounds::default(),
+            app_read_lease,
+            clock_sources: Mutex::default(),
             app_reads: Mutex::default(),
             sys_rounds: std::sync::atomic::AtomicU64::new(0),
             app_read_rounds: std::sync::atomic::AtomicU64::new(0),
@@ -3620,6 +3648,7 @@ impl Node {
         }
         let machine = AppMachine::new(app.app_id.clone());
         let g = self.engine.start_group(app.group, machine).await?;
+        g.set_read_lease(self.app_read_lease_now());
         let _prev = self
             .apps
             .write()
@@ -3897,7 +3926,101 @@ impl Node {
     }
 
     /// Bring hosted groups in line with the system state.
+    /// Whether this node's app groups serve strong reads from a lease now: the operator allows
+    /// it (`Config::app_read_lease`; `auto` while every node's clock is trusted,
+    /// `Node::clocks_trusted`) and the logged cluster version brings `Feature::AppReadLease`, so
+    /// every node answers `internal/clock`.
+    fn app_read_lease_now(&self) -> bool {
+        self.app_read_lease.unwrap_or_else(|| self.clocks_trusted())
+            && self.sys(|s| {
+                crate::system::cluster_version::check(
+                    s.cluster_version.as_deref(),
+                    &[crate::system::cluster_version::Feature::AppReadLease],
+                )
+                .is_ok()
+            })
+    }
+
+    /// Whether every registered node, this one included, runs on a clock its host cannot slow
+    /// (`tsc`), as each last answered `internal/clock`. A lease rests on the rate of every
+    /// voter's clock: the leader's, which times the lease, and each follower's, which times its
+    /// refusal to vote; one node on a host-set clock (`kvm-clock`) keeps leases off.
+    fn clocks_trusted(&self) -> bool {
+        if !trusted_clock() {
+            return false;
+        }
+        let me = self.config.node_id;
+        let nodes: Vec<NodeId> = self.sys(|s| s.nodes.keys().copied().collect());
+        let known = self
+            .clock_sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        nodes
+            .iter()
+            .filter(|id| **id != me)
+            .all(|id| known.get(id).is_some_and(|(tsc, _)| *tsc))
+    }
+
+    /// Ask each registered node whose answer is older than `CLOCK_ASK_EVERY` for its clock
+    /// source (`internal/clock`), all at once; one that does not answer counts as untrusted.
+    async fn ask_clock_sources(&self) {
+        let me = self.config.node_id;
+        let now = tokio::time::Instant::now();
+        let due: Vec<(NodeId, String)> = {
+            let known = self
+                .clock_sources
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.sys(|s| {
+                s.nodes
+                    .iter()
+                    .filter(|(id, _)| **id != me)
+                    .filter(|(id, _)| {
+                        known
+                            .get(id)
+                            .is_none_or(|(_, at)| now.duration_since(*at) >= CLOCK_ASK_EVERY)
+                    })
+                    .map(|(id, n)| (*id, n.addr.clone()))
+                    .collect()
+            })
+        };
+        let answers =
+            futures_util::future::join_all(due.into_iter().map(|(id, addr)| async move {
+                let tsc = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    self.peer_post(&addr, "internal/clock", &json!({})),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .is_some_and(|v| v["tsc"].as_bool() == Some(true));
+                (id, tsc)
+            }))
+            .await;
+        let mut known = self
+            .clock_sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (id, tsc) in answers {
+            let _prev = known.insert(id, (tsc, now));
+        }
+    }
+
     pub async fn reconcile(&self) {
+        // App groups take the read lease once the cluster version brings it (and drop it if
+        // the operator, or a node's clock, no longer allows it).
+        if self.app_read_lease.is_none() {
+            self.ask_clock_sources().await;
+        }
+        let lease = self.app_read_lease_now();
+        let groups: Vec<Arc<Group<AppMachine>>> = self
+            .apps
+            .read()
+            .map(|a| a.values().cloned().collect())
+            .unwrap_or_default();
+        for g in groups {
+            g.set_read_lease(lease);
+        }
         // The cluster's first leader fixes its governance and registers the
         // configured peers, with genesis. Every later node joins only through
         // the operator's signed `/ops/nodes` (`RegisterNode` carries the
@@ -4266,39 +4389,42 @@ impl Node {
             let _caught_up = self.sys_fresh().await;
         }
         loop {
-            // Root's registries change only by root's entries: a replica that
-            // matched them at root's current index needs them scanned no more
-            // (only the accounts the command names).
+            // Root's registries change only by root's entries that may change
+            // one: a replica that matched them at root's current registries
+            // epoch needs them scanned no more (only the accounts the command
+            // names), however many sign-ins and sign-ups root applied since.
             let checked = self
                 .registries_checked
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(org)
                 .copied();
-            let (base, through, records) = g.read_local(|m, _| {
+            let (base, through, epoch, records) = g.read_local(|m, _| {
                 self.system.read_local(|root, index| {
+                    let epoch = root.registries_epoch();
                     (
                         m.state.root_through,
                         index,
+                        epoch,
                         tenant_sync::root_diff(
                             &m.state,
                             &root.state,
                             org,
                             named,
-                            checked != Some(index),
+                            checked != Some(epoch),
                         ),
                     )
                 })
             });
-            let mark = |through: u64| {
+            let mark = || {
                 let _prev = self
                     .registries_checked
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(org.to_owned(), through);
+                    .insert(org.to_owned(), epoch);
             };
             if records.is_empty() {
-                mark(through);
+                mark();
                 return None;
             }
             let mut base = base;
@@ -4318,7 +4444,7 @@ impl Node {
                 base = base.max(through);
             }
             if synced {
-                mark(through);
+                mark();
                 return Some(through);
             }
             if tokio::time::Instant::now() >= deadline {
@@ -6481,6 +6607,14 @@ pub struct OutboundLog {
     pub partial: bool,
 }
 
+/// Whether this node's clock source is the CPU's own time-stamp counter (`tsc`): under TDX the
+/// host cannot change its rate, while a paravirtual clock (`kvm-clock`) is the host's to set.
+/// The read lease (`Config::app_read_lease`) is on by default only then.
+pub(crate) fn trusted_clock() -> bool {
+    std::fs::read_to_string("/sys/devices/system/clocksource/clocksource0/current_clocksource")
+        .is_ok_and(|s| s.trim() == "tsc")
+}
+
 /// Whether `cmd` is one the node writes to keep root and the tenant groups in
 /// step (`system::tenant_sync`): never synced or mirrored around itself.
 pub(crate) const fn keeps_shards_in_step(cmd: &SystemCmd) -> bool {
@@ -6598,5 +6732,24 @@ mod sys_read_lease_tests {
         check_sys_read_lease(max, &raft).unwrap();
         let e = check_sys_read_lease(max + Duration::from_millis(1), &raft).unwrap_err();
         assert!(e.to_string().contains(&max.as_millis().to_string()), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod stats_wire_tests {
+    use super::StatsWire;
+    use crate::app::StorageStats;
+    use serde_json::json;
+
+    #[test]
+    fn a_stats_reply_from_an_earlier_release_has_no_hidden_files() {
+        let old = json!({ "keys": 1, "bytes": 2, "blobBytes": 3, "blobs": [], "files": [] });
+        let stats: StorageStats = serde_json::from_value::<StatsWire>(old).unwrap().into();
+        assert_eq!(stats.hidden_files, 0);
+        let new = json!({
+            "keys": 1, "bytes": 2, "blobBytes": 3, "blobs": [], "files": [], "hiddenFiles": 4
+        });
+        let stats: StorageStats = serde_json::from_value::<StatsWire>(new).unwrap().into();
+        assert_eq!(stats.hidden_files, 4);
     }
 }
