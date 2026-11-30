@@ -297,6 +297,29 @@ pub fn key_scans() -> u64 {
     KEY_SCANS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Raft groups a node refuses every Raft message for, by its public URL.
+static HELD_RAFT: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` refuse every Raft message for `group` (`503`), as a node
+/// the leader cannot reach yet, until `hold` is `false`. A test that restarts a follower and
+/// reads its local state holds the app's group first, so the follower is still behind when
+/// the test reads it, however fast the leader replicates.
+pub fn hold_raft(public_url: &str, group: u64, hold: bool) {
+    if let Ok(mut h) = HELD_RAFT.lock() {
+        h.retain(|(u, g)| !(u == public_url && *g == group));
+        if hold {
+            h.push((public_url.to_owned(), group));
+        }
+    }
+}
+
+/// Whether [`hold_raft`] holds `group` on the node at `public_url`.
+pub(crate) fn raft_held(public_url: &str, group: u64) -> bool {
+    HELD_RAFT
+        .lock()
+        .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
