@@ -40,6 +40,7 @@ steps:
   a: { method: digest, inputs: [inputs.docs] }
   b: { method: digest, inputs: [a.outputs] }
   c: { method: echo, args: { value: b.result } }
+outputs: [b.outputs]
 ";
 
 const BROKEN: &str = "apiVersion: compute.calimero.network/v1
@@ -238,6 +239,16 @@ impl Rig {
     }
 
     async fn start_with(job_ids: &[u64], configure: impl Fn(&mut calimero_node::Config)) -> Self {
+        Self::start_full(job_ids, false, configure).await
+    }
+
+    /// [`Rig::start_with`]; `with_app_code` also ships the fixture app, whose methods publish a
+    /// run's output and grant a download.
+    async fn start_full(
+        job_ids: &[u64],
+        with_app_code: bool,
+        configure: impl Fn(&mut calimero_node::Config),
+    ) -> Self {
         let c = Cluster::start_with(3, |cfg| {
             cfg.allow_unsigned_bundles = false;
             configure(cfg);
@@ -249,9 +260,9 @@ impl Rig {
         }
         let (alice, pk) = signed_up(&c, 0, "alice").await;
         let _org = alice.orgs().create("alice org", None, None).await.unwrap();
-        let compute = common::components("fixture-compute")
-            .compute
-            .expect("a compute component");
+        let both = common::components("fixture-compute");
+        let compute = both.compute.expect("a compute component");
+        let wasm = with_app_code.then_some(both.app);
         let pipelines = [
             ("pipelines/chain.yaml", CHAIN),
             ("pipelines/broken.yaml", BROKEN),
@@ -277,7 +288,7 @@ impl Rig {
                 mpk_with_pipelines(
                     "com.test.job",
                     "1.0.0",
-                    None,
+                    wasm.as_deref(),
                     Some(&compute),
                     &pipelines,
                     &key,
@@ -1414,17 +1425,6 @@ async fn a_pipeline_output_is_downloaded_by_its_owner() {
     let done = rig.ended(&run).await;
     assert_eq!(done["state"], "succeeded", "{done}");
 
-    // `a` made noise from its input and `b` hashed `a`'s output, so the downloaded bytes must hash
-    // to what `b` reported, and `b`'s own output must be what its record says.
-    let a_out = rig
-        .alice
-        .export_file(&rig.app, output_ids(&done, "a")[0].as_str())
-        .await
-        .unwrap();
-    assert_eq!(a_out.len(), INPUT_LEN);
-    assert_eq!(done["steps"]["b"]["result"], json!([sha256_hex(&a_out)]));
-    assert_ne!(a_out, vec![5u8; INPUT_LEN], "the output is not its input");
-
     let b_ref = &done["steps"]["b"]["outputs"][0];
     let b_out = rig
         .alice
@@ -1433,6 +1433,130 @@ async fn a_pipeline_output_is_downloaded_by_its_owner() {
         .unwrap();
     assert_eq!(b_out.len(), INPUT_LEN);
     assert_eq!(b_ref["sha256"], json!(sha256_hex(&b_out)), "{b_ref}");
+}
+
+/// A second member of the app's organization, signed up on node `node`.
+async fn member(rig: &mut Rig, node: usize, name: &str) -> Client {
+    let org = wire(rig.alice.apps().get(&rig.app).await.unwrap())["org"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (member, _pk) = signed_up(&rig.c, node, name).await;
+    let token = wire(
+        rig.alice
+            .orgs()
+            .invite_create(&org, typed(json!({ "role": "member" })), Some(&mut rig.pk))
+            .await
+            .unwrap(),
+    )["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _r = member.orgs().invite_redeem(&token).await.unwrap();
+    member
+}
+
+/// A client on node `node` holding a read-only key for the app.
+async fn read_only_key(rig: &mut Rig, node: usize) -> Client {
+    let key = rig
+        .alice
+        .auth()
+        .apikey_create(
+            typed(json!({ "readOnly": true, "apps": [rig.app] })),
+            Some(&mut rig.pk),
+        )
+        .await
+        .map(|k| k.key)
+        .unwrap();
+    let client = rig.c.client(node);
+    client.use_api_key(&key).await;
+    client
+}
+
+fn listed_files(v: Value) -> Vec<String> {
+    let mut ids: Vec<String> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap().to_owned())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Only the files a pipeline's `outputs` name leave a run: its input and every other step's
+/// output are neither listed nor exported by anyone, the starter and a read-only key included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_a_runs_final_outputs_are_listed_and_exported() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&vec![5u8; INPUT_LEN]).await;
+    assert_eq!(
+        listed_files(wire(rig.alice.apps().files_list(&rig.app).await.unwrap())),
+        std::slice::from_ref(&file),
+        "before a run binds it, the upload is listed"
+    );
+    let run = rig
+        .start_run("chain", json!({ "docs": [file] }), json!({}))
+        .await;
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let a_out = output_ids(&done, "a")[0].clone();
+    let b_out = output_ids(&done, "b")[0].clone();
+
+    let bob = member(&mut rig, 1, "bob").await;
+    let key = read_only_key(&mut rig, 2).await;
+    for (who, client) in [("starter", &rig.alice), ("member", &bob), ("key", &key)] {
+        let listed = client.apps().files_list(&rig.app).await.map(wire).unwrap();
+        assert_eq!(
+            listed_files(listed),
+            std::slice::from_ref(&b_out),
+            "{who} lists"
+        );
+        for held in [&file, &a_out] {
+            let e = client.export_file(&rig.app, held).await.unwrap_err();
+            assert_eq!(e.code(), Some("NOT_FOUND"), "{who} exports {held}: {e}");
+            let e = client
+                .apps()
+                .exports_segment(&rig.app, held, "0")
+                .await
+                .unwrap_err();
+            assert_eq!(e.code(), Some("NOT_FOUND"), "{who} reads a segment: {e}");
+        }
+        let got = client.export_file(&rig.app, &b_out).await.unwrap();
+        assert_eq!(got.len(), INPUT_LEN, "{who} exports the final output");
+    }
+}
+
+/// App code of the package cannot put a run's input or intermediate output behind a download:
+/// publishing one is refused, a final output still publishes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn app_code_publishes_a_final_output_and_no_other_file_of_a_run() {
+    let rig = Rig::start_full(&[JOB_A], true, |_| {}).await;
+    let file = rig.upload(&vec![5u8; INPUT_LEN]).await;
+    let run = rig
+        .start_run("chain", json!({ "docs": [file.clone()] }), json!({}))
+        .await;
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let rig = &rig;
+    let publish = |id: String| async move {
+        rig.alice
+            .apps()
+            .call(
+                &rig.app,
+                "publish",
+                Some(json!({ "output": id })),
+                None,
+                None,
+            )
+            .await
+    };
+    for held in [file, output_ids(&done, "a")[0].clone()] {
+        let e = publish(held).await.unwrap_err();
+        assert!(format!("{e:?}").contains("NOT_A_RUN_OUTPUT"), "{e:?}");
+    }
+    let blob = publish(output_ids(&done, "b")[0].clone()).await.unwrap();
+    assert!(blob.result.is_string(), "{blob:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -1786,6 +1910,7 @@ async fn a_pipeline_whose_definition_is_gone_fails() {
         limits: Default::default(),
         key: None,
         secret_params: Default::default(),
+        final_steps: None,
         ts_ms: 0,
     };
     let req = CallRequest::host(
@@ -3182,15 +3307,15 @@ async fn a_finished_run_has_a_receipt_signed_by_an_attested_node() {
     }
 
     // A downloaded output hashes to what the receipt names.
-    let calimero_client::receipt::RunEntry::Ran(a) = &receipt.steps["a"].runs[0] else {
-        panic!("a ran");
+    let calimero_client::receipt::RunEntry::Ran(b) = &receipt.steps["b"].runs[0] else {
+        panic!("b ran");
     };
     let bytes = rig
         .alice
-        .export_file(&rig.app, &a.outputs[0].id)
+        .export_file(&rig.app, &b.outputs[0].id)
         .await
         .unwrap();
-    assert_eq!(sha256_hex(&bytes), a.outputs[0].sha256);
+    assert_eq!(sha256_hex(&bytes), b.outputs[0].sha256);
 
     // Each job report is signed by a job key the receipt carries the job node's attestation of.
     assert_eq!(receipt.version, 2);

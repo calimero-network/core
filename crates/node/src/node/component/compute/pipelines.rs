@@ -1305,6 +1305,7 @@ steps:
             limits: BTreeMap::new(),
             key: None,
             secret_params: BTreeSet::new(),
+            final_steps: None,
         }
     }
 

@@ -510,7 +510,7 @@ impl Files for NodeFiles {
         let not_an_output = || FileError::Failed(NOT_A_RUN_OUTPUT.to_owned());
         let (record, seal) = self
             .sealed(id)
-            .filter(|(_, s)| s.output)
+            .filter(|(_, s)| s.output && !s.held)
             .ok_or_else(not_an_output)?;
         publishable(record.size)?;
         Ok(PublishedFile {
@@ -1582,6 +1582,7 @@ mod tests {
             segments: mark.segments.clone(),
             output: false,
             log: false,
+            held: false,
             uploader: None,
         };
         let held: HashMap<String, Vec<u8>> = mark.segments.iter().cloned().zip(segments).collect();

@@ -467,7 +467,7 @@ impl AppMachine {
             files: blobs
                 .iter()
                 .filter_map(|(id, r)| {
-                    let seal = r.file.as_ref().filter(|f| !f.log)?;
+                    let seal = r.file.as_ref().filter(|f| !f.log && !f.held)?;
                     let sha256 = <[u8; 32]>::try_from(seal.sha256.0.as_slice());
                     Some((*id, r.size, sha256.ok()?))
                 })
@@ -620,7 +620,8 @@ pub struct StorageStats {
     pub bytes: u64,
     #[serde(skip)]
     pub blobs: Vec<([u8; 32], u64)>,
-    /// A component's sealed files: id, plaintext size and plaintext SHA-256.
+    /// A component's sealed files that may leave: id, plaintext size and plaintext SHA-256. A run's
+    /// log and a pipeline run's held files are not among them.
     #[serde(skip)]
     pub files: Vec<([u8; 32], u64, [u8; 32])>,
     pub blob_bytes: u64,

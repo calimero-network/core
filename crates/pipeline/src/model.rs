@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -81,6 +81,22 @@ pub struct Pipeline {
     pub outputs: Vec<String>,
     #[serde(default)]
     pub fail_fast: bool,
+}
+
+impl Pipeline {
+    /// The steps whose outputs the run hands out: those its `outputs` name. Without `outputs`
+    /// none, so no file a step makes leaves the run.
+    #[must_use]
+    pub fn final_steps(&self) -> BTreeSet<String> {
+        let named = self
+            .outputs
+            .iter()
+            .filter_map(|r| match crate::parse_ref(r) {
+                Some(crate::Ref::Step(step, "outputs")) => Some(step.to_owned()),
+                _ => None,
+            });
+        named.collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -180,6 +180,13 @@ class Pipelines(DeepCase):
         check(not any(st["cached"] for st in s["runs"][3]["summary"]["steps"].values()), "a new file ran its steps")
         got = pax.cli("cloud", "compute", "pipeline", "receipt", s["app"], s["runs"][3]["id"], "--verify")
         check(got["verified"] is True, f"the receipt of the run on the new release: {got}")
+        # The run started on the new release holds its inputs and outputs (the fan-out declares no `outputs`),
+        # while the run the old release made still downloads (`check`).
+        out = scratch(w, "pipeline-new-" + s["runs"][3]["id"])
+        pax.cli("cloud", "compute", "pipeline", "download", s["app"], s["runs"][3]["id"], "--out", str(out))
+        eq(sorted(p.name for p in out.iterdir()), [], "the files of a run started on the new release")
+        listed = {f["id"] for f in pax.raw("get", f"apps/{s['app']}/files")["files"]}
+        check(s["files"][6]["id"] not in listed, "the input of a run started on the new release is listed")
 
 
 def _calling_kv(w, since):

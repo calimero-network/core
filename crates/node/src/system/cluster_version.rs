@@ -311,10 +311,15 @@ pub enum Feature {
     /// names. An earlier release drops the field, so it would take the key for one that calls
     /// every method of its apps.
     PipelineKeyScope,
+    /// `pipelineStart` with `finalSteps` in an app's log: from such a run only the files its
+    /// `outputs` name ever leave the app, and every other file the run reads or makes is held
+    /// (`FileSeal::held`). An app's entry, not a system one: the node reads the logged version
+    /// before the start, and an earlier release ignores the field and would let them out.
+    FinalOutputsOnly,
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 67] = [
+pub const FEATURES: [Feature; 68] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -382,6 +387,7 @@ pub const FEATURES: [Feature; 67] = [
     Feature::PipelineAppCaller,
     Feature::AppReadLease,
     Feature::PipelineKeyScope,
+    Feature::FinalOutputsOnly,
 ];
 
 impl Feature {
@@ -456,13 +462,14 @@ impl Feature {
             Self::PipelineAppCaller => "pipelineAppCaller",
             Self::AppReadLease => "appReadLease",
             Self::PipelineKeyScope => "pipelineKeyScope",
+            Self::FinalOutputsOnly => "finalOutputsOnly",
         }
     }
 
     /// Whether a system entry carries it ([`SystemCmd::features`] names it). `HeldTeamGrants`,
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
-    /// `PipelinedCalls` and `PipelineAppCaller` shape an app's entry, which the node writes by
+    /// `PipelinedCalls`, `PipelineAppCaller` and `FinalOutputsOnly` shape an app's entry, which the node writes by
     /// the logged version: no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
@@ -478,6 +485,7 @@ impl Feature {
                 | Self::PipelinedCalls
                 | Self::PipelineAppCaller
                 | Self::AppReadLease
+                | Self::FinalOutputsOnly
         )
     }
 
@@ -551,7 +559,8 @@ impl Feature {
             Self::PipelinedCalls
             | Self::PipelineAppCaller
             | Self::AppReadLease
-            | Self::PipelineKeyScope => "1.0.0-rc.40",
+            | Self::PipelineKeyScope
+            | Self::FinalOutputsOnly => "1.0.0-rc.40",
         }
     }
 }
@@ -1614,7 +1623,8 @@ mod tests {
             | Feature::XcallKeepsQueue
             | Feature::PipelinedCalls
             | Feature::PipelineAppCaller
-            | Feature::AppReadLease => unreachable!("no system entry names {feature:?}"),
+            | Feature::AppReadLease
+            | Feature::FinalOutputsOnly => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big",

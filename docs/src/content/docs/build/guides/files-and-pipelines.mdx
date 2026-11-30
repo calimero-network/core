@@ -252,7 +252,7 @@ outputs: [total.outputs]
 | `limits` | `fuel`, `memoryMib`, `wallSecs`: only lower than the method's caps. |
 | `pool` | Run this step's runs on that pool's job nodes. |
 | `cache` | `false` turns the step cache off for this step (default on). |
-| `outputs`, `failFast` | The run's outputs; `failFast: true` cancels the other steps at the first failed one. |
+| `outputs`, `failFast` | The run's outputs: the `<step>.outputs` whose files the run hands out, and only those (none when `outputs` is absent or empty). `failFast: true` cancels the other steps at the first failed one. |
 
 `when`, `runIf`, `uses`, `loops`, `variables`, `sources`, `sinks`, `publish`,
 `notify` and an input's `accept`, `maxFileSize`, `format` and `schema` are
@@ -375,6 +375,9 @@ What happens to the run:
   They have **no result method**: the step keeps each run's result (at most
   64 KiB) and outputs, held by the pipeline run's record until it is dropped
   (an app keeps its last 64 finished runs).
+  Only the files of the steps the pipeline's `outputs` names leave the app.
+  The run's inputs and every other step's outputs are held: they are not listed, exported or published, by the run's starter, the app's owner or any member, and only the steps read them.
+  A run started before the cluster version that brings `finalOutputsOnly` keeps the files it made as before.
   Download the outputs you need, or have a call keep them.
 - A step run whose method, arguments and input contents match an earlier
   successful run in the app is answered from the **step cache**, at no cost.

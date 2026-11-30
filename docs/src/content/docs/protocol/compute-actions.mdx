@@ -100,6 +100,7 @@ A call, view, timer or `init` may create a file and ask for its size and hash, b
 - **Who sees what.** `GET /apps/{app}/blobs` lists the files after the blobs, and `GET /apps/{app}/blobs/{id}/info` answers a file's size and plaintext SHA-256, to the owner and the organization's members only.
   Everyone else gets the list without files and `404` on a file's info, as for an id the app does not hold.
   Neither answer carries a key or content.
+  A pipeline run's input and non-final output files are held and are in neither ([Events, receipts and exports](#events-receipts-and-exports)).
 - **No download, no grant.** A file is read by the app's own code through the `files` interface (`open`, `info`, and `create` to write), never through the API: `GET /apps/{app}/blobs/{id}` answers `409 NOT_SUPPORTED`, and `blobs.grant` refuses a file.
 - **No delete.** There is no `files.delete`: dropping the last reference is the delete.
 - **Retention.** Files follow the [retention of blobs](/protocol/blobs/).
@@ -405,6 +406,11 @@ A node serves at most 64 subscribers per app (`429 TOO_MANY_SUBSCRIBERS`), and a
 `GET /apps/{app}/pipeline-runs/{run}/receipt` answers, once the run ended (`409 RUN_NOT_ENDED` before), `{ receipt, node, signature }`: the run's pipeline hash, the modules by compute hash, each input's size and hash, and per step run the attempt, the job node, its job key, the assignment digest, the hash of its signed report, its signature, outputs and usage (cached runs name their cache key), signed by the answering node's receipt key over `"calimero.pipeline.receipt.v1\0" ‖ JCS(receipt)`.
 Only those who may handle the app's files read it.
 
+Only a run's final outputs leave the cluster: the files of the steps the pipeline's `outputs` names.
+A run that starts once the logged cluster version brings `finalOutputsOnly` records those steps as `finalSteps`, and apply sets `FileSeal::held` on the run's input files, on the outputs of every other step (including a cache hit's) and on all outputs when `outputs` is absent.
+A held file is not in the files list, and its info, export and segments answer `404` as for an id the app does not hold, to every caller; `compute::publish` (and so a grant) refuses it as `NOT_A_RUN_OUTPUT`, in the leader's check and again in apply (`BlobsState::is_output_of`).
+Steps still read held files as inputs inside the run.
+A held file stays held for good, including when a later run's cache hit or input names it again.
 An output leaves the cluster sealed to a key its requester holds: `POST /apps/{app}/files/{id}/export { recipient }` (an X25519 public key, 64 hex) answers `{ app, id, size, sha256, segments, ephemeral, wrapped }`, the file's data key wrapped to `recipient`, and the segments come from `GET /apps/{app}/files/{id}/segments/{k}`.
 The client checks every segment against the list and the plaintext's size and SHA-256 before it accepts the file (`meroctl cloud compute pipeline download` writes `<target>.part` and moves it into place only then).
 An account may export 30 times a minute per node (`429 TOO_MANY_EXPORTS`).
@@ -809,7 +815,7 @@ A run's id is `run_id(pipeline, step, index)` and `RunRecord::pipeline` carries 
 
 | Entry | Applies |
 | --- | --- |
-| `pipelineStart` | Pins every input (+1); refused for a known id, a full app or an input that is not a held file |
+| `pipelineStart` | Pins every input (+1) and, with `finalSteps`, holds them; refused for a known id, a full app or an input that is not a held file |
 | `pipelineStep { run, step, decision }` | A `StepVerdict`: `Start`, `More`, `Skipped`, `UpstreamFailed`, `Cancelled` or `Failed { reason }`; a pending step takes its first decision only |
 | `pipelineCancel` | Flags the run and its active step runs |
 
@@ -817,7 +823,7 @@ A run's id is `run_id(pipeline, step, index)` and `RunRecord::pipeline` carries 
 - `More` is accepted only while the step runs, for the next indices below `total`, until failures pass `allowed`.
 - A start the app's `MAX_ACTIVE_RUNS` cannot hold, or after a cancel or a failFast stop, changes nothing; one that can never work fails the step.
 - `Failed` is also accepted for a running fan-out with runs left to create.
-- `apply_compute_final` settles a linked run's step in the same apply: it pins and keeps the outputs and result per index and counts failed or cancelled items.
+- `apply_compute_final` settles a linked run's step in the same apply: it pins and keeps the outputs and result per index, holds them unless the run's `finalSteps` names the step, and counts failed or cancelled items.
 - A result is kept up to `MAX_STEP_RESULT_BYTES`, and a step's together up to `MAX_STEP_RESULTS_BYTES` (else `results_too_large`).
 - A step is `succeeded` once every run is final and `failed_items` is at most `fan.allowed` (zero while the run is cancelled or stopping).
 - `PipelineRun::fail_fast` makes the first failed step set `stopping`, cancel pending steps and flag running steps' runs.

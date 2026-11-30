@@ -40,6 +40,7 @@ fn start_entry(id: &str, steps: &[&str]) -> PipelineStartEntry {
         limits: BTreeMap::new(),
         key: None,
         secret_params: BTreeSet::new(),
+        final_steps: None,
         ts_ms: 5,
     }
 }
@@ -1778,4 +1779,86 @@ fn a_fan_out_failed_between_waves_for_unreadable_items_ends_the_run() {
     assert_eq!(p.state, PipelineState::Failed);
     assert_eq!(p.steps["a"].reason.as_deref(), Some("ITEMS_UNREADABLE"));
     assert!(w.r.machine.active_pipelines().is_empty());
+}
+
+fn held(w: &World, n: u8) -> bool {
+    let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
+    record.file.as_ref().expect("a sealed file").held
+}
+
+fn begin_final(w: &mut World, id: &str, steps: &[&str], names: &[&str]) -> Applied {
+    let final_steps = names.iter().map(|s| (*s).to_owned()).collect();
+    w.push(&ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
+        final_steps: Some(final_steps),
+        ..start_entry(id, steps)
+    })))
+}
+
+#[test]
+fn a_run_with_final_steps_holds_its_inputs_and_the_outputs_of_every_other_step() {
+    let mut w = World::new();
+    assert!(!held(&w, INPUT));
+    let _a = begin_final(&mut w, PIPE, &["a", "b"], &["b"]);
+    assert!(held(&w, INPUT), "the input is held from the start");
+    let _s = start_step(&mut w, PIPE, "a");
+    let _r = run_done(&mut w, "p1.a.0", 1);
+    let _s = start_step(&mut w, PIPE, "b");
+    let _r = run_done(&mut w, "p1.b.0", 2);
+    assert!(held(&w, 1), "an intermediate output is held");
+    assert!(!held(&w, 2), "a final step's output is not");
+    let blobs = &w.r.machine.state.component.blobs;
+    let can_publish = |n: u8| {
+        let record = &blobs.records[&FileMark::fixture_id(n)];
+        let sha = <[u8; 32]>::try_from(record.file.as_ref().unwrap().sha256.0.as_slice()).unwrap();
+        blobs.is_output_of(&FileMark::fixture_id(n), &sha, record.size)
+    };
+    assert!(!can_publish(1), "a held output is not publishable");
+    assert!(can_publish(2));
+}
+
+#[test]
+fn a_run_without_final_steps_holds_nothing() {
+    let mut w = World::new();
+    let _a = begin(&mut w, PIPE, &["a"]);
+    let _s = start_step(&mut w, PIPE, "a");
+    let _r = run_done(&mut w, "p1.a.0", 1);
+    assert!(!held(&w, INPUT) && !held(&w, 1));
+}
+
+#[test]
+fn a_run_naming_no_final_step_holds_every_output() {
+    let mut w = World::new();
+    let _a = begin_final(&mut w, PIPE, &["a"], &[]);
+    let _s = start_step(&mut w, PIPE, "a");
+    let _r = run_done(&mut w, "p1.a.0", 1);
+    assert!(held(&w, 1));
+}
+
+/// Starts `id` under `final_steps` and answers its one step `a` from the cache entry `k1`.
+fn hit_under(w: &mut World, id: &str, names: &[&str]) {
+    let _b = begin_final(w, id, &["a"], names);
+    let start = StepVerdict::Start {
+        runs: Vec::new(),
+        fan: FanOut::SINGLE,
+        cached: vec![hit(0, "k1")],
+    };
+    let a = decide_at(w, id, "a", start, 20);
+    assert!(a.status == Status::Ok, "{a:?}");
+}
+
+#[test]
+fn a_cache_hit_of_a_step_the_run_does_not_hand_out_is_held() {
+    let mut w = World::new();
+    make_entry(&mut w, PIPE, "k1", 1, 9);
+    assert!(!held(&w, 1), "the earlier run had no final steps");
+    hit_under(&mut w, "p2", &["other"]);
+    assert!(held(&w, 1));
+}
+
+#[test]
+fn a_cache_hit_of_a_final_step_is_not_held() {
+    let mut w = World::new();
+    make_entry(&mut w, PIPE, "k1", 1, 9);
+    hit_under(&mut w, "p2", &["a"]);
+    assert!(!held(&w, 1));
 }

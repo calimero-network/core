@@ -99,6 +99,7 @@ impl BlobRecord {
                 segments: mark.segments.clone(),
                 output: false,
                 log: false,
+                held: false,
                 uploader: None,
             }),
             charged: false,
@@ -127,6 +128,11 @@ pub struct FileSeal {
     /// gate, never published, never an input of a run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub log: bool,
+    /// Set when the file is an input or a non-final output of a pipeline run that started under
+    /// `Feature::FinalOutputsOnly`: it is never listed, exported or published, and only a
+    /// compute run reads it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
     /// The account that uploaded the file, as the authenticated upload route saw it; none for a
     /// file a call or a run made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -278,6 +284,18 @@ impl BlobTable {
         self.add_sealed(tx, mark, ts_ms, |seal| seal.output = true);
     }
 
+    /// Holds the sealed file `id` inside the pipeline run that reads or made it, for good.
+    pub fn hold(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32]) {
+        let Some(mut record) = self.records.get(id).cloned() else {
+            return;
+        };
+        match record.file.as_mut() {
+            Some(seal) if !seal.held => seal.held = true,
+            _ => return,
+        }
+        self.put(tx, *id, record);
+    }
+
     /// [`Self::add_file`] for the module log of a run attempt.
     pub fn add_log(&mut self, tx: &mut StateTx<'_>, mark: &FileMark, ts_ms: u64) {
         self.add_sealed(tx, mark, ts_ms, |seal| seal.log = true);
@@ -311,7 +329,7 @@ impl BlobTable {
             r.size == size
                 && r.file
                     .as_ref()
-                    .is_some_and(|f| f.output && f.sha256.0 == sha256)
+                    .is_some_and(|f| f.output && !f.held && f.sha256.0 == sha256)
         })
     }
 
@@ -616,6 +634,7 @@ mod tests {
                 segments: vec![hex::encode([7; 32])],
                 output: false,
                 log: false,
+                held: false,
                 uploader: None,
             }),
             charged: false,
