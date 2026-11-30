@@ -201,6 +201,8 @@ pub struct Config {
     /// longer than a client's own retry spacing can transiently reject a
     /// credential it just rotated.
     /// <https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh>
+    /// At most the shortest election timeout ([`max_sys_read_lease`]): a node does not start
+    /// with a longer one.
     pub sys_read_lease: Duration,
     /// Whether an app's leader serves strong reads from a read lease, without a majority round
     /// per read (`calimero_log::Group::set_read_lease`): `Some(on)` as set, `None` (auto)
@@ -1187,6 +1189,7 @@ impl Node {
     /// Everything the cluster shares or keeps across releases is keyed by
     /// `cluster_key` (K_c, `cluster_key::resolve`), not by this release's K_r.
     pub async fn start(config: Config, cluster_key: [u8; 32]) -> eyre::Result<Arc<Self>> {
+        check_sys_read_lease(config.sys_read_lease, &config.raft)?;
         // Search indexes go to disk only on a data disk the TD encrypts: mero-tee's,
         // whose key's record merod was started with (`--kms-disk-evidence`).
         let search_root = config
@@ -4111,6 +4114,16 @@ impl Node {
         let g = self.replica_group(&app).ok_or_else(|| {
             ApiError::new(421, "NOT_LEADER", "this node holds no replica of the app")
         })?;
+        // A replica that does not lead answers at once, before it joins the group's rounds:
+        // its own views' round may be forwarding to the node asking here, which would wait
+        // on this one in turn (each held up to the forward's timeout in a leadership change).
+        if !g.status().is_leader {
+            return Err(ApiError::new(
+                421,
+                "NOT_LEADER",
+                "this node does not lead the app's group",
+            ));
+        }
         // Followers asking at the same moment share one confirmation.
         let shared = self
             .app_round(g.id())
@@ -4209,7 +4222,8 @@ impl Node {
         if let Some(g) = self.replica_group(&app) {
             if req.strong {
                 // Strong views arriving together share one read index (`Node::app_read_round`).
-                if let Some(index) = Box::pin(self.app_read_round(&g, &req.app_id)).await {
+                let round = Box::pin(self.app_read_round(&g, &req.app_id)).await;
+                if let Some(index) = round {
                     if g.wait_applied(index, self.config.read_wait).await {
                         if !g.status().is_leader {
                             let _prev = self
@@ -4232,7 +4246,14 @@ impl Node {
                         // leader on an earlier release (no route), or a
                         // replica that cannot catch up in `read_wait`, sends
                         // the view to the leader instead.
-                        if let Some(index) = self.app_read_index(&addr, &req.app_id).await {
+                        // A round that named an index this replica could not apply in
+                        // `read_wait` is not asked again (it would wait as long once more):
+                        // the view goes to the leader.
+                        let again = match round {
+                            Some(_) => None,
+                            None => self.app_read_index(&addr, &req.app_id).await,
+                        };
+                        if let Some(index) = again {
                             if g.wait_applied(index, self.config.read_wait).await {
                                 let _prev = self
                                     .replica_strong_views
@@ -4691,4 +4712,50 @@ pub struct OutboundLog {
 pub(crate) fn trusted_clock() -> bool {
     std::fs::read_to_string("/sys/devices/system/clocksource/clocksource0/current_clocksource")
         .is_ok_and(|s| s.trim() == "tsc")
+}
+
+/// The longest access-check lease a node takes (`Config::sys_read_lease`): the shortest
+/// election timeout. Within the lease a revocation may lag on a node that has not applied it;
+/// capped there, it never lags longer than the cluster takes to notice a leader gone, and a
+/// value meant as seconds but given as milliseconds' thousands (`--sys-read-lease-ms 30000`)
+/// is refused instead of holding revocations off for half a minute.
+/// ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh))
+#[must_use]
+pub fn max_sys_read_lease(raft: &calimero_log::Config) -> Duration {
+    Duration::from_millis(raft.election_min_ms)
+}
+
+/// Refuse an access-check lease past [`max_sys_read_lease`].
+///
+/// # Errors
+/// The lease is longer than the shortest election timeout.
+pub fn check_sys_read_lease(lease: Duration, raft: &calimero_log::Config) -> eyre::Result<()> {
+    let max = max_sys_read_lease(raft);
+    if lease > max {
+        eyre::bail!(
+            "the access-check lease (--sys-read-lease-ms {}) is longer than the shortest election \
+             timeout ({} ms): within it a revocation may lag on a node that has not applied it, \
+             so it is capped there",
+            lease.as_millis(),
+            max.as_millis()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod sys_read_lease_tests {
+    use super::*;
+
+    /// A lease up to the shortest election timeout is taken; a longer one is refused, naming
+    /// both.
+    #[test]
+    fn an_access_check_lease_past_the_shortest_election_timeout_is_refused() {
+        let raft = calimero_log::Config::default();
+        let max = max_sys_read_lease(&raft);
+        check_sys_read_lease(Duration::ZERO, &raft).unwrap();
+        check_sys_read_lease(max, &raft).unwrap();
+        let e = check_sys_read_lease(max + Duration::from_millis(1), &raft).unwrap_err();
+        assert!(e.to_string().contains(&max.as_millis().to_string()), "{e}");
+    }
 }

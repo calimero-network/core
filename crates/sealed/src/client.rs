@@ -55,6 +55,15 @@ use crate::identity::{StaticKey, IDENTIFIED_VERSION};
 const HANDSHAKE_BUSY_RETRIES: u32 = 5;
 const MAX_HANDSHAKE_BACKOFF: Duration = Duration::from_secs(4);
 
+/// How long a client waits before it tries a refused handshake again: the longer of the
+/// node's `Retry-After` (`asked`) and the client's own `backoff`, plus up to half of that
+/// at random.
+fn handshake_pause(asked: Duration, backoff: Duration) -> Duration {
+    let base = asked.max(backoff);
+    let jitter = base.mul_f64(rand::random::<f64>() / 2.0);
+    base + jitter
+}
+
 /// Produces the transport key a sealed session is opened to, after verifying
 /// the node's attestation. Called on first use and again after a node restart.
 pub trait Attest: Send + Sync + std::fmt::Debug {
@@ -371,18 +380,19 @@ impl SealedTransport {
 
     async fn handshake(&self, transport_key: &[u8; 32]) -> Result<Session> {
         // The node limits how fast sessions open. A refused handshake opened
-        // nothing, so trying again after the pause it asks for (else one that
-        // doubles from a second) is safe; a rush of clients spreads out rather
-        // than failing at its first refusal.
+        // nothing, so trying again is safe. The pause is the longer of the one the
+        // node asks for (`Retry-After`, a second) and a backoff that doubles from a
+        // second to `MAX_HANDSHAKE_BACKOFF`, plus up to half of it at random: a rush
+        // of clients refused together spreads out instead of coming back in step.
         let mut backoff = Duration::from_secs(1);
         for _ in 0..HANDSHAKE_BUSY_RETRIES {
             match self.handshake_once(transport_key).await {
                 Err(err) if refusal_code(&err) == Some("busy") => {
-                    let pause = err
+                    let asked = err
                         .downcast_ref::<SealedRefusal>()
                         .and_then(|refusal| refusal.retry_after)
-                        .unwrap_or(backoff);
-                    tokio::time::sleep(pause).await;
+                        .unwrap_or_default();
+                    tokio::time::sleep(handshake_pause(asked, backoff)).await;
                     backoff = (backoff * 2).min(MAX_HANDSHAKE_BACKOFF);
                 }
                 outcome => return outcome,
@@ -736,4 +746,36 @@ async fn refusal(response: reqwest::Response) -> eyre::Report {
 fn refusal_code(err: &eyre::Report) -> Option<&str> {
     err.downcast_ref::<SealedRefusal>()
         .and_then(|refusal| refusal.code.as_deref())
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::*;
+
+    /// A refused handshake waits at least the longer of the node's `Retry-After` and the
+    /// client's backoff, which grows to `MAX_HANDSHAKE_BACKOFF` while the node keeps
+    /// answering one second, and never past half again of it: two clients refused at
+    /// once do not come back in step.
+    #[test]
+    fn a_refused_handshake_waits_its_backoff_with_jitter_whatever_retry_after_says() {
+        let one = Duration::from_secs(1);
+        let mut backoff = one;
+        let mut pauses = Vec::new();
+        for _ in 0..HANDSHAKE_BUSY_RETRIES {
+            let pause = handshake_pause(one, backoff);
+            assert!(
+                pause >= backoff && pause <= backoff.mul_f64(1.5),
+                "{pause:?} for {backoff:?}"
+            );
+            pauses.push(pause);
+            backoff = (backoff * 2).min(MAX_HANDSHAKE_BACKOFF);
+        }
+        assert!(
+            pauses.last().unwrap() >= &MAX_HANDSHAKE_BACKOFF,
+            "{pauses:?}"
+        );
+        let spread: std::collections::BTreeSet<_> =
+            (0..20).map(|_| handshake_pause(one, one)).collect();
+        assert!(spread.len() > 1, "no jitter: {spread:?}");
+    }
 }
