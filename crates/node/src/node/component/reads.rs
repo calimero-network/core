@@ -10,13 +10,13 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use calimero_app_host::{KeyValue, StateView};
-use sha2::{Digest, Sha256};
+use calimero_identity::sha256;
 
 /// A value as a read saw it: its hash, or absent.
 type Seen = Option<[u8; 32]>;
 
 fn seen(value: Option<&[u8]>) -> Seen {
-    value.map(|v| Sha256::digest(v).into())
+    value.map(sha256)
 }
 
 /// One `StateView::range` a run read: its bounds and what it yielded, in order.
@@ -138,7 +138,7 @@ impl Iterator for RecordedRange<'_> {
             return next;
         };
         match &next {
-            Some((k, v)) => range.yielded.push((k.clone(), Sha256::digest(v).into())),
+            Some((k, v)) => range.yielded.push((k.clone(), sha256(v))),
             None => range.ended = true,
         }
         next

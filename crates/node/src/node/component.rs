@@ -1617,6 +1617,7 @@ impl Node {
                             },
                             RunExtras {
                                 ahead: None,
+                                index_read: None,
                                 key: Some(format!("tick:{timer}:{slot}")),
                                 outbound: true,
                                 runs: Some(runs),
@@ -2666,6 +2667,7 @@ impl Node {
                     invocation,
                     RunExtras {
                         ahead: None,
+                        index_read: None,
                         key: Some("view".to_owned()),
                         outbound: false,
                         runs: None,

@@ -156,8 +156,8 @@ struct Seen {
     /// Settles that found the run's read overwritten.
     again: AtomicU64,
     /// Runs that would reach outside the group, made from a state ahead of the log and so
-    /// stopped there; those made, and those made from a state the log did not hold or with
-    /// entries appended after it.
+    /// stopped there; those made, and those made from a state the log did not hold or that
+    /// their entry does not follow.
     stopped: AtomicU64,
     effects: AtomicU64,
     unsafe_effects: AtomicU64,
@@ -181,12 +181,15 @@ type Read = (String, u64);
 /// with no other run beside it, may make.
 async fn increment(g: &Group<Counters>, key: &str, seen: &Seen, effect: bool) {
     for _ in 0..1000 {
-        // The index the run read at, and whether the log held it then.
+        // The index the run read at, and whether the log held it then; the index an effect was
+        // made from, which the entry must then follow.
         let mut read_at = (0, true);
+        let mut effect_at = None;
         let p = g
             .propose_parallel(|step: Step<'_, Counters, Read, (Read, u64)>, basis| match step {
                 Step::Read(m, at) => {
                     read_at = (at, at <= g.applied());
+                    effect_at = None;
                     Stepped::Run((key.to_owned(), m.get(key)))
                 }
                 Step::Run((key, held)) => {
@@ -195,15 +198,20 @@ async fn increment(g: &Group<Counters>, key: &str, seen: &Seen, effect: bool) {
                             let _n = seen.stopped.fetch_add(1, Ordering::Relaxed);
                             return Stepped::Again;
                         }
-                        if !read_at.1 || read_at.0 < g.status().last_log.unwrap_or(0) {
+                        if !read_at.1 {
                             let _n = seen.unsafe_effects.fetch_add(1, Ordering::Relaxed);
                         }
+                        effect_at = Some(read_at.0);
                         let _n = seen.effects.fetch_add(1, Ordering::Relaxed);
                     }
                     seen.run();
                     Stepped::Ran(((key, held), held + 1))
                 }
-                Step::Settle(m, _, ((key, held), next)) => {
+                Step::Settle(m, at, ((key, held), next)) => {
+                    if effect_at.is_some_and(|made| made != at) {
+                        // The effect rests on a state this entry does not follow.
+                        let _n = seen.unsafe_effects.fetch_add(1, Ordering::Relaxed);
+                    }
                     if m.get(&key) != held {
                         let _n = seen.again.fetch_add(1, Ordering::Relaxed);
                         return Stepped::Again;
@@ -312,7 +320,7 @@ async fn a_run_reaching_outside_the_group_is_made_alone_on_the_applied_state() {
     assert_eq!(
         seen.unsafe_effects.load(Ordering::Relaxed),
         0,
-        "an effect was made from a state the log did not hold"
+        "an effect was made from a state the log did not hold, or its entry followed another"
     );
     assert!(seen.effects.load(Ordering::Relaxed) >= (writers / 4 * each) as u64);
     assert!(
