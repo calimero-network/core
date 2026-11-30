@@ -6,9 +6,14 @@ per organization and the session groups. A cluster on an earlier release is
 recreated, not rolled (`.github/upgrade-from`, mdma's `CUTOVERS`,
 [Compatibility](../src/content/docs/operate/compatibility.mdx)). The sections below
 keep the design and the bring-up record as it was written, so they still speak of
-the switch; "At scale" records what the cutover buys and costs. Open: a multi-node
-validation on separate machines, root keeping the sessions it hands to session
-groups, and sign-ups writing root twice.
+the switch; "At scale" records what the cutover buys and costs. A node of this
+release refuses an earlier release's data directory (store format 3,
+`calimero_log::STORE_FORMAT`), and a cluster founded again from backups refuses a
+system backup holding an organization no tenant group holds
+(`node::restore::refuse_unsharded`). Since "At scale" was measured, root keeps no
+copy of a session it hands to its session group, and a sign-up writes root once.
+Open: a multi-node validation on separate machines, and placing tenant and
+session groups on nodes other than the system voters.
 
 This is the O5 item of the performance design. Read it with the system-group
 chapter (`docs/src/content/docs/protocol/system-group.mdx`) and the upgrades
@@ -197,9 +202,13 @@ than the command is routed from. This is the same coupling that makes `CreateApp
 read the fleet quota and the release, and it is why the migration is staged
 around the cross-shard-read design rather than a mechanical log split.
 
-## What is in code today
+## What was in code first
 
-`crates/node/src/system/shard.rs` is the routing layer, gated off:
+This was the first slice, inert. The merged code has no gate: `shard_for(tenant)`
+routes a command whose organization resolves to that organization's tenant
+group, `ShardId` adds `Session(k)`, `Scope` is `Cluster` | `Org` | `OfApp` |
+`OfAppInvite`, and the node maps a shard to its group (`Node::system_shard`).
+As first landed, `crates/node/src/system/shard.rs` was the routing layer, gated off:
 
 - `ShardId` (`Root` | `Tenant(OrgId)`); `Scope` (`Cluster` | `Org` | `OfApp` |
   `OfAccount`); `Placement` and `area_placement(Area)` (the area table above).
@@ -223,9 +232,11 @@ gated. In code and validated on the in-process `it` cluster (687 node tests
 green):
 
 - `SystemCmd::scope()` — the exhaustive classifier (mirrors `area`), wired
-  through `sys_propose`; `shard::owns(role, tenant, active)`, the apply-side
-  mirror of `shard_for`, with the invariant *a command is applied by exactly the
-  shard its write routed to*.
+  through `sys_propose`; the apply side checks the machine's role
+  (`SystemMachine::role`) against the shard the command routes to
+  (`SystemCmd::shard_in`), with the invariant *a command is applied by exactly
+  the shard its write routed to* (first built as `shard::owns`, gone with the
+  gate).
 - `SystemState::tenant_groups` (root-owned `OrgId -> GroupId`) and
   `next_tenant_group`: every organization is allocated a tenant group id from a
   dedicated high range (`shard::TENANT_GROUP_BASE`, `1 << 32`) on all three
@@ -246,7 +257,8 @@ green):
   the resolution of the gating decision above, validated end to end
   (`an_orgs_tenant_group_is_seeded_with_its_record_and_members`, 689/689 `it`).
 
-What remains is the routing flip itself: role-aware `apply`, and routing an org's
+What remained then (since done: "The `Apps` flip" and "Session groups by session
+id" below) was the routing flip itself: role-aware `apply`, and routing an org's
 reads and writes to its tenant group. The mechanism is proven; the work is
 breadth. The org record is read in **~128 places across ~20 files and six
 command areas** (orgs, apps, updates, approvals, recovery, deployments, plus the
@@ -793,15 +805,20 @@ of the governance commands become unnecessary for the moved commands (they stay
 for root-applied commands that judge membership, e.g. `InstallPackage`).
 
 **Root mirrors.** Root keeps `orgs` and `apps` as **mirrors** of the tenants'
-records, written only by node-made follow-on entries (`MirrorOrg`, `MirrorApp`,
-`ForgetApp`), never by a client command. Root's own machinery reads the mirror:
+records, written only by node-made follow-on entries (`MirrorTenant`, carrying
+an organization's record, its apps and their invites, `None` for one dropped), never by a client
+command. Root's own machinery reads the mirror:
 Raft admission and the app-group routing index (`routing.rs`), which node hosts
 which app group, placement and replica moves, bundle garbage collection, alias
-resolution, and the cluster-wide quota counts. The mirror lags its tenant by one
-follow-on write; the tenant's leader writes it from the reconcile loop whenever
-the two differ (the `SeedTenant`/`SyncTenantMarks` pattern), and a write route
-that changes an app waits for the mirror before it answers, so a client that
-creates an app and then calls it finds the group hosted. **Authority is never
+resolution, and the cluster-wide quota counts. The mirror holds only what root
+reads: an organization's own metadata stands in as a placeholder of the same
+size (`tenant_sync::root_view`), so a write root does not read (a
+`SetOrgMetadata` that keeps the size) costs root no entry. After a tenant write
+the node compares root's mirror with the tenant (`tenant_sync::mirror_diff`)
+and writes a `MirrorTenant` only when they differ, before it answers, so a
+client that creates an app and then calls it finds the group hosted; the
+tenant's leader does the same from the reconcile loop as a backstop (the
+`SeedTenant`/`SyncTenantMarks` pattern). **Authority is never
 judged on the mirror**: a root-applied command that judges membership carries
 the actor's standing read from the tenant at propose (as the governance
 commands do now).
@@ -848,7 +865,7 @@ loop if the node fails between them:
 `SyncTenantRoot` (root's registries into a tenant) and `MirrorTenant` (a
 tenant's records onto root), driven by the write path (`Node::sync_tenant`
 before a tenant write, `Node::mirror_tenant` after it, on the leader that wrote
-it) and by the reconcile loop as a backstop; the flip of `Apps`, `Updates` and
+it, writing root only when its mirror differs) and by the reconcile loop as a backstop; the flip of `Apps`, `Updates` and
 the organization-scoped `Approvals`/`Recovery` commands
 (`SystemCmd::on_tenant`, `SystemCmd::tenant_in` resolving an app's or invite's
 organization from root's mirror where a write routes and from the tenant's own
@@ -889,14 +906,18 @@ not yet complete or undo a half-done move), app invites of a moved app (dropped
 at the source, not carried), and the per-tenant cap of public links (the
 cluster-wide `MAX_PUBLIC_LINKS` counts one tenant's apps).
 
-**Order of work.** (1) `SyncTenantMarks` (landed); (2) the tenant app-group
+**Order of work, as it landed.** (1) `SyncTenantMarks`; (2) the tenant app-group
 range; (3) the root mirrors and their reconcile, with root's machinery reading
-the mirror (behaviour-preserving while the cutover is off, when root is still
-authoritative and the mirror is itself); (4) flip `Apps` with the org-scoped
+the mirror (behaviour-preserving while the cutover was off, when root was still
+authoritative and the mirror was itself); (4) flip `Apps` with the org-scoped
 governance commands — route, bake, route readers; (5) the two-phase `MoveApp`;
 (6) `Recovery` (org-scoped commands to the tenant, account recovery on root);
-(7) `Accounts` (sessions by org context; the access gate's two-shard read);
-then S7 and S8.
+(7) `Accounts`, as session groups keyed by session id rather than by
+organization context ("Session groups by session id" below); then S8 (the
+gate and the single-group path removed, the hard cutover declared); then S7
+(each tenant and session group backed up beside root, a cluster founded again
+keeping its sessions, invites and used proofs); last, store format 3, so a node
+refuses an earlier release's data rather than serving it stranded.
 
 ### Measured with the cutover on, after the sweep fixes
 
@@ -914,10 +935,11 @@ that failed in a sweep after their fix, **except
 `upgrade_replay::a_release_data_directory_replays_to_the_answers_that_release_gave`**,
 which replays an earlier release's data directory (every app on the one
 system group) and finds its apps on no tenant. That is the hard cutover this
-migration declares (genesis starts empty, no data migrated), not a logic gap:
-the S8 slice that turns the cutover on must either retire that case for the
-sharded build or carry a migration that seeds each organization's tenant from
-the old root state (`SeedTenant` already carries an organization's apps). What the sweep fixed beyond the flip itself:
+migration declares (genesis starts empty, no data migrated), not a logic gap.
+S8 settled it without a migration: the hard cutover dropped the earlier
+releases' replay fixtures (`crates/node/tests/fixtures/upgrade/README.md`), so
+the case replays none until the next release records one, and store
+format 3 refuses such a data directory at start. What the sweep fixed beyond the flip itself:
 tenant groups following the system voters; a deleted organization reading as
 gone and its invites redeeming nowhere; the replica carrying the accounts and
 API keys a command names and syncing before prejudge; sign-up with an
@@ -926,7 +948,7 @@ organizations (`StartUpgradeRun { published }`, `NoteRunOutcome`); an outbound
 approval carrying the release its approver reads; the consent page reading
 invites and a deletion's count on the tenant.
 
-## The `Accounts` flip: sessions by organization context (designed, not built)
+## The `Accounts` flip: sessions by organization context (designed, not built; superseded by session groups by session id)
 
 The last area, and the one the throughput goal is about: the session family
 (`refresh`, `rotated_refresh`, `revoked_sessions`, `revoked_at`, `api_keys`) is
@@ -980,8 +1002,9 @@ Building it surfaced one constraint that decides the key:
   is `hash(session) mod SESSION_SHARDS` and the token names it in its opaque
   body (`rt_<shard>.<random>`): `UseRefresh`, `RevokeSession` and
   `RefreshReused` route from the token or the access token's `session` claim
-  alone. A session root opened (sign-up, account recovery) is put into its
-  group by a node-written `PutSession`.
+  alone. A session root admitted (sign-up, account recovery) is put into its
+  group by a node-written `PutSession` carrying the record the request made;
+  root keeps no copy of it.
 - **Account-wide revocation reaches every session group.** One account's sessions
   spread over the groups, so `RevokeAllSessions` (root), a finished account recovery
   and a passkey's removal write one `RevokeShardSessions` per session group, all at
@@ -1003,16 +1026,18 @@ Building it surfaced one constraint that decides the key:
   entry) goes to root in a node-written `NoteSignIn` after `CreateRefresh`
   applied on the session group, so root's account record and activity stay
   whole. A session whose passkey root no longer holds is refused at refresh,
-  judged on root's directory (a passkey removed on root revokes only the
-  sessions root holds).
+  judged on root's directory, and a passkey's removal revokes the sessions it
+  opened in every session group ("Sessions across the groups" below).
 
 **What landed.** `shard::SESSION_SHARDS` (4; 16 at first, cut to 4 because each group's read-index round is shared only by its own requests) session groups at the top of the
 tenant id range, voted on by the system voters and following them, and held by
 every other member of the system group as a learner (so no node reads a session
-from root's copy). Each is founded by the voter at `group % voters`,
-which becomes its first leader, so the session load spreads from the start;
-`calimero_log::Group::transfer_leader` is a stub, so leadership is not moved
-back after an election puts it elsewhere; a group the founding
+from root's copy). Each is founded with the voters root's first `FoundGroup`
+for it records, preferably by the voter at `group % voters`, which becomes its
+first leader, so the session load spreads from the start (by any of them once
+it has waited `founding_grace` unformed; "Membership of the system-family
+groups" below); `calimero_log::Group::transfer_leader` is a stub, so leadership
+is not moved back after an election puts it elsewhere; a group the founding
 voter could not initialize yet (voters not all known at start) is initialized on a
 later reconcile. Refresh tokens of a sharded session are `rt_s<shard>.<random>`
 (`shard::refresh_prefix`, opaque to clients); `UseRefresh`, `CreateRefresh`,
@@ -1064,10 +1089,11 @@ the system voters; while they converge:
 - A command for a session group a system voter does not host yet (a cluster
   just started, before the reconcile opened it) opens the group first
   (`Node::host_session_now`) rather than falling back to root, which refuses it.
-- A session root opened (sign-up, account recovery) is put into its group after
-  this node's root replica has the record: a write forwarded to root's leader
-  answers before it applies here, and the `PutSession` was then skipped, so the
-  session's refresh token was unknown to its group.
+- A session root admitted (sign-up, account recovery) is put into its group
+  from the record the request made (`Node::put_session`), not from root's
+  replica, which keeps no copy; a command judged on a session group this node's
+  replica has not caught up on (a `PutSession` made through its leader) is
+  judged again once it has.
 
 Placement that moves the groups ahead of a removal (the design's "Membership and
 placement") is still not built; the gate makes removal wait instead. The
@@ -1083,7 +1109,7 @@ this node hosts, merged with root's and counted once by session id.
 
 `cargo bench -p calimero-node --bench cluster_throughput -- --secs 15` (three
 nodes in one process, merod's Raft timing, no added peer latency), the session
-rows, cutover off against on. Its `session group entries/s` column counts the
+rows, cutover off against on, measured with 16 session groups (4 now). Its `session group entries/s` column counts the
 session groups' entries, summed:
 
 | row (64 sessions) | lease | off: refreshes/s | on: refreshes/s | off: root entries/s | on: root / session entries/s |
@@ -1116,8 +1142,10 @@ session groups' entries, summed:
   It must be fixed before a non-zero lease is used for refreshes.
 - **What would close the kept gap at lease 0:** fewer session groups (rounds
   scale with groups, not sessions), or one read-index round over every group a
-  node leads. Neither is built. The bench runs all three nodes on one machine,
-  so 16 groups' heartbeats share its CPU. Separate machines need the
+  node leads. The first is built: `SESSION_SHARDS` is 4, at which a kept
+  refresh ran at 6,319/s against 4,330/s at 16 (its rustdoc); the second is
+  not. The bench runs all three nodes on one machine, so the groups' heartbeats
+  share its CPU. Separate machines need the
   multi-node measurement before the flip.
 
 ### At scale: many organizations and people (`scale_load`)
@@ -1134,7 +1162,9 @@ organization's app, now and then a session refresh. The bench reports:
   each person's records under new ids.
 
 `--urls` points the same load at a real cluster. Runs on a 4-core, 15 GB
-machine, three nodes in one process, 100 organizations, 30 s of load:
+machine, three nodes in one process, 100 organizations, 30 s of load, before
+root stopped keeping a sign-up's session and before the mirror and sync cuts
+below (not measured again here):
 
 | people | cutover | sign-ups/s (errors) | actions/s of offered | write p50 / p99 | read p99 |
 |---|---|---|---|---|---|
@@ -1161,15 +1191,18 @@ What it shows:
   queueing without bound.
 - **The cutover buys nothing here, and costs sign-ups.** At every size the
   action rate is the same within noise. Sign-ups are 2.4× slower with it on:
-  a sign-up writes root, then puts the session into its group, then notes the
-  sign-in back on root. The write p99 is worse at 1,000 people (376 against
-  21 ms). The app work, on the app groups, is what loads the nodes, and the
+  as measured, a sign-up wrote root, then put the session into its group, then
+  noted the sign-in back on root. Now it writes root once (`CreateAccount`,
+  which records the sign-in) and its session group once (`PutSession`). The
+  write p99 is worse at 1,000 people (376 against 21 ms). The app work, on the app groups, is what loads the nodes, and the
   control plane is far from its limit at these sizes.
-- **Root keeps every sign-up's session with the cutover on.** `PutSession`
-  copies a session root opened into its group but leaves root's copy, which
-  stays until it expires (30 days). So root's snapshot is as large with the
-  cutover as without (about 100 MB per 100,000 people). Moving sessions out of
-  root needs root to drop its copy once the group holds it.
+- **Root kept every sign-up's session with the cutover on, as measured.**
+  `PutSession` copied a session root opened into its group but left root's
+  copy, which stayed until it expired (30 days), so root's snapshot was as
+  large with the cutover as without (about 100 MB per 100,000 people). Root now
+  keeps no copy: `CreateAccount` and `FinishAccountRecovery` carry the session's
+  record only for the node to put into its group. The projection has not been
+  measured again since.
 - **New connections are capped per node.** The sealed transport answers at most
   100 new client sessions per second per node, with a burst of 200
   (`HANDSHAKES_PER_SECOND`, `HANDSHAKE_BURST` in `calimero-sealed`). A sign-up
@@ -1196,15 +1229,17 @@ all at once, 1,000 people signed up, same machine:
 | root log entries/s | 1,814 | 1,072 |
 | sign-ups/s (organization invites) | 346 | 316 |
 
-Sharding makes organization writes 2.4× slower here, for two reasons. Every
-tenant write is mirrored to root (`MirrorTenant`) before it answers, so root
-still takes about 1.4 entries per organization write and each write pays two
-consensus rounds. And every tenant group lives on the same three system voters,
+Sharding made organization writes 2.4× slower here, for two reasons. At the
+time every tenant write was mirrored to root (`MirrorTenant`) before it
+answered, metadata included, so root still took about 1.4 entries per
+organization write and each write paid two consensus rounds (the cuts below
+end that for writes root does not read). And every tenant group lives on the same three system voters,
 so splitting the log adds per-group cost without adding machines: sharding can
 only pay once tenant groups are placed on other nodes than the system voters
 (the design's "Membership and placement", not built), and once root stops taking
-a write for each tenant write (a mirror of only what root reads, written in the
-background).
+a write for each tenant write (a mirror of only what root reads; the cuts below
+did this, though the mirror is still written before the write answers, not in
+the background).
 
 **After the mirror and sync cuts.** Root's mirror of an organization stands its
 metadata in as a same-size placeholder (`tenant_sync::root_view`: other tenants
@@ -1229,13 +1264,15 @@ on root (`sync_tenant`'s `fresh`) beside its own. Placement beyond the system
 voters is what turns the spread into more machines, and that can only be
 measured on separate nodes.
 
-Verdict, for the target of 100,000 people per cluster: the cutover is **not**
-switched on. It does not raise capacity on these measurements and it slows
-sign-ups. The limits found are app work per node (with a collapse past
-saturation), the per-node handshake cap, and the root snapshot's size, which the
-cutover as built does not shrink. Before the cutover is worth flipping:
-root drops the sessions it hands to groups, and sign-ups write root once.
-Before any capacity is promised: a run on separate machines with `--urls`.
+Verdict at the time measured, for the target of 100,000 people per cluster:
+the cutover was **not** worth switching on. It did not raise capacity on these
+measurements and it slowed sign-ups. The limits found were app work per node
+(with a collapse past saturation), the per-node handshake cap, and the root
+snapshot's size, which the cutover as then built did not shrink. The two
+preconditions named then have landed: root keeps no copy of the sessions it
+hands to groups, and a sign-up writes root once. The cutover shipped
+in 1.0.0-rc.40. Before any capacity is promised: a run on separate machines
+with `--urls`.
 
 ## S7 under the mirror design: snapshots, backup, recovery
 
@@ -1261,8 +1298,12 @@ The `Apps` flip changes what S7 needs. **No snapshot format change**: a tenant
 group snapshots and restores as any group does (`calimero-log`'s in-memory
 checkpoint per group), and its machine's role is not in the snapshot — the node
 builds a tenant machine with its role from root's `tenant_groups` when it hosts
-the group (`Node::ensure_tenant_group`), so `SNAPSHOT_FORMAT` stays. `merod
-inspect` already lists every group in the store, tenant groups included.
+the group (`Node::ensure_tenant_group`), so `SNAPSHOT_FORMAT` stays (2). The
+store format did change: format 3 (`calimero_log::STORE_FORMAT`) is the sharded
+store, with root, each tenant group and the session groups holding their own
+rows, and a node refuses a store in any earlier format rather than serve
+organizations no tenant group holds (a hard cutover, no reader for format 2).
+`merod inspect` already lists every group in the store, tenant groups included.
 
 **Backups and the recovery disk read root, which mirrors every tenant.** The
 system backup (a snapshot of group 1) and the recovery disk's `system` and
@@ -1270,17 +1311,21 @@ system backup (a snapshot of group 1) and the recovery disk's `system` and
 organization's record and apps. A cluster founded again from them re-forms each
 tenant group and seeds it from root (`SeedTenant` carries the organization,
 its members' accounts and its apps), so an organization and its apps come back
-whole. What a tenant holds that root does not mirror is lost on such a restore:
-the organization's **invites** (redeemable tokens; their makers make new ones)
-and the **proofs the tenant marked used**, so a consent consumed on a tenant
-shortly before the backup could be logged again within its own expiry. Closing
-the second means mirroring a tenant's used proofs to root (or carrying them in
-the seed); it is open.
+whole. What a tenant holds that root does not mirror, the organization's
+**invites** and the **proofs the tenant marked used**, comes back from the
+tenant group's own backup (`RestoreTenant`, "As shipped" above). One gap
+remains: root mirrors an organization's own metadata only as a same-size
+placeholder (`tenant_sync::root_view`), and neither the seed nor
+`RestoreTenant` carries the real value, so an organization's metadata does not
+come back from such a restore; it is open.
 
 ## Open questions / risks
 
-- **The gating decision: verifying a credential inside a tenant.** This blocks
-  the routing flip. A tenant command's authority is a consent proof
+- **The gating decision: verifying a credential inside a tenant** (decided:
+  the tenant verifies consent against the passkeys its own log holds, from
+  `SeedTenant`, the entry that registers a joining member and the replica of
+  root's accounts, `RootRecord::Account`, trusted at the attestation boundary;
+  "Progress with the cutover on" above). As first posed: a tenant command's authority is a consent proof
   (`proof::verify_consent`) checked against the actor's **credentials**, which
   live in the **root** account directory (one account acts across many orgs). A
   tenant group hosting the command's `apply` does not hold that directory. Baking
@@ -1296,20 +1341,26 @@ the seed); it is open.
   consent-bearing command; it is deliberately not improvised. Account-level
   sessions and `SetOrgMetadata` (no consent proof) do not hit it, but the hot
   org/app/session commands do.
-- **Root read freshness vs. a tenant write's latency.** Reading the fleet quota
+- **Root read freshness vs. a tenant write's latency.** Each tenant write now
+  takes one root read-index round before it is judged (`Node::sync_tenant`),
+  measured in "At scale". As first posed: reading the fleet quota
   from the root group on every `CreateApp` reintroduces a cross-group round;
   caching it needs a staleness bound the quota semantics accept. Quantify before
   committing to synchronous root reads.
-- **Account identity placement.** Whether the account-existence index lives in
-  the root group or is replicated per tenant changes the sign-in path; both
-  satisfy invariant 3 but with different latency.
+- **Account identity placement** (decided: the directory lives on root, and a
+  tenant or session group replicates the accounts its commands name). Whether
+  the account-existence index lives in the root group or is replicated per
+  tenant changes the sign-in path; both satisfy invariant 3 but with different
+  latency.
 - **Rebalancing.** Organizations are created and deleted continuously; a
   tenant-shard-per-org fleet needs the placement and move machinery to retire and
   relocate shards, not only create them.
 - **Blast radius of the cutover.** The split touches the most central log in the
-  system. The shadow-build-and-verify step, the digest check against the source,
-  and the upgrade-path case are the safety net, and must come before any node
-  treats a shard as authoritative.
+  system. It shipped as a hard cutover instead of a migration (genesis starts
+  empty, store format 3 refuses an earlier store, `.github/upgrade-from` names
+  it), so the shadow-build-and-verify step and the digest check against the
+  source were not built; the multi-node validation on separate machines is
+  still open.
 
 This is the highest-risk item in the performance design and the last
 non-sharding ceiling; it is deliberately design-led, and this note plus the seam

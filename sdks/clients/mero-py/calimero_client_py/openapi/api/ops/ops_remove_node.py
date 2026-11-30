@@ -68,6 +68,11 @@ def _parse_response(
 
         return response_428
 
+    if response.status_code == 503:
+        response_503 = Error.from_dict(response.json())
+
+        return response_503
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -94,7 +99,9 @@ def sync_detailed(
     """Remove a node
 
      One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over
-    `__remove_node / { id }`.
+    `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group has not yet followed the
+    system voters (a reconcile after the last membership change): nothing is removed, and the same
+    request succeeds once they have, within a reconcile.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -134,7 +141,9 @@ def sync(
     """Remove a node
 
      One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over
-    `__remove_node / { id }`.
+    `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group has not yet followed the
+    system voters (a reconcile after the last membership change): nothing is removed, and the same
+    request succeeds once they have, within a reconcile.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -169,7 +178,9 @@ async def asyncio_detailed(
     """Remove a node
 
      One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over
-    `__remove_node / { id }`.
+    `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group has not yet followed the
+    system voters (a reconcile after the last membership change): nothing is removed, and the same
+    request succeeds once they have, within a reconcile.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -207,7 +218,9 @@ async def asyncio(
     """Remove a node
 
      One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over
-    `__remove_node / { id }`.
+    `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group has not yet followed the
+    system voters (a reconcile after the last membership change): nothing is removed, and the same
+    request succeeds once they have, within a reconcile.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its

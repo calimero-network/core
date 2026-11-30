@@ -15,7 +15,7 @@ use calimero_client::receipt::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{gate, may_handle_files, ApiResult};
+use super::{may_handle_files, pipeline_gate, ApiResult};
 use crate::attest::AttestationDoc;
 use crate::component::{PipelineRun, PipelineState, RunInputRef, StepState};
 use crate::error::ApiError;
@@ -159,7 +159,7 @@ pub(super) async fn receipt(
     };
     let app_id = node.canonical_app_id(&app_id);
     let app = super::pipelines::component_app(&node, &app_id).await?;
-    let p = gate(&node, &headers, &app, "*", false).await?;
+    let p = pipeline_gate(&node, &headers, &app, false).await?;
     if !node.sys(|s| may_handle_files(s, &app, p.caller.account())) {
         return Err(ApiError::forbidden(
             "only those who handle the app's files read a receipt",
@@ -175,7 +175,7 @@ pub(super) async fn receipt(
                 "receipt": true,
                 "evidence": version == RECEIPT_VERSION_JOBS,
             }),
-            caller: p.caller,
+            caller: p.caller.clone(),
             strong: true,
             min_index: 0,
             via: None,
@@ -187,6 +187,9 @@ pub(super) async fn receipt(
     }
     let source: ReceiptSource =
         serde_json::from_value(answer.result).map_err(|e| ApiError::internal(&e.to_string()))?;
+    if !p.runs_pipeline(&source.run.pipeline) {
+        return Err(ApiError::not_found("no such pipeline run"));
+    }
     if source.run.state == PipelineState::Running {
         return Err(ApiError::new(
             409,

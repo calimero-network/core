@@ -176,7 +176,7 @@ Every generated method, by group (`?` marks an optional argument):
 | `aliasGet({ alias })` | `GET auth/aliases/{alias}` |
 | `aliasList()` | `GET auth/aliases` |
 | `aliasSet({ alias, app })` | `PUT auth/aliases/{alias}` |
-| `apikeyCreate({ label?, apps?, methods?, readOnly?, allowConfirm?, ttlSecs?, upgrades? })` (step-up) | `POST auth/apikeys` |
+| `apikeyCreate({ label?, apps?, methods?, pipelines?, readOnly?, allowConfirm?, ttlSecs?, upgrades? })` (step-up) | `POST auth/apikeys` |
 | `apikeyList()` | `GET auth/apikeys` |
 | `apikeyRevoke({ key })` (step-up) | `DELETE auth/apikeys/{key}` |
 | `loginBegin({ origin? })` | `POST auth/passkey/login/begin` |

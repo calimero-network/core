@@ -3,6 +3,8 @@
 //! under the app's file key and to a job node (`wrap`). Plaintext exists only
 //! inside the TD.
 
+use zeroize::Zeroizing;
+
 use crate::backup::tag;
 
 mod wrap;
@@ -23,8 +25,8 @@ pub fn sealed_len(size: u64) -> u64 {
 
 /// The noise seed of a run: the same for every attempt, so a retry draws the same noise.
 #[must_use]
-pub fn noise_seed(file_key: &[u8; 32], run_id: &str) -> [u8; 32] {
-    tag(file_key, format!("calimero.compute.seed.v1|{run_id}"))
+pub fn noise_seed(file_key: &[u8; 32], run_id: &str) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(tag(file_key, format!("calimero.compute.seed.v1|{run_id}")))
 }
 
 /// The capability a job presents for one attempt of a run; any replica can derive it.
@@ -55,6 +57,11 @@ mod tests {
         assert_eq!(noise_seed(&key, "run-1"), noise_seed(&key, "run-1"));
         assert_ne!(noise_seed(&key, "run-1"), noise_seed(&key, "run-2"));
         assert_ne!(noise_seed(&key, "run-1"), noise_seed(&[2u8; 32], "run-1"));
+    }
+
+    #[test]
+    fn the_noise_seed_is_wiped_when_dropped() {
+        let _wiped_on_drop: Zeroizing<[u8; 32]> = noise_seed(&[1u8; 32], "run-1");
     }
 
     #[test]

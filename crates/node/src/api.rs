@@ -796,6 +796,28 @@ impl Principal {
         self.api_key.as_ref().is_some_and(|k| k.upgrades.is_some())
     }
 
+    /// Whether the caller is a pipeline key ([`ApiKeyRecord::pipelines`]).
+    pub(crate) fn pipeline_key(&self) -> bool {
+        self.api_key.as_ref().is_some_and(|k| k.pipelines.is_some())
+    }
+
+    /// The name the caller's uploads are recorded under: the account, and for a pipeline key
+    /// the account with the key, so what the key uploads is its own.
+    pub(crate) fn uploader(&self) -> Option<String> {
+        let account = self.caller.account()?;
+        Some(
+            match self.api_key.as_ref().filter(|k| k.pipelines.is_some()) {
+                Some(k) => crate::node::key_uploader(account, &k.key_id),
+                None => account.to_owned(),
+            },
+        )
+    }
+
+    /// Whether the caller may reach `pipeline`'s runs: only a pipeline key is held to names.
+    pub(crate) fn runs_pipeline(&self, pipeline: &str) -> bool {
+        self.api_key.as_ref().is_none_or(|k| k.runs(pipeline))
+    }
+
     /// The package a session opened on that package's frontend origin is
     /// bound to: it reaches that package's apps only.
     pub(crate) fn bound_app(&self) -> Option<&str> {
@@ -1011,13 +1033,20 @@ async fn holder(node: &Node, headers: &HeaderMap) -> Result<Principal, ApiError>
     Ok(p)
 }
 
-/// Who is calling, refusing an upgrade key: such a key upgrades one app
-/// (`POST /apps/{app}/upgrade`, [`credential`]) and is refused everywhere
-/// else, reads included.
+/// Who is calling, refusing a key made for one thing: an upgrade key upgrades one app
+/// (`POST /apps/{app}/upgrade`, [`credential`]) and a pipeline key reaches only what
+/// [`gate`] and [`pipeline_gate`] admit. Both are refused everywhere else, reads included.
 async fn principal(node: &Node, headers: &HeaderMap) -> Result<Option<Principal>, ApiError> {
     let p = credential(node, headers).await?;
     if p.as_ref().is_some_and(Principal::upgrade_key) {
         return Err(upgrade_key_only());
+    }
+    if p.as_ref().is_some_and(Principal::pipeline_key) {
+        return Err(ApiError::new(
+            403,
+            "PIPELINE_KEY_ONLY",
+            "this API key runs pipelines: it reaches their runs and the methods it names",
+        ));
     }
     // A visitor's credential opens its instance's public methods (`gate`) and nothing else.
     if p.as_ref()
@@ -1917,6 +1946,28 @@ async fn gate(
     method: &str,
     write: bool,
 ) -> Result<Principal, ApiError> {
+    gate_for(node, headers, app, method, write, false).await
+}
+
+/// [`gate`] for a pipeline run route, which needs `*` of a method-scoped key. A pipeline key
+/// passes whatever its methods: the route holds it to its names ([`Principal::runs_pipeline`]).
+async fn pipeline_gate(
+    node: &Node,
+    headers: &HeaderMap,
+    app: &crate::types::AppRecord,
+    write: bool,
+) -> Result<Principal, ApiError> {
+    gate_for(node, headers, app, "*", write, true).await
+}
+
+async fn gate_for(
+    node: &Node,
+    headers: &HeaderMap,
+    app: &crate::types::AppRecord,
+    method: &str,
+    write: bool,
+    pipeline_route: bool,
+) -> Result<Principal, ApiError> {
     // The organization's own state (members, roles, teams) lives in its tenant group, which
     // root's round in `credential` does not cover: both rounds run together.
     let (p, _org_fresh) = tokio::join!(credential(node, headers), node.org_fresh(&app.org));
@@ -1965,10 +2016,7 @@ async fn gate(
         if !key_scoped_to(k, &app.app_id) {
             return Err(key_not_scoped());
         }
-        if k.methods
-            .as_ref()
-            .is_some_and(|m| !m.iter().any(|x| x == method || x == "*"))
-        {
+        if !(pipeline_route && k.pipelines.is_some()) && !k.calls(method) {
             return Err(ApiError::forbidden("API key not scoped to this method"));
         }
     }

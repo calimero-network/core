@@ -32,6 +32,7 @@ class ApiKey:
             read_only (bool):
             allow_confirm (bool):
             expires_at (int):
+            pipelines (Union[Unset, list[str]]):
             upgrades (Union[Unset, ApiKeyUpgrades]):
     """
 
@@ -43,6 +44,7 @@ class ApiKey:
     read_only: bool
     allow_confirm: bool
     expires_at: int
+    pipelines: Union[Unset, list[str]] = UNSET
     upgrades: Union[Unset, "ApiKeyUpgrades"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -75,6 +77,10 @@ class ApiKey:
 
         expires_at = self.expires_at
 
+        pipelines: Union[Unset, list[str]] = UNSET
+        if not isinstance(self.pipelines, Unset):
+            pipelines = self.pipelines
+
         upgrades: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.upgrades, Unset):
             upgrades = self.upgrades.to_dict()
@@ -93,6 +99,8 @@ class ApiKey:
                 "expiresAt": expires_at,
             }
         )
+        if pipelines is not UNSET:
+            field_dict["pipelines"] = pipelines
         if upgrades is not UNSET:
             field_dict["upgrades"] = upgrades
 
@@ -145,6 +153,8 @@ class ApiKey:
 
         expires_at = d.pop("expiresAt")
 
+        pipelines = cast(list[str], d.pop("pipelines", UNSET))
+
         _upgrades = d.pop("upgrades", UNSET)
         upgrades: Union[Unset, ApiKeyUpgrades]
         if isinstance(_upgrades, Unset):
@@ -161,6 +171,7 @@ class ApiKey:
             read_only=read_only,
             allow_confirm=allow_confirm,
             expires_at=expires_at,
+            pipelines=pipelines,
             upgrades=upgrades,
         )
 
