@@ -242,6 +242,61 @@ pub(crate) fn update_clock_shift() -> u64 {
     UPDATE_CLOCK_SHIFT.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Nodes whose leader answers a run list without the pipelines a key names, by public URL.
+static EVERY_RUN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url`, as an app's leader, ignore the pipeline names a pipeline key's
+/// run list asks for, so a test sees the API keep only the runs the key reaches.
+pub fn list_every_run(public_url: &str, on: bool) {
+    if let Ok(mut l) = EVERY_RUN.lock() {
+        l.retain(|u| u != public_url);
+        if on {
+            l.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`list_every_run`] is on for the node at `public_url`.
+pub(crate) fn lists_every_run(public_url: &str) -> bool {
+    EVERY_RUN
+        .lock()
+        .is_ok_and(|l| l.iter().any(|u| u == public_url))
+}
+
+/// Nodes whose leader ignores the `fileIds` ask of a pipeline key's file read, as an older leader
+/// does, by public URL.
+static NO_FILE_IDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url`, as an app's leader, answer a `fileIds` ask as a run list.
+pub fn ignore_file_ids(public_url: &str, on: bool) {
+    if let Ok(mut l) = NO_FILE_IDS.lock() {
+        l.retain(|u| u != public_url);
+        if on {
+            l.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`ignore_file_ids`] is on for the node at `public_url`.
+pub(crate) fn ignores_file_ids(public_url: &str) -> bool {
+    NO_FILE_IDS
+        .lock()
+        .is_ok_and(|l| l.iter().any(|u| u == public_url))
+}
+
+/// The scans of a pipeline key's reachable files the API has made in this process.
+static KEY_SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts one scan of the runs a pipeline key's files come from.
+pub(crate) fn count_key_scan() {
+    let _prev = KEY_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How many such scans the API has made, so a test sees what a read costs the leader.
+pub fn key_scans() -> u64 {
+    KEY_SCANS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -113,8 +113,17 @@ pub enum ApiKeyCmd {
         contexts: Vec<String>,
         /// Only these methods (`*` for any), comma-separated or repeated;
         /// alone, any instance's.
-        #[arg(long, value_delimiter = ',', value_parser = non_empty_method)]
+        #[arg(long, value_delimiter = ',', value_parser = non_empty_name)]
         methods: Vec<String>,
+        /// A pipeline key: starts, reads and cancels runs of these pipelines of the
+        /// `--instance`s, comma-separated or repeated, and calls only `--methods`.
+        #[arg(
+            long,
+            value_delimiter = ',',
+            value_parser = non_empty_name,
+            requires = "contexts"
+        )]
+        pipelines: Vec<String>,
         #[arg(long)]
         read_only: bool,
         #[arg(long)]
@@ -122,7 +131,7 @@ pub enum ApiKeyCmd {
         /// An upgrade key, for CI: it upgrades this instance to signed
         /// releases of its package (`instance update --version`) and does
         /// nothing else. Takes no other scope.
-        #[arg(long, conflicts_with_all = ["contexts", "methods", "read_only"])]
+        #[arg(long, conflicts_with_all = ["contexts", "methods", "pipelines", "read_only"])]
         upgrades: Option<String>,
         /// With `--upgrades`: the package whose releases it may move the
         /// instance to (default: the one it runs).
@@ -142,10 +151,10 @@ pub enum ApiKeyCmd {
     },
 }
 
-fn non_empty_method(m: &str) -> Result<String, String> {
-    match m.trim() {
-        "" => Err("a method name is empty".to_owned()),
-        m => Ok(m.to_owned()),
+fn non_empty_name(name: &str) -> Result<String, String> {
+    match name.trim() {
+        "" => Err("a name is empty".to_owned()),
+        name => Ok(name.to_owned()),
     }
 }
 
@@ -198,6 +207,7 @@ pub async fn run(cmd: AccountCmd, env: &Env) -> eyre::Result<Value> {
             label,
             contexts,
             methods,
+            pipelines,
             read_only,
             ttl_secs,
             upgrades,
@@ -219,6 +229,7 @@ pub async fn run(cmd: AccountCmd, env: &Env) -> eyre::Result<Value> {
                 label: Some(label),
                 apps: (!apps.is_empty()).then_some(apps),
                 methods: (!methods.is_empty()).then_some(methods),
+                pipelines: (!pipelines.is_empty()).then_some(pipelines),
                 read_only: Some(read_only),
                 ttl_secs,
                 upgrades,
@@ -289,6 +300,15 @@ mod tests {
     fn an_empty_method_name_is_refused() {
         assert!(methods(&["--methods", "get,,set"]).is_err());
         assert!(methods(&["--methods", ""]).is_err());
+    }
+
+    #[test]
+    fn pipelines_are_named_for_instances_and_never_on_an_upgrade_key() {
+        let create = |args: &[&str]| methods(args).map(|_| ());
+        assert!(create(&["--instance", "docs", "--pipelines", "a,b"]).is_ok());
+        assert!(create(&["--pipelines", "a"]).is_err());
+        assert!(create(&["--instance", "docs", "--pipelines", "a,,b"]).is_err());
+        assert!(create(&["--upgrades", "notes", "--pipelines", "a"]).is_err());
     }
 
     #[test]
