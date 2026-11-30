@@ -6622,7 +6622,7 @@ impl SystemCmd {
             Self::SyncTenantMarks { .. } => Area::Orgs,
             Self::SyncTenantRoot { .. } | Self::MirrorTenant { .. } => Area::Orgs,
             Self::MarkGroupsFormed { .. } => Area::Orgs,
-            Self::BindInvite { .. } => Area::Orgs,
+            Self::BindInvite { .. } | Self::UnbindInvite { .. } => Area::Orgs,
             Self::SetOrgMetadata { .. } => Area::Orgs,
             Self::SetMemberMetadata { .. } => Area::Orgs,
             Self::SetAppMetadata { .. } => Area::Apps,
@@ -6808,7 +6808,7 @@ impl SystemCmd {
             Self::CreateInvite { invite, .. } => Scope::Org(invite.org.clone()),
             Self::RedeemInvite { org: Some(org), .. } => Scope::Org(org.clone()),
             // The invite routing directory is cluster-wide root state.
-            Self::BindInvite { .. } => Scope::Cluster,
+            Self::BindInvite { .. } | Self::UnbindInvite { .. } => Scope::Cluster,
             // A new app carries its org directly.
             Self::CreateApp { app, .. } => Scope::Org(app.org.clone()),
             // An organization's release and outbound approvals; the operator's
@@ -8763,6 +8763,14 @@ pub enum SystemCmd {
         invite_key: String,
         org: OrgId,
     },
+    /// Drop `invite_key` from the root routing directory once its invite is used up or
+    /// revoked on `org`'s tenant group (`Node::unbind_if_spent`); a key bound to another
+    /// organization is left. Carries no authority, as `BindInvite`
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    UnbindInvite {
+        invite_key: String,
+        org: OrgId,
+    },
     SetOrgMetadata {
         org: OrgId,
         metadata: Value,
@@ -9416,8 +9424,10 @@ impl SystemMachine {
     /// The system machine of the cluster named `cluster`, serving `role`.
     #[must_use]
     pub(crate) fn new(cluster: String, role: shard::ShardId) -> Self {
-        let mut state = SystemState::default();
-        state.own_org = role.tenant_org();
+        let state = SystemState {
+            own_org: role.tenant_org(),
+            ..SystemState::default()
+        };
         Self {
             cluster,
             state,

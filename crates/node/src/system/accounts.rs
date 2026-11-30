@@ -228,15 +228,12 @@ fn check_sign_up_invite(
     account: &Account,
     redemption: &SignUpRedemption,
 ) -> Result<(), Rejection> {
-    // An organization invite on its tenant group is named by
-    // root's routing directory; the tenant judges it when it redeems it.
+    // An organization invite on its tenant group is named by root's routing directory,
+    // and admits the account only once the tenant spent a use of it for this account.
     if !state.invites.contains_key(&redemption.invite_key)
         && !state.sign_up_invites.contains_key(&redemption.invite_key)
-        && !state.invite_org.contains_key(&redemption.invite_key)
     {
-        return Err(Rejection::sign_up(
-            "this invite was used up, revoked or never existed",
-        ));
+        let _org = reserved_org(state, &redemption.invite_key, &account.account_id)?;
     }
     let redeemed = crate::proof::verify_invite_redeem(
         &redemption.invite_key,
@@ -612,6 +609,35 @@ fn stamp_sign_up_times(account: &mut Account, refresh: Option<&mut RefreshGrant>
     }
 }
 
+/// The organization whose tenant-held invite `invite_key` admits sign-up `account_id`: the
+/// tenant spent a use of it for this account before the account was created (the
+/// redemption registers it a member, and root's mirror of the organization holds it so), so
+/// one use admits one account however many sign-ups present the token at once. Root's
+/// routing directory (`invite_org`) only names the organization; it admits no one.
+///
+/// # Errors
+/// The invite names no organization root knows, or no use of it was spent for this account.
+fn reserved_org(
+    state: &SystemState,
+    invite_key: &str,
+    account_id: &str,
+) -> Result<OrgId, Rejection> {
+    let org = state
+        .invite_org
+        .get(invite_key)
+        .ok_or_else(|| Rejection::sign_up("this invite was used up, revoked or never existed"))?;
+    if !state
+        .orgs
+        .get(org)
+        .is_some_and(|o| o.members.contains_key(account_id))
+    {
+        return Err(Rejection::sign_up(
+            "the invite was not redeemed for this account: it was used up, revoked or never existed",
+        ));
+    }
+    Ok(org.clone())
+}
+
 /// Spend the invite a sign-up presented: its proof, then an organization's
 /// invite (answering the organization) or a sign-up invite.
 fn redeem_sign_up_invite(
@@ -635,7 +661,11 @@ fn redeem_sign_up_invite(
         (Admission::OrgInvite, Some(redemption))
             if !state.invites.contains_key(&redemption.invite_key) =>
         {
-            Ok(state.invite_org.get(&redemption.invite_key).cloned())
+            Ok(Some(reserved_org(
+                state,
+                &redemption.invite_key,
+                account_id,
+            )?))
         }
         (Admission::OrgInvite, Some(redemption)) => Ok(Some(state.redeem_org_invite(
             &redemption.invite_key,

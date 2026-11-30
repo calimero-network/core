@@ -1502,6 +1502,7 @@ pub(crate) async fn redeem_invite(node: &Node, account: String, token: &str) -> 
             s.accounts.get(&account).cloned().map(Box::new),
         )
     });
+    let bound = org.clone().map(|o| (invite_key.clone(), o));
     let v = node
         .sys_write(&SystemCmd::RedeemInvite {
             invite_key,
@@ -1514,6 +1515,9 @@ pub(crate) async fn redeem_invite(node: &Node, account: String, token: &str) -> 
             redeemer,
         })
         .await?;
+    if let Some((key, org)) = bound {
+        node.unbind_if_spent(&key, &org).await;
+    }
     Ok(Json(v))
 }
 
@@ -1603,12 +1607,13 @@ pub(crate) async fn revoke_invite(
     let consent = org_consent(node, p, &org, "__revoke_invite", &args, confirm).await?;
     let _ok = node
         .sys_write(&SystemCmd::RevokeInvite {
-            org,
-            invite_key: key,
+            org: org.clone(),
+            invite_key: key.clone(),
             actor,
             consent,
         })
         .await?;
+    node.unbind_if_spent(&key, &org).await;
     Ok(Json(json!({})))
 }
 

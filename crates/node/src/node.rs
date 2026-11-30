@@ -4032,6 +4032,56 @@ impl Node {
         }
     }
 
+    /// Wait until root's mirror of organization `org` holds `account` as a member, mirroring
+    /// the tenant again while it does not: a sign-up through an organization invite is
+    /// admitted by root only once the tenant's redemption for it is mirrored there
+    /// (`accounts::reserved_org`). `503` past `SYSTEM_WRITE_TIMEOUT`.
+    pub(crate) async fn await_mirrored_member(
+        &self,
+        org: &str,
+        account: &str,
+    ) -> Result<(), ApiError> {
+        let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
+        loop {
+            let _caught_up = self.sys_fresh().await;
+            if self.sys(|s| {
+                s.orgs
+                    .get(org)
+                    .is_some_and(|o| o.members.contains_key(account))
+            }) {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(ApiError::unavailable(
+                    "the organization's invite was redeemed but root has not recorded it yet; try again",
+                ));
+            }
+            if let Some(index) = self.hosted_tenant(org).map(|g| g.applied()) {
+                Box::pin(self.mirror_tenant(org, index)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Drop `invite_key` from root's routing directory once its tenant no longer holds the
+    /// invite (used up or revoked): the directory names live invites only. Best effort: a
+    /// stale entry admits no one (`accounts::reserved_org`) and routes a redemption to a
+    /// tenant that refuses it.
+    pub(crate) async fn unbind_if_spent(&self, invite_key: &str, org: &str) {
+        let _fresh = self.org_fresh(org).await;
+        let gone = self
+            .hosted_tenant(org)
+            .is_some_and(|g| g.read_local(|m, _| !m.state.invites.contains_key(invite_key)));
+        if gone {
+            let _unbound = self
+                .sys_write(&SystemCmd::UnbindInvite {
+                    invite_key: invite_key.to_owned(),
+                    org: org.to_owned(),
+                })
+                .await;
+        }
+    }
+
     /// Bring root's mirror of organization `org`'s records to its tenant group
     /// as of tenant index `index` (`MirrorTenant`, `system::tenant_sync`), after
     /// the tenant applied a command that may change them, so root's machinery

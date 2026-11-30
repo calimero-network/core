@@ -656,6 +656,12 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             let _prev = state.invite_org.insert(invite_key, org);
             Ok(Value::Null)
         }
+        SystemCmd::UnbindInvite { invite_key, org } => {
+            if state.invite_org.get(&invite_key) == Some(&org) {
+                let _gone = state.invite_org.remove(&invite_key);
+            }
+            Ok(Value::Null)
+        }
         SystemCmd::RenameOrg {
             org, name, actor, ..
         } => rename_org(state, org, name, &actor),

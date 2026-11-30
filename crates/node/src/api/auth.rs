@@ -461,9 +461,38 @@ async fn sign_up_confirmed(
         signature: crate::proof::sign_invite_redeem(token, &account_id, now),
         clamp_grants,
     });
-    let redeem_on_tenant = invite
-        .as_ref()
-        .map(|r| (r.invite_key.clone(), r.signature.clone()));
+    // An organization invite lives on its tenant group, where its uses are: spend one for
+    // this account there first (the tenant registers it a member, from the account the entry
+    // carries), and root admits the account only once its mirror of the organization holds
+    // that member (`accounts::reserved_org`). One use admits one account, however many
+    // sign-ups present the token at once.
+    let mut spent = None;
+    if let Some(r) = &invite {
+        let org_of = || node.sys(|s| s.invite_org.get(&r.invite_key).cloned());
+        let org = match org_of() {
+            Some(org) => Some(org),
+            None => {
+                let _caught_up = node.sys_fresh().await;
+                org_of()
+            }
+        };
+        if let Some(org) = org.filter(|_| node.sys(|s| !s.invites.contains_key(&r.invite_key))) {
+            let _joined = node
+                .sys_write(&SystemCmd::RedeemInvite {
+                    invite_key: r.invite_key.clone(),
+                    signature: r.signature.clone(),
+                    account: account_id.clone(),
+                    now,
+                    free_when_unchanged: false,
+                    clamp_grants,
+                    org: Some(org.clone()),
+                    redeemer: Some(account.clone()),
+                })
+                .await?;
+            node.await_mirrored_member(&org, &account_id).await?;
+            spent = Some((r.invite_key.clone(), org));
+        }
+    }
     let record = session.record(&account_id, &passkey, app, origin, registration);
     let _ok = node
         .sys_write(&SystemCmd::CreateAccount {
@@ -488,40 +517,10 @@ async fn sign_up_confirmed(
         },
     )
     .await?;
-    // An organization invite lives on its tenant group:
-    // root admitted the account by its directory, the tenant redeems it now.
-    if let Some((invite_key, signature)) = redeem_on_tenant {
-        let read = || {
-            node.sys(|s| {
-                (
-                    s.invite_org.get(&invite_key).cloned(),
-                    s.accounts.get(&account_id).cloned().map(Box::new),
-                )
-            })
-        };
-        // The account was created through root's leader, which answers before
-        // this node's replica applies it: catch up when either is missing, or
-        // the tenant is handed no account to register (and refuses it), or the
-        // redemption is skipped and the person never joins.
-        let (mut org, mut redeemer) = read();
-        if org.is_none() || redeemer.is_none() {
-            let _caught_up = node.sys_fresh().await;
-            (org, redeemer) = read();
-        }
-        if org.is_some() {
-            let _joined = node
-                .sys_write(&SystemCmd::RedeemInvite {
-                    invite_key,
-                    signature,
-                    account: account_id.clone(),
-                    now,
-                    free_when_unchanged: false,
-                    clamp_grants,
-                    org,
-                    redeemer,
-                })
-                .await?;
-        }
+    // Root admitted the account by the use spent for it: the directory entry goes once the
+    // invite has no use left.
+    if let Some((key, org)) = spent {
+        node.unbind_if_spent(&key, &org).await;
     }
     Ok(session_answer(&account_id, &token, &session))
 }

@@ -990,7 +990,8 @@ impl SystemCmd {
             | Self::NoteSignIn { .. }
             | Self::MarkGroupsFormed { .. }
             | Self::RevokeShardSessions { .. }
-            | Self::BindInvite { .. } => Vec::new(),
+            | Self::BindInvite { .. }
+            | Self::UnbindInvite { .. } => Vec::new(),
             Self::CreateInvite { invite, .. } => {
                 invite_features(invite.all_apps, invite.capabilities.is_some())
             }

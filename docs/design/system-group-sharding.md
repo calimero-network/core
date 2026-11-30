@@ -541,7 +541,14 @@ with the cutover off, so all behaviour-preserving until the final flip):
 - **Invites and redemption on the tenant.** `CreateInvite` stores the invite on
   the org's tenant group; a root `invite_org` directory (`BindInvite`) maps the
   bearer token to its org so `RedeemInvite` routes there, carrying the redeemer's
-  account identity so the tenant registers them from the entry. The peer-forward
+  account identity so the tenant registers them from the entry. A sign-up through
+  such an invite redeems it on the tenant **before** root creates the account, and
+  root admits the account only once its mirror of the org holds it as a member
+  (`accounts::reserved_org`), so one use admits one account however many sign-ups
+  present the token at once (regression:
+  `sign_up::a_single_use_org_invite_admits_one_of_many_sign_ups_at_once`: 7
+  accounts from a single-use invite before). The directory entry is dropped
+  (`UnbindInvite`) once the tenant no longer holds the invite (used up or revoked). The peer-forward
   handler routes a forwarded command to its shard; the component host functions
   (`org-role`, `in-team`, `orgs-of`) read the org from its shard.
 - **Access gates read the org from its shard.** `Node::sys_with_org` hands a gate
