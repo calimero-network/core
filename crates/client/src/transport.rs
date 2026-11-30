@@ -141,45 +141,36 @@ impl Request {
         matches!(&self.body, Body::Json(Value::Object(b)) if b.contains_key("confirm"))
     }
 
-    /// The app whose leader this request is best sent to: a call or a strong view
-    /// (`POST apps/{app}/intents`, `apps/{app}/views`, `apps/{app}/methods/{method}`, the
-    /// last two unless the body asks for `consistency: "stale"`). `None` for any other.
-    fn leader_app(&self) -> Option<&str> {
+    /// The app and method of a call, the requests a leader is worth sending to: `POST
+    /// apps/{app}/intents` (the body's `method`) or `apps/{app}/methods/{method}`. `None` for
+    /// any other, views included: a replica answers a strong view itself after one small
+    /// round to the leader, and keeps reads spread across the replicas.
+    fn leader_call(&self) -> Option<(&str, &str)> {
         if self.method != Method::POST {
             return None;
         }
         let path = self.relative_path().split('?').next().unwrap_or_default();
-        let rest = path.strip_prefix("apps/")?;
-        let (app, route) = rest.split_once('/')?;
-        let call = match route.split_once('/') {
-            None if route == "intents" => true,
-            None if route == "views" => false,
-            Some(("methods", method)) if !method.is_empty() && !method.contains('/') => false,
+        let (app, route) = path.strip_prefix("apps/")?.split_once('/')?;
+        let method = match route.split_once('/') {
+            None if route == "intents" => match &self.body {
+                Body::Json(Value::Object(b)) => b.get("method").and_then(Value::as_str)?,
+                _ => return None,
+            },
+            Some(("methods", method)) if !method.contains('/') => method,
             _ => return None,
         };
-        let stale = matches!(
-            &self.body,
-            Body::Json(Value::Object(b)) if b.get("consistency").and_then(Value::as_str) == Some("stale")
-        );
-        (!app.is_empty() && (call || !stale)).then_some(app)
+        (!app.is_empty() && !method.is_empty()).then_some((app, method))
     }
 
-    /// Whether this request may be sent again to another node after one failed to answer it:
-    /// a view, or a call that carries its idempotency key (the node answers a second send
-    /// from the first one's record), never one that carries a passkey's approval.
+    /// Whether this call may be sent again to another node after one failed to answer it: it
+    /// carries its idempotency key (the node answers a second send from the first one's
+    /// record), and no passkey's approval (`confirm`), whose challenge is single-use.
     fn resendable(&self) -> bool {
-        if self.carries_confirm() {
-            return false;
-        }
-        let key = matches!(
+        matches!(
             &self.body,
-            Body::Json(Value::Object(b)) if b.get("idempotencyKey").is_some_and(Value::is_string)
-        );
-        key || self
-            .relative_path()
-            .split('?')
-            .next()
-            .is_some_and(|p| p.ends_with("/views"))
+            Body::Json(Value::Object(b))
+                if b.get("idempotencyKey").is_some_and(Value::is_string) && !b.contains_key("confirm")
+        )
     }
 }
 
@@ -230,14 +221,84 @@ pub(crate) fn sealed_error(e: eyre::Report) -> Error {
 }
 
 /// The response header in which a replica that does not lead an app names the node that
-/// does, on a call or strong view it answered: where [`Transport::follow_leaders`] sends the
-/// app's next ones
+/// does, on a call it answered (forwarded): where [`Transport::follow_leaders`] may send the
+/// method's next calls
 /// ([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
 pub const LEADER_HEADER: &str = "x-calimero-leader";
 
 /// Most apps whose leader a transport remembers, and most leader channels it keeps open; past
 /// either, it forgets them all and learns them again from the next answers.
 pub const MAX_LEADER_HINTS: usize = 256;
+
+/// Most methods of one app a transport sends to its leader; past it, it forgets them and learns
+/// them again.
+pub const MAX_FOLLOWED_METHODS: usize = 64;
+
+/// Every this many calls of an app, a call goes the way that measured slower, so both
+/// measurements stay current as the network changes.
+pub const PROBE_EVERY: u64 = 16;
+
+/// The weight of a call's latency in its way's moving average.
+const LATENCY_WEIGHT: f64 = 0.2;
+
+/// Where one app's calls go: its leader, or the node the transport connected to (which
+/// forwards them), whichever answered faster lately
+/// ([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
+#[derive(Debug)]
+pub(crate) struct Route {
+    leader: Url,
+    /// The methods a node answered with [`LEADER_HEADER`]: calls, never views.
+    methods: std::collections::HashSet<String>,
+    /// Moving averages of a call's latency, in milliseconds: through the node connected to,
+    /// and to the leader.
+    here_ms: Option<f64>,
+    leader_ms: Option<f64>,
+    /// Whether the leader's first call, which opens its channel (attestation, handshake), was
+    /// left out of `leader_ms`.
+    warm: bool,
+    sent: u64,
+}
+
+impl Route {
+    pub(crate) fn new(leader: Url) -> Self {
+        Self {
+            leader,
+            methods: std::collections::HashSet::new(),
+            here_ms: None,
+            leader_ms: None,
+            warm: false,
+            sent: 0,
+        }
+    }
+
+    /// Whether the next call goes to the leader: until the leader has a measurement, yes;
+    /// then the way with the lower average, except every [`PROBE_EVERY`]th call, which takes
+    /// the other.
+    pub(crate) fn goes_to_leader(&mut self) -> bool {
+        self.sent += 1;
+        let probe = self.sent.is_multiple_of(PROBE_EVERY);
+        let leader_faster = match (self.leader_ms, self.here_ms) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(leader), Some(here)) => leader < here,
+        };
+        leader_faster != probe
+    }
+
+    /// Count a call that took `ms`, to the leader or through the node connected to.
+    pub(crate) fn record(&mut self, to_leader: bool, ms: f64) {
+        if to_leader && !self.warm {
+            self.warm = true;
+            return;
+        }
+        let average = if to_leader {
+            &mut self.leader_ms
+        } else {
+            &mut self.here_ms
+        };
+        *average = Some(average.map_or(ms, |a| a + LATENCY_WEIGHT * (ms - a)));
+    }
+}
 
 /// The credential a transport's requests carry, shared with the channels it opens to the apps'
 /// leaders, so a sign-in, a refresh or a `forget` holds for every node it talks to.
@@ -252,11 +313,11 @@ struct Held {
     refreshing: tokio::sync::Mutex<()>,
 }
 
-/// The leaders a transport learned ([`LEADER_HEADER`]): each app's, and one channel per
+/// The leaders a transport learned ([`LEADER_HEADER`]): each app's route, and one channel per
 /// leader node.
 #[derive(Default)]
 struct Leaders {
-    by_app: HashMap<String, Url>,
+    routes: HashMap<String, Route>,
     channels: HashMap<Url, Arc<Transport>>,
 }
 
@@ -268,8 +329,7 @@ pub struct Transport {
     sealed: Arc<SealedTransport>,
     policy: Policy,
     held: Arc<Held>,
-    /// Whether calls and strong views go to the app's leader once a node named it
-    /// ([`Self::follow_leaders`]).
+    /// Whether calls may go to the app's leader once a node named it ([`Self::follow_leaders`]).
     follow: AtomicBool,
     leaders: std::sync::Mutex<Leaders>,
 }
@@ -321,11 +381,12 @@ impl Transport {
         }
     }
 
-    /// Send each app's calls and strong views to its leader once a node named it
-    /// ([`LEADER_HEADER`]), sparing the forward a node that does not lead makes; the leader
-    /// is attested under this transport's policy first, as any node is. A leader that cannot
-    /// be reached or answers `421` is forgotten, and the request goes to this transport's node.
-    /// Off by default: every request goes to the node this transport connected to.
+    /// Send an app's calls to its leader, once a node named it ([`LEADER_HEADER`]), when that
+    /// answers faster than through this transport's node, which forwards them ([`Route`]):
+    /// a client near the leader skips the forward, one far from it keeps its nearby node.
+    /// The leader is attested under this transport's policy first, as any node is. A leader
+    /// that cannot be reached or answers `421` is forgotten, and the call goes to this
+    /// transport's node. Views always go to this transport's node. Off by default.
     pub fn follow_leaders(&self, follow: bool) {
         self.follow.store(follow, Ordering::Relaxed);
         if !follow {
@@ -420,18 +481,21 @@ impl Transport {
     /// ([`Error::Transport`]); a sealed envelope it refuses as too large is
     /// [`Error::Api`] `413 TOO_LARGE`.
     pub async fn send(&self, req: Request) -> Result<reqwest::Response> {
-        let app = if self.follow.load(Ordering::Relaxed) {
-            req.leader_app().map(str::to_owned)
+        let call = if self.follow.load(Ordering::Relaxed) {
+            req.leader_call()
+                .map(|(app, method)| (app.to_owned(), method.to_owned()))
         } else {
             None
         };
-        let Some(app) = app else {
+        let Some((app, method)) = call else {
             return self.send_here(req).await;
         };
-        if let Some(leader) = self.leader_of(&app) {
+        if let Some(leader) = self.leader_for(&app, &method) {
+            let started = std::time::Instant::now();
             match leader.send_here(req.clone()).await {
                 Ok(resp) if resp.status().as_u16() != 421 => {
-                    self.learn_leader(&app, &resp);
+                    self.timed(&app, true, started);
+                    self.learn_leader(&app, &method, &resp);
                     return Ok(resp);
                 }
                 Ok(resp) => {
@@ -448,22 +512,39 @@ impl Transport {
                 }
             }
         }
+        let started = std::time::Instant::now();
         let resp = self.send_here(req).await?;
-        self.learn_leader(&app, &resp);
+        self.learn_leader(&app, &method, &resp);
+        if resp.status().is_success() {
+            self.timed(&app, false, started);
+        }
         Ok(resp)
     }
 
-    /// The channel to `app`'s leader, when a node named one other than this transport's.
-    fn leader_of(&self, app: &str) -> Option<Arc<Transport>> {
-        let leaders = self.leaders();
-        let url = leaders.by_app.get(app)?;
-        leaders.channels.get(url).cloned()
+    /// The channel to `app`'s leader when `method`'s next call goes there ([`Route::goes_to_leader`]).
+    fn leader_for(&self, app: &str, method: &str) -> Option<Arc<Transport>> {
+        let mut leaders = self.leaders();
+        let route = leaders.routes.get_mut(app)?;
+        if !route.methods.contains(method) || !route.goes_to_leader() {
+            return None;
+        }
+        let url = route.leader.clone();
+        leaders.channels.get(&url).cloned()
     }
 
-    /// Remember the leader `resp` names for `app` ([`LEADER_HEADER`]), opening a channel to it
-    /// that shares this transport's credential; one naming this transport's node forgets it.
-    /// An answer that names none leaves what is known.
-    fn learn_leader(&self, app: &str, resp: &reqwest::Response) {
+    /// Count a call of `app` begun at `started`, to its leader or through this node.
+    fn timed(&self, app: &str, to_leader: bool, started: std::time::Instant) {
+        let ms = started.elapsed().as_secs_f64() * 1e3;
+        if let Some(route) = self.leaders().routes.get_mut(app) {
+            route.record(to_leader, ms);
+        }
+    }
+
+    /// Remember the leader `resp` names for `app` and that `method` is a call worth sending
+    /// there ([`LEADER_HEADER`]), opening a channel to it that shares this transport's
+    /// credential; another leader than known starts its measurements again, and one naming
+    /// this transport's node forgets the app. An answer that names none leaves what is known.
+    fn learn_leader(&self, app: &str, method: &str, resp: &reqwest::Response) {
         let Some(named) = resp
             .headers()
             .get(LEADER_HEADER)
@@ -485,7 +566,7 @@ impl Transport {
             return;
         }
         let mut leaders = self.leaders();
-        if leaders.by_app.len() >= MAX_LEADER_HINTS && !leaders.by_app.contains_key(app)
+        if leaders.routes.len() >= MAX_LEADER_HINTS && !leaders.routes.contains_key(app)
             || leaders.channels.len() >= MAX_LEADER_HINTS && !leaders.channels.contains_key(&url)
         {
             *leaders = Leaders::default();
@@ -499,12 +580,22 @@ impl Transport {
             );
             let _prev = leaders.channels.insert(url.clone(), Arc::new(channel));
         }
-        let _prev = leaders.by_app.insert(app.to_owned(), url);
+        let route = leaders
+            .routes
+            .entry(app.to_owned())
+            .or_insert_with(|| Route::new(url.clone()));
+        if route.leader != url {
+            *route = Route::new(url);
+        }
+        if route.methods.len() >= MAX_FOLLOWED_METHODS && !route.methods.contains(method) {
+            route.methods.clear();
+        }
+        let _new = route.methods.insert(method.to_owned());
     }
 
-    /// Send `app`'s requests to this transport's node again.
+    /// Send `app`'s calls to this transport's node again, until a node names its leader anew.
     fn forget_leader(&self, app: &str) {
-        let _gone = self.leaders().by_app.remove(app);
+        let _gone = self.leaders().routes.remove(app);
     }
 
     fn leaders(&self) -> std::sync::MutexGuard<'_, Leaders> {
@@ -749,7 +840,7 @@ mod tests {
     use futures_util::StreamExt;
     use serde_json::json;
 
-    use super::{api_error, sse_frames, Body, Credential, Request};
+    use super::{api_error, sse_frames, Body, Credential, Request, Route, PROBE_EVERY};
     use crate::Error;
     use reqwest::Method;
 
@@ -769,42 +860,93 @@ mod tests {
         );
     }
 
-    /// Calls and strong views go to an app's leader; stale views and every other route stay on
-    /// the node the client connected to. Only a view, or a call with its key, is sent twice.
+    /// Only calls may go to an app's leader; views and every other route stay on the node the
+    /// client connected to. Only a call with its key, and no `confirm`, is sent twice.
     #[test]
-    fn only_calls_and_strong_views_follow_the_leader() {
+    fn only_calls_follow_the_leader() {
         let post =
             |path: &str, body: serde_json::Value| Request::new(Method::POST, path).json(body);
         let call = post(
             "apps/a1/intents",
             json!({ "method": "set", "idempotencyKey": "k" }),
         );
-        assert_eq!(call.leader_app(), Some("a1"));
+        assert_eq!(call.leader_call(), Some(("a1", "set")));
         assert!(call.resendable());
         let keyless = post("/apps/a1/intents", json!({ "method": "set" }));
-        assert_eq!(keyless.leader_app(), Some("a1"));
+        assert_eq!(keyless.leader_call(), Some(("a1", "set")));
         assert!(!keyless.resendable());
         let confirmed = post(
             "apps/a1/intents",
             json!({ "method": "pay", "idempotencyKey": "k", "confirm": {} }),
         );
         assert!(!confirmed.resendable());
-        let strong = post("apps/a1/views", json!({ "method": "get" }));
-        assert_eq!(strong.leader_app(), Some("a1"));
-        assert!(strong.resendable());
-        let stale = post(
-            "apps/a1/views",
-            json!({ "method": "get", "consistency": "stale" }),
-        );
-        assert_eq!(stale.leader_app(), None);
-        let method = post("apps/a1/methods/get", json!({ "args": {} }));
-        assert_eq!(method.leader_app(), Some("a1"));
-        assert_eq!(post("apps/a1/files", json!({})).leader_app(), None);
-        assert_eq!(post("apps/a1/methods/a/b", json!({})).leader_app(), None);
+        let by_path = post("apps/a1/methods/set", json!({ "args": {} }));
+        assert_eq!(by_path.leader_call(), Some(("a1", "set")));
         assert_eq!(
-            Request::new(Method::GET, "apps/a1/views").leader_app(),
+            post("apps/a1/views", json!({ "method": "get" })).leader_call(),
             None
         );
+        assert_eq!(post("apps/a1/intents", json!({})).leader_call(), None);
+        assert_eq!(post("apps/a1/files", json!({})).leader_call(), None);
+        assert_eq!(post("apps/a1/methods/a/b", json!({})).leader_call(), None);
+        assert_eq!(
+            Request::new(Method::GET, "apps/a1/intents").leader_call(),
+            None
+        );
+    }
+
+    fn route() -> Route {
+        Route::new("http://leader.test/".parse().unwrap())
+    }
+
+    /// How many of `n` calls go to the leader.
+    fn to_leader(r: &mut Route, n: u64) -> u64 {
+        (0..n).map(|_| u64::from(r.goes_to_leader())).sum()
+    }
+
+    /// A route tries the leader until it has measured it, leaving out the call that opened
+    /// the leader's channel.
+    #[test]
+    fn a_route_tries_the_leader_first_and_skips_its_opening_call() {
+        let mut r = route();
+        r.record(false, 10.0);
+        assert!(r.goes_to_leader());
+        r.record(true, 500.0);
+        assert!(r.goes_to_leader(), "the opening call is not a measurement");
+        assert_eq!(r.leader_ms, None);
+        r.record(true, 4.0);
+        assert_eq!(r.leader_ms, Some(4.0));
+    }
+
+    /// A client near the leader sends its calls there; one far from it keeps them on its own
+    /// node. Each still probes the other way every `PROBE_EVERY` calls.
+    #[test]
+    fn a_route_takes_the_faster_way_and_probes_the_other() {
+        let mut near = route();
+        near.record(false, 10.0);
+        near.record(true, 1.0);
+        near.record(true, 4.0);
+        assert_eq!(to_leader(&mut near, PROBE_EVERY * 4), PROBE_EVERY * 4 - 4);
+
+        let mut far = route();
+        far.record(false, 10.0);
+        far.record(true, 1.0);
+        far.record(true, 80.0);
+        assert_eq!(to_leader(&mut far, PROBE_EVERY * 4), 4);
+    }
+
+    /// The measurements follow the network: a leader that grew slower loses the calls.
+    #[test]
+    fn a_route_moves_when_the_leader_slows() {
+        let mut r = route();
+        r.record(false, 10.0);
+        r.record(true, 1.0);
+        r.record(true, 4.0);
+        assert!(r.goes_to_leader());
+        for _ in 0..20 {
+            r.record(true, 50.0);
+        }
+        assert!(!r.goes_to_leader());
     }
 
     #[test]

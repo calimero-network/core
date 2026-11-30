@@ -17,7 +17,9 @@ import {
   NotFound,
   UnavailableError,
   LEADER_HEADER,
-  leaderApp,
+  LeaderRoute,
+  PROBE_EVERY,
+  leaderCall,
   queryString,
   resendable,
   routePath,
@@ -669,18 +671,19 @@ describe('following the leader a node names', () => {
     new NodeTransport({ baseUrl: node.url, policy: { allowMock: true }, retry: { baseDelayMs: 1 }, followLeaders: true });
   const call = { method: 'set', idempotencyKey: 'k-1' };
 
-  it('sends the next calls and strong views of that app to the leader, and nothing else', async () => {
+  it('sends the next calls of a method a node named the leader for there, and no view', async () => {
     const t = following();
     expect(await t.json('POST', 'apps/a1/intents', { body: call })).toEqual({ result: 'forwarded' });
-    expect(t.leaderOf('a1')).toBe(leader.url);
+    expect(t.leaderOf('a1')?.leader).toBe(leader.url);
     await t.json('POST', 'apps/a1/intents', { body: call });
+    await t.json('POST', 'apps/a1/methods/set', { body: {} });
+    await t.json('POST', 'apps/a1/intents', { body: { method: 'other', idempotencyKey: 'k-2' } });
     await t.json('POST', 'apps/a1/views', { body: { method: 'get' } });
-    await t.json('POST', 'apps/a1/methods/get', { body: {} });
-    await t.json('POST', 'apps/a1/views', { body: { method: 'get', consistency: 'stale' } });
     await t.json('GET', 'apps/a1');
     await t.json('POST', 'apps/a2/intents', { body: call });
-    expect(leader.requests.map((r) => r.head.path)).toEqual(['/apps/a1/intents', '/apps/a1/views', '/apps/a1/methods/get']);
+    expect(leader.requests.map((r) => r.head.path)).toEqual(['/apps/a1/intents', '/apps/a1/methods/set']);
     expect(node.requests.map((r) => r.head.path)).toEqual([
+      '/apps/a1/intents',
       '/apps/a1/intents',
       '/apps/a1/views',
       '/apps/a1',
@@ -716,7 +719,7 @@ describe('following the leader a node names', () => {
 
   it('does not send a call without its key twice', async () => {
     const t = following();
-    await t.json('POST', 'apps/a1/intents', { body: call });
+    await t.json('POST', 'apps/a1/intents', { body: { method: 'set' } });
     leader.answer = () => ({ status: 0, drop: true });
     const before = node.requests.length;
     expect(await failure(t.json('POST', 'apps/a1/intents', { body: { method: 'set' } }))).toBeInstanceOf(Error);
@@ -735,21 +738,55 @@ describe('following the leader a node names', () => {
 });
 
 describe('which requests follow the leader', () => {
-  it('names the app of a call or strong view, and nothing for the rest', () => {
-    expect(leaderApp('POST', 'apps/a1/intents', {})).toBe('a1');
-    expect(leaderApp('POST', 'apps/a1/views', {})).toBe('a1');
-    expect(leaderApp('POST', 'apps/a1/methods/get', {})).toBe('a1');
-    expect(leaderApp('POST', 'apps/a1/views', { consistency: 'stale' })).toBeUndefined();
-    expect(leaderApp('POST', 'apps/a1/intents', { consistency: 'stale' })).toBe('a1');
-    expect(leaderApp('GET', 'apps/a1/views', {})).toBeUndefined();
-    expect(leaderApp('POST', 'apps/a1/files', {})).toBeUndefined();
-    expect(leaderApp('POST', 'apps/a1/methods/a/b', {})).toBeUndefined();
+  it('names the app and method of a call, and nothing for a view or any other route', () => {
+    expect(leaderCall('POST', 'apps/a1/intents', { method: 'set' })).toEqual({ app: 'a1', method: 'set' });
+    expect(leaderCall('POST', 'apps/a1/methods/set', {})).toEqual({ app: 'a1', method: 'set' });
+    expect(leaderCall('POST', 'apps/a1/intents', {})).toBeUndefined();
+    expect(leaderCall('POST', 'apps/a1/views', { method: 'get' })).toBeUndefined();
+    expect(leaderCall('GET', 'apps/a1/intents', { method: 'set' })).toBeUndefined();
+    expect(leaderCall('POST', 'apps/a1/files', {})).toBeUndefined();
+    expect(leaderCall('POST', 'apps/a1/methods/a/b', {})).toBeUndefined();
   });
 
-  it('sends twice only a view or a keyed call, never one carrying confirm', () => {
-    expect(resendable('apps/a1/views', {})).toBe(true);
-    expect(resendable('apps/a1/intents', { idempotencyKey: 'k' })).toBe(true);
-    expect(resendable('apps/a1/intents', {})).toBe(false);
-    expect(resendable('apps/a1/intents', { idempotencyKey: 'k', confirm: {} })).toBe(false);
+  it('sends twice only a keyed call, never one carrying confirm', () => {
+    expect(resendable({ idempotencyKey: 'k' })).toBe(true);
+    expect(resendable({})).toBe(false);
+    expect(resendable({ idempotencyKey: 'k', confirm: {} })).toBe(false);
+  });
+});
+
+describe('where an app\'s calls go', () => {
+  const toLeader = (r: LeaderRoute, n: number) => Array.from({ length: n }, () => r.toLeader()).filter(Boolean).length;
+
+  it('tries the leader first, leaving out the call that opened its channel', () => {
+    const r = new LeaderRoute('http://leader.test');
+    r.record(false, 10);
+    expect(r.toLeader()).toBe(true);
+    r.record(true, 500);
+    expect(r.leaderMs).toBeUndefined();
+    r.record(true, 4);
+    expect(r.leaderMs).toBe(4);
+  });
+
+  it('takes the faster way and probes the other every PROBE_EVERY calls', () => {
+    const near = new LeaderRoute('http://leader.test');
+    near.record(false, 10);
+    near.record(true, 1);
+    near.record(true, 4);
+    expect(toLeader(near, PROBE_EVERY * 4)).toBe(PROBE_EVERY * 4 - 4);
+    const far = new LeaderRoute('http://leader.test');
+    far.record(false, 10);
+    far.record(true, 1);
+    far.record(true, 80);
+    expect(toLeader(far, PROBE_EVERY * 4)).toBe(4);
+  });
+
+  it('moves when the leader grows slower', () => {
+    const r = new LeaderRoute('http://leader.test');
+    r.record(false, 10);
+    r.record(true, 1);
+    r.record(true, 4);
+    for (let i = 0; i < 20; i++) r.record(true, 50);
+    expect(r.toLeader()).toBe(false);
   });
 });

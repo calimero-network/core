@@ -284,8 +284,8 @@ impl Pending {
     }
 }
 
-/// The response header naming an app's leader on a call or strong view a replica that does not
-/// lead answered (`Node::app_leader_hint`): where the client sends the app's next ones
+/// The response header naming an app's leader on a call a replica that does not lead answered
+/// (`Node::app_leader_hint`): where a client may send the method's next calls
 /// ([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
 pub const LEADER_HEADER: &str = "x-calimero-leader";
 

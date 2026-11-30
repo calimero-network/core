@@ -153,17 +153,18 @@ export interface NodeTransportOptions {
    */
   holder?: SessionHolder;
   /**
-   * Send each app's calls and strong views to its leader once a node named it
-   * ({@link LEADER_HEADER}), sparing the forward a node that does not lead makes. The
-   * leader is attested under `policy` first, as any node is; one that cannot be reached
-   * or answers `421` is forgotten. Default `false`: every request goes to the node in use.
+   * Send an app's calls to its leader, once a node named it ({@link LEADER_HEADER}), when that
+   * answers faster than through the node in use, which forwards them ({@link LeaderRoute}): a
+   * client near the leader skips the forward, one far from it keeps its nearby node. The
+   * leader is attested under `policy` first, as any node is; one that cannot be reached or
+   * answers `421` is forgotten. Views always go to the node in use. Default `false`.
    */
   followLeaders?: boolean;
 }
 
 /**
  * The response header in which a replica that does not lead an app names the node that
- * does, on a call or strong view it answered
+ * does, on a call it answered (forwarded)
  * ([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
  */
 export const LEADER_HEADER = 'x-calimero-leader';
@@ -171,28 +172,78 @@ export const LEADER_HEADER = 'x-calimero-leader';
 /** Most apps whose leader a transport remembers; past it, it forgets them all and learns them again. */
 export const MAX_LEADER_HINTS = 256;
 
+/** Most methods of one app a transport sends to its leader; past it, it forgets them and learns them again. */
+export const MAX_FOLLOWED_METHODS = 64;
+
+/** Every this many calls of an app, a call goes the way that measured slower, so both measurements stay current. */
+export const PROBE_EVERY = 16;
+
+/** The weight of a call's latency in its way's moving average. */
+const LATENCY_WEIGHT = 0.2;
+
 /**
- * The app whose leader a request is best sent to: a call or a strong view
- * (`POST apps/{app}/intents`, `apps/{app}/views`, `apps/{app}/methods/{method}`, the last two
- * unless the body asks for `consistency: 'stale'`). `undefined` for any other.
+ * Where one app's calls go: its leader, or the node in use (which forwards them), whichever
+ * answered faster lately, as `calimero-client`'s `Route` decides.
  */
-export function leaderApp(method: string, path: string, body: unknown): string | undefined {
-  if (method !== 'POST') return undefined;
-  const match = /^apps\/([^/?]+)\/(intents|views|methods\/[^/?]+)$/.exec(path);
-  if (!match) return undefined;
-  const stale = (body as { consistency?: unknown } | undefined)?.consistency === 'stale';
-  return match[2] === 'intents' || !stale ? match[1] : undefined;
+export class LeaderRoute {
+  /** The methods a node answered with {@link LEADER_HEADER}: calls, never views. */
+  readonly methods = new Set<string>();
+  /** Moving averages of a call's latency in ms, through the node in use and to the leader. */
+  hereMs: number | undefined;
+  leaderMs: number | undefined;
+  /** Whether the leader's first call, which opens its channel (attestation, handshake), was left out. */
+  private warm = false;
+  private sent = 0;
+
+  constructor(readonly leader: string) {}
+
+  /**
+   * Whether the next call goes to the leader: until the leader has a measurement, yes; then the
+   * way with the lower average, except every {@link PROBE_EVERY}th call, which takes the other.
+   */
+  toLeader(): boolean {
+    this.sent += 1;
+    const probe = this.sent % PROBE_EVERY === 0;
+    const leaderFaster =
+      this.leaderMs === undefined ? true : this.hereMs === undefined ? false : this.leaderMs < this.hereMs;
+    return leaderFaster !== probe;
+  }
+
+  /** Count a call that took `ms`, to the leader or through the node in use. */
+  record(toLeader: boolean, ms: number): void {
+    if (toLeader && !this.warm) {
+      this.warm = true;
+      return;
+    }
+    const average = toLeader ? this.leaderMs : this.hereMs;
+    const next = average === undefined ? ms : average + LATENCY_WEIGHT * (ms - average);
+    if (toLeader) this.leaderMs = next;
+    else this.hereMs = next;
+  }
 }
 
 /**
- * Whether a request may be sent again to another node after one failed to answer it: a
- * view, or a call that carries its idempotency key (the node answers a second send from the
- * first one's record), never one carrying a passkey's approval (`confirm`).
+ * The app and method of a call, the requests a leader is worth sending to: `POST
+ * apps/{app}/intents` (the body's `method`) or `apps/{app}/methods/{method}`. `undefined` for
+ * any other, views included: a replica answers a strong view itself after one small round to
+ * the leader, and keeps reads spread across the replicas.
  */
-export function resendable(path: string, body: unknown): boolean {
+export function leaderCall(method: string, path: string, body: unknown): { app: string; method: string } | undefined {
+  if (method !== 'POST') return undefined;
+  const match = /^apps\/([^/?]+)\/(intents|methods\/([^/?]+))$/.exec(path);
+  if (!match) return undefined;
+  const named = match[2] === 'intents' ? (body as { method?: unknown } | undefined)?.method : match[3];
+  return typeof named === 'string' && named !== '' ? { app: match[1], method: named } : undefined;
+}
+
+/**
+ * Whether a call may be sent again to another node after one failed to answer it: it carries
+ * its idempotency key (the node answers a second send from the first one's record), and no
+ * passkey's approval (`confirm`), whose challenge is single-use.
+ */
+export function resendable(body: unknown): boolean {
   const b = body as { confirm?: unknown; idempotencyKey?: unknown } | undefined;
-  if (b?.confirm !== undefined) return false;
-  return typeof b?.idempotencyKey === 'string' || path.endsWith('/views');
+  return typeof b?.idempotencyKey === 'string' && b.confirm === undefined;
 }
 
 /** Where a transport whose nodes came from the directory re-reads its node list. */
@@ -359,10 +410,10 @@ export class NodeTransport implements Transport {
   private readonly networkFailures = new WeakSet<object>();
   /** The directory the node list came from, if it came from one. */
   private source: DirectorySource | undefined;
-  /** Whether calls and strong views go to the leader a node named ({@link NodeTransportOptions.followLeaders}). */
+  /** Whether calls may go to the leader a node named ({@link NodeTransportOptions.followLeaders}). */
   private followLeaders: boolean;
-  /** Each app's leader, as the last answer that named one said. */
-  private readonly leaders = new Map<string, string>();
+  /** Each app's leader and where its calls go ({@link LeaderRoute}). */
+  private readonly leaders = new Map<string, LeaderRoute>();
 
   constructor(options: NodeTransportOptions) {
     const trim = (url: string) => url.replace(/\/+$/, '');
@@ -407,19 +458,23 @@ export class NodeTransport implements Transport {
     return [...this.nodeUrls];
   }
 
-  /** Send calls and strong views to the leader a node names, or stop ({@link NodeTransportOptions.followLeaders}). */
+  /** Send calls to the leader a node names while that is faster, or stop ({@link NodeTransportOptions.followLeaders}). */
   useLeaders(follow: boolean): void {
     this.followLeaders = follow;
     if (!follow) this.leaders.clear();
   }
 
-  /** The leader this transport sends `app`'s calls and strong views to, if a node named one. */
-  leaderOf(app: string): string | undefined {
+  /** `app`'s leader and where its calls go, if a node named one. */
+  leaderOf(app: string): LeaderRoute | undefined {
     return this.leaders.get(app);
   }
 
-  /** Remember the leader `response` names for `app`; one naming the node in use forgets it. */
-  private learnLeader(app: string, response: Response): void {
+  /**
+   * Remember the leader `response` names for `app` and that `method` is a call worth sending
+   * there; another leader than known starts its measurements again, and one naming the node in
+   * use forgets the app. An answer that names none leaves what is known.
+   */
+  private learnLeader(app: string, method: string, response: Response): void {
     const named = response.headers.get(LEADER_HEADER);
     if (!named) return;
     let url: string;
@@ -435,7 +490,13 @@ export class NodeTransport implements Transport {
       return;
     }
     if (this.leaders.size >= MAX_LEADER_HINTS && !this.leaders.has(app)) this.leaders.clear();
-    this.leaders.set(app, url);
+    let route = this.leaders.get(app);
+    if (route?.leader !== url) {
+      route = new LeaderRoute(url);
+      this.leaders.set(app, route);
+    }
+    if (route.methods.size >= MAX_FOLLOWED_METHODS && !route.methods.has(method)) route.methods.clear();
+    route.methods.add(method);
   }
 
   /** Authenticate every request with an API key. */
@@ -668,27 +729,31 @@ export class NodeTransport implements Transport {
         throw sealedError(error);
       }
     };
-    const app = this.followLeaders ? leaderApp(method, path, options.body) : undefined;
-    if (app === undefined) return sendTo(this.nodeUrl);
-    const leader = this.leaders.get(app);
-    if (leader !== undefined) {
-      // A leader that cannot be reached or refuses (`421`) is forgotten, and the request goes
-      // to the node in use when sending it twice is safe.
+    const call = this.followLeaders ? leaderCall(method, path, options.body) : undefined;
+    if (call === undefined) return sendTo(this.nodeUrl);
+    const route = this.leaders.get(call.app);
+    if (route?.methods.has(call.method) && route.toLeader()) {
+      // A leader that cannot be reached or refuses (`421`) is forgotten, and the call goes to
+      // the node in use when sending it twice is safe.
+      const started = Date.now();
       try {
-        const response = await sendTo(leader);
+        const response = await sendTo(route.leader);
         if (response.status !== 421) {
-          this.learnLeader(app, response);
+          route.record(true, Date.now() - started);
+          this.learnLeader(call.app, call.method, response);
           return response;
         }
-        this.leaders.delete(app);
-        if (!resendable(path, options.body)) return response;
+        this.leaders.delete(call.app);
+        if (!resendable(options.body)) return response;
       } catch (error) {
-        this.leaders.delete(app);
-        if (!resendable(path, options.body) || options.signal?.aborted) throw error;
+        this.leaders.delete(call.app);
+        if (!resendable(options.body) || options.signal?.aborted) throw error;
       }
     }
+    const started = Date.now();
     const response = await sendTo(this.nodeUrl);
-    this.learnLeader(app, response);
+    this.learnLeader(call.app, call.method, response);
+    if (response.ok) this.leaders.get(call.app)?.record(false, Date.now() - started);
     return response;
   }
 

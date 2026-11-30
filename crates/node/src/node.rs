@@ -1736,8 +1736,8 @@ impl Node {
         self.app_group(app.group).filter(|g| g.stopped().is_none())
     }
 
-    /// Where `app`'s calls and strong views are best sent: its leader's address, when this
-    /// node is a replica that does not lead the group and knows which node does. `None` when
+    /// Where `app`'s calls may be sent: its leader's address, when this node is a replica that
+    /// does not lead the group and knows which node does. `None` when
     /// this node leads, holds no replica, or knows no leader. The API answers it as
     /// [`crate::api::LEADER_HEADER`], so a client sends its next request there instead of
     /// paying this node's forward

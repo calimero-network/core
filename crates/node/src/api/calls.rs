@@ -181,7 +181,12 @@ async fn component_intents(
         }
         other => other?,
     };
-    Ok(component_answer(node, &app_id, &caller, applied))
+    // A call (never a view, which a replica answers itself) names the app's leader.
+    Ok(with_leader_hint(
+        node,
+        app,
+        component_answer(node, &app_id, &caller, applied),
+    ))
 }
 
 /// A confirm method's call under a consent already verified (an API key's
@@ -232,8 +237,7 @@ async fn intents(
     if app.executor != crate::types::Executor::Component {
         return Err(ApiError::unsupported_engine());
     }
-    let answer = component_intents(&node, &app, p, body).await?;
-    Ok(with_leader_hint(&node, &app, answer))
+    component_intents(&node, &app, p, body).await
 }
 
 /// The node's commands and the runtime's exports are not an app's methods
@@ -271,37 +275,32 @@ async fn views(
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, &body.method, false).await?;
-    let strong = body.consistency.as_deref() != Some("stale");
     let a = node
         .view(&ViewRequest {
             app_id: app_id.clone(),
             method: body.method,
             args: body.args,
             caller: p.caller,
-            strong,
+            strong: body.consistency.as_deref() != Some("stale"),
             min_index: body.min_index,
             via: None,
             action: None,
         })
         .await?;
-    let answer = match component_failure(a.index, &a.status, &a.error, a.timeout) {
-        Some(e) => e.into_response(),
-        None => {
-            let receipt = node.receipt(&app_id, a.index, &a.result);
-            Json(ViewResult {
-                index: a.index,
-                result: a.result,
-                receipt,
-            })
-            .into_response()
-        }
-    };
-    // A stale view is answered here, by design: only a strong one goes to the leader.
-    Ok(if strong {
-        with_leader_hint(&node, &app, answer)
-    } else {
-        answer
-    })
+    Ok(
+        match component_failure(a.index, &a.status, &a.error, a.timeout) {
+            Some(e) => e.into_response(),
+            None => {
+                let receipt = node.receipt(&app_id, a.index, &a.result);
+                Json(ViewResult {
+                    index: a.index,
+                    result: a.result,
+                    receipt,
+                })
+                .into_response()
+            }
+        },
+    )
 }
 
 #[derive(Deserialize)]

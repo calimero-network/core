@@ -329,9 +329,9 @@ export interface CalimeroClientOptions {
    */
   holder?: SessionHolder;
   /**
-   * Send each app's calls and strong views to its leader once a node named it, sparing the
-   * forward a node that does not lead makes; the leader is attested under `policy` first.
-   * Default `false`.
+   * Send an app's calls to its leader once a node named it, when that answers faster than
+   * through the node in use, which forwards them; the leader is attested under `policy` first.
+   * Views always go to the node in use. Default `false`.
    */
   followLeaders?: boolean;
 }
@@ -363,7 +363,7 @@ export interface CalimeroConnectOptions {
   random?: () => number;
   /** The device key sessions are bound to ({@link CalimeroClientOptions.holder}). */
   holder?: SessionHolder;
-  /** Send calls and strong views to the app's leader ({@link CalimeroClientOptions.followLeaders}). */
+  /** Send calls to the app's leader while that is faster ({@link CalimeroClientOptions.followLeaders}). */
   followLeaders?: boolean;
 }
 
@@ -398,7 +398,7 @@ export interface ConnectHereOptions {
   random?: () => number;
   /** The device key sessions are bound to ({@link CalimeroClientOptions.holder}). */
   holder?: SessionHolder;
-  /** Send calls and strong views to the app's leader ({@link CalimeroClientOptions.followLeaders}). */
+  /** Send calls to the app's leader while that is faster ({@link CalimeroClientOptions.followLeaders}). */
   followLeaders?: boolean;
 }
 
