@@ -7599,6 +7599,25 @@ pub struct ApikeyCreateRequest {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LoginBeginRequestThenItemApproveOutbound {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
+    #[serde(rename = "newOrg")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_org: Option<String>,
+    pub package: String,
+    pub prefixes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LoginBeginRequestThenItem {
+    #[serde(rename = "approveOutbound")]
+    pub approve_outbound: LoginBeginRequestThenItemApproveOutbound,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RefreshRequestHolderProof {
     pub at: u64,
     pub signature: String,

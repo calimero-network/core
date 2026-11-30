@@ -153,7 +153,8 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             hash,
             record,
             consent,
-        } => authorize_sign_in(proofs, hash, record, consent),
+            then,
+        } => authorize_sign_in(proofs, hash, record, consent, then),
         SystemCmd::UseRefresh {
             old_hash,
             new_hash,
@@ -254,6 +255,7 @@ fn authorize_sign_in(
     hash: &str,
     record: &RefreshRecord,
     consent: &Value,
+    then: &[crate::types::SignInFollowUp],
 ) -> Result<Option<String>, Rejection> {
     let passkey: Vec<Credential> = proofs
         .s
@@ -266,7 +268,7 @@ fn authorize_sign_in(
         .cloned()
         .collect();
     let (statement, used) = proofs.fresh(crate::proof::verify_sign_in(consent, &passkey)?)?;
-    let stated = sign_in_args(hash, record);
+    let stated = sign_in_args(hash, record, then);
     proofs.states(&statement, "session", "__sign_in", &|args| *args == stated)?;
     Ok(Some(used))
 }

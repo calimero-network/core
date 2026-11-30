@@ -7032,7 +7032,11 @@ pub struct RefreshGrant {
 /// the passkey is asked, so it names no account: the passkey that signs it
 /// names the account, and must be the one the record names.
 #[must_use]
-pub fn sign_in_args(hash: &str, record: &RefreshRecord) -> Value {
+pub fn sign_in_args(
+    hash: &str,
+    record: &RefreshRecord,
+    then: &[crate::types::SignInFollowUp],
+) -> Value {
     let mut args = json!({
         "refresh": hash,
         "key": record.key,
@@ -7043,6 +7047,10 @@ pub fn sign_in_args(hash: &str, record: &RefreshRecord) -> Value {
     // signed in the bytes it was before.
     if let Some(holder) = &record.holder {
         args["holder"] = json!(holder);
+    }
+    // Likewise the step-ups the same passkey approves with it.
+    if !then.is_empty() {
+        args["then"] = json!(then);
     }
     args
 }
@@ -8028,6 +8036,10 @@ pub enum SystemCmd {
         record: RefreshRecord,
         #[serde(default)]
         consent: Value,
+        /// The step-ups the sign-in's passkey approved with it, each logged on its own with
+        /// this consent ([`cluster_version::Feature::SignInApprovals`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        then: Vec<crate::types::SignInFollowUp>,
     },
     /// A refresh token exchanged for the next: signed with the old token's
     /// key ([`crate::proof::refresh_use_message`]), which only its holder has.
@@ -8637,6 +8649,10 @@ pub enum SystemCmd {
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reads_version: Option<String>,
+        /// Its place in the `then` of the sign-in whose consent it carries, instead of a
+        /// consent of its own ([`cluster_version::Feature::SignInApprovals`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_sign_in: Option<usize>,
     },
     /// Turn egress off (`egress: false`) or back on for every app of an organization, or
     /// with `app` for that instance alone ([`crate::types::Org::egress_off`],
