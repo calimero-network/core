@@ -286,7 +286,9 @@ async fn flush(node: &Arc<Node>, stream: &Arc<WatchStream>) -> Option<std::time:
     if due.is_empty() {
         return stream.next_due();
     }
-    // The holder is judged once per flush; each view's gate once per view.
+    // The holder is judged once per flush; each view's gate once per view. Taken before
+    // the judgement, so an entry applied during it makes each frame judge again.
+    let judged_at = node.system.read_local(|_, applied| applied);
     let app = match holder_access(node, stream).await {
         Ok(app) => app,
         Err(Access::Lost) => {
@@ -312,7 +314,7 @@ async fn flush(node: &Arc<Node>, stream: &Arc<WatchStream>) -> Option<std::time:
     futures_util::stream::iter(due)
         .for_each_concurrent(concurrent_reruns(), |d| async move {
             match gates.get(&d.view) {
-                Some(Access::Granted) => refresh(node, stream, out, d).await,
+                Some(Access::Granted) => refresh(node, stream, out, d, judged_at).await,
                 Some(Access::Lost) => end(node, stream, out, d.sub, EndReason::AccessLost),
                 _ => stream.remark(&d.sub, d.index, false),
             }
@@ -395,7 +397,13 @@ fn refuses(e: &ApiError) -> bool {
 /// answer if it differs from the one the client holds. A view that can no longer be watched
 /// (refused, or reading past the read-set caps) ends the watch; a trap or timeout tries
 /// again after the interval; a run the node's budget refuses waits a longer one.
-async fn refresh(node: &Arc<Node>, stream: &WatchStream, out: &mpsc::Sender<Notice>, d: Due) {
+async fn refresh(
+    node: &Arc<Node>,
+    stream: &WatchStream,
+    out: &mpsc::Sender<Notice>,
+    d: Due,
+    judged_at: u64,
+) {
     let Some(g) = node.hosted(&stream.app) else {
         return;
     };
@@ -459,9 +467,12 @@ async fn refresh(node: &Arc<Node>, stream: &WatchStream, out: &mpsc::Sender<Noti
     }
     let (index, seq) = (run.last_entry.max(d.index), stream.next_seq());
     // The holder is judged again before each frame, on a system state at least as new as
-    // the one the run read: a removal committed while the flush waited sends nothing.
+    // the one the run read, unless none applied since the flush judged them: a removal
+    // committed while the flush waited sends nothing.
     let principal = principal_of(&stream.holder);
-    if !node.sys(|s| principal.admitted_on(s, &stream.app, now_secs())) {
+    if node.system.read_local(|_, applied| applied) != judged_at
+        && !node.sys(|s| principal.admitted_on(s, &stream.app, now_secs()))
+    {
         end(node, stream, out, d.sub.clone(), EndReason::AccessLost);
         return;
     }
@@ -649,12 +660,13 @@ pub(super) async fn watch_add(
         holder: holder_of(&p),
         interval_ms: body.interval_ms,
     };
-    // Only a replica of the app holds its streams: never forward to another node.
-    let owner = owner_of(&add.stream)
-        .filter(|id| app.replicas.contains(id))
-        .ok_or_else(no_stream)?;
+    let owner = owner_of(&add.stream).ok_or_else(no_stream)?;
     if owner == node.config.node_id {
         return Ok(Json(add_local(&node, add).await?));
+    }
+    // Only a replica of the app holds its streams: never forward to another node.
+    if !app.replicas.contains(&owner) {
+        return Err(no_stream());
     }
     forward(&node, owner, "internal/watches", &add).await
 }
@@ -673,11 +685,12 @@ pub(super) async fn watch_remove(
         sub,
         holder: holder_of(&p),
     };
-    let owner = owner_of(&remove.sub)
-        .filter(|id| app.replicas.contains(id))
-        .ok_or_else(no_watch)?;
+    let owner = owner_of(&remove.sub).ok_or_else(no_watch)?;
     if owner == node.config.node_id {
         return Ok(Json(remove_local(&node, &remove)?));
+    }
+    if !app.replicas.contains(&owner) {
+        return Err(no_watch());
     }
     forward(&node, owner, "internal/watches/remove", &remove).await
 }
