@@ -11,7 +11,7 @@
 //! | `state` | `group ‖ generation ‖ machine key` | the state machines |
 //! | `blobs` | `name` | content kept outside every log |
 //!
-//! Values are stored as they are (store format 2). The data directory is on a
+//! Values are stored as they are (store formats 2 and 3). The data directory is on a
 //! disk the TD encrypts itself: mero-tee's LUKS2 volume with `hmac-sha256`
 //! integrity, keyed by mero-kms under the signed release policy and opened
 //! inside the TD, which merod requires in production (`--kms-disk-evidence`).

@@ -553,7 +553,7 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
     };
     let attestation_verifier_url = attestation_verifier_url(&args)?;
     let (storage_key, (kms_keys, rollback)) = storage_key(&args, dev, &cluster, node_id).await?;
-    // The store keeps its rows as they are (store format 2), relying on the TD to keep
+    // The store keeps its rows as they are (store formats 2 and 3), relying on the TD to keep
     // them from the host: on the data disk it encrypts with a key from mero-kms
     // (mero-tee's LUKS2 volume, whose record is `--kms-disk-evidence`), or in its memory
     // (a memory-only node's data directory on tmpfs).

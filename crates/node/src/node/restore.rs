@@ -139,6 +139,26 @@ fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Re
     Ok(serde_json::from_slice(&data)?)
 }
 
+/// Refuse a system backup an earlier release than the sharded system group wrote: it holds
+/// organizations no tenant group holds, which no group of this release serves (their every
+/// write would wait and be refused as on the wrong shard). 1.0.0-rc.40 is a hard cutover
+/// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions)).
+fn refuse_unsharded(state: &SystemState) -> eyre::Result<()> {
+    let unsharded = state
+        .orgs
+        .keys()
+        .filter(|o| !state.tenant_groups.contains_key(*o))
+        .count();
+    if unsharded > 0 {
+        eyre::bail!(
+            "the system backup holds {unsharded} organization(s) with no tenant group: an earlier \
+             release than 1.0.0-rc.40 wrote it, before the system group was sharded (a hard \
+             cutover), and this release does not read it; recreate the cluster"
+        );
+    }
+    Ok(())
+}
+
 impl Node {
     /// On the founder of a cluster founded again (`--bootstrap
     /// --restore-from DIR`), while its system state is empty: seed the system
@@ -161,6 +181,7 @@ impl Node {
             super::off_workers(|| crate::backup::find(&dir, &key, crate::backup::SYSTEM, None))?;
         found.check_release(env!("CARGO_PKG_VERSION"))?;
         let mut state = super::off_workers(|| system_state_of(&key, &found))?;
+        refuse_unsharded(&state)?;
         // The sessions the session groups held, folded into root's state: each
         // moves back into its group on its first refresh.
         for k in 0..crate::system::shard::SESSION_SHARDS {
@@ -632,4 +653,26 @@ pub struct RestoredFrom {
     pub format: u32,
     pub merod: Option<String>,
     pub release: Option<String>,
+}
+
+#[cfg(test)]
+mod unsharded_tests {
+    use super::*;
+
+    /// A system backup from before the sharded system group (an organization no tenant group
+    /// holds) is refused, naming the cutover; one where every organization has its group is
+    /// read.
+    #[test]
+    fn a_system_backup_from_before_the_sharded_system_group_is_refused() {
+        let mut state = SystemState::default();
+        let org: crate::types::Org = serde_json::from_value(serde_json::json!({
+            "orgId": "acme", "name": "Acme", "members": {}, "teams": {},
+        }))
+        .unwrap();
+        let _prev = state.orgs.insert("acme".into(), org);
+        let e = refuse_unsharded(&state).unwrap_err();
+        assert!(e.to_string().contains("1.0.0-rc.40"), "{e}");
+        let _prev = state.tenant_groups.insert("acme".into(), 1 << 32);
+        refuse_unsharded(&state).unwrap();
+    }
 }
