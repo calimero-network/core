@@ -188,6 +188,8 @@ cargo test -p calimero-node --test scenarios [-- FILTER]   # every scenario file
 python3 -I crates/node/tests/fault/suite.py [--only NAME,..]  # the process suite
 python3 -I crates/node/tests/fault/compute_e2e.py        # compute end to end, as processes
 cargo bench -p calimero-node --bench cluster_throughput -- --secs 15 --out cluster.json
+cargo bench -p calimero-node --bench request_latency -- --nodes 3      # each request's latency, then writes/s at 1,4,16 writers
+cargo bench -p calimero-node --bench scale_load -- --orgs 100 --users 1000   # many orgs and people; --urls for a real cluster
 cargo run -p merod -- local                          # dev cluster: 3 nodes on :2501-2503
 cargo run -p merod -- --node n1 inspect              # a stopped node's store
 ```

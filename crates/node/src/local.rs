@@ -124,6 +124,8 @@ pub async fn start_on(
             sys_read_lease: std::time::Duration::ZERO,
             refresh_rotate_after: crate::api::REFRESH_ROTATE_AFTER,
             sign_ups_per_minute: crate::api::SIGN_UPS_PER_MINUTE,
+            sealed_handshakes_per_second: None,
+            max_inflight_requests: crate::api::MAX_INFLIGHT_REQUESTS,
             tee_release: None,
             tee_profile: None,
             peer_measurements: calimero_client::Measurements::None,
