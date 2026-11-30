@@ -8,7 +8,8 @@ use super::*;
 use crate::app::rows;
 use crate::component::pipelines::{
     BAD_START, CACHE_GONE, CANCELLING, COST_CAP, DECIDED, INPUT_NOT_HELD, KEY_TAKEN, KNOWN,
-    NOT_FAN_OUT, NOT_NEXT, NOT_RUNNING, STEP_STOPPING, TOO_MANY_FAILURES,
+    NOT_FAN_OUT, NOT_NEXT, NOT_RUNNING, NO_SUCH_RUN, STEP_STOPPING, TOO_MANY_FAILURES,
+    TOO_MANY_READERS,
 };
 use crate::job_wire::{sign_report, FailReason, ReportStatus};
 
@@ -2749,6 +2750,27 @@ fn an_output_wrapped_under_another_key_than_its_steps_is_refused() {
     }
 }
 
+fn private(w: &World, n: u8) -> bool {
+    let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
+    record.file.as_ref().expect("a sealed file").private
+}
+
+fn readers(w: &mut World, run: &str, account: &str, grant: bool) -> Applied {
+    w.push(&ComponentCmd::PipelineReaders(Box::new(
+        PipelineReadersEntry {
+            run: run.into(),
+            account: account.into(),
+            grant,
+        },
+    )))
+}
+
+fn account(name: &str) -> Caller {
+    Caller::Account {
+        account: name.into(),
+    }
+}
+
 #[test]
 fn an_input_the_app_stored_a_reference_to_survives_the_key_and_keeps_the_file_key() {
     let mut w = World::new();
@@ -2898,4 +2920,104 @@ fn a_compute_runs_output_taken_as_an_input_keeps_the_file_key() {
         "a run's output is not an upload to move"
     );
     assert_eq!(wrap_of(&w, 1), before);
+}
+
+#[test]
+fn a_final_steps_output_is_kept_to_the_readers_of_its_run() {
+    let mut w = World::new();
+    let _a = begin_final(&mut w, PIPE, &["a", "b"], &["b"]);
+    let _s = start_step(&mut w, PIPE, "a");
+    let _r = run_done(&mut w, "p1.a.0", 1);
+    let _s = start_step(&mut w, PIPE, "b");
+    let _r = run_done(&mut w, "p1.b.0", 2);
+    assert!(!private(&w, 1), "a held output is not a final one");
+    assert!(private(&w, 2));
+    let machine = &w.r.machine;
+    let mine = BTreeSet::from([fid(2)]);
+    assert_eq!(machine.final_outputs_read_by(&account("a")), mine);
+    assert!(machine.final_outputs_read_by(&account("z")).is_empty());
+
+    assert!(readers(&mut w, PIPE, "z", true).status == Status::Ok);
+    assert_eq!(w.r.machine.final_outputs_read_by(&account("z")), mine);
+    assert!(readers(&mut w, PIPE, "z", false).status == Status::Ok);
+    assert!(w.r.machine.final_outputs_read_by(&account("z")).is_empty());
+}
+
+#[test]
+fn a_run_without_final_steps_keeps_no_output_to_its_readers() {
+    let mut w = World::new();
+    let _a = begin(&mut w, PIPE, &["a"]);
+    let _s = start_step(&mut w, PIPE, "a");
+    let _r = run_done(&mut w, "p1.a.0", 1);
+    assert!(!private(&w, 1));
+    assert!(w.r.machine.final_outputs_read_by(&account("a")).is_empty());
+}
+
+#[test]
+fn a_cache_hit_of_a_final_step_is_kept_to_the_readers_of_the_run_that_hit_it() {
+    let mut w = World::new();
+    make_entry(&mut w, PIPE, "k1", 1, 9);
+    assert!(!private(&w, 1), "the earlier run had no final steps");
+    hit_under(&mut w, "p2", &["a"]);
+    assert!(private(&w, 1));
+}
+
+#[test]
+fn readers_are_granted_and_taken_back_on_a_known_run_up_to_a_bound() {
+    let mut w = World::new();
+    assert_eq!(why(&readers(&mut w, PIPE, "z", true)), NO_SUCH_RUN);
+    let _a = begin(&mut w, PIPE, &["a"]);
+    assert!(readers(&mut w, PIPE, "z", true).status == Status::Ok);
+    assert!(
+        readers(&mut w, PIPE, "z", true).status == Status::Ok,
+        "a repeat is the same grant"
+    );
+    assert_eq!(pipeline(&w, PIPE).readers, BTreeSet::from(["z".to_owned()]));
+    assert!(readers(&mut w, PIPE, "z", false).status == Status::Ok);
+    assert!(
+        readers(&mut w, PIPE, "z", false).status == Status::Ok,
+        "a repeat is the same revoke"
+    );
+    assert!(pipeline(&w, PIPE).readers.is_empty());
+    for n in 0..MAX_RUN_READERS {
+        assert!(readers(&mut w, PIPE, &format!("r{n}"), true).status == Status::Ok);
+    }
+    assert_eq!(
+        why(&readers(&mut w, PIPE, "one-more", true)),
+        TOO_MANY_READERS
+    );
+    assert!(
+        readers(&mut w, PIPE, "r0", true).status == Status::Ok,
+        "a reader already in stays in"
+    );
+    assert_eq!(pipeline(&w, PIPE).readers.len(), MAX_RUN_READERS);
+}
+
+#[test]
+fn a_starter_is_the_caller_its_account_or_a_granted_account_and_no_key_of_another() {
+    let key = |k: &str, a: &str| Caller::ApiKey {
+        key: k.into(),
+        account: a.into(),
+    };
+    let none = BTreeSet::new();
+    let granted = BTreeSet::from(["g".to_owned()]);
+    let by_key = key("k1", "a");
+    assert!(
+        started_or_granted(&by_key, &by_key, &none),
+        "the key that started it"
+    );
+    assert!(
+        started_or_granted(&account("a"), &by_key, &none),
+        "the account of that key"
+    );
+    assert!(
+        !started_or_granted(&key("k2", "a"), &by_key, &none),
+        "another key of that account"
+    );
+    assert!(!started_or_granted(&account("z"), &by_key, &none));
+    assert!(started_or_granted(&account("g"), &by_key, &granted));
+    assert!(
+        !started_or_granted(&key("k3", "g"), &by_key, &granted),
+        "a grant is for the account, not its keys"
+    );
 }

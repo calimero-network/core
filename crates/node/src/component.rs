@@ -54,11 +54,12 @@ use crate::node::Node;
 use crate::types::{AppId, Audience, Caller, EventRecord};
 
 pub use pipelines::{
-    run_id, CostCap, FanOut, PipelineCancelEntry, PipelineRun, PipelineStartEntry, PipelineState,
-    Retention, StepDecisionEntry, StepRun, StepState, StepStatus, StepVerdict, COST_CAP,
-    DEFAULT_RESULT_DAYS, FINISHED_PIPELINE_RUNS_KEPT, INPUT_NOT_HELD, INPUT_RETRY_WINDOW_MS,
-    KEY_TAKEN, MAX_ACTIVE_PIPELINE_RUNS, MAX_STEP_RESULTS_BYTES, MAX_STEP_RESULT_BYTES,
-    MAX_STEP_RUNS, NO_ROOM, RESULT_DAYS_RANGE, SWEEP_EVERY_MS, TOO_MANY_PIPELINE_RUNS,
+    run_id, started_or_granted, CostCap, FanOut, PipelineCancelEntry, PipelineReadersEntry,
+    PipelineRun, PipelineStartEntry, PipelineState, Retention, StepDecisionEntry, StepRun,
+    StepState, StepStatus, StepVerdict, COST_CAP, DEFAULT_RESULT_DAYS, FINISHED_PIPELINE_RUNS_KEPT,
+    INPUT_NOT_HELD, INPUT_RETRY_WINDOW_MS, KEY_TAKEN, MAX_ACTIVE_PIPELINE_RUNS, MAX_RUN_READERS,
+    MAX_STEP_RESULTS_BYTES, MAX_STEP_RESULT_BYTES, MAX_STEP_RUNS, NO_ROOM, NO_SUCH_RUN,
+    RESULT_DAYS_RANGE, SWEEP_EVERY_MS, TOO_MANY_PIPELINE_RUNS,
 };
 pub use runs::{
     Attempt, AttemptEntry, ComputeStart, FailedReason, Final, FinalEntry, FinalOutcome,
@@ -759,6 +760,10 @@ pub enum ComponentCmd {
     /// A pipeline run was cancelled.
     #[serde(rename = "pipelineCancel")]
     PipelineCancel(Box<PipelineCancelEntry>),
+    /// The app's owner let an account read a pipeline run, or took that back
+    /// (`Feature::PipelineRunReaders`).
+    #[serde(rename = "pipelineReaders")]
+    PipelineReaders(Box<PipelineReadersEntry>),
 }
 
 impl ComponentCmd {
@@ -1591,6 +1596,7 @@ impl AppMachine {
             ) => Some(*ts_ms),
             Ok(
                 ComponentCmd::Upgrade { .. }
+                | ComponentCmd::PipelineReaders(_)
                 | ComponentCmd::BlobForget { .. }
                 | ComponentCmd::BlobRevoke { .. }
                 | ComponentCmd::SecretSet { .. }
@@ -1777,6 +1783,9 @@ impl AppMachine {
             Ok(ComponentCmd::PipelineStep(step)) => self.apply_pipeline_step(tx, index, &step),
             Ok(ComponentCmd::PipelineCancel(cancel)) => {
                 self.apply_pipeline_cancel(tx, index, &cancel)
+            }
+            Ok(ComponentCmd::PipelineReaders(readers)) => {
+                self.apply_pipeline_readers(tx, index, &readers)
             }
             Ok(ComponentCmd::BlobForget { id }) => {
                 let c = &mut self.state.component;

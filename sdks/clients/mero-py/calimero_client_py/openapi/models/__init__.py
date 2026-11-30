@@ -519,6 +519,7 @@ from .pipeline_caller_type_5 import PipelineCallerType5
 from .pipeline_caller_type_5_kind import PipelineCallerType5Kind
 from .pipeline_cancelled import PipelineCancelled
 from .pipeline_error import PipelineError
+from .pipeline_reader_set import PipelineReaderSet
 from .pipeline_run_cost import PipelineRunCost
 from .pipeline_run_cost_table import PipelineRunCostTable
 from .pipeline_run_export import PipelineRunExport
@@ -1272,6 +1273,7 @@ __all__ = (
     "PipelineCallerType5Kind",
     "PipelineCancelled",
     "PipelineError",
+    "PipelineReaderSet",
     "PipelineRunCost",
     "PipelineRunCostTable",
     "PipelineRunExport",

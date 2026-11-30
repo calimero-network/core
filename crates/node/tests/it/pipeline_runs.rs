@@ -5156,8 +5156,10 @@ async fn a_runs_starting_api_key_reads_it_and_another_members_key_does_not() {
         .as_str()
         .unwrap()
         .to_owned();
+    set_prices(&rig).await;
+    let body = json!({ "inputs": { "docs": [doc] }, "maxCost": "100000000" });
     let started = bob_key
-        .start_pipeline_run(&rig.app, "chain", json!({ "docs": [doc] }), json!({}))
+        .start_pipeline_run_with(&rig.app, "chain", body)
         .await
         .unwrap();
     let run = started["run"].as_str().unwrap().to_owned();

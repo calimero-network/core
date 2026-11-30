@@ -333,6 +333,10 @@ pub enum Feature {
     /// assertion also approves outbound prefixes. An earlier release rebuilds the sign-in's
     /// statement without `then` and takes no sign-in's consent for an approval, so refuses both.
     SignInApprovals,
+    /// `pipelineReaders` in an app's log: the app's owner lets an account read one pipeline run
+    /// besides its starter. An app's entry, not a system one: the node reads the logged version
+    /// before the grant, and an earlier release cannot decode the command.
+    PipelineRunReaders,
 }
 
 /// Every feature, oldest first.
@@ -408,6 +412,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::FileRetention,
     Feature::RunScopedFiles,
     Feature::SignInApprovals,
+    Feature::PipelineRunReaders,
 ];
 
 impl Feature {
@@ -486,14 +491,16 @@ impl Feature {
             Self::FileRetention => "fileRetention",
             Self::RunScopedFiles => "runScopedFiles",
             Self::SignInApprovals => "signInApprovals",
+            Self::PipelineRunReaders => "pipelineRunReaders",
         }
     }
 
     /// Whether a system entry carries it ([`SystemCmd::features`] names it). `HeldTeamGrants`,
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
-    /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention` and `RunScopedFiles` shape an
-    /// app's entry, which the node writes by the logged version: no system entry names them.
+    /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles`
+    /// and `PipelineRunReaders` shape an app's entry, which the node writes by the logged version:
+    /// no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
         !matches!(
@@ -511,6 +518,7 @@ impl Feature {
                 | Self::FinalOutputsOnly
                 | Self::FileRetention
                 | Self::RunScopedFiles
+                | Self::PipelineRunReaders
         )
     }
 
@@ -588,7 +596,8 @@ impl Feature {
             | Self::FinalOutputsOnly
             | Self::FileRetention
             | Self::RunScopedFiles
-            | Self::SignInApprovals => "1.0.0-rc.40",
+            | Self::SignInApprovals
+            | Self::PipelineRunReaders => "1.0.0-rc.40",
         }
     }
 }
@@ -1668,7 +1677,8 @@ mod tests {
             | Feature::AppReadLease
             | Feature::FinalOutputsOnly
             | Feature::FileRetention
-            | Feature::RunScopedFiles => unreachable!("no system entry names {feature:?}"),
+            | Feature::RunScopedFiles
+            | Feature::PipelineRunReaders => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big",

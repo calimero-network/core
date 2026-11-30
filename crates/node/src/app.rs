@@ -467,14 +467,8 @@ impl AppMachine {
                 .filter(|(_, r)| r.file.is_none())
                 .map(|(id, r)| (*id, r.size))
                 .collect(),
-            files: blobs
-                .iter()
-                .filter_map(|(id, r)| {
-                    let seal = r.file.as_ref().filter(|f| !f.log && f.leaves())?;
-                    let sha256 = <[u8; 32]>::try_from(seal.sha256.0.as_slice());
-                    Some((*id, r.size, sha256.ok()?))
-                })
-                .collect(),
+            files: sealed_files(blobs, false),
+            private_files: sealed_files(blobs, true),
             hidden_files: blobs
                 .values()
                 .filter(|r| r.file.as_ref().is_some_and(|f| !f.log && !f.leaves()))
@@ -634,7 +628,29 @@ pub struct StorageStats {
     /// Sealed files held inside pipeline runs: in no list, but part of the app's file count.
     #[serde(skip)]
     pub hidden_files: u64,
+    /// A pipeline run's final outputs, which only the run's readers and the organization's
+    /// owners list, as `files` has them.
+    #[serde(skip)]
+    pub private_files: Vec<([u8; 32], u64, [u8; 32])>,
     pub blob_bytes: u64,
+}
+
+/// The sealed files of `blobs` that may leave, the run-private ones (`private`) or the rest.
+fn sealed_files(
+    blobs: &BTreeMap<[u8; 32], crate::component::blobs::BlobRecord>,
+    private: bool,
+) -> Vec<([u8; 32], u64, [u8; 32])> {
+    blobs
+        .iter()
+        .filter_map(|(id, r)| {
+            let seal = r
+                .file
+                .as_ref()
+                .filter(|f| !f.log && f.leaves() && f.private == private)?;
+            let sha256 = <[u8; 32]>::try_from(seal.sha256.0.as_slice());
+            Some((*id, r.size, sha256.ok()?))
+        })
+        .collect()
 }
 
 #[cfg(test)]
