@@ -445,6 +445,40 @@ impl WasmtimeEngine {
         }
     }
 
+    /// Instantiates `app` in a fresh store, as a run does, and drops it without calling it:
+    /// how long `instantiate` took and the fuel the component's start code spent (zero when
+    /// instantiating runs no guest code). Splits the `instantiate` phase for
+    /// `benches/run_phases.rs`.
+    #[cfg(feature = "testing")]
+    pub fn instantiate_only(&self, app: &Prepared, host: HostCore) -> (Duration, u64) {
+        const FUEL: u64 = u64::MAX / 2;
+        let budget = Budget::call();
+        let log: SharedLog = Arc::default();
+        let mut store = Store::new(
+            &self.engine,
+            StoreData::new(host, &budget, &log, self.max_memory_bytes),
+        );
+        store.limiter(|d| &mut d.limits);
+        store.set_epoch_deadline(u64::MAX);
+        store.set_fuel(FUEL).expect("fuel is on");
+        let started = Instant::now();
+        let instantiated = match self.world {
+            World::App => (*app.inner)
+                .downcast_ref::<AppPre<StoreData>>()
+                .expect("prepared by this engine")
+                .instantiate(&mut store)
+                .map(drop),
+            World::Compute => (*app.inner)
+                .downcast_ref::<ComputePre<StoreData>>()
+                .expect("prepared by this engine")
+                .instantiate(&mut store)
+                .map(drop),
+        };
+        let took = started.elapsed();
+        instantiated.expect("instantiate");
+        (took, FUEL - store.get_fuel().expect("fuel is on"))
+    }
+
     /// Like [`Engine::invoke`], but the run also ends, detail [`CANCELLED`], at the next
     /// epoch tick after `cancel` is set from another thread.
     pub fn invoke_cancellable(
