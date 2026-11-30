@@ -18285,3 +18285,66 @@ fn a_removed_passkey_forgets_its_relying_party() {
     let left: Vec<&String> = m.state.accounts["alice"].passkey_rp_ids.keys().collect();
     assert_eq!(left, [&creds[1].id]);
 }
+
+/// An import keeps each passkey's relying party as its slice carries it; a slice written
+/// before they were kept brings its passkeys with an unknown one, which never signs in.
+#[test]
+fn an_import_carries_its_passkeys_relying_parties() {
+    use super::{BackupHolder, ImportedApp};
+    use crate::types::UNKNOWN_RP_ID;
+    let old = lineage_fixture();
+    let holder = BackupHolder::Org("org".into());
+    let mut slice = old.state.holder_slice(&holder);
+    let rp = calimero_identity::RelyingParty {
+        id: "notes.example.com".into(),
+        origins: vec![NOTES.into()],
+        require_uv: false,
+    };
+    let challenge = calimero_identity::random::<32>();
+    let mut pk = Soft::new("notes.example.com", NOTES);
+    let cred =
+        calimero_identity::verify_registration(&rp, &challenge, &pk.register(&challenge)).unwrap();
+    let account = slice
+        .accounts
+        .first_mut()
+        .expect("the slice carries its people");
+    account.passkeys.push(cred.clone());
+    account.passkey_rp_ids = Some(std::collections::BTreeMap::from([(
+        cred.id.clone(),
+        "notes.example.com".to_owned(),
+    )]));
+    let id = account.account_id.clone();
+    let mut legacy = slice.clone();
+    legacy.accounts[0].passkey_rp_ids = None;
+    let import = |slice: &super::HolderSlice| SystemCmd::ImportHolder {
+        holder: holder.clone(),
+        slice: Box::new(slice.clone()),
+        slice_sha256: "cd".repeat(32),
+        public_key: "ef".repeat(32),
+        seed: 1,
+        apps: vec![ImportedApp {
+            app_id: "kv".into(),
+            replicas: vec![1],
+            source: crate::types::RestoreSource {
+                name: "app-kv.rbak".into(),
+                sha256: "ab".repeat(32),
+                index: 9,
+            },
+        }],
+        at: 7,
+        proof: Value::Null,
+    };
+    for (slice, want) in [(&slice, "notes.example.com"), (&legacy, UNKNOWN_RP_ID)] {
+        let mut m = SystemMachine::default();
+        let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
+        register(&mut m, 1, "replica");
+        m.state.cluster_version = Some(
+            super::cluster_version::Feature::PasskeyScopes
+                .since()
+                .to_owned(),
+        );
+        let _ok = m.run_unproven(import(slice)).unwrap();
+        let kept = m.state.accounts[&id].passkey_rp_ids.get(&cred.id);
+        assert_eq!(kept.map(String::as_str), Some(want));
+    }
+}

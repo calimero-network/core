@@ -895,6 +895,10 @@ pub struct Account {
     pub passkey_rp_ids: std::collections::BTreeMap<String, String>,
 }
 
+/// The rp-id [`Account::passkey_rp_ids`] records for a passkey whose relying party is unknown
+/// (imported from a slice written before it was kept): no relying party's, so it never signs in.
+pub const UNKNOWN_RP_ID: &str = "";
+
 /// How many activity entries (`system::SystemState::activity`) an account keeps: the oldest goes
 /// first.
 pub const ACTIVITY_KEPT: usize = 100;

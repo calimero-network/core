@@ -1026,10 +1026,17 @@ impl SystemCmd {
             Self::AttributeByRelease => vec![Feature::AttributeByRelease],
             Self::RequireCurrentRules => vec![Feature::CurrentRules],
             Self::ExpireProofs => vec![Feature::ExpireProofs],
-            Self::ImportHolder { slice, .. } if brings_lineage(slice) => {
-                vec![Feature::BackupKeys, Feature::PinnedLineage]
+            Self::ImportHolder { slice, .. } => {
+                let mut f = vec![Feature::BackupKeys];
+                if brings_lineage(slice) {
+                    f.push(Feature::PinnedLineage);
+                }
+                if slice.accounts.iter().any(|a| a.passkey_rp_ids.is_some()) {
+                    f.push(Feature::PasskeyScopes);
+                }
+                f
             }
-            Self::SetBackupKey { .. } | Self::ImportHolder { .. } => vec![Feature::BackupKeys],
+            Self::SetBackupKey { .. } => vec![Feature::BackupKeys],
             Self::SetTeamMembers { .. } | Self::RemoveTeamMembers { .. } => {
                 vec![Feature::TeamMembersBatch]
             }
