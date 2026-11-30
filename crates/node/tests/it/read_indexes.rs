@@ -111,12 +111,18 @@ async fn a_peer_without_the_route_is_asked_group_by_group() {
     let before = node.leader_index_counts();
     read_together(&clients).await;
     let after = node.leader_index_counts();
-    assert!(
-        after.groups > before.groups,
-        "the follower asked root's leader nothing"
-    );
     assert_eq!(
         after.unanswered, before.unanswered,
         "groups asked of a peer without the route got no index"
+    );
+    let (requests, groups) = (
+        after.requests - before.requests,
+        after.groups - before.groups,
+    );
+    // A grouped request refused `404` costs one request more than the groups it named, which
+    // then go one each: more requests than groups shows the route was tried and refused.
+    assert!(
+        requests > groups,
+        "{groups} groups took {requests} requests: no grouped request was refused"
     );
 }
