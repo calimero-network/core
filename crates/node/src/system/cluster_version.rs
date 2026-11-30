@@ -336,8 +336,8 @@ pub enum Feature {
     /// `passkeySites` on a `CreateAccount`'s account or an `ImportHolder`'s slice: the frontend
     /// origin a passkey was registered on, which sign-in holds it to. An earlier release drops it.
     PasskeyScopes,
-    /// A `site` grant (`Grant::Site`) in `SetAccess` or `CreateApp`: an earlier release cannot
-    /// decode it.
+    /// A `site` grant (`Grant::Site`) in `SetAccess`, `CreateApp` or an `ImportHolder`'s apps:
+    /// an earlier release cannot decode it.
     SiteGrants,
 }
 
@@ -1049,6 +1049,9 @@ impl SystemCmd {
                     .any(|a| a.passkey_sites.as_ref().is_some_and(|m| !m.is_empty()))
                 {
                     f.push(Feature::PasskeyScopes);
+                }
+                if slice.apps.values().any(|a| a.access.site()) {
+                    f.push(Feature::SiteGrants);
                 }
                 f
             }

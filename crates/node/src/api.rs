@@ -1996,6 +1996,17 @@ fn reaches(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) ->
     node.sys(|s| fresh_record(s, app).is_some_and(|now| s.may_reach(now, account, org.as_ref())))
 }
 
+/// As [`reaches`], for whoever `p` is: a site session reaches its instance through its site grant.
+fn principal_reaches(node: &Node, app: &crate::types::AppRecord, p: Option<&Principal>) -> bool {
+    let org = node.org_of(&app.org);
+    node.sys(|s| {
+        fresh_record(s, app).is_some_and(|now| match p {
+            Some(p) => p.reaches(s, now, org.as_ref()),
+            None => s.may_reach(now, None, org.as_ref()),
+        })
+    })
+}
+
 async fn gate(
     node: &Node,
     headers: &HeaderMap,
