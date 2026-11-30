@@ -440,13 +440,16 @@ async fn refresh(node: &Arc<Node>, stream: &WatchStream, out: &mpsc::Sender<Noti
                 let Some(run) = run_view(node, &g, stream, out, &d, version).await else {
                     return;
                 };
-                if !run.read_set.reads_caller() {
+                // An answer too large to push is not kept for others: each client reads
+                // it itself, and the node holds no copy of it.
+                let keep = answer_bytes(&run.answer) <= MAX_PUSHED_ANSWER_BYTES;
+                if keep && !run.read_set.reads_caller() {
                     let free = runs.slot((stream.app.clone(), d.view.clone(), args, None));
                     if let Ok(mut kept) = free.try_lock() {
                         *kept = Some(Arc::clone(&run));
                     };
                 }
-                *held = Some(Arc::clone(&run));
+                *held = keep.then(|| Arc::clone(&run));
                 run
             }
         }
@@ -461,10 +464,14 @@ async fn refresh(node: &Arc<Node>, stream: &WatchStream, out: &mpsc::Sender<Noti
         return;
     }
     let (index, seq) = (run.last_entry.max(d.index), stream.next_seq());
-    let bytes = match &run.answer {
-        Ok(v) | Err(v) => serde_json::to_vec(v).map_or(usize::MAX, |b| b.len()),
-    };
-    let notice = if bytes > MAX_PUSHED_ANSWER_BYTES {
+    // The holder is judged again before each frame, on a system state at least as new as
+    // the one the run read: a removal committed while the flush waited sends nothing.
+    let principal = principal_of(&stream.holder);
+    if !node.sys(|s| principal.admitted_on(s, &stream.app, now_secs())) {
+        end(node, stream, out, d.sub.clone(), EndReason::AccessLost);
+        return;
+    }
+    let notice = if answer_bytes(&run.answer) > MAX_PUSHED_ANSWER_BYTES {
         Notice::Changed {
             sub: d.sub.clone(),
             index,
@@ -480,6 +487,13 @@ async fn refresh(node: &Arc<Node>, stream: &WatchStream, out: &mpsc::Sender<Noti
     };
     if out.try_send(notice).is_err() {
         stream.remark(&d.sub, index, true);
+    }
+}
+
+/// The bytes of an answer as a frame carries it.
+fn answer_bytes(answer: &Result<Value, Value>) -> usize {
+    match answer {
+        Ok(v) | Err(v) => serde_json::to_vec(v).map_or(usize::MAX, |b| b.len()),
     }
 }
 
@@ -641,7 +655,10 @@ pub(super) async fn watch_add(
         holder: holder_of(&p),
         interval_ms: body.interval_ms,
     };
-    let owner = owner_of(&add.stream).ok_or_else(no_stream)?;
+    // Only a replica of the app holds its streams: never forward to another node.
+    let owner = owner_of(&add.stream)
+        .filter(|id| app.replicas.contains(id))
+        .ok_or_else(no_stream)?;
     if owner == node.config.node_id {
         return Ok(Json(add_local(&node, add).await?));
     }
@@ -662,7 +679,9 @@ pub(super) async fn watch_remove(
         sub,
         holder: holder_of(&p),
     };
-    let owner = owner_of(&remove.sub).ok_or_else(no_watch)?;
+    let owner = owner_of(&remove.sub)
+        .filter(|id| app.replicas.contains(id))
+        .ok_or_else(no_watch)?;
     if owner == node.config.node_id {
         return Ok(Json(remove_local(&node, &remove)?));
     }
