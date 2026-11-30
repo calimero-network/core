@@ -113,6 +113,10 @@ pub fn reason_words(r: &Reason) -> String {
             "{}Pins it to {package} and its publisher: from then on it moves only to their newer releases, and never back.",
             of(member)
         ),
+        Reason::GrantsFileExports { member, package } => format!(
+            "{}Lets {package} choose who may take a copy of your files out of the cluster, besides you and your organization's members.",
+            of(member)
+        ),
         Reason::Unclassified {
             member,
             package,

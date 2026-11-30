@@ -639,6 +639,7 @@ impl Node {
                 installers: BTreeSet::new(),
                 upgrades,
                 lineage: manifest.lineage.unwrap_or_default(),
+                file_grants: manifest.files.map(|f| f.grants),
                 components: if only_compute {
                     Components::ComputeOnly
                 } else {

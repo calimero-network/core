@@ -1617,6 +1617,13 @@ fn upgrade_attention(sheet: &Value) -> Vec<Value> {
             hosts(added.iter().map(String::as_str)),
         ));
     }
+    if sheet["fileGrants"]["added"] == json!(true) {
+        out.push(attention(
+            "exportsFiles",
+            "Lets the app choose who may take a copy of your files out of the cluster, besides you and your organization's members.".to_owned(),
+            vec![],
+        ));
+    }
     let secrets = strings(&sheet["secrets"]["words"]);
     if !secrets.is_empty() {
         out.push(attention(

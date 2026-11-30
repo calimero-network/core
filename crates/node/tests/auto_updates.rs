@@ -77,6 +77,7 @@ fn release_of(
         lineage: None,
         services: None,
         pipelines: Vec::new(),
+        files: None,
         signature: None,
     };
     let mut manifest = serde_json::to_value(&manifest).unwrap();

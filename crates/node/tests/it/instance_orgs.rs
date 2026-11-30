@@ -68,6 +68,7 @@ fn release(package: &str, mode: Option<calimero_bundle::InstanceOrg>) -> Vec<u8>
         uses: None,
         services: None,
         pipelines: Vec::new(),
+        files: None,
         signature: None,
     };
     let mut manifest = serde_json::to_value(&manifest).unwrap();

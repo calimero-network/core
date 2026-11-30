@@ -2958,7 +2958,7 @@ async fn the_export_answer_holds_only_ciphertext_hashes_and_a_wrapped_key() {
     let (secret, public) = calimero_sealed::wrap::export_keypair();
     let answer = f.clients[0]
         .apps()
-        .exports_export(&f.app, id, &hex::encode(public))
+        .exports_export(&f.app, id, &hex::encode(public), None)
         .await
         .map(wire)
         .unwrap();
@@ -3009,11 +3009,15 @@ async fn a_stranger_on_a_public_app_cannot_export_or_fetch_segments() {
         assert_eq!(status(e), (403, "FORBIDDEN".to_owned()), "{who} export");
         let e = c
             .apps()
-            .exports_export(&o.app, id, &recipient)
+            .exports_export(&o.app, id, &recipient, None)
             .await
             .unwrap_err();
         assert_eq!(status(e), (403, "FORBIDDEN".to_owned()), "{who} raw export");
-        let e = c.apps().exports_segment(&o.app, id, "0").await.unwrap_err();
+        let e = c
+            .apps()
+            .exports_segment(&o.app, id, "0", None)
+            .await
+            .unwrap_err();
         assert_eq!(status(e), (403, "FORBIDDEN".to_owned()), "{who} segment");
     }
     for (who, c) in [("member", &o.member), ("owner", &f.clients[0])] {
@@ -3042,20 +3046,20 @@ async fn exporting_a_file_the_app_does_not_hold_answers_404() {
         assert_eq!(status(e), (404, "NOT_FOUND".to_owned()), "{id}");
         let e = alice
             .apps()
-            .exports_segment(&f.app, id, "0")
+            .exports_segment(&f.app, id, "0", None)
             .await
             .unwrap_err();
         assert_eq!(status(e), (404, "NOT_FOUND".to_owned()), "{id} segment");
     }
     let e = alice
         .apps()
-        .exports_segment(&f.app, real, "1")
+        .exports_segment(&f.app, real, "1", None)
         .await
         .unwrap_err();
     assert_eq!(status(e), (404, "NO_SUCH_SEGMENT".to_owned()));
     let e = alice
         .apps()
-        .exports_segment(&f.app, real, "x")
+        .exports_segment(&f.app, real, "x", None)
         .await
         .unwrap_err();
     assert_eq!(status(e), (404, "NO_SUCH_SEGMENT".to_owned()));
@@ -3077,7 +3081,7 @@ async fn a_bad_recipient_is_refused() {
     ] {
         let e = f.clients[0]
             .apps()
-            .exports_export(&f.app, up["id"].as_str().unwrap(), &bad)
+            .exports_export(&f.app, up["id"].as_str().unwrap(), &bad, None)
             .await
             .unwrap_err();
         assert_eq!(status(e), (400, "BAD_RECIPIENT".to_owned()), "{bad}");
@@ -3093,7 +3097,7 @@ async fn exports_are_rate_limited() {
     for n in 0..60 {
         match f.clients[0]
             .apps()
-            .exports_export(&f.app, up["id"].as_str().unwrap(), &recipient)
+            .exports_export(&f.app, up["id"].as_str().unwrap(), &recipient, None)
             .await
         {
             Ok(_) => {}

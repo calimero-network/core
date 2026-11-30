@@ -6184,6 +6184,7 @@ fn mpk_bound(
         uses: serde_json::from_value(uses).unwrap(),
         services: None,
         pipelines: Vec::new(),
+        files: None,
         signature: None,
     };
     let mut manifest = serde_json::to_value(&manifest).unwrap();

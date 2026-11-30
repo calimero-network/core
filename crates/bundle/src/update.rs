@@ -86,6 +86,10 @@ pub struct Release {
     /// instance is pinned (the node reads it from the record).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// Its manifest declares `files.grants: export`: its runs may let a caller export one of
+    /// the instance's sealed files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grants_exports: bool,
 }
 
 impl Release {
@@ -117,6 +121,9 @@ impl Release {
                     .unwrap_or_default()
             }),
             pinned: manifest.lineage == Some(crate::Lineage::Pinned),
+            grants_exports: manifest
+                .files
+                .is_some_and(|f| f.grants == crate::FileGrants::Export),
         }
     }
 
@@ -288,6 +295,14 @@ pub enum Reason {
         member: Option<String>,
         package: String,
     },
+    /// It moves into a release declaring `files.grants: export` from one that does not: its
+    /// runs may then let a caller other than the owner and the organization's members export
+    /// one of its sealed files.
+    #[serde(rename_all = "camelCase")]
+    GrantsFileExports {
+        member: Option<String>,
+        package: String,
+    },
     /// Not classified: `package`@`version`, which the app (or the member) runs or moves to,
     /// is no longer installed, so what it declared cannot be read. Taken as red. The node
     /// says it (a release uninstalled while another ships its WASM); [`classify`] never
@@ -346,6 +361,12 @@ pub fn classify(before: &Unit, after: &Unit) -> Classification {
     for (path, to) in &will {
         if to.pinned && !was.get(path).is_some_and(|f| f.pinned) {
             reasons.push(Reason::PinsLineage {
+                member: member(path),
+                package: to.package.clone(),
+            });
+        }
+        if to.grants_exports && !was.get(path).is_some_and(|f| f.grants_exports) {
+            reasons.push(Reason::GrantsFileExports {
                 member: member(path),
                 package: to.package.clone(),
             });
@@ -538,6 +559,30 @@ mod tests {
         assert_eq!(c.egress.after, c.egress.before);
         assert!(c.egress.added.is_empty() && c.egress.removed.is_empty());
         assert!(!c.signer_changed && !c.state_version_changed);
+    }
+
+    /// Moving into a release declaring `files.grants: export` from one that does not is red: a
+    /// file may then leave with someone other than the owner and the organization's members.
+    /// Between two such releases, or back to one without, no new way out opens.
+    #[test]
+    fn moving_into_a_release_that_grants_exports_is_red() {
+        let grants = |mut u: Unit| {
+            u.app.grants_exports = true;
+            u
+        };
+        let c = classify(&local_unit("1.0.0"), &grants(local_unit("1.1.0")));
+        assert_eq!(c.class, Class::Red);
+        assert_eq!(codes(&c), ["grantsFileExports"]);
+        let mut member = local_unit("1.1.0");
+        member.members.get_mut("store").unwrap().grants_exports = true;
+        assert_eq!(
+            codes(&classify(&local_unit("1.0.0"), &member)),
+            ["grantsFileExports"]
+        );
+        let again = classify(&grants(local_unit("1.0.0")), &grants(local_unit("1.1.0")));
+        assert_eq!(again.class, Class::Green, "{again:?}");
+        let back = classify(&grants(local_unit("1.0.0")), &local_unit("1.1.0"));
+        assert_eq!(back.class, Class::Green, "{back:?}");
     }
 
     /// Moving into a release declaring `lineage: pinned` from one that does not is red: the

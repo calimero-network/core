@@ -10,8 +10,8 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use calimero_app_host::{
     parse_blob_id, FileError, FileInfo, FileRead, FileWrite, Files, InvocationKind, NewFile,
-    NewSegment, PublishedFile, ReadError, FILE_CORRUPT, FILE_FAILED, MAX_READ_CHUNK,
-    NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
+    NewSegment, PublishedFile, ReadError, FILE_CORRUPT, FILE_FAILED, FILE_UNAVAILABLE,
+    GRANTS_NOT_DECLARED, MAX_READ_CHUNK, NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
 };
 use calimero_log::{Group, NodeId, Proposal, WriteError};
 use serde::{Deserialize, Serialize};
@@ -360,6 +360,10 @@ pub(super) struct NodeFiles {
     made: Arc<std::sync::Mutex<Vec<String>>>,
     /// Logged runs wait a little for the node-wide budget; views do not.
     waits: bool,
+    /// The bundle the run runs, which decides whether it may mint export grants
+    /// ([`Node::grants_exports`], asked only when the run asks for one); none for a run that
+    /// mints none (a compute run, a background read).
+    bundle: Option<String>,
 }
 
 fn pending_of(node: &Node) -> PendingBytes {
@@ -387,7 +391,15 @@ impl NodeFiles {
                 kind,
                 InvocationKind::View | InvocationKind::Action | InvocationKind::Migrate
             ),
+            bundle: None,
         }
+    }
+
+    /// The bundle the run runs: a run of a release declaring `files.grants = export` may then
+    /// mint export grants.
+    pub(super) fn running(mut self, bundle: &str) -> Self {
+        self.bundle = Some(bundle.to_owned());
+        self
     }
 
     /// The budget the new files of this run draw on; the caller keeps it while it holds their bytes.
@@ -504,6 +516,29 @@ impl Files for NodeFiles {
 
     fn uploader(&self, id: &str) -> Option<String> {
         self.sealed(id)?.1.uploader.clone()
+    }
+
+    fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {
+        let node = self
+            .node
+            .upgrade()
+            .ok_or_else(|| FILE_UNAVAILABLE.to_owned())?;
+        let declared =
+            (self.bundle.as_deref()).is_some_and(|b| node.grants_exports(&self.app_id, b));
+        if !declared {
+            return Err(GRANTS_NOT_DECLARED.to_owned());
+        }
+        let raw = parse_blob_id(id)
+            .filter(|_| self.sealed(id).is_some())
+            .ok_or_else(|| NO_SUCH_FILE.to_owned())?;
+        let expires_ms = (node.app_clock().now_ms()).saturating_add(u64::from(ttl_secs) * 1_000);
+        Ok(crate::files::export_grant(
+            &node.export_grant_key(),
+            &self.app_id,
+            &raw,
+            holder,
+            expires_ms,
+        ))
     }
 
     fn publish(&self, id: &str) -> Result<PublishedFile, FileError> {

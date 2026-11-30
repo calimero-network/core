@@ -148,7 +148,7 @@ A refused start (for example when the release ships no compute component) return
 
 A sealed file is a blob whose bytes the app can read only inside a compute run.
 A call or a view can ask a file's size and hash (`file.info()`), and `files::open` is refused there.
-The bytes leave only as a compute output you publish.
+The bytes leave only through an export or as a compute output you publish.
 
 A client uploads one through `/apps/{app}/files`: one request up to 16 MiB, else a session of parts that can be resumed.
 Only the app's owner and members of its organization may upload, and the answer carries the file's `id`, which a call takes as a `BlobRef`.
@@ -180,7 +180,8 @@ The node never hands out a sealed file's plaintext or its key in the clear.
 `Client::export_file(app, id)` makes a fresh X25519 key pair for the call and asks `POST /apps/{app}/files/{id}/export { recipient }`.
 The node answers the file's segment hashes and its data key wrapped to that public key, and serves each ciphertext segment at `GET /apps/{app}/files/{id}/segments/{k}`.
 The client checks the segment list against the file id, each segment against its hash, then the plaintext size and SHA-256, and returns bytes only when all of it matches.
-Only the app's owner and members of its organization may export, even where an `anyone` grant admits others, and one account gets `429 TOO_MANY_EXPORTS` past 30 exports a minute on a node.
+Only the app's owner and members of its organization may export on their own, even where an `anyone` grant admits others, and one account gets `429 TOO_MANY_EXPORTS` past 30 exports a minute on a node.
+To let someone else export one file, declare `grants = "export"` under `[package.metadata.calimero.files]` and hand them `files::grant_export(&file, ttl_secs)` from a call or view they make: a grant for that caller and file for up to 10 minutes, which they pass as `?grant=` (`Client::export_granted_file` in Rust). See [Export grants](/protocol/blobs/#export-grants).
 `meroctl file download APP ID --out PATH` runs it on one file, and `meroctl cloud compute pipeline download APP RUN [--out DIR]` on every output of every step of an ended run, as `STEP-INDEX.bin`.
 
 ## Pipeline run receipts

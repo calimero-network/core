@@ -308,6 +308,12 @@ impl Rooms {
         Ok(files::uploader(&id))
     }
 
+    /// An export grant of the file `id` for the caller, for `ttl` seconds.
+    #[app::view]
+    pub fn grant_export(&self, id: BlobRef, ttl: u32) -> app::Result<String> {
+        files::grant_export(&id, ttl)
+    }
+
     /// Publishes the compute output `id` as a plain blob.
     pub fn publish_output(&mut self, id: BlobRef) -> app::Result<BlobRef> {
         compute::publish(&id)

@@ -708,6 +708,10 @@ pub(super) struct CapabilityCard {
     secrets: Value,
     uses: Value,
     abi: Value,
+    /// The manifest's `files.grants`: `export` when its runs may grant a caller the export of
+    /// a sealed file; absent when only the owner and the organization's members export one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file_grants: Option<calimero_bundle::FileGrants>,
     #[serde(default)]
     destinations: Option<Vec<String>>,
     #[serde(default)]

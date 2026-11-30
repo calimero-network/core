@@ -90,6 +90,16 @@ pub fn uploader(id: &BlobRef) -> Option<String> {
     crate::compute::uploader(id)
 }
 
+/// A grant for this run's caller (a person or an API key) to export the sealed file `id` for
+/// `ttl_secs` (1 to 600): with it they take the file out as the owner would, its ciphertext
+/// and its key wrapped to a key they hold (`POST /apps/{app}/files/{id}/export?grant=`), never
+/// as plaintext from the node. Only a release whose manifest declares `files.grants =
+/// "export"` mints one; the decision of who gets one is the app's, in the method that calls
+/// this. A refusal is the `Files` error with the host's message.
+pub fn grant_export(id: &BlobRef, ttl_secs: u32) -> Result<String> {
+    crate::compute::grant_export(id, ttl_secs).map_err(fail)
+}
+
 impl Writer {
     /// Seals the file and returns the reference to store in state.
     pub fn finish(mut self) -> Result<BlobRef> {

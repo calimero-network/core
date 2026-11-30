@@ -306,10 +306,15 @@ pub enum Feature {
     /// names. An earlier release drops the field, so it would take the key for one that calls
     /// every method of its apps.
     PipelineKeyScope,
+    /// `InstallPackage` of a release whose manifest declares `files.grants`, an upgrade class
+    /// carrying `grantsFileExports`, and `ImportHolder` bringing such a release: an earlier
+    /// release cannot read them, nor honour a grant its runs make
+    /// ([Export grants](https://calimero-network.github.io/core/protocol/blobs/#export-grants)).
+    FileGrants,
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 66] = [
+pub const FEATURES: [Feature; 67] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -376,6 +381,7 @@ pub const FEATURES: [Feature; 66] = [
     Feature::PipelinedCalls,
     Feature::PipelineAppCaller,
     Feature::PipelineKeyScope,
+    Feature::FileGrants,
 ];
 
 impl Feature {
@@ -449,6 +455,7 @@ impl Feature {
             Self::PipelinedCalls => "pipelinedCalls",
             Self::PipelineAppCaller => "pipelineAppCaller",
             Self::PipelineKeyScope => "pipelineKeyScope",
+            Self::FileGrants => "fileGrants",
         }
     }
 
@@ -540,9 +547,10 @@ impl Feature {
             | Self::PinnedLineage
             | Self::AppOrigins
             | Self::XcallKeepsQueue => "1.0.0-rc.39",
-            Self::PipelinedCalls | Self::PipelineAppCaller | Self::PipelineKeyScope => {
-                "1.0.0-rc.40"
-            }
+            Self::PipelinedCalls
+            | Self::PipelineAppCaller
+            | Self::PipelineKeyScope
+            | Self::FileGrants => "1.0.0-rc.40",
         }
     }
 }
@@ -779,6 +787,23 @@ fn brings_lineage(slice: &super::HolderSlice) -> bool {
             .any(|v| !v.lineage.is_free())
 }
 
+/// Whether `slice` brings a release declaring `files.grants` ([`Feature::FileGrants`]).
+fn brings_file_grants(slice: &super::HolderSlice) -> bool {
+    slice
+        .packages
+        .values()
+        .flat_map(|p| p.versions.values())
+        .any(|v| v.file_grants.is_some())
+}
+
+/// Whether `class` carries a `grantsFileExports` reason ([`Feature::FileGrants`]).
+fn grants_file_exports(class: &crate::types::UpgradeClass) -> bool {
+    class
+        .reasons
+        .iter()
+        .any(|r| matches!(r, calimero_bundle::update::Reason::GrantsFileExports { .. }))
+}
+
 /// Whether `class` carries a `pinsLineage` reason ([`Feature::PinnedLineage`]).
 fn pins_lineage(class: &crate::types::UpgradeClass) -> bool {
     class
@@ -843,6 +868,9 @@ impl SystemCmd {
                 if class.as_ref().is_some_and(pins_lineage) {
                     f.push(Feature::PinnedLineage);
                 }
+                if class.as_ref().is_some_and(grants_file_exports) {
+                    f.push(Feature::FileGrants);
+                }
                 if *auto {
                     f.push(Feature::AutoUpdates);
                 }
@@ -865,6 +893,9 @@ impl SystemCmd {
                 }
                 if pins_lineage(class) {
                     f.push(Feature::PinnedLineage);
+                }
+                if grants_file_exports(class) {
+                    f.push(Feature::FileGrants);
                 }
                 f
             }
@@ -974,8 +1005,17 @@ impl SystemCmd {
             Self::AttributeByRelease => vec![Feature::AttributeByRelease],
             Self::RequireCurrentRules => vec![Feature::CurrentRules],
             Self::ExpireProofs => vec![Feature::ExpireProofs],
-            Self::ImportHolder { slice, .. } if brings_lineage(slice) => {
-                vec![Feature::BackupKeys, Feature::PinnedLineage]
+            Self::ImportHolder { slice, .. }
+                if brings_lineage(slice) || brings_file_grants(slice) =>
+            {
+                let mut f = vec![Feature::BackupKeys];
+                if brings_lineage(slice) {
+                    f.push(Feature::PinnedLineage);
+                }
+                if brings_file_grants(slice) {
+                    f.push(Feature::FileGrants);
+                }
+                f
             }
             Self::SetBackupKey { .. } | Self::ImportHolder { .. } => vec![Feature::BackupKeys],
             Self::SetTeamMembers { .. } | Self::RemoveTeamMembers { .. } => {
@@ -1051,6 +1091,9 @@ impl SystemCmd {
                 }
                 if !release.lineage.is_free() {
                     f.push(Feature::PinnedLineage);
+                }
+                if release.file_grants.is_some() {
+                    f.push(Feature::FileGrants);
                 }
                 f
             }
@@ -1589,6 +1632,7 @@ mod tests {
                 install(json!({ "visibility": "private", "orgs": ["org"] }))
             }
             Feature::PinnedLineage => install(json!({ "lineage": "pinned" })),
+            Feature::FileGrants => install(json!({ "fileGrants": "export" })),
             Feature::Pipelines => install(json!({
                 "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
             })),
@@ -2295,9 +2339,10 @@ mod tests {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
         propose(&mut nodes, &pinned_import(true)).unwrap();
-        // rc.40's (a pipeline key) waits past rc.39: an rc.39 node drops `pipelines` and
-        // would take the key for one that calls every method.
-        assert_eq!(rc40, [Feature::PipelineKeyScope]);
+        // rc.40's (a pipeline key; releases granting file exports) wait past rc.39: an rc.39
+        // node drops `pipelines` and would take the key for one that calls every method, and
+        // drops a release's `fileGrants` and cannot check the grants its runs make.
+        assert_eq!(rc40, [Feature::PipelineKeyScope, Feature::FileGrants]);
         for &feature in &rc40 {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
             assert_eq!(

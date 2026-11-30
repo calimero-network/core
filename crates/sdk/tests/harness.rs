@@ -111,6 +111,24 @@ fn a_file_answers_who_uploaded_it_and_a_call_made_file_answers_none() {
     assert_eq!(ask(&mut t, &unknown), Ok(Value::Null));
 }
 
+/// An export grant is the harness's only once the app plays a release that declares grants,
+/// and names the caller it was made for.
+#[test]
+fn an_export_grant_needs_the_declaration_and_names_its_caller() {
+    let mut t = app();
+    let file = t.add_file(b"report");
+    let ask = |t: &mut TestApp| {
+        t.as_("bob")
+            .view("grantExport", json!({ "id": file, "ttl": 60 }))
+    };
+    assert!(ask(&mut t).is_err(), "a release that declares no grants");
+    t.grant_exports();
+    assert_eq!(
+        ask(&mut t),
+        Ok(json!(format!("grant.account:bob.{}.60", file.id())))
+    );
+}
+
 #[test]
 fn publishing_a_run_output_makes_a_plain_blob_and_nothing_else_publishes() {
     let mut t = app();

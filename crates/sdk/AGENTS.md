@@ -74,6 +74,7 @@ The macros convert exactly these types, at the top level of a parameter, a resul
   Each of `outputs` is a `ComputeOutput { id: BlobRef, size, sha256 }`, the size and SHA-256 being the plaintext's, and its `id` is what the result method stores to keep the file.
   The result method takes the whole outcome as its one parameter, whatever the parameter is named (`calimero-sdk-macros` decodes the object, not an `{ "outcome": .. }` wrapper).
   Sizes and fuel are decimal strings in the JSON (as every 64-bit integer is), and the usage fields are camelCase.
+- `files::grant_export(&BlobRef, ttl_secs) -> Result<String>` (WIT `runs.grant-export`, 0.5.8) answers an export grant of a sealed file for the run's caller, 1 to 600 seconds, for a release declaring `files.grants = "export"` ([Export grants](https://calimero-network.github.io/core/protocol/blobs/#export-grants)); a refusal is the `Files` error with the host's message; on the host target `export grants need a node`; in the harness `TestApp::grant_exports()` plays a release that declares grants.
 - `compute::publish(&BlobRef) -> Result<BlobRef>` turns the output of one of the app's done compute runs into a plain blob (the SHA-256 of the plaintext), for logged writes only; store the answer to keep it, and `BlobRef::grant` gives a link.
   Anything else answers the `Compute` error with message `NOT_A_RUN_OUTPUT`; on the host target nothing is an output, and `TestApp::add_run_output` seeds one.
   The decision of who may publish is the app's, in the method that calls it.

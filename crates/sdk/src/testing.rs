@@ -990,6 +990,13 @@ impl TestApp {
         id
     }
 
+    /// Plays a release whose manifest declares `files.grants = "export"`: from then on
+    /// `files::grant_export` answers a grant (`grant.<holder>.<id>.<ttl>` here, the holder
+    /// `account:<id>` or `key:<id>` as on a node) instead of refusing.
+    pub fn grant_exports(&self) {
+        self.files.grant_exports();
+    }
+
     /// The content of a file the app holds.
     #[must_use]
     pub fn file(&self, id: &BlobRef) -> Option<Vec<u8>> {
