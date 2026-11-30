@@ -729,6 +729,25 @@ impl Node {
         self.probes.system_outage.store(on, Ordering::Relaxed);
     }
 
+    /// Makes this node answer `internal/read-index` `404`, as a peer on a release before the
+    /// route does. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_read_index_route_gone(&self, on: bool) {
+        self.probes.read_index_route_gone.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether [`Node::set_read_index_route_gone`] is on.
+    pub(crate) fn read_index_route_gone(&self) -> bool {
+        #[cfg(feature = "testing")]
+        {
+            self.probes.read_index_route_gone.load(Ordering::Relaxed)
+        }
+        #[cfg(not(feature = "testing"))]
+        {
+            false
+        }
+    }
+
     /// Makes this node refuse the system group's Raft messages, so its system replica falls
     /// behind while its app groups go on applying. Tests only.
     #[cfg(feature = "testing")]

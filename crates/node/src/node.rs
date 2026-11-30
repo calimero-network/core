@@ -43,6 +43,7 @@ pub use restore_points::{
 mod runtime;
 mod segments;
 
+pub use read_index::{LeaderIndexCounts, MAX_READ_INDEXES, NO_BATCH_FOR};
 pub use segments::{SegmentPin, SEGMENT_GRACE, SWEEP_EVERY};
 
 /// How often a node deletes the compiled components no app uses any more

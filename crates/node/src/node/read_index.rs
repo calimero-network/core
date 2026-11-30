@@ -19,6 +19,7 @@
 //! sent group by group, and so is every queue to that peer for [`NO_BATCH_FOR`].
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -89,6 +90,24 @@ struct Queue {
 #[derive(Default)]
 pub struct LeaderIndexes {
     queues: Mutex<HashMap<String, Queue>>,
+    /// Requests sent to leaders for read indexes, together or one group each.
+    requests: AtomicU64,
+    /// Groups those requests asked for.
+    groups: AtomicU64,
+    /// Groups a leader named no index for (not its leader, unreachable, no majority).
+    unanswered: AtomicU64,
+}
+
+/// What [`Node::leader_index_counts`] answers: this node's read-index requests to other
+/// groups' leaders since it started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeaderIndexCounts {
+    /// Requests sent, together (`internal/read-index`) or one group each.
+    pub requests: u64,
+    /// Groups those requests asked for: more than `requests` when groups went together.
+    pub groups: u64,
+    /// Groups no index came back for, so the caller's round tried again.
+    pub unanswered: u64,
 }
 
 impl LeaderIndexes {
@@ -126,6 +145,17 @@ impl LeaderIndexes {
 }
 
 impl Node {
+    /// This node's read-index requests to other groups' leaders so far.
+    #[must_use]
+    pub fn leader_index_counts(&self) -> LeaderIndexCounts {
+        let q = &self.leader_indexes;
+        LeaderIndexCounts {
+            requests: q.requests.load(Ordering::Relaxed),
+            groups: q.groups.load(Ordering::Relaxed),
+            unanswered: q.unanswered.load(Ordering::Relaxed),
+        }
+    }
+
     /// Group `of`'s read index as its leader at `addr` names it once it confirmed it leads,
     /// asked together with this node's other requests to that leader (the module doc). `None`
     /// when the leader did not answer for it; the caller's round then tries again, as it did
@@ -163,6 +193,10 @@ impl Node {
                     Together::Failed => vec![None; groups.len()],
                 },
             };
+            let unanswered = indexes.iter().filter(|i| i.is_none()).count();
+            let q = &self.leader_indexes;
+            let _prev = q.groups.fetch_add(groups.len() as u64, Ordering::Relaxed);
+            let _prev = q.unanswered.fetch_add(unanswered as u64, Ordering::Relaxed);
             for ((_, tx), index) in batch.into_iter().zip(indexes) {
                 let _gone = tx.send(index);
             }
@@ -171,6 +205,10 @@ impl Node {
 
     /// Each of `groups` by its own route, all at once.
     async fn indexes_one_by_one(&self, addr: &str, groups: &[IndexOf]) -> Vec<Option<u64>> {
+        let _prev = self
+            .leader_indexes
+            .requests
+            .fetch_add(groups.len() as u64, Ordering::Relaxed);
         futures_util::future::join_all(groups.iter().map(|of| async move {
             let (path, body) = of.route();
             self.peer_forward(addr, path, &body)
@@ -183,6 +221,7 @@ impl Node {
 
     /// `groups` in one `internal/read-index`.
     async fn indexes_together(&self, addr: &str, groups: &[IndexOf]) -> Together {
+        let _prev = self.leader_indexes.requests.fetch_add(1, Ordering::Relaxed);
         let body = ReadIndexRequest {
             groups: groups.to_vec(),
         };

@@ -186,6 +186,33 @@ A credential that cannot be valid costs no round (`api::credential`, D4): an API
 token its issuer did not sign; a missing key waits (`sys_until`) only when the round did not catch
 up.
 
+### Rounds of several groups
+
+(`Node::leader_index`, `node/read_index.rs`; `led_read_index`; `internal/read-index`.)
+
+With the control plane sharded, a request's access check takes a read index of root and of its
+session group (`api::credential` runs the two rounds at once), or of root and its organization's
+tenant group (`Node::org_fresh_from`). Each group has its own `ReadRounds` on each node.
+A node that does not lead a group asks its leader. Every round of every group used to be its own
+sealed request (`internal/system/index`, `internal/session/index`, `internal/tenant/index`). Now a
+round's request is queued for the leader's address. While no request to that leader is in flight,
+the queue goes at once as one `internal/read-index` naming every group in it, at most
+`MAX_READ_INDEXES`. Requests that arrive while one is in flight go together as the next.
+A queue of one still goes by the group's own route.
+A peer without `internal/read-index` (a release before it, through a rollout) answers `404`. The
+queue is then asked group by group, and so is that peer for `NO_BATCH_FOR`.
+The leader answers each group from a round of that group begun after the request arrived, so each
+index is as fresh as a request of its own would have named.
+A group's leader also shares its rounds with the peers asking it (`led_read_index`, behind the
+three per-group routes and `internal/read-index`), as `internal/app/index` does. Peers that ask
+together, and this node's own callers, take one confirmation.
+A node whose metrics say it does not lead answers from a round of its own before joining
+(`NotLeader` at once), so two nodes never wait on each other's rounds.
+`Node::leader_index_counts` counts the requests, the groups they asked for, and the groups no index
+came back for.
+Regressions: `read_indexes::a_follower_asks_one_leader_about_several_groups_in_one_request`,
+`read_indexes::a_peer_without_the_route_is_asked_group_by_group`.
+
 ### Strong views share their rounds
 
 (`Node::app_read_round`, `Node::app_round`, `ReadRounds::round`.)

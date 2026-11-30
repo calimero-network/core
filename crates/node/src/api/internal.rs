@@ -998,6 +998,9 @@ async fn internal_read_index(
     Json(body): Json<crate::node::read_index::ReadIndexRequest>,
 ) -> ApiResult {
     let _caller = peer(&node, &headers, key).await?;
+    if node.read_index_route_gone() {
+        return Err(ApiError::new(404, "NOT_FOUND", "no such route"));
+    }
     if body.groups.len() > crate::node::read_index::MAX_READ_INDEXES {
         return Err(ApiError::new(
             413,

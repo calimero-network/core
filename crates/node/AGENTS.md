@@ -52,6 +52,10 @@ that implements it. A module's own detail is in its `//!` doc. Read
   read-index round (`Node::app_read_round`, `ReadRounds::round`), never one begun before they arrived.
 - **Access is judged fresh.** A credentialed or gated request reads the system state at a read
   index (`Node::sys_fresh`), so a removal committed on another node holds at once.
+- **One request per leader.** A follower asks a leader about every group it leads in one
+  `internal/read-index` (`Node::leader_index`, `node/read_index.rs`), and a leader shares one
+  confirmation among the peers asking (`led_read_index`); each index is still from a round begun
+  after the request arrived. A peer that answers `404` is asked group by group.
 - **Entry format** (`component::ENTRY_FORMAT`). An entry starting `{"v":N,` is format `N`; no
   marker is format 1. An entry this release cannot decode stops the group on that replica
   (`StateTx::fail`), never a partial or skipped apply. A release that raises the format writes it
