@@ -46,6 +46,20 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   group's readers (std's `RwLock` queued every read behind a waiting apply). `propose` and
   `propose_led` are the one-step form (`at_once`). Regression:
   `a_staged_build_runs_off_the_read_lock_and_the_next_proposal_sees_it_applied`.
+- `Group::propose_pipelined` is `propose_led_staged` without waiting for the commit before the
+  next proposal builds: the proposal lock is released once the entry is handed to Raft
+  (`client_write_ff`), and the next proposal builds on a copy of the machine
+  (`Machine::fork`, default `None`: no pipelining) with the entries in flight applied ahead of
+  the log, over the group's rows with their writes as an overlay (`GroupState::with_overlay`,
+  each entry's writes dropped once the group applied it). The builder gets `Basis::digest`,
+  the digest of the state it reads (`StateTx::digest`: the batch's base digest plus its
+  writes so far), and must put it in the entry; the machine refuses the entry at apply on any
+  other digest. An entry that took another index than predicted, failed, or answered
+  otherwise than ahead of the log marks the chain broken, so the next proposal waits for the
+  entries in flight and builds on the applied state; a `Reply` built ahead waits likewise and
+  builds again. `propose`, `propose_led` and `propose_led_staged` wait for the entries in
+  flight first. Regressions (`tests/pipeline.rs`): `pipelined_increments_lose_none`,
+  `an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment`.
 - A stopped Raft core restarts (`supervise`, one task per group, ended with it):
   openraft stops a group's core for good on a storage error, a failed apply or a
   panic, so as it stops `StateMachine::apply` drops what it applied in memory and

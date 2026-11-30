@@ -292,6 +292,12 @@ pub enum Feature {
     /// release ignores the field and would skip every queued message. An app's entry, not a
     /// system one: the leader writes the field from the logged version.
     XcallKeepsQueue,
+    /// `baseDigest` in an app's call entry: the leader builds a call before the calls ahead
+    /// of it commit (`calimero_log::Group::propose_pipelined`), and apply refuses it on a state
+    /// of another digest. An earlier release ignores the field and would apply such a call on
+    /// a state it did not run on. An app's entry, not a system one: the leader pipelines from
+    /// the logged version.
+    PipelinedCalls,
     /// An app group's leader serves strong reads from a read lease, and its replicas refuse to
     /// vote for the longest election timeout after their Raft core starts
     /// (`calimero_log::Group::set_read_lease`): the lease is safe only once every replica holds
@@ -301,7 +307,7 @@ pub enum Feature {
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 64] = [
+pub const FEATURES: [Feature; 65] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -365,6 +371,7 @@ pub const FEATURES: [Feature; 64] = [
     Feature::PinnedLineage,
     Feature::AppOrigins,
     Feature::XcallKeepsQueue,
+    Feature::PipelinedCalls,
     Feature::AppReadLease,
 ];
 
@@ -436,6 +443,7 @@ impl Feature {
             Self::PinnedLineage => "pinnedLineage",
             Self::AppOrigins => "appOrigins",
             Self::XcallKeepsQueue => "xcallKeepsQueue",
+            Self::PipelinedCalls => "pipelinedCalls",
             Self::AppReadLease => "appReadLease",
         }
     }
@@ -456,6 +464,7 @@ impl Feature {
                 | Self::MeteredBlobs
                 | Self::XcallBudget
                 | Self::XcallKeepsQueue
+                | Self::PipelinedCalls
                 | Self::AppReadLease
         )
     }
@@ -527,6 +536,7 @@ impl Feature {
             | Self::PinnedLineage
             | Self::AppOrigins
             | Self::XcallKeepsQueue => "1.0.0-rc.39",
+            Self::PipelinedCalls => "1.0.0-rc.40",
             Self::AppReadLease => "1.0.0-rc.40",
         }
     }
@@ -1550,6 +1560,7 @@ mod tests {
             | Feature::MeteredBlobs
             | Feature::XcallBudget
             | Feature::XcallKeepsQueue
+            | Feature::PipelinedCalls
             | Feature::AppReadLease => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "app": "app", "run": "r", "payer": "p", "fuel": 1,

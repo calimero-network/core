@@ -554,6 +554,14 @@ pub struct CallEntry {
     /// ([Deduplication](https://calimero-network.github.io/core/protocol/xcall/#deduplication)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xcall: Option<XcallFrom>,
+    /// The digest of the app's state the leader ran it on (`calimero_log::StateTx::digest`,
+    /// hex), when it was built ahead of the entries before it
+    /// ([`Feature::PipelinedCalls`](crate::system::cluster_version::Feature::PipelinedCalls)):
+    /// `apply` refuses it (`conflict`) on a state of any other digest, so a call is never
+    /// applied on a state it did not run on, whatever happened to the entries before it.
+    /// ([Write path](https://calimero-network.github.io/core/protocol/write-path/))
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_digest: Option<String>,
 }
 
 /// A timer tick as recorded in the log
@@ -1525,6 +1533,8 @@ impl AppMachine {
                 );
             }
         }
+        // The state this entry applies on, before it writes anything.
+        let digest_before = tx.digest();
         let cmd = serde_json::from_slice::<ComponentCmd>(command);
         let entry_ts_ms = match &cmd {
             Ok(ComponentCmd::Init { ts_ms, .. }) => Some(*ts_ms),
@@ -1632,14 +1642,22 @@ impl AppMachine {
                 a
             }
             Ok(ComponentCmd::Call(call)) => {
-                let a = self.apply_component_outcome(
-                    tx,
-                    index,
-                    call.base_index,
-                    call.ts_ms,
-                    &call.outcome,
-                    &call.caller,
-                );
+                let built_elsewhere = call
+                    .base_digest
+                    .as_ref()
+                    .is_some_and(|d| *d != hex::encode(digest_before));
+                let a = if built_elsewhere {
+                    Applied::conflict(index, "conflict: retry")
+                } else {
+                    self.apply_component_outcome(
+                        tx,
+                        index,
+                        call.base_index,
+                        call.ts_ms,
+                        &call.outcome,
+                        &call.caller,
+                    )
+                };
                 if !a.conflict {
                     self.state
                         .component
@@ -2312,6 +2330,7 @@ mod tests {
         for out in &outcomes {
             for (host_caller, caller) in &callers {
                 let cmd = ComponentCmd::Call(Box::new(CallEntry {
+                    base_digest: None,
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
                     caller: caller.clone(),
@@ -2555,6 +2574,7 @@ mod tests {
         for status in statuses {
             let outcome = Outcome::from_host(run(status));
             let call = serde_json::to_vec(&ComponentCmd::Call(Box::new(CallEntry {
+                base_digest: None,
                 method: "m".into(),
                 args: Value::Null,
                 caller: Caller::Account {
@@ -2779,6 +2799,7 @@ mod tests {
 
     fn call(index_base: u64, key: Option<&str>, diff: Vec<Write>) -> Vec<u8> {
         serde_json::to_vec(&ComponentCmd::Call(Box::new(CallEntry {
+            base_digest: None,
             method: "m".into(),
             args: Value::Null,
             caller: Caller::Account {
