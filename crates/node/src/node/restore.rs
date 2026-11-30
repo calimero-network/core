@@ -136,7 +136,7 @@ fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Re
         },
     )?;
     let data = data.ok_or_else(|| eyre::eyre!("{} holds no system state", found.name))?;
-    Ok(serde_json::from_slice(&data)?)
+    Ok(crate::stored::read(&data)?)
 }
 
 /// Refuse a system backup an earlier release than the sharded system group wrote: it holds
@@ -283,7 +283,7 @@ impl Node {
             .collect();
         crate::system::refound(&mut state, &founders, self.config.replicas);
         let counts = (state.apps.len(), state.accounts.len());
-        let data = serde_json::to_vec(&state)?;
+        let data = crate::stored::row(&state)?;
         super::off_workers(|| self.system.replace_machine_data(&data))?;
         let index = self.system.applied();
         self.system.snapshot_through(index, SEED_WAIT).await?;

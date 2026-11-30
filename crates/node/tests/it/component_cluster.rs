@@ -2404,9 +2404,9 @@ async fn oversized_entry_is_host_denied() {
     assert_eq!(e.code(), Some("APP_ERROR"), "{e}");
     assert_eq!(e.details().unwrap()["code"], "RunLimit", "{e}");
     assert_eq!(e.details().unwrap()["fields"]["limit"], "bytes", "{e}");
-    // One value of 900 KiB: within the run's 1 MiB, but its entry (base64) is over the
-    // log's cap, so the node logs the run as a `HostDenied` trap.
-    let e = alice
+    // One value of 900 KiB: within the run's 1 MiB, and its entry within the log's cap too,
+    // since the entry carries the bytes as they are (CBOR): it commits.
+    let _ok = alice
         .apps()
         .call(
             &app,
@@ -2416,9 +2416,7 @@ async fn oversized_entry_is_host_denied() {
             None,
         )
         .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("TRAP"), "{e}");
-    assert_eq!(e.details().unwrap()["kind"], "HostDenied", "{e}");
+        .unwrap();
     // The write after the run's 10,000th: the typed `RunLimit` with its number.
     let e = alice
         .apps()
@@ -2448,7 +2446,8 @@ async fn oversized_entry_is_host_denied() {
         )
         .await
         .unwrap();
-    assert_eq!(v.result, json!(1));
+    // "a" and the 900 KiB value.
+    assert_eq!(v.result, json!(2));
     let _r = alice
         .apps()
         .call(
@@ -3518,7 +3517,10 @@ async fn large_args_whose_entry_overflows_are_host_denied() {
         .call(
             &app,
             "put",
-            Some(json!({ "key": "big", "value": "x".repeat(450 * 1024) })),
+            // The argument and the write it makes, each just under the 512 KiB arguments
+            // cap: within every limit, but together (with the entry's own fields) over its
+            // 1 MiB.
+            Some(json!({ "key": "big", "value": "x".repeat(524_200) })),
             None,
             None,
         )
