@@ -212,6 +212,9 @@ struct Registry {
     undecodable: [u64; LogKind::ALL.len()],
     /// The system state's serialized size when it was last checkpointed or restored.
     system_state_bytes: u64,
+    /// Client requests answered `503` at once because the node served as many
+    /// as it takes (`api::admit`).
+    requests_shed: u64,
     /// `(group, peer)` → the index at which this leader last found that
     /// replica's state digest different from its own ([`digest_compared`]).
     diverged: BTreeMap<(u64, u64), u64>,
@@ -317,6 +320,12 @@ pub fn undecodable_entry(log: LogKind) -> u64 {
     let n = &mut r.undecodable[log as usize];
     *n += 1;
     *n
+}
+
+/// Count one client request answered `503` at once because the node already
+/// served as many as `Config::max_inflight_requests` allows (`api::admit`).
+pub fn request_shed() {
+    registry().requests_shed += 1;
 }
 
 /// Note the system state's serialized size: what its checkpoint row and its
@@ -565,6 +574,11 @@ pub fn render(out: &mut String) {
             "calimero_http_errors_total{{group=\"{group}\",code=\"{code}\"}} {n}"
         );
     }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_http_requests_shed_total Client requests answered 503 at once because the node already served as many as --max-inflight-requests allows; clients retry them. Steady growth means the node is past what it can serve.\n# TYPE calimero_http_requests_shed_total counter\ncalimero_http_requests_shed_total {}",
+        r.requests_shed
+    );
     let _w = writeln!(
         out,
         "# HELP calimero_log_undecodable_entries_total Log entries this node could not decode, by log (system, app): the group stopped on each rather than skip it. Feature gates keep it at zero; anything else is a node on an older release than the log.\n# TYPE calimero_log_undecodable_entries_total counter"

@@ -575,6 +575,26 @@ impl Machine for AppMachine {
         self.touched_since = u64::MAX;
         Ok(())
     }
+    /// A copy that reads `state` (the group's rows with those of the calls in flight over them),
+    /// for the leader to run the next call on before the ones ahead of it commit
+    /// (`calimero_log::Group::propose_pipelined`). Its storage, blobs and records are shared
+    /// until written (persistent maps, `Arc::make_mut`); its events reach no subscriber, and it
+    /// keeps no search ring.
+    fn fork(&self, state: GroupState) -> Option<Self> {
+        let (events_tx, _) = broadcast::channel(1);
+        let mut copy = Self {
+            app_id: self.app_id.clone(),
+            state: self.state.clone(),
+            events_tx,
+            touched: VecDeque::new(),
+            touched_since: u64::MAX,
+            #[cfg(feature = "testing")]
+            ticks: crate::component::Ticks::new(),
+            idem_limits: self.idem_limits,
+        };
+        copy.state.kv.state = Some(state);
+        Some(copy)
+    }
 }
 
 /// What an app's storage holds.

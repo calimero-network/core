@@ -613,6 +613,10 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         sign_ups_per_minute: args
             .sign_ups_per_minute
             .unwrap_or(calimero_node::api::SIGN_UPS_PER_MINUTE),
+        sealed_handshakes_per_second: args.sealed_handshakes_per_second,
+        max_inflight_requests: args
+            .max_inflight_requests
+            .unwrap_or(calimero_node::api::MAX_INFLIGHT_REQUESTS),
         tee_release: args.tee_release.clone(),
         tee_profile: args.tee_profile.clone(),
         peer_measurements,

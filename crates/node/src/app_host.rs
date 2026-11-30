@@ -80,7 +80,7 @@ use crate::node::Node;
 use crate::system::{compare_versions, Deployment, SystemState};
 
 /// v1's content security policy; [`page_csp`] completes its `connect-src`.
-const CSP_HEAD: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; connect-src 'self'";
+const CSP_HEAD: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; connect-src 'self'";
 /// Where a page's client gets what it verifies a node's quote against: the
 /// release's signed measurements (`/api/tee/node-releases/{version}`) and
 /// Intel's collateral (`/api/tee/pcs`), mero-js's `DEFAULT_RELEASE_MIRROR`
@@ -899,6 +899,21 @@ mod tests {
             "{csp}"
         );
         assert!(csp.starts_with("default-src 'self';"), "{csp}");
+    }
+
+    /// A page plays audio and video it holds in memory (a recording fetched
+    /// from the node's blobs, a file the person picked) through a `blob:` URL,
+    /// and short sounds its build inlined as `data:` URLs. Without `media-src`
+    /// the browser falls back to `default-src 'self'` and refuses both.
+    #[test]
+    fn a_served_page_may_play_media_it_holds() {
+        let csp = page_csp(ATTESTATION_MIRROR, &[]);
+        let media = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("media-src "))
+            .expect("a media-src directive");
+        assert_eq!(media, "media-src 'self' data: blob:", "{csp}");
     }
 
     /// mero-js on a page under staging's apps domain fetches staging's mirror
