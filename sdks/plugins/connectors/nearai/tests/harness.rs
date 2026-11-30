@@ -81,7 +81,7 @@ fn an_action_posts_the_prompt_with_no_key_and_returns_the_answer() {
     let names: Vec<&str> = req.headers.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
-        ["content-type", "idempotency-key"],
+        ["content-type", "idempotency-key", "calimero-stream"],
         "no authorization header"
     );
     let body: Value = serde_json::from_slice(&req.body).expect("a JSON body");

@@ -834,6 +834,7 @@ version = "0.0.0"
 dependencies = [
  "calimero-app-build",
  "calimero-outbound",
+ "calimero-primitives",
  "calimero-sdk",
  "hex",
  "serde",

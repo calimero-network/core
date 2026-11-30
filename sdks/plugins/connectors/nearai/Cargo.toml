@@ -31,6 +31,8 @@ calimero-app-build.workspace = true
 calimero-sdk = { workspace = true, features = ["testing"] }
 # The node's reading of a streamed answer, checked against this crate's reading of a whole one.
 calimero-outbound.workspace = true
+# The request header that asks the node for a stream, as the node names it.
+calimero-primitives.workspace = true
 
 [lints]
 workspace = true

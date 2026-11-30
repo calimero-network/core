@@ -1,3 +1,4 @@
+use calimero_primitives::outbound;
 use serde_json::{json, Value};
 
 use super::*;
@@ -100,7 +101,11 @@ fn a_prompt_is_posted_as_json_with_a_retry_key_and_no_api_key() {
     assert_eq!(request.method, "POST");
     assert_eq!(request.url, ENDPOINT);
     let names: Vec<&str> = request.headers.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["content-type", "idempotency-key"]);
+    assert_eq!(
+        names,
+        ["content-type", "idempotency-key", outbound::STREAM_HEADER]
+    );
+    assert_eq!(request.headers[2].1, outbound::STREAM_CHAT_COMPLETIONS);
     assert_eq!(
         body_of(&request),
         json!({

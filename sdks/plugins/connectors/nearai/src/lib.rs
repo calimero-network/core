@@ -214,7 +214,8 @@ fn retry_scope(ctx: &ActionCtx) -> String {
     format!("{}\0{}", env::app_id(), ctx.key())
 }
 
-/// The POST of `prompt`; no `authorization`: the node attaches the bound key.
+/// The POST of `prompt`, asking the node to stream it; no `authorization`: the node
+/// attaches the bound key.
 /// The retry key hashes app, action and body: stable across retries, apart across apps and prompts.
 fn http_request(prompt: &Prompt, scope: &str) -> Request {
     // SAFETY: every map key is a `String`, and serde_json writes a non-finite float as null.
@@ -229,6 +230,9 @@ fn http_request(prompt: &Prompt, scope: &str) -> Request {
     Request::post(ENDPOINT, body)
         .header("content-type", "application/json")
         .header("idempotency-key", &retry_key)
+        // The node streams the answer, so whoever started the action can watch it arrive,
+        // and still hands this crate the whole completion.
+        .header("calimero-stream", "chat-completions")
 }
 
 /// The part of NEAR AI's response kept; serde skips the rest.
