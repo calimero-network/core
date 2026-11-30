@@ -730,6 +730,7 @@ fn a_counted_run_counts_only_the_requests_it_sent() {
             "ctx".to_owned(),
             Arc::clone(&sent),
             Arc::default(),
+            None,
         )
         .unwrap();
     let _answer = approved
@@ -747,6 +748,7 @@ fn a_counted_run_counts_only_the_requests_it_sent() {
             "ctx".to_owned(),
             Arc::clone(&sent),
             Arc::default(),
+            None,
         )
         .unwrap();
     let _refused = unapproved
@@ -1080,6 +1082,7 @@ fn the_audit_records_sent_and_refused_requests_without_values() {
                 "instance-1".to_owned(),
                 Arc::default(),
                 Arc::clone(&audit),
+                None,
             )
             .expect("the app declares a URL")
     };
@@ -1347,6 +1350,7 @@ fn the_audit_records_a_transport_failure_by_kind_never_its_words() {
         "ctx".to_owned(),
         Arc::default(),
         Arc::clone(&audit),
+        None,
     )
     .expect("the app declares a URL");
     let request = post(VERIFY, "response=tok");

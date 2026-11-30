@@ -18,7 +18,7 @@ use serde_json::{json, Map, Value};
 use calimero_primitives::outbound::MAX_RESPONSE_BODY;
 
 use crate::redact::{Redactor, StreamRedactor};
-use crate::{ResponseSink, ResponseTooLarge};
+use crate::{DeltaSink, ResponseSink, ResponseTooLarge};
 
 /// The most bytes one event may take: a chunk is a few hundred.
 pub const MAX_STREAM_EVENT: usize = 64 * 1024;
@@ -44,6 +44,9 @@ pub(crate) struct ChatStream<'r> {
     line: Vec<u8>,
     data: Vec<u8>,
     redact: StreamRedactor<'r>,
+    /// Reasoning is redacted apart from content and never answered.
+    reasoning: StreamRedactor<'r>,
+    sink: Option<&'r dyn DeltaSink>,
     content: String,
     id: Option<String>,
     model: Option<String>,
@@ -84,6 +87,7 @@ struct ChunkChoice {
 #[derive(Default, Deserialize)]
 struct Delta {
     content: Option<String>,
+    reasoning_content: Option<String>,
     tool_calls: Option<Vec<ToolCallDelta>>,
 }
 
@@ -103,11 +107,13 @@ struct FunctionDelta {
 }
 
 impl<'r> ChatStream<'r> {
-    pub(crate) fn new(redactor: &'r Redactor) -> Self {
+    pub(crate) fn new(redactor: &'r Redactor, sink: Option<&'r dyn DeltaSink>) -> Self {
         Self {
             line: Vec::new(),
             data: Vec::new(),
             redact: redactor.stream(),
+            reasoning: redactor.stream(),
+            sink,
             content: String::new(),
             id: None,
             model: None,
@@ -158,8 +164,9 @@ impl<'r> ChatStream<'r> {
         }
         if data == DONE.as_bytes() {
             self.done = true;
+            self.flush_reasoning();
             let rest = self.redact.finish();
-            self.content.push_str(&rest);
+            self.released(&rest);
             return Ok(rest);
         }
         let chunk: Chunk = serde_json::from_slice(&data)
@@ -190,12 +197,37 @@ impl<'r> ChatStream<'r> {
                     .push_str(&function.arguments.unwrap_or_default());
             }
         }
+        if let Some(reasoning) = choice.delta.reasoning_content {
+            let released = self.reasoning.push(&reasoning);
+            if let (Some(sink), false) = (self.sink, released.is_empty()) {
+                sink.reasoning(&released);
+            }
+        }
         let released = match choice.delta.content {
-            Some(content) => self.redact.push(&content),
-            None => String::new(),
+            Some(content) if !content.is_empty() => {
+                // Reasoning ends where content begins: its held tail goes out before the answer.
+                self.flush_reasoning();
+                self.redact.push(&content)
+            }
+            _ => String::new(),
         };
-        self.content.push_str(&released);
+        self.released(&released);
         Ok(released)
+    }
+
+    fn flush_reasoning(&mut self) {
+        let rest = self.reasoning.finish();
+        if let (Some(sink), false) = (self.sink, rest.is_empty()) {
+            sink.reasoning(&rest);
+        }
+    }
+
+    /// Redacted content, kept for the answer and handed to the sink.
+    fn released(&mut self, text: &str) {
+        self.content.push_str(text);
+        if let (Some(sink), false) = (self.sink, text.is_empty()) {
+            sink.delta(text);
+        }
     }
 
     /// The completion a whole answer would have been, and its status: 200, or, for an
@@ -257,6 +289,7 @@ impl<'r> ChatStream<'r> {
 /// upstream answered 2xx `text/event-stream`, else the body as it came (an error status).
 pub(crate) struct Streamed<'r> {
     redactor: &'r Redactor,
+    sink: Option<&'r dyn DeltaSink>,
     read: usize,
     answer: Answer<'r>,
 }
@@ -268,9 +301,10 @@ enum Answer<'r> {
 }
 
 impl<'r> Streamed<'r> {
-    pub(crate) fn new(redactor: &'r Redactor) -> Self {
+    pub(crate) fn new(redactor: &'r Redactor, sink: Option<&'r dyn DeltaSink>) -> Self {
         Self {
             redactor,
+            sink,
             read: 0,
             answer: Answer::Waiting,
         }
@@ -292,7 +326,7 @@ impl<'r> Streamed<'r> {
 impl ResponseSink for Streamed<'_> {
     fn head(&mut self, status: u16, event_stream: bool) -> EyreResult<()> {
         self.answer = if (200..300).contains(&status) && event_stream {
-            Answer::Chat(Box::new(ChatStream::new(self.redactor)))
+            Answer::Chat(Box::new(ChatStream::new(self.redactor, self.sink)))
         } else {
             Answer::Whole(status, Vec::new())
         };
@@ -322,7 +356,7 @@ impl ResponseSink for Streamed<'_> {
 /// As `ChatStream::push` and `ChatStream::finish`.
 pub fn chat_completion_from_stream(stream: &[u8]) -> EyreResult<(u16, Vec<u8>)> {
     let none = Redactor::new(&[])?;
-    let mut chat = ChatStream::new(&none);
+    let mut chat = ChatStream::new(&none, None);
     let _content = chat.push(stream)?;
     chat.finish()
 }
@@ -374,7 +408,7 @@ mod tests {
 
     /// `bytes` read in pieces cut at `cuts`: what each released, then the answer.
     fn read(r: &Redactor, bytes: &[u8], cuts: &[usize]) -> EyreResult<(String, u16, Value)> {
-        let mut chat = ChatStream::new(r);
+        let mut chat = ChatStream::new(r, None);
         let mut released = String::new();
         let mut at = 0;
         for &cut in cuts.iter().chain([&bytes.len()]) {
@@ -422,6 +456,55 @@ mod tests {
                 "the key is [redacted] ok"
             );
         }
+    }
+
+    /// What a sink was handed, in order: `(reasoning?, text)`.
+    #[derive(Debug, Default)]
+    struct Seen(std::sync::Mutex<Vec<(bool, String)>>);
+
+    impl DeltaSink for Seen {
+        fn reasoning(&self, text: &str) {
+            self.0.lock().unwrap().push((true, text.to_owned()));
+        }
+
+        fn delta(&self, text: &str) {
+            self.0.lock().unwrap().push((false, text.to_owned()));
+        }
+    }
+
+    #[test]
+    fn reasoning_then_content_reach_the_sink_redacted_and_only_content_is_answered() {
+        let secret = "sk-near-0123456789";
+        let r = redactor(&[secret]);
+        let (a, b) = secret.split_at(5);
+        let mut bytes = chunk(json!({ "role": "assistant", "content": "" }), Value::Null);
+        for piece in [format!("think {a}"), format!("{b} hard")] {
+            bytes.push_str(&chunk(json!({ "reasoning_content": piece }), Value::Null));
+        }
+        for piece in ["the answer ", "is 42"] {
+            bytes.push_str(&chunk(json!({ "content": piece }), Value::Null));
+        }
+        bytes.push_str(&chunk(json!({}), json!("stop")));
+        bytes.push_str(&(usage_chunk() + "data: [DONE]\n\n"));
+        let seen = Seen::default();
+        let mut chat = ChatStream::new(&r, Some(&seen));
+        let _released = chat.push(bytes.as_bytes()).expect("read");
+        let (_, body) = chat.finish().expect("answered");
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["choices"][0]["message"]["content"], "the answer is 42");
+
+        let seen = seen.0.into_inner().unwrap();
+        assert!(seen.iter().all(|(_, text)| !text.is_empty()), "{seen:?}");
+        let first_delta = seen.iter().position(|(r, _)| !r).expect("a delta");
+        assert!(seen[first_delta..].iter().all(|(r, _)| !r), "{seen:?}");
+        let joined = |reasoning: bool| {
+            seen.iter()
+                .filter(|(r, _)| *r == reasoning)
+                .map(|(_, t)| t.as_str())
+                .collect::<String>()
+        };
+        assert_eq!(joined(true), "think [redacted] hard");
+        assert_eq!(joined(false), "the answer is 42");
     }
 
     #[test]
@@ -495,7 +578,7 @@ mod tests {
             assert!(error.downcast_ref::<BadStream>().is_some(), "{error}");
         }
         let long = format!("data: {}", "x".repeat(MAX_STREAM_EVENT));
-        let error = ChatStream::new(&none)
+        let error = ChatStream::new(&none, None)
             .push(long.as_bytes())
             .expect_err("too long");
         assert!(error.downcast_ref::<BadStream>().is_some());
