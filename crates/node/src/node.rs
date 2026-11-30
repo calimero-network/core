@@ -91,6 +91,8 @@ struct StatsWire {
     blobs: Vec<(String, u64)>,
     #[serde(default)]
     files: Vec<(String, u64, String)>,
+    #[serde(default)]
+    hidden_files: u64,
 }
 
 impl From<StatsWire> for crate::app::StorageStats {
@@ -99,6 +101,7 @@ impl From<StatsWire> for crate::app::StorageStats {
             keys: w.keys,
             bytes: w.bytes,
             blob_bytes: w.blob_bytes,
+            hidden_files: w.hidden_files,
             blobs: w
                 .blobs
                 .into_iter()
@@ -6635,5 +6638,24 @@ mod sys_read_lease_tests {
         check_sys_read_lease(max, &raft).unwrap();
         let e = check_sys_read_lease(max + Duration::from_millis(1), &raft).unwrap_err();
         assert!(e.to_string().contains(&max.as_millis().to_string()), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod stats_wire_tests {
+    use super::StatsWire;
+    use crate::app::StorageStats;
+    use serde_json::json;
+
+    #[test]
+    fn a_stats_reply_from_an_earlier_release_has_no_hidden_files() {
+        let old = json!({ "keys": 1, "bytes": 2, "blobBytes": 3, "blobs": [], "files": [] });
+        let stats: StorageStats = serde_json::from_value::<StatsWire>(old).unwrap().into();
+        assert_eq!(stats.hidden_files, 0);
+        let new = json!({
+            "keys": 1, "bytes": 2, "blobBytes": 3, "blobs": [], "files": [], "hiddenFiles": 4
+        });
+        let stats: StorageStats = serde_json::from_value::<StatsWire>(new).unwrap().into();
+        assert_eq!(stats.hidden_files, 4);
     }
 }

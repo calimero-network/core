@@ -731,6 +731,12 @@ fn run_file_ids(run: &PipelineRun) -> Vec<String> {
     taken.chain(made).cloned().collect()
 }
 
+/// Whether `step`'s results stay in the run: it started under `Feature::FinalOutputsOnly` and its
+/// `outputs` do not name the step.
+fn hides_results(run: &PipelineRun, step: &str) -> bool {
+    run.final_steps.as_ref().is_some_and(|f| !f.contains(step))
+}
+
 /// A pipeline run as the API shows it: sizes, hashes and results only to those who may list
 /// the app's files, a result as JSON when it is. Without `items` a step shows counters only: no
 /// `runs`, `outputs`, `result` or `results`.
@@ -738,6 +744,7 @@ fn run_json(run: &PipelineRun, files: bool, items: bool, hide: Option<(&str, &[u
     let mut v = serde_json::to_value(run).unwrap_or(Value::Null);
     // The key's hash is the node's lookup, not part of the run a reader sees.
     let _key = v.as_object_mut().and_then(|o| o.remove("key"));
+    let _counted = v.as_object_mut().and_then(|o| o.remove("finalFiles"));
     if let Some((app, key)) = hide {
         v["params"] = json!(shown_params(run, app, key));
     }
@@ -775,6 +782,8 @@ fn run_json(run: &PipelineRun, files: bool, items: bool, hide: Option<(&str, &[u
         let _prev = shown.insert("outputs".to_owned(), Value::Array(outputs));
         let json_of =
             |b: &Bytes| serde_json::from_slice(&b.0).unwrap_or_else(|_| json!(hex::encode(&b.0)));
+        // A step the run does not hand out keeps its results to itself, as its files.
+        let files = files && !hides_results(run, name);
         let result = step.result().filter(|_| files).map(json_of);
         let _prev = shown.insert("result".to_owned(), result.unwrap_or(Value::Null));
         let results: Vec<Value> = step.run_results.values().map(json_of).collect();
@@ -1200,7 +1209,13 @@ impl Node {
                 let cmd = match req.method.as_str() {
                     "__pipeline_start" => {
                         serde_json::from_value::<PipelineStartEntry>(req.args.clone()).map(|e| {
-                            ComponentCmd::PipelineStart(Box::new(PipelineStartEntry { ts_ms, ..e }))
+                            let final_steps =
+                                e.final_steps.clone().filter(|_| self.holds_run_files());
+                            ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
+                                ts_ms,
+                                final_steps,
+                                ..e
+                            }))
                         })
                     }
                     _ => serde_json::from_value::<PipelineCancelEntry>(req.args.clone()).map(|e| {
@@ -1305,6 +1320,8 @@ steps:
             limits: BTreeMap::new(),
             key: None,
             secret_params: BTreeSet::new(),
+            final_steps: None,
+            final_files: BTreeMap::new(),
         }
     }
 
@@ -2335,6 +2352,27 @@ steps:
         let full = run_json(&run, true, true, None);
         assert_eq!(full["steps"]["a"]["runs"], json!([]));
         assert_eq!(full["steps"]["a"]["outputs"], json!([]));
+    }
+
+    #[test]
+    fn a_step_the_run_does_not_hand_out_shows_no_result() {
+        let p = calimero_pipeline::compile(SOURCE).unwrap();
+        let mut run = run_of(&p);
+        for name in ["a", "b"] {
+            let step = run.steps.get_mut(name).unwrap();
+            step.run_results = BTreeMap::from([(0, Bytes(b"\"kept\"".to_vec()))]);
+        }
+        let shown = |run: &PipelineRun, step: &str| {
+            let v = run_json(run, true, true, None);
+            (
+                v["steps"][step]["result"].clone(),
+                v["steps"][step]["results"].clone(),
+            )
+        };
+        assert_eq!(shown(&run, "a").0, json!("kept"), "an earlier run's view");
+        run.final_steps = Some(BTreeSet::from(["b".to_owned()]));
+        assert_eq!(shown(&run, "a"), (Value::Null, Value::Null));
+        assert_eq!(shown(&run, "b").0, json!("kept"));
     }
 
     /// A secret param is shown as a keyed hash that changes with the key, the run and the value;

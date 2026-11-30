@@ -680,13 +680,14 @@ impl AppMachine {
         Arc::new(records)
     }
 
-    /// Whether every input is a sealed file the app holds.
+    /// Whether every input is a sealed file the app holds and may let a run read, as the app's code
+    /// sees it ([`crate::component::blobs::FileSeal::leaves`]).
     fn holds_files(&self, inputs: &[RunInputRef]) -> bool {
         let blobs = &self.state.component.blobs.records;
         inputs.iter().all(|i| {
             parse_hex32(&i.id)
                 .and_then(|id| blobs.get(&id))
-                .is_some_and(|r| r.file.as_ref().is_some_and(|f| !f.log))
+                .is_some_and(|r| r.file.as_ref().is_some_and(|f| !f.log && f.leaves()))
         })
     }
 

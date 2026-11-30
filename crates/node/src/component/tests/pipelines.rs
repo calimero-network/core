@@ -3,7 +3,7 @@
 
 use ed25519_dalek::SigningKey;
 
-use super::runs::{job_key, leader, out, report, why, World, DIGEST, INPUT};
+use super::runs::{job_key, leader, out, report, started, why, World, DIGEST, INPUT};
 use super::*;
 use crate::app::rows;
 use crate::component::pipelines::{
@@ -40,6 +40,7 @@ fn start_entry(id: &str, steps: &[&str]) -> PipelineStartEntry {
         limits: BTreeMap::new(),
         key: None,
         secret_params: BTreeSet::new(),
+        final_steps: None,
         ts_ms: 5,
     }
 }
@@ -1778,4 +1779,353 @@ fn a_fan_out_failed_between_waves_for_unreadable_items_ends_the_run() {
     assert_eq!(p.state, PipelineState::Failed);
     assert_eq!(p.steps["a"].reason.as_deref(), Some("ITEMS_UNREADABLE"));
     assert!(w.r.machine.active_pipelines().is_empty());
+}
+
+fn held(w: &World, n: u8) -> bool {
+    let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
+    record.file.as_ref().expect("a sealed file").held
+}
+
+fn begin_final(w: &mut World, id: &str, steps: &[&str], names: &[&str]) -> Applied {
+    let final_steps = names.iter().map(|s| (*s).to_owned()).collect();
+    w.push(&ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
+        final_steps: Some(final_steps),
+        ..start_entry(id, steps)
+    })))
+}
+
+#[test]
+fn a_run_with_final_steps_holds_its_inputs_and_the_outputs_of_every_other_step() {
+    let mut w = World::new();
+    assert!(!held(&w, INPUT));
+    let _a = begin_final(&mut w, PIPE, &["a", "b"], &["b"]);
+    assert!(held(&w, INPUT), "the input is held from the start");
+    let _s = start_step(&mut w, PIPE, "a");
+    let _r = run_done(&mut w, "p1.a.0", 1);
+    let _s = start_step(&mut w, PIPE, "b");
+    let _r = run_done(&mut w, "p1.b.0", 2);
+    assert!(held(&w, 1), "an intermediate output is held");
+    assert!(!held(&w, 2), "a final step's output is not");
+    let blobs = &w.r.machine.state.component.blobs;
+    let can_publish = |n: u8| {
+        let record = &blobs.records[&FileMark::fixture_id(n)];
+        let sha = <[u8; 32]>::try_from(record.file.as_ref().unwrap().sha256.0.as_slice()).unwrap();
+        blobs.is_output_of(&FileMark::fixture_id(n), &sha, record.size)
+    };
+    assert!(!can_publish(1), "a held output is not publishable");
+    assert!(can_publish(2));
+}
+
+#[test]
+fn a_run_without_final_steps_holds_nothing() {
+    let mut w = World::new();
+    let _a = begin(&mut w, PIPE, &["a"]);
+    let _s = start_step(&mut w, PIPE, "a");
+    let _r = run_done(&mut w, "p1.a.0", 1);
+    assert!(!held(&w, INPUT) && !held(&w, 1));
+}
+
+#[test]
+fn a_run_naming_no_final_step_holds_every_output() {
+    let mut w = World::new();
+    let _a = begin_final(&mut w, PIPE, &["a"], &[]);
+    let _s = start_step(&mut w, PIPE, "a");
+    let _r = run_done(&mut w, "p1.a.0", 1);
+    assert!(held(&w, 1));
+}
+
+/// Starts `id` under `final_steps` and answers its one step `a` from the cache entry `k1`.
+fn hit_under(w: &mut World, id: &str, names: &[&str]) {
+    let _b = begin_final(w, id, &["a"], names);
+    let start = StepVerdict::Start {
+        runs: Vec::new(),
+        fan: FanOut::SINGLE,
+        cached: vec![hit(0, "k1")],
+    };
+    let a = decide_at(w, id, "a", start, 20);
+    assert!(a.status == Status::Ok, "{a:?}");
+}
+
+#[test]
+fn a_cache_hit_of_a_step_the_run_does_not_hand_out_is_held() {
+    let mut w = World::new();
+    make_entry(&mut w, PIPE, "k1", 1, 9);
+    assert!(!held(&w, 1), "the earlier run had no final steps");
+    hit_under(&mut w, "p2", &["other"]);
+    assert!(held(&w, 1));
+}
+
+#[test]
+fn a_cache_hit_of_a_final_step_is_not_held() {
+    let mut w = World::new();
+    make_entry(&mut w, PIPE, "k1", 1, 9);
+    hit_under(&mut w, "p2", &["a"]);
+    assert!(!held(&w, 1));
+}
+
+fn leaves(w: &World, n: u8) -> bool {
+    let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
+    record.file.as_ref().expect("a sealed file").leaves()
+}
+
+/// Pipeline `id` runs the keyed step `a` to done, with output `n`, under final steps `names`.
+fn make_final_entry(w: &mut World, id: &str, key: &str, n: u8, names: &[&str]) {
+    let _b = begin_final(w, id, &["a"], names);
+    let runs = vec![keyed(id, "a", 0, key)];
+    let _s = decide(
+        w,
+        id,
+        "a",
+        StepVerdict::Start {
+            runs,
+            fan: FanOut::SINGLE,
+            cached: Vec::new(),
+        },
+    );
+    let _r = run_done(w, &format!("{id}.a.0"), n);
+}
+
+#[test]
+fn a_done_final_after_its_step_settled_leaves_its_output_held() {
+    let mut w = World::new();
+    let _a = begin_final(&mut w, PIPE, &["a"], &["a"]);
+    let _s = fan_start(&mut w, "a", 3, 0, 1);
+    let k = job_key(1);
+    let _assigned = w.assign("p1.a.0", &k);
+    let fail = StepVerdict::Failed {
+        reason: "PIPELINE_UNAVAILABLE".into(),
+    };
+    let _f = decide(&mut w, PIPE, "a", fail);
+    assert_eq!(status(&w, PIPE, "a"), StepStatus::Failed);
+    let late = done_with(&w, "p1.a.0", &k, 1);
+    let r = w.finish(late);
+    assert!(r.status == Status::Ok, "{r:?}");
+    assert!(
+        held(&w, 1),
+        "a late output of even a final step is not delivered"
+    );
+    assert!(!leaves(&w, 1));
+}
+
+#[test]
+fn another_runs_use_of_a_final_output_does_not_hide_it() {
+    let mut w = World::new();
+    make_final_entry(&mut w, "p2", "k1", 1, &["a"]);
+    assert!(leaves(&w, 1));
+    hit_under(&mut w, "p1", &["other"]);
+    assert!(held(&w, 1), "p1 hides it as an intermediate");
+    assert!(leaves(&w, 1), "p2 still hands it out");
+}
+
+#[test]
+fn a_final_output_used_as_another_runs_input_stays_visible() {
+    let mut w = World::new();
+    make_final_entry(&mut w, "p2", "k1", 1, &["a"]);
+    let _b = w.push(&ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
+        inputs: BTreeMap::from([("in".to_owned(), vec![fid(1)])]),
+        final_steps: Some(BTreeSet::new()),
+        ..start_entry("p3", &["a"])
+    })));
+    assert!(held(&w, 1) && leaves(&w, 1));
+}
+
+#[test]
+fn a_file_is_hidden_again_once_the_run_that_handed_it_out_is_dropped() {
+    let mut w = World::new();
+    make_final_entry(&mut w, "p2", "k1", 1, &["a"]);
+    hit_under(&mut w, "p1", &["other"]);
+    assert!(leaves(&w, 1));
+    for i in 0..FINISHED_PIPELINE_RUNS_KEPT {
+        let id = format!("n{i}");
+        let _b = begin(&mut w, &id, &["a"]);
+        let _d = decide(&mut w, &id, "a", StepVerdict::Skipped);
+    }
+    assert!(w.r.machine.pipeline_run("p2").is_none());
+    assert!(!leaves(&w, 1), "only p1, which hides it, is left");
+}
+
+#[test]
+fn a_start_naming_final_steps_in_one_record_and_none_in_the_other_is_the_same_start() {
+    let mut w = World::new();
+    let _a = begin(&mut w, PIPE, &["a"]);
+    let again = begin_final(&mut w, PIPE, &["a"], &["a"]);
+    assert!(again.status == Status::Ok, "{again:?}");
+    let _x = begin_final(&mut w, "p9", &["a"], &["a"]);
+    assert_eq!(why(&begin_final(&mut w, "p9", &["a"], &["b"])), KNOWN);
+}
+
+#[test]
+fn a_held_file_is_in_no_list_but_still_counts_toward_the_apps_files() {
+    let mut w = World::new();
+    let before = w.r.machine.storage_stats();
+    let _a = begin_final(&mut w, PIPE, &["a"], &["a"]);
+    let after = w.r.machine.storage_stats();
+    assert_eq!(
+        after.files.len() + 1,
+        before.files.len(),
+        "the input left the list"
+    );
+    assert_eq!(
+        after.hidden_files,
+        before.hidden_files + 1,
+        "and is still counted"
+    );
+}
+
+fn upload_by(w: &mut World, n: u8, who: &str) {
+    w.last += 1;
+    let cmd = file_by(n, 0, None, Some(who));
+    let a = w.r.apply(w.last, &cmd);
+    assert!(a.status == Status::Ok, "{a:?}");
+}
+
+fn begin_with(w: &mut World, id: &str, inputs: &[u8], account: &str, names: &[&str]) -> Applied {
+    let final_steps = names.iter().map(|s| (*s).to_owned()).collect();
+    w.push(&ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
+        inputs: BTreeMap::from([("in".to_owned(), inputs.iter().map(|n| fid(*n)).collect())]),
+        caller: Caller::Account {
+            account: account.into(),
+        },
+        final_steps: Some(final_steps),
+        ..start_entry(id, &["a"])
+    })))
+}
+
+#[test]
+fn a_start_names_a_file_that_leaves_or_its_own_held_upload_and_no_other() {
+    let mut w = World::new();
+    upload_by(&mut w, 7, "alice");
+    upload_by(&mut w, 8, "bob");
+    let first = begin_with(&mut w, "p0", &[7, 8], "alice", &[]);
+    assert!(
+        first.status == Status::Ok,
+        "both were plain uploads: {first:?}"
+    );
+    assert!(held(&w, 7) && held(&w, 8));
+    let again = begin_with(&mut w, "p1", &[7], "alice", &[]);
+    assert!(
+        again.status == Status::Ok,
+        "alice reuses her own upload: {again:?}"
+    );
+    assert_eq!(
+        why(&begin_with(&mut w, "p2", &[8], "alice", &[])),
+        INPUT_NOT_HELD
+    );
+    assert_eq!(
+        why(&begin_with(&mut w, "p3", &[7], "bob", &[])),
+        INPUT_NOT_HELD
+    );
+}
+
+#[test]
+fn a_start_cannot_name_another_runs_held_output_but_can_name_a_final_one() {
+    let mut w = World::new();
+    let _a = begin_final(&mut w, "p5", &["a", "b"], &["b"]);
+    let _s = start_step(&mut w, "p5", "a");
+    let _r = run_done(&mut w, "p5.a.0", 1);
+    let _s = start_step(&mut w, "p5", "b");
+    let _r = run_done(&mut w, "p5.b.0", 2);
+    assert!(held(&w, 1) && !leaves(&w, 1));
+    assert_eq!(
+        why(&begin_with(&mut w, "p6", &[1], "alice", &["a"])),
+        INPUT_NOT_HELD
+    );
+    let ok = begin_with(&mut w, "p7", &[2], "alice", &["a"]);
+    assert!(ok.status == Status::Ok, "{ok:?}");
+}
+
+#[test]
+fn an_app_started_run_over_a_held_file_is_dropped() {
+    let mut w = World::new();
+    let _a = begin_final(&mut w, PIPE, &["a"], &["a"]);
+    assert!(held(&w, INPUT));
+    let _c = w.call(vec![started("r9")], &[]);
+    assert!(w.r.machine.run_record("r9").is_none());
+}
+
+#[test]
+fn a_late_final_of_a_run_whose_record_is_gone_is_held() {
+    let mut w = World::new();
+    let _a = begin_final(&mut w, PIPE, &["a"], &["a"]);
+    let _s = start_step(&mut w, PIPE, "a");
+    let k = job_key(1);
+    let _assigned = w.assign("p1.a.0", &k);
+    let late = done_with(&w, "p1.a.0", &k, 1);
+    let state = w.r.engine.group_state(5);
+    let mut tx = calimero_log::StateTx::new(&state);
+    tx.delete_hidden(rows::CPIPE, PIPE.as_bytes());
+    tx.commit().unwrap();
+    let r = w.finish(late);
+    assert!(r.status == Status::Ok, "{r:?}");
+    assert!(held(&w, 1) && !leaves(&w, 1));
+}
+
+#[test]
+fn a_run_dropped_over_an_unreadable_item_row_still_releases_its_final_outputs() {
+    let mut w = World::new();
+    make_final_entry(&mut w, "p2", "k1", 1, &["a"]);
+    assert!(leaves(&w, 1));
+    hit_under(&mut w, "p1", &["other"]);
+    tamper_item(&w, "p2", 0, None);
+    for i in 0..FINISHED_PIPELINE_RUNS_KEPT {
+        let id = format!("n{i}");
+        let _b = begin(&mut w, &id, &["a"]);
+        let _d = decide(&mut w, &id, "a", StepVerdict::Skipped);
+    }
+    assert!(w.r.machine.pipeline_run("p2").is_none());
+    assert!(
+        !leaves(&w, 1),
+        "the count came from the run's record, not its rows"
+    );
+}
+
+#[test]
+fn re_applying_a_file_keeps_its_hold_and_its_final_count() {
+    let mut w = World::new();
+    make_final_entry(&mut w, "p2", "k1", 1, &["a"]);
+    hit_under(&mut w, "p1", &["other"]);
+    let id = FileMark::fixture_id(1);
+    let before = w.r.machine.state.component.blobs.records[&id].clone();
+    assert!(before
+        .file
+        .as_ref()
+        .is_some_and(|f| f.held && f.final_refs == 1));
+    let state = w.r.engine.group_state(5);
+    let mut tx = calimero_log::StateTx::new(&state);
+    w.r.machine
+        .state
+        .component
+        .blobs
+        .add_output(&mut tx, &out(1), 99);
+    assert_eq!(w.r.machine.state.component.blobs.records[&id], before);
+}
+
+fn begin_as(w: &mut World, id: &str, inputs: &[u8], caller: Caller) -> Applied {
+    w.push(&ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
+        inputs: BTreeMap::from([("in".to_owned(), inputs.iter().map(|n| fid(*n)).collect())]),
+        caller,
+        final_steps: Some(BTreeSet::new()),
+        ..start_entry(id, &["a"])
+    })))
+}
+
+#[test]
+fn a_pipeline_key_names_its_own_held_upload_again() {
+    let mut w = World::new();
+    let name = crate::node::key_uploader("a", "k1");
+    upload_by(&mut w, 7, &name);
+    let key = || Caller::ApiKey {
+        key: "k1".into(),
+        account: "a".into(),
+    };
+    let first = begin_as(&mut w, "p0", &[7], key());
+    assert!(first.status == Status::Ok, "{first:?}");
+    assert!(held(&w, 7));
+    let again = begin_as(&mut w, "p1", &[7], key());
+    assert!(again.status == Status::Ok, "{again:?}");
+    let other = Caller::ApiKey {
+        key: "k2".into(),
+        account: "a".into(),
+    };
+    assert_eq!(why(&begin_as(&mut w, "p2", &[7], other)), INPUT_NOT_HELD);
 }
