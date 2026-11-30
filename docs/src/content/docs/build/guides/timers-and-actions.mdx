@@ -230,10 +230,13 @@ It cannot carry `confirm`, `public` or `allow(action)`.
 Three ways, each logged as a start in an entry, so an action is never lost to
 a leader change:
 
-- **From a call or a timer:** `env::start_action("enrich", &args)` returns the
+- **From a call, a timer or a delivered xcall:** `env::start_action("enrich", &args)` returns the
   action's key, `a.<term>.<seq>.<n>`.
   The start is kept only if the run succeeds: a call that fails starts nothing.
   A run may start at most 100 actions (`StartAction` error past that).
+  An action a delivery starts runs as the delivery's caller: the sending app (or the person
+  it served), so the action, the `allow(action)` methods it calls and `onActionFailed`
+  each name that app in `#[app::allow(app = ..)]`.
 - **From a client:** calling the action method itself through `/intents`
   (`client.apps.call` in mero-js) logs the start and answers
   `{ "actionId": "a.…" }` as the result.

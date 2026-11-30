@@ -2,7 +2,7 @@
 //! ([Actions](https://calimero-network.github.io/core/protocol/execution/#actions-component-apps)).
 //!
 //! - **Started**: a client's call of an `#[app::action]` method, or `start-action`
-//!   in a call or a timer, puts the action on the entry's outcome (`Outcome::actions`); when
+//!   in a call, a timer or a delivered xcall, puts the action on the entry's outcome (`Outcome::actions`); when
 //!   the entry applies, the action is recorded as pending (host rows `rows::CACT ‖ id`,
 //!   `ActionsHead::pending`), with its caller and start time.
 //! - **Run**: the app's leader runs pending actions in a bounded worker pool
