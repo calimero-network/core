@@ -302,6 +302,11 @@ pub enum Feature {
     /// ([Runs an app starts](https://calimero-network.github.io/core/protocol/compute-actions/#runs-an-app-starts)).
     /// An app's entry, not a system one: the node reads the logged version before the start.
     PipelineAppCaller,
+    /// An app group's leader serves strong reads from a read lease
+    /// (`calimero_log::Group::set_read_lease`) while every node reports a clock its host cannot
+    /// slow: an earlier release does not answer `internal/clock`, so `auto` would never find
+    /// every node trusted. No entry names it: each node reads the logged version ([Strong views use a lease](https://calimero-network.github.io/core/protocol/reads/#strong-views-use-a-lease)).
+    AppReadLease,
     /// `CreateApiKey` whose record has `pipelines`: a key that runs only the pipelines it
     /// names. An earlier release drops the field, so it would take the key for one that calls
     /// every method of its apps.
@@ -309,7 +314,7 @@ pub enum Feature {
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 66] = [
+pub const FEATURES: [Feature; 67] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -375,6 +380,7 @@ pub const FEATURES: [Feature; 66] = [
     Feature::XcallKeepsQueue,
     Feature::PipelinedCalls,
     Feature::PipelineAppCaller,
+    Feature::AppReadLease,
     Feature::PipelineKeyScope,
 ];
 
@@ -448,6 +454,7 @@ impl Feature {
             Self::XcallKeepsQueue => "xcallKeepsQueue",
             Self::PipelinedCalls => "pipelinedCalls",
             Self::PipelineAppCaller => "pipelineAppCaller",
+            Self::AppReadLease => "appReadLease",
             Self::PipelineKeyScope => "pipelineKeyScope",
         }
     }
@@ -470,6 +477,7 @@ impl Feature {
                 | Self::XcallKeepsQueue
                 | Self::PipelinedCalls
                 | Self::PipelineAppCaller
+                | Self::AppReadLease
         )
     }
 
@@ -540,9 +548,10 @@ impl Feature {
             | Self::PinnedLineage
             | Self::AppOrigins
             | Self::XcallKeepsQueue => "1.0.0-rc.39",
-            Self::PipelinedCalls | Self::PipelineAppCaller | Self::PipelineKeyScope => {
-                "1.0.0-rc.40"
-            }
+            Self::PipelinedCalls
+            | Self::PipelineAppCaller
+            | Self::AppReadLease
+            | Self::PipelineKeyScope => "1.0.0-rc.40",
         }
     }
 }
@@ -1604,7 +1613,8 @@ mod tests {
             | Feature::XcallBudget
             | Feature::XcallKeepsQueue
             | Feature::PipelinedCalls
-            | Feature::PipelineAppCaller => unreachable!("no system entry names {feature:?}"),
+            | Feature::PipelineAppCaller
+            | Feature::AppReadLease => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big",
