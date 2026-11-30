@@ -1258,7 +1258,14 @@ impl Node {
             config.data_dir.join("components"),
             &component::component_cache_key(&cluster_key),
         )?);
+        wasm.observe_phases(Arc::new(|phase, took| {
+            crate::metrics::run_phase(phase.into(), took);
+        }));
         let compute_wasm = Arc::new(calimero_app_engine_wasmtime::WasmtimeEngine::for_compute()?);
+        // A compute component's runs are timed by part as an app's are.
+        compute_wasm.observe_phases(Arc::new(|phase, took| {
+            crate::metrics::run_phase(phase.into(), took);
+        }));
         let clock = Clock::new(config.clock_offset_ms);
         let quoter = crate::attest::Quoter::new(config.attestation);
         let http_timeout = SHARED_HTTP_TIMEOUT;
@@ -5760,6 +5767,16 @@ impl Node {
         let g = self.replica_group(&app).ok_or_else(|| {
             ApiError::new(421, "NOT_LEADER", "this node holds no replica of the app")
         })?;
+        // A replica that does not lead answers at once, before it joins the group's rounds:
+        // its own views' round may be forwarding to the node asking here, which would wait
+        // on this one in turn (each held up to the forward's timeout in a leadership change).
+        if !g.status().is_leader {
+            return Err(ApiError::new(
+                421,
+                "NOT_LEADER",
+                "this node does not lead the app's group",
+            ));
+        }
         // Followers asking at the same moment share one confirmation.
         let shared = self
             .app_round(g.id())
@@ -5858,7 +5875,8 @@ impl Node {
         if let Some(g) = self.replica_group(&app) {
             if req.strong {
                 // Strong views arriving together share one read index (`Node::app_read_round`).
-                if let Some(index) = Box::pin(self.app_read_round(&g, &req.app_id)).await {
+                let round = Box::pin(self.app_read_round(&g, &req.app_id)).await;
+                if let Some(index) = round {
                     if g.wait_applied(index, self.config.read_wait).await {
                         if !g.status().is_leader {
                             let _prev = self
@@ -5881,7 +5899,14 @@ impl Node {
                         // leader on an earlier release (no route), or a
                         // replica that cannot catch up in `read_wait`, sends
                         // the view to the leader instead.
-                        if let Some(index) = self.app_read_index(&addr, &req.app_id).await {
+                        // A round that named an index this replica could not apply in
+                        // `read_wait` is not asked again (it would wait as long once more):
+                        // the view goes to the leader.
+                        let again = match round {
+                            Some(_) => None,
+                            None => self.app_read_index(&addr, &req.app_id).await,
+                        };
+                        if let Some(index) = again {
                             if g.wait_applied(index, self.config.read_wait).await {
                                 let _prev = self
                                     .replica_strong_views

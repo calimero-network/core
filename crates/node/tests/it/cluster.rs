@@ -5784,8 +5784,8 @@ async fn metrics_count_requests_errors_and_raft_without_naming_anyone() {
     }
 }
 
-/// How long WASM runs take, by kind, and how a logged call's time splits
-/// between its run and its commit, on `/metrics`. Labels are kinds and phases,
+/// How long WASM runs take, by kind and by part (`calimero_wasm_run_phase_seconds`), and how
+/// a logged call's time splits between its run and its commit, on `/metrics`. Labels are kinds and phases,
 /// never the app or the method.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wasm_runs_and_a_calls_run_and_commit_are_timed() {
@@ -5849,6 +5849,22 @@ async fn wasm_runs_and_a_calls_run_and_commit_are_timed() {
         let n = sample(&text, "calimero_call_phase_duration_seconds_count", &labels);
         assert!(n.is_some_and(|n| n >= 1.0), "{phase}: {n:?} in\n{text}");
         let sum = sample(&text, "calimero_call_phase_duration_seconds_sum", &labels);
+        assert!(sum.is_some_and(|s| s > 0.0), "{phase}: {sum:?}");
+    }
+    // Every run's time by part: a view's preparation and hand-off, then the engine's four.
+    assert!(text.contains("# TYPE calimero_wasm_run_phase_seconds histogram"));
+    for phase in [
+        "prepare",
+        "dispatch",
+        "store",
+        "instantiate",
+        "call",
+        "finish",
+    ] {
+        let labels = format!("phase=\"{phase}\"");
+        let n = sample(&text, "calimero_wasm_run_phase_seconds_count", &labels);
+        assert!(n.is_some_and(|n| n >= 1.0), "{phase}: {n:?} in\n{text}");
+        let sum = sample(&text, "calimero_wasm_run_phase_seconds_sum", &labels);
         assert!(sum.is_some_and(|s| s > 0.0), "{phase}: {sum:?}");
     }
     for line in text

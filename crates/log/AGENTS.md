@@ -52,8 +52,13 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   otherwise than ahead of the log marks the chain broken, so the next proposal waits for the
   entries in flight and builds on the applied state; a `Reply` built ahead waits likewise and
   builds again. `propose`, `propose_led` and `propose_led_staged` wait for the entries in
-  flight first. Regressions (`tests/pipeline.rs`): `pipelined_increments_lose_none`,
-  `an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment`.
+  flight first. `Basis::ahead` tells a build that it reads entries in flight (a state that
+  may never exist): one with an effect outside the group answers a `Reply` instead, and is
+  built again on the applied state (the node's runs: another app's call, an outbound
+  request). At most `MAX_PIPELINE_DEPTH` (32) entries are in flight; the next proposal
+  waits for one to answer. Regressions (`tests/pipeline.rs`): `pipelined_increments_lose_none`,
+  `an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment`,
+  `an_effect_outside_the_group_is_never_made_from_a_build_ahead_of_the_log`.
 - A stopped Raft core restarts (`supervise`, one task per group, ended with it):
   openraft stops a group's core for good on a storage error, a failed apply or a
   panic, so as it stops `StateMachine::apply` drops what it applied in memory and

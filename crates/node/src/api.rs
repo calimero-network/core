@@ -3069,6 +3069,11 @@ pub const MAX_INFLIGHT_REQUESTS: usize = 512;
 /// retry. The cluster's own traffic (`internal/*`: Raft, forwards), health,
 /// the attestation and the operator's routes are never refused here: shedding
 /// them would make an overloaded cluster lose its leaders.
+///
+/// A sealed request reaches here with its body already read and opened by the sealed layer.
+/// A plain request (a `--dev` node only) takes its slot before its body is read, so a client
+/// sending one slowly holds a slot meanwhile: a development node's concern only, which no
+/// node serving sealed requests has.
 async fn admit(
     State(node): State<Arc<Node>>,
     req: axum::extract::Request,

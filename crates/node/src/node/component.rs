@@ -40,7 +40,7 @@ pub(crate) use self::uploads::{UploadOp, Uploads};
 pub(crate) use self::{files::files_unavailable, uploads::refusal as upload_refusal};
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -961,6 +961,7 @@ impl Node {
                 ))),
                 timeout: CALL_FETCH_TIMEOUT,
                 deadline,
+                ahead: extras.ahead.clone(),
             })
         });
         // Whom this run serves, for the apps it calls (each call runs as them only with
@@ -981,6 +982,7 @@ impl Node {
                 person: forward.clone(),
                 searches: searches.clone(),
                 deadline,
+                ahead: extras.ahead.clone(),
             }) as Arc<dyn calimero_app_host::XcallHost>)
         });
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
@@ -1312,6 +1314,7 @@ impl Node {
                                     compute: None,
                                 },
                                 RunExtras {
+                                    ahead: None,
                                     runs: Some(runs),
                                     compute_component: compute_bundle.is_some(),
                                     ..RunExtras::default()
@@ -1570,6 +1573,7 @@ impl Node {
                                 compute: None,
                             },
                             RunExtras {
+                                ahead: None,
                                 key: Some(format!("tick:{timer}:{slot}")),
                                 outbound: true,
                                 runs: Some(runs),
@@ -1782,6 +1786,9 @@ impl Node {
                         }
                     } else {
                         let started = Instant::now();
+                        // Built ahead of the log, the run reaches no other app and sends no
+                        // request: it rests on calls not yet committed.
+                        let ahead = basis.ahead.then(|| Arc::new(AtomicBool::new(false)));
                         let ran = self.run_logged(
                             &meter,
                             &prepared,
@@ -1801,6 +1808,7 @@ impl Node {
                                 compute: None,
                             },
                             RunExtras {
+                                ahead: ahead.clone(),
                                 // The caller is part of the key: two callers' calls under the
                                 // same key are two calls of the target.
                                 key: Some(format!(
@@ -1828,6 +1836,12 @@ impl Node {
                             },
                         );
                         ran_for = Some(started.elapsed());
+                        if ahead.is_some_and(|a| a.load(Ordering::Acquire)) {
+                            // It tried to leave the group: built again on the applied state once
+                            // the calls in flight committed (`propose_pipelined` builds a reply
+                            // made ahead of the log again), where the effect is real.
+                            return Staged::Done(Proposal::Reply(Vec::new()));
+                        }
                         ran
                     };
                     let outcome = ran.outcome;
@@ -1974,6 +1988,7 @@ impl Node {
                     Basis {
                         leadership,
                         digest: [0; 32],
+                        ahead: false,
                     },
                 )
             })
@@ -2445,6 +2460,7 @@ impl Node {
         if args.len() > MAX_ARGS_BYTES {
             return Err(args_too_large());
         }
+        let setup = Instant::now();
         // The state, its blobs and the search index as of one applied index; an upgrade
         // applied since the bundle was read runs on its own bundle next time.
         let (bundle_now, state, applied, ts_ms, search) = g.read_local(|m, applied| {
@@ -2484,8 +2500,12 @@ impl Node {
         let meter = self.meter(&req.app_id, &bundle);
         let via = req.via.clone();
         let searches = searches.cloned();
-        // A view may run up to its deadline: off the async workers.
-        let (out, run) = tokio::task::spawn_blocking(move || {
+        // A view may run up to its deadline: off the async workers, in place
+        // (`off_workers`, as a logged run is) rather than handed to a blocking thread.
+        let handed = Instant::now();
+        crate::metrics::run_phase(crate::metrics::RunPhase::Prepare, handed - setup);
+        let (out, run) = crate::node::off_workers(move || {
+            crate::metrics::run_phase(crate::metrics::RunPhase::Dispatch, handed.elapsed());
             crate::usage::measure(|| {
                 node.run_with(
                     &prepared,
@@ -2494,6 +2514,7 @@ impl Node {
                     applied,
                     invocation,
                     RunExtras {
+                        ahead: None,
                         key: Some("view".to_owned()),
                         outbound: false,
                         runs: None,
@@ -2508,9 +2529,7 @@ impl Node {
                 )
                 .outcome
             })
-        })
-        .await
-        .map_err(|e| ApiError::internal(&e.to_string()))?;
+        });
         self.usage.ran(&meter, run);
         crate::metrics::wasm_run(InvocationKind::View, run.wall);
         if !out.is_retryable() {
@@ -2727,6 +2746,7 @@ impl Node {
             person: None,
             searches: searches.clone(),
             deadline,
+            ahead: None,
         });
         let meter = self.meter(app_id, &prepared.hash);
         // An action runs outside the machine's lock: the instance's own secrets as applied here.
@@ -2743,6 +2763,7 @@ impl Node {
             ))),
             timeout: budget.wall_clock,
             deadline,
+            ahead: None,
         });
         let invocation = Invocation {
             kind: InvocationKind::Action,
@@ -3433,6 +3454,10 @@ struct RunExtras {
     /// A delivered message's budget (`XcallFrom::budget`), which the run's xcalls share;
     /// `None` starts a chain ([`share_budget`]).
     xcall_budget: Option<u32>,
+    /// A run built ahead of the log (`calimero_log::Basis::ahead`): its state rests on calls
+    /// not yet committed, so it calls no other app and sends no request. The first try sets
+    /// the flag and fails, and the call is built again on the applied state.
+    ahead: Option<Arc<AtomicBool>>,
 }
 
 /// How long a call, timer or delivery waits for one outbound response: within the
@@ -3449,13 +3474,23 @@ struct TimedHttp {
     inner: Arc<NodeHttp>,
     timeout: Duration,
     deadline: Instant,
+    /// A run built ahead of the log ([`RunExtras::ahead`]): a send sets it and fails.
+    ahead: Option<Arc<AtomicBool>>,
 }
+
+/// Why a run built ahead of the log reaches no other app and sends no request: it is built
+/// again on the applied state, so the guest never sees this in a run that is logged.
+const BUILT_AHEAD: &str = "built ahead of the log: run again on the applied state";
 
 impl calimero_app_host::HttpHost for TimedHttp {
     fn send(
         &self,
         request: &calimero_app_host::HttpRequest,
     ) -> Result<calimero_app_host::HttpResponse, String> {
+        if let Some(ahead) = &self.ahead {
+            ahead.store(true, Ordering::Release);
+            return Err(BUILT_AHEAD.to_owned());
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let (inner, request) = (Arc::clone(&self.inner), request.clone());
         let _detached = std::thread::Builder::new()
@@ -3498,6 +3533,8 @@ struct NodeXcall {
     searches: calimero_app_host::SearchBudget,
     /// When the run's wall clock ends: no answer is waited for past it.
     deadline: Instant,
+    /// A run built ahead of the log ([`RunExtras::ahead`]): a call sets it and fails.
+    ahead: Option<Arc<AtomicBool>>,
 }
 
 /// The node's refusal of a synchronous xcall, for the guest: the target's ABI refusal as
@@ -3552,6 +3589,10 @@ impl NodeXcall {
     ) -> Result<XcallFuture, String> {
         if self.read_only {
             return Err(xcall_failure(READ_ONLY_SYNC_CALL));
+        }
+        if let Some(ahead) = &self.ahead {
+            ahead.store(true, Ordering::Release);
+            return Err(xcall_failure(BUILT_AHEAD));
         }
         let target = self.target(app)?;
         let args = parse_args(args).map_err(|e| xcall_failure(&e))?;

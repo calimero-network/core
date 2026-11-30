@@ -158,7 +158,25 @@ pub struct WasmtimeEngine {
     ticker_stop: Arc<AtomicBool>,
     /// How many components this engine compiled (a cache hit is not one).
     compiles: AtomicU64,
+    /// Told each run's time by phase, once set ([`WasmtimeEngine::observe_phases`]).
+    phases: std::sync::OnceLock<PhaseObserver>,
 }
+
+/// A part of one run's time, as [`WasmtimeEngine::observe_phases`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunPhase {
+    /// The store and its host state, the memory limiter, the epoch deadline and the fuel.
+    Store,
+    /// The component's instance, from its pre-linked form.
+    Instantiate,
+    /// The guest's export: its own work and its host calls.
+    Call,
+    /// The host core's `finish` (the diff, the events, the answer) and the store's drop.
+    Finish,
+}
+
+/// What [`WasmtimeEngine::observe_phases`] calls with each phase of each run.
+pub type PhaseObserver = Arc<dyn Fn(RunPhase, Duration) + Send + Sync>;
 
 impl WasmtimeEngine {
     /// One engine for every app, caching compiled components under `cache_dir`, with a
@@ -312,6 +330,7 @@ impl WasmtimeEngine {
             memory_reservation,
             ticker_stop,
             compiles: AtomicU64::new(0),
+            phases: std::sync::OnceLock::new(),
         })
     }
 }
@@ -413,6 +432,19 @@ impl WasmtimeEngine {
         self.compiles.load(Ordering::Relaxed)
     }
 
+    /// Have `observer` told how long each [`RunPhase`] of every run took (the node's
+    /// `calimero_wasm_run_phase_seconds`). Set once; a second observer is ignored.
+    pub fn observe_phases(&self, observer: PhaseObserver) {
+        let _first = self.phases.set(observer);
+    }
+
+    /// Tell the observer, if any, that `phase` took from `from` to `to`.
+    fn observe(&self, phase: RunPhase, from: Instant, to: Instant) {
+        if let Some(observe) = self.phases.get() {
+            observe(phase, to.saturating_duration_since(from));
+        }
+    }
+
     /// Like [`Engine::invoke`], but the run also ends, detail [`CANCELLED`], at the next
     /// epoch tick after `cancel` is set from another thread.
     pub fn invoke_cancellable(
@@ -451,6 +483,7 @@ impl WasmtimeEngine {
             .map_or_else(|| inv.args.clone(), timer_args);
         let (kind, method) = (inv.kind.into(), inv.method.clone());
 
+        let began = Instant::now();
         let log: SharedLog = Arc::default();
         let mut store = Store::new(
             &self.engine,
@@ -480,6 +513,7 @@ impl WasmtimeEngine {
             }
         }
         let started = Instant::now();
+        let mut instantiated = None;
         let mut phase = Phase::Instantiate;
         let ran = store.set_fuel(budget.fuel).and_then(|()| {
             // A host panic unwinds out of the wasm frames to here. Asserting unwind
@@ -490,17 +524,28 @@ impl WasmtimeEngine {
             catch_unwind(AssertUnwindSafe(|| match pre {
                 Pre::App(pre) => {
                     let instance = pre.instantiate(&mut store)?;
+                    instantiated = Some(Instant::now());
                     phase = Phase::Call;
                     instance.call_handle(&mut store, kind, &method, &args)
                 }
                 Pre::Compute(pre) => {
                     let instance = pre.instantiate(&mut store)?;
+                    instantiated = Some(Instant::now());
                     phase = Phase::Call;
                     instance.call_run(&mut store, &method, &args)
                 }
             }))
             .unwrap_or_else(|_| Err(wasmtime::Error::new(HostPanic)))
         });
+        let called = Instant::now();
+        self.observe(RunPhase::Store, began, started);
+        match instantiated {
+            Some(at) => {
+                self.observe(RunPhase::Instantiate, started, at);
+                self.observe(RunPhase::Call, at, called);
+            }
+            None => self.observe(RunPhase::Instantiate, started, called),
+        }
         // Every wrapped host call paid as it ran; what is still owed (a resource's drop, which
         // is not wrapped) is paid now: a run that cannot pay it ran out of fuel.
         let owed = store.data_mut().host.take_host_fuel();
@@ -539,7 +584,9 @@ impl WasmtimeEngine {
                 (Status::Trap { kind, detail }, Vec::new())
             }
         };
-        data.host.finish(status, result, usage)
+        let outcome = data.host.finish(status, result, usage);
+        self.observe(RunPhase::Finish, called, Instant::now());
+        outcome
     }
 }
 
