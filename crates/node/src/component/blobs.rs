@@ -45,6 +45,9 @@ pub const MAX_BLOB_MIME_BYTES: usize = 127;
 pub const MAX_GRANT_BYTES: usize = 128;
 /// Blobs one `BlobsCollected` entry names at most.
 pub const COLLECT_BATCH: usize = 64;
+/// What a file under a run key that is gone answers, from a read, an export or a run's input.
+pub const LOST_IN_RESTORE: &str = "the file is lost: the key it was wrapped under is gone";
+
 /// Key of the app's epoch floor in `rows::CBLOB`; a blob id is 32 bytes, so it never collides.
 pub(crate) const FLOOR_KEY: &[u8] = b"floor";
 
@@ -102,6 +105,7 @@ impl BlobRecord {
                 held: false,
                 final_refs: 0,
                 uploader: None,
+                scope: mark.scope.clone(),
             }),
             charged: false,
             epoch: 0,
@@ -142,6 +146,9 @@ pub struct FileSeal {
     /// file a call or a run made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uploader: Option<String>,
+    /// The run key the data key is wrapped under instead of the app's file key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -305,7 +312,7 @@ impl BlobTable {
     /// a value stored by the same entry or a later one refers to it. Not bounded by
     /// [`MAX_COMPONENT_BLOBS`]: the guest was already told it exists.
     pub fn add_file(&mut self, tx: &mut StateTx<'_>, mark: &FileMark, ts_ms: u64) {
-        self.add_sealed(tx, mark, ts_ms, |_| {});
+        self.add_sealed(tx, mark, ts_ms, false, |_| {});
     }
 
     /// [`Self::add_file`] for a file `uploader` uploaded.
@@ -316,12 +323,12 @@ impl BlobTable {
         ts_ms: u64,
         uploader: Option<String>,
     ) {
-        self.add_sealed(tx, mark, ts_ms, |seal| seal.uploader = uploader);
+        self.add_sealed(tx, mark, ts_ms, false, |seal| seal.uploader = uploader);
     }
 
     /// [`Self::add_file`] for an output of a done compute run: the file may be published.
     pub fn add_output(&mut self, tx: &mut StateTx<'_>, mark: &FileMark, ts_ms: u64) {
-        self.add_sealed(tx, mark, ts_ms, |seal| seal.output = true);
+        self.add_sealed(tx, mark, ts_ms, true, |seal| seal.output = true);
     }
 
     /// Holds the sealed file `id` inside the pipeline run that reads or made it, for good.
@@ -358,19 +365,24 @@ impl BlobTable {
 
     /// [`Self::add_file`] for the module log of a run attempt.
     pub fn add_log(&mut self, tx: &mut StateTx<'_>, mark: &FileMark, ts_ms: u64) {
-        self.add_sealed(tx, mark, ts_ms, |seal| seal.log = true);
+        self.add_sealed(tx, mark, ts_ms, false, |seal| seal.log = true);
     }
 
+    /// `keep_scope`: the mark's run key is taken, which only a path that judged it may do.
     fn add_sealed(
         &mut self,
         tx: &mut StateTx<'_>,
         mark: &FileMark,
         ts_ms: u64,
+        keep_scope: bool,
         tag: impl FnOnce(&mut FileSeal),
     ) {
         let Some((id, mut record)) = BlobRecord::sealed(mark, ts_ms) else {
             return;
         };
+        if let (false, Some(file)) = (keep_scope, record.file.as_mut()) {
+            file.scope = None;
+        }
         if self.records.contains_key(&id) {
             // A plain blob keeps its record; a sealed file keeps its seal, which a re-applied
             // entry must not reset (`held`, `final_refs`).
@@ -499,6 +511,30 @@ impl BlobTable {
                 self.forget(tx, &id).then_some((id, charged))
             })
             .collect()
+    }
+
+    /// Move the sealed file `id` under run key `scope`, with its data key wrapped under it as
+    /// `wrapped`; only a file nothing refers to that still has the app's file key, so a file the
+    /// app also uses keeps it. Whether it moved.
+    pub fn rescope(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        id: &[u8; 32],
+        scope: &str,
+        wrapped: &Bytes,
+    ) -> bool {
+        let Some(mut record) = self.records.get(id).cloned() else {
+            return false;
+        };
+        match record.file.as_mut() {
+            Some(f) if record.refs == 0 && f.scope.is_none() && !f.log => {
+                f.scope = Some(scope.to_owned());
+                f.wrapped_key = wrapped.clone();
+            }
+            _ => return false,
+        }
+        self.put(tx, *id, record);
+        true
     }
 
     fn put(&mut self, tx: &mut StateTx<'_>, id: [u8; 32], record: BlobRecord) {
@@ -699,6 +735,7 @@ mod tests {
                 held: false,
                 final_refs: 0,
                 uploader: None,
+                scope: None,
             }),
             charged: false,
             epoch: 0,

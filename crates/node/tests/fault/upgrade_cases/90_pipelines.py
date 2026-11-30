@@ -68,7 +68,9 @@ class Pipelines(DeepCase):
                 "is still answered from the cache; a retry of the run seeded on the old release, whose inputs the old "
                 "release holds until its record is dropped, and of the run made on the new one, whose inputs it holds for "
                 "24 hours, both succeed; the app's result retention reads 7 days, is set to 30 by its owner, refused for "
-                "91 days and for a stranger")
+                "91 days and for a stranger; the run made on the new release wraps its inputs and intermediates under its own "
+                "key, so its retry reads them through that key, and the run seeded on the old release, whose files "
+                "carry the app's file key, still downloads after the roll")
 
     def _retry(self, p, s, run):
         started = p.cli("cloud", "compute", "pipeline", "retry", s["app"], run["id"])["run"]

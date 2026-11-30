@@ -253,14 +253,22 @@ impl Drive<'_> {
         if reader.finish_expecting(out.size, &plain_hash).is_err() {
             return Err(Staging::Lost);
         }
-        let file_key = crate::backup::file_key(&self.node.cluster_key, &self.app.app_id);
-        let wrapped = wrap_key(&file_key, &self.app.app_id, &key).map_err(|_| Staging::Lost)?;
+        let scope = self.g.read_local(|m, _| m.output_scope(self.rec));
+        let wrapping = match &scope {
+            Some(id) => self
+                .g
+                .read_local(|m, _| m.run_wrap_key(&self.app.app_id, id))
+                .ok_or(Staging::Lost)?,
+            None => crate::backup::file_key(&self.node.cluster_key, &self.app.app_id),
+        };
+        let wrapped = wrap_key(&wrapping, &self.app.app_id, &key).map_err(|_| Staging::Lost)?;
         Ok(FileMark {
             id: out.id.clone(),
             size: out.size,
             sha256: Bytes(plain_hash.to_vec()),
             wrapped_key: Bytes(wrapped),
             segments: out.segments.clone(),
+            scope,
         })
     }
 }

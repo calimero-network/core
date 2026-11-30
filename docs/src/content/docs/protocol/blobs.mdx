@@ -146,6 +146,8 @@ The blob id is the SHA-256 of the ciphertext, so a replica can check what a peer
 The app's blob record for the file holds the plaintext size and SHA-256 and the wrapped key, in the hidden rows the guest cannot reach.
 The log entry carries these marks and never the ciphertext.
 
+A file of a pipeline run's inputs or intermediate steps is wrapped under a key of that run instead, as [Run keys](#run-keys) says.
+
 A client uploads a file with `POST /apps/{app}/files` (the raw bytes, up to one part of 16 MiB) or, for a larger file, through an upload session.
 The answer is `{ id, blobId, size, sha256, index }` for the plaintext.
 A node that does not lead the app passes the request to the leader.
@@ -303,6 +305,27 @@ Code: `files.rs` (re-exporting `calimero_sealed::file`), `files/wrap.rs`.
 - `wrap_for_job` re-wraps to a job node: ephemeral X25519, then HKDF over both public keys, the kind (file key or noise seed), the length-prefixed app and run ids, attempt and index.
 - The job node opens it through `SealedTransport::derive`, which never returns the raw DH output (`calimero_sealed::derive_shared`).
 - `noise_seed` and `run_token` derive a run's seed and capability from the file key.
+
+#### Run keys
+
+Code: `component/run_keys.rs`, `files::run_file_key`, `backup::write`.
+
+A pipeline run started once the logged cluster version brings `runScopedFiles` has a run key: 32 random bytes the leader draws and logs in the run's start.
+Apply stores them as a hidden row of the app's state (`rows::CRUNKEY`), so every replica holds them and a new replica receives them with the snapshot.
+The data key of a run's inputs and intermediate outputs is wrapped under a subkey of the run key bound to the app and the run (`wrap_key` with `files::run_file_key` where it takes the app's file key), and the file's blob record names the run in `scope`.
+The final outputs, the steps the pipeline's `outputs` names, are wrapped under the app's file key as any other file.
+
+No backup, recovery file or restore point carries a run key.
+`backup::write` writes an app's snapshot again without the `CRUNKEY` rows (`calimero_log::filter_snapshot_file`, under the snapshot id `<id>-k`, because frames are bound to the id), and the recovery disk skips them and the segments of a scoped file, which no key it carries opens.
+So a backup of an app holds the wrapped data key of every such file but never what opens it.
+
+A run holds its own key and the key of every input it was handed (a retry holds the key of the run it repeats); a key is deleted when the last run holding it releases its inputs or its record is dropped.
+Every copy of the files wrapped under it, in any backup, is then unreadable.
+After a full-cluster restore the inputs and intermediates of every run are lost by design: a start or retry that names such an input answers `410 INPUT_EXPIRED`, a run that was running when the backup was taken ends refused at the step that needs them, and a read of one answers `the file is lost`.
+The final outputs are restored, and a final output the owner deleted stays recoverable from the backups that held it until those backups expire.
+
+An input uploaded before its run starts is wrapped under the app's file key until the run's start moves it, so a backup taken in between holds a copy that opens.
+At the start the leader wraps each input nothing refers to yet under the new key, and apply moves it only if that still holds (`BlobTable::rescope`): a file the app also refers to, or a final output another run holds, keeps the app's file key.
 
 #### Exporting a file
 

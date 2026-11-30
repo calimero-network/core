@@ -249,7 +249,7 @@ records).
 The app's keys are hidden rows of its group (`rows::CKV`), idempotency records too (`rows::CIDEM`),
 events a ring of `EVENT_RING` (`rows::EVENT`).
 The system group stays in memory (`Machine::IN_MEMORY`).
-Backups (`Node::backup`) copy the group's sealed snapshot file with a sealed manifest beside it
+Backups (`Node::backup`) copy the group's sealed snapshot file, without the [run keys](/protocol/blobs/#run-keys) an app's state holds (`calimero_log::filter_snapshot_file`; the system group's is copied as it is), with a sealed manifest beside it
 (`backup::Manifest`: app, group, index, SHA-256, `backup::FORMAT`, the `merod` and release that
 wrote it, bound to the app and file name under `HMAC(K_c, "calimero.backup.manifest.v1")`);
 `backup::find` checks one, `backup::latest` opens one with K_c.

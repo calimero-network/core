@@ -1331,6 +1331,54 @@ pub fn filter_snapshot_file(
     w.finish()
 }
 
+/// A snapshot file of `rows` (machine key, plain value) as a build writes one. Tests only.
+#[cfg(any(test, feature = "testing"))]
+pub fn write_snapshot_file(
+    storage_key: &[u8; 32],
+    group: GroupId,
+    id: &str,
+    path: &std::path::Path,
+    rows: &[(Vec<u8>, Vec<u8>)],
+) -> eyre::Result<()> {
+    let keys = crate::store::SnapshotKeys::new(storage_key);
+    let mut out = BufWriter::new(std::fs::File::create(path)?);
+    out.write_all(&first_line())?;
+    let mut w = FrameWriter {
+        frames: &keys.frames,
+        group,
+        id: id.to_owned(),
+        out,
+        buf: Vec::new(),
+        rows: 0,
+        n: 0,
+        split: false,
+    };
+    for (k, v) in rows {
+        w.row(k, &keys.seal_row(group, k, v)?)?;
+    }
+    w.finish()
+}
+
+/// The state row a machine's hidden `key` of `tag` is stored as. Tests only.
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub fn hidden_state_row(
+    storage_key: &[u8; 32],
+    group: GroupId,
+    tag: u8,
+    key: &[u8],
+    value: &[u8],
+) -> (Vec<u8>, Vec<u8>) {
+    let hider = ring::hmac::Key::new(
+        ring::hmac::HMAC_SHA256,
+        &crate::store::derive(storage_key, HIDDEN_KEYS_LABEL),
+    );
+    (
+        crate::store::hide(&hider, group, tag, key),
+        crate::store::wrap_hidden(key, value),
+    )
+}
+
 /// A state row as any cluster can take it: a hidden row ([`crate::store::hide`])
 /// by the key it hides, so another cluster's key can hide it again; any other
 /// row by its machine key.

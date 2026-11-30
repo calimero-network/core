@@ -354,6 +354,10 @@ It is one `componentResultDays` entry in the app's log, and a sweep reads the va
 Inputs keep their 24 hours whatever it says.
 The route answers `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `fileRetention`.
 
+A run started once the cluster version brings `runScopedFiles` wraps its inputs and intermediates under a [run key](/protocol/blobs/#run-keys) that is deleted when the inputs are released, so no backup can open them afterwards.
+The final outputs stay under the app's file key and are in the backups until those expire.
+The step cache keeps only runs whose outputs are final: an intermediate output is never reused by another run, so a retry computes the intermediates again.
+
 A record that is dropped before its time (the last 64 finished runs are kept) releases what it still holds, once.
 A run started before the cluster version brings `fileRetention` holds its inputs and outputs until its record is dropped.
 
@@ -366,7 +370,8 @@ Below the pipeline a step run is already retried by the run driver: a lost job n
 A fuel, memory, trap or app-error failure is final for that run and is never retried automatically.
 `POST /apps/{app}/pipeline-runs/{run}/retry { limits?, maxCost? }` starts a new pipeline run from an ended one: the same pipeline at the same release version, hash and compute component (even if the app upgraded since), the same inputs and params, `retryOf` set, and the given per-step limits replacing the pipeline's own for those fields.
 An override above the method's cap is `400 LIMIT_EXCEEDS_CAP` and a step the pipeline lacks is `400 BAD_LIMITS`; a run that is still running is `409 STILL_RUNNING`.
-Steps and items that succeeded before are step cache hits and cost nothing, so only failed or unfinished work runs again; the cache key leaves caps out for that reason.
+Steps and items that succeeded before and made final outputs are step cache hits and cost nothing; a step whose outputs are intermediates runs again, because those files are wrapped under the retried run's [run key](/protocol/blobs/#run-keys) and no other run reads them.
+The cache key leaves caps out so that raising a limit does not miss a final output that is already cached.
 The inputs are held for at least [24 hours](#file-retention) after the run ended; a retry of a run whose record is gone, or whose input was forgotten, answers `410 INPUT_EXPIRED`.
 
 ### Cost cap

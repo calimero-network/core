@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use calimero_client::pipeline_events::PipelineEvent;
 use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
-use calimero_node::component::blobs::BLOB_IDLE_MS;
+use calimero_node::component::blobs::{BlobRecord, BLOB_IDLE_MS};
 use calimero_node::component::{
     FailedReason, FinalOutcome, RunRecord, FINISHED_PIPELINE_RUNS_KEPT, INPUT_RETRY_WINDOW_MS,
     MAX_ACTIVE_PIPELINE_RUNS, SWEEP_EVERY_MS,
@@ -133,6 +133,7 @@ steps:
   a: { method: digest, inputs: [inputs.docs] }
   b: { method: echo, needs: [a], args: { value: [params.p] } }
   c: { method: echo, inputs: [a.outputs], args: { value: b.result } }
+outputs: [a.outputs]
 ";
 
 const SALTED: &str = "apiVersion: compute.calimero.network/v1
@@ -171,6 +172,7 @@ inputs:
   docs: { kind: files }
 steps:
   each: { method: digest, forEach: inputs.docs, maxItems: 20, allowFailures: 2, limits: { fuel: 50000000 } }
+outputs: [each.outputs]
 ";
 
 const STRICT: &str = "apiVersion: compute.calimero.network/v1
@@ -2047,6 +2049,7 @@ async fn a_pipeline_whose_definition_is_gone_fails() {
         secret_params: Default::default(),
         final_steps: None,
         retention: None,
+        run_key: None,
         ts_ms: 0,
     };
     let req = CallRequest::host(
@@ -3463,8 +3466,8 @@ async fn a_retry_keeps_the_original_release_after_an_upgrade() {
         "the old definition: {done}"
     );
     assert_eq!(
-        done["steps"]["a"]["cached"], true,
-        "nothing ran again: {done}"
+        done["steps"]["a"]["cached"], false,
+        "an intermediate is computed again, never taken from another run: {done}"
     );
 }
 
@@ -4501,4 +4504,165 @@ async fn a_stranger_cannot_estimate_on_a_public_app() {
         .await
         .unwrap();
     assert_eq!(mine["steps"]["each"]["runs"], "5");
+}
+
+/// The blob records of `app`'s newest backup in `dir`, by file id, and whether it holds a run key.
+fn backed_up_blobs(
+    node: &Node,
+    dir: &std::path::Path,
+    app: &str,
+) -> (std::collections::BTreeMap<String, BlobRecord>, bool) {
+    let found = calimero_node::backup::find(dir, node.cluster_key(), app, None).unwrap();
+    let (mut blobs, mut keyed) = (std::collections::BTreeMap::new(), false);
+    calimero_log::read_snapshot_rows(
+        node.cluster_key(),
+        found.group,
+        &found.snapshot_id,
+        &found.path,
+        |row| {
+            if let calimero_log::PortableRow::Hidden { tag, key, value } = row {
+                keyed |= tag == calimero_node::testing::RUN_KEY_ROWS;
+                if tag == calimero_node::testing::BLOB_ROWS && key.len() == 32 {
+                    let record: BlobRecord = serde_json::from_slice(&value).unwrap();
+                    let _prev = blobs.insert(hex::encode(&key), record);
+                }
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    (blobs, keyed)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_opens_a_runs_final_outputs_but_not_its_inputs_or_intermediates() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&vec![5u8; 4096]).await;
+    let run = rig
+        .start_run("chain", json!({ "docs": [file.clone()] }), json!({}))
+        .await;
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let leader = rig.leader();
+    let hosted = leader.hosted(&rig.app).unwrap();
+    assert!(
+        hosted.read_local(|m, _| m.run_key(&run)).is_some(),
+        "the key lives on the cluster while the run's files are held"
+    );
+    let _written = leader.backup().await.unwrap();
+    let dir = leader.config.backup_dir.clone().unwrap();
+    let (blobs, keyed) = backed_up_blobs(leader, &dir, &rig.app);
+    assert!(!keyed, "a run key is in the backup");
+
+    let file_key = leader.app_file_key(&rig.app);
+    let opens = |id: &str| {
+        let seal = blobs[id].file.as_ref().expect("a sealed file");
+        calimero_node::files::unwrap_key(&file_key, &rig.app, &seal.wrapped_key.0).is_ok()
+    };
+    let scope = |id: &str| blobs[id].file.as_ref().unwrap().scope.clone();
+    let finals = output_ids(&done, "b");
+    let intermediate: Vec<&String> = blobs
+        .iter()
+        .filter(|(id, r)| *id != &file && r.file.as_ref().is_some_and(|f| f.held && f.output))
+        .map(|(id, _)| id)
+        .collect();
+    assert!(
+        !intermediate.is_empty(),
+        "the run made an intermediate file"
+    );
+    assert_eq!(scope(&file).as_deref(), Some(run.as_str()));
+    assert_eq!(scope(intermediate[0]).as_deref(), Some(run.as_str()));
+    assert_eq!(scope(&finals[0]), None);
+    assert!(!opens(&file), "the cluster's file key opens the input");
+    assert!(!opens(intermediate[0]), "it opens the intermediate");
+    assert!(opens(&finals[0]), "it does not open the final output");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_final_output_is_still_exported_after_the_runs_key_is_destroyed() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&vec![5u8; 4096]).await;
+    let run = rig
+        .start_run("chain", json!({ "docs": [file.clone()] }), json!({}))
+        .await;
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let finals = output_ids(&done, "b");
+    let before = rig.alice.export_file(&rig.app, &finals[0]).await.unwrap();
+    let step = i64::try_from(SWEEP_EVERY_MS).unwrap() + 1000;
+    rig.c
+        .advance_all(i64::try_from(INPUT_RETRY_WINDOW_MS).unwrap() + 1000);
+    crate::harness::poll::eventually(WAIT, "the run's key was destroyed", || async {
+        rig.c.advance_all(step);
+        let held = rig
+            .leader()
+            .hosted(&rig.app)
+            .unwrap()
+            .read_local(|m, _| m.run_key(&run));
+        if held.is_none() {
+            Ok(())
+        } else {
+            Err(())
+        }
+    })
+    .await;
+    let after = rig.alice.export_file(&rig.app, &finals[0]).await.unwrap();
+    assert_eq!(before, after, "the final output is the app's own file");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn after_a_restore_the_final_outputs_open_and_the_inputs_and_intermediates_are_lost() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&vec![5u8; 4096]).await;
+    let run = rig
+        .start_run("chain", json!({ "docs": [file.clone()] }), json!({}))
+        .await;
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let finals = output_ids(&done, "b");
+    let kept = rig.alice.export_file(&rig.app, &finals[0]).await.unwrap();
+
+    let leader = rig.leader();
+    let at = rig.c.app_leader(&rig.app).expect("the app has a leader");
+    let _written = leader.backup().await.unwrap();
+    let dir = leader.config.backup_dir.clone().unwrap().join(&rig.app);
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".snap"))
+        .collect();
+    names.sort();
+    let name = names.pop().expect("a backup of the app");
+    let ops = rig.c.client(at);
+    ops.use_api_key("ops-secret").await;
+    let restored = ops
+        .transport()
+        .approved(
+            Request::new(Method::POST, format!("ops/apps/{}/restore", rig.app))
+                .json(json!({ "backup": name })),
+            None,
+            Some(&crate::harness::operator_sign),
+        )
+        .await
+        .unwrap();
+    let group = restored["group"].as_u64().unwrap();
+    for r in rig.c.nodes.iter().flatten() {
+        let node = &r.node;
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            "a node applied the end of the restore",
+            || node.sys(|s| s.apps[&rig.app].restore.is_none() && s.apps[&rig.app].group == group),
+        )
+        .await;
+    }
+
+    let after = rig.alice.export_file(&rig.app, &finals[0]).await.unwrap();
+    assert_eq!(kept, after, "a final output comes back with the backup");
+    let e = rig
+        .alice
+        .retry_pipeline_run(&rig.app, &run, json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("INPUT_EXPIRED"), "the lost input: {e}");
 }

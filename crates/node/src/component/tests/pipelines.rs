@@ -42,6 +42,7 @@ fn start_entry(id: &str, steps: &[&str]) -> PipelineStartEntry {
         secret_params: BTreeSet::new(),
         final_steps: None,
         retention: None,
+        run_key: None,
         ts_ms: 5,
     }
 }
@@ -2525,4 +2526,262 @@ fn a_setting_outside_one_to_ninety_days_changes_nothing() {
         assert_eq!(a.status, Status::Ok, "{days}: {a:?}");
         assert_eq!(w.r.machine.result_days(), days);
     }
+}
+
+fn grant(key: u8, inputs: &[(u8, u8)]) -> crate::component::run_keys::RunKeyGrant {
+    crate::component::run_keys::RunKeyGrant {
+        key: Bytes(vec![key; 32]),
+        inputs: inputs
+            .iter()
+            .map(|(file, wrap)| (fid(*file), Bytes(vec![*wrap; 60])))
+            .collect(),
+    }
+}
+
+/// A start that follows the retention rules and brings `grant`.
+fn granted_start(
+    w: &mut World,
+    id: &str,
+    finals: &[&str],
+    grant: &crate::component::run_keys::RunKeyGrant,
+) -> Applied {
+    let mut entry = start_entry(id, &["a"]);
+    entry.run_key = Some(grant.clone());
+    retained_start(w, entry, finals)
+}
+
+fn scope_of(w: &World, n: u8) -> Option<String> {
+    let blobs = &w.r.machine.state.component.blobs.records;
+    blobs[&FileMark::fixture_id(n)]
+        .file
+        .as_ref()
+        .and_then(|f| f.scope.clone())
+}
+
+fn wrap_of(w: &World, n: u8) -> Vec<u8> {
+    let blobs = &w.r.machine.state.component.blobs.records;
+    blobs[&FileMark::fixture_id(n)]
+        .file
+        .as_ref()
+        .map(|f| f.wrapped_key.0.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_run_with_a_key_moves_an_unreferenced_input_under_it_and_holds_the_key() {
+    let mut w = World::new();
+    let before = wrap_of(&w, INPUT);
+    let a = granted_start(&mut w, "first", &["a"], &grant(7, &[(INPUT, 9)]));
+    assert_eq!(a.status, Status::Ok, "{a:?}");
+    assert_eq!(scope_of(&w, INPUT).as_deref(), Some("first"));
+    assert_eq!(wrap_of(&w, INPUT), vec![9; 60]);
+    assert_ne!(before, wrap_of(&w, INPUT));
+    let row = w.r.machine.run_key("first").expect("the key is stored");
+    assert_eq!(row.key.0, vec![7; 32]);
+    assert_eq!(row.holders, BTreeSet::from(["first".to_owned()]));
+}
+
+#[test]
+fn an_input_the_app_also_refers_to_keeps_the_file_key() {
+    let mut w = World::new();
+    let a = begin_retaining(&mut w, "plain", &["a"], &["a"]);
+    assert_eq!(a.status, Status::Ok, "{a:?}");
+    let before = wrap_of(&w, INPUT);
+    let a = granted_start(&mut w, "second", &["a"], &grant(7, &[(INPUT, 9)]));
+    assert_eq!(a.status, Status::Ok, "{a:?}");
+    assert_eq!(scope_of(&w, INPUT), None);
+    assert_eq!(wrap_of(&w, INPUT), before);
+}
+
+#[test]
+fn a_key_that_is_not_32_bytes_refuses_the_start() {
+    let mut w = World::new();
+    let mut bad = grant(7, &[]);
+    bad.key = Bytes(vec![7; 31]);
+    let a = granted_start(&mut w, "first", &["a"], &bad);
+    assert_eq!(why(&a), BAD_START);
+    assert!(w.r.machine.run_key("first").is_none());
+}
+
+#[test]
+fn the_key_is_destroyed_when_the_inputs_are_released() {
+    let mut w = World::new();
+    let _a = granted_start(&mut w, "first", &["a"], &grant(7, &[(INPUT, 9)]));
+    let _s = decide(&mut w, "first", "a", StepVerdict::Skipped);
+    let end = end_ms(&w, "first");
+    let _w = sweep(&mut w, end + DAY - 1);
+    assert!(w.r.machine.run_key("first").is_some(), "held for a retry");
+    let _w = sweep(&mut w, end + DAY);
+    assert!(
+        w.r.machine.run_key("first").is_none(),
+        "destroyed with the inputs' release"
+    );
+}
+
+#[test]
+fn a_retry_keeps_the_key_of_its_input_until_it_releases_it_too() {
+    let mut w = World::new();
+    let _a = granted_start(&mut w, "first", &["a"], &grant(7, &[(INPUT, 9)]));
+    let _s = decide(&mut w, "first", "a", StepVerdict::Skipped);
+    let first_end = end_ms(&w, "first");
+    let retry = granted_start(&mut w, "retry", &["a"], &grant(8, &[]));
+    assert_eq!(retry.status, Status::Ok, "{retry:?}");
+    assert_eq!(
+        w.r.machine.run_key("first").unwrap().holders,
+        BTreeSet::from(["first".to_owned(), "retry".to_owned()])
+    );
+    let _w = sweep(&mut w, first_end + DAY);
+    let held =
+        w.r.machine
+            .run_key("first")
+            .expect("the retry still holds it");
+    assert_eq!(held.holders, BTreeSet::from(["retry".to_owned()]));
+    let _s = decide(&mut w, "retry", "a", StepVerdict::Skipped);
+    let retry_end = end_ms(&w, "retry");
+    let _w = sweep(&mut w, retry_end + DAY);
+    assert!(w.r.machine.run_key("first").is_none());
+    assert!(w.r.machine.run_key("retry").is_none());
+}
+
+#[test]
+fn a_start_whose_input_key_is_gone_is_refused() {
+    let mut w = World::new();
+    let _a = granted_start(&mut w, "first", &["a"], &grant(7, &[(INPUT, 9)]));
+    let _s = decide(&mut w, "first", "a", StepVerdict::Skipped);
+    let end = end_ms(&w, "first");
+    let _w = sweep(&mut w, end + DAY);
+    // The input is still held by nobody, but its wrap names a key that no longer exists.
+    let late = granted_start(&mut w, "late", &["a"], &grant(8, &[]));
+    assert_eq!(why(&late), INPUT_NOT_HELD);
+}
+
+#[test]
+fn a_run_whose_input_key_is_gone_can_never_read_it() {
+    let mut w = World::new();
+    let _a = granted_start(&mut w, "first", &["a"], &grant(7, &[(INPUT, 9)]));
+    w.start("r1");
+    assert!(
+        !w.r.machine.inputs_lost(&w.record("r1")),
+        "the key is alive"
+    );
+    let _s = decide(&mut w, "first", "a", StepVerdict::Skipped);
+    let end = end_ms(&w, "first");
+    let _w = sweep(&mut w, end + DAY);
+    assert!(w.r.machine.run_key("first").is_none());
+    assert!(w.r.machine.inputs_lost(&w.record("r1")), "the key is gone");
+}
+
+#[test]
+fn a_cached_step_run_whose_outputs_are_under_a_run_key_writes_no_cache_entry() {
+    let mut w = World::new();
+    let signer = job_key(1);
+    let _a = granted_start(&mut w, "first", &[], &grant(7, &[]));
+    let mut runs = vec![step_run("first", "a", 0)];
+    runs[0].cache_key = Some("ck".into());
+    let _d = decide(
+        &mut w,
+        "first",
+        "a",
+        StepVerdict::Start {
+            runs,
+            fan: FanOut::SINGLE,
+            cached: Vec::new(),
+        },
+    );
+    let _at = w.assign("first.a.0", &signer);
+    let mut entry = done_with(&w, "first.a.0", &signer, 3);
+    entry.outputs[0].scope = Some("first".into());
+    let fin = w.finish(entry);
+    assert_eq!(fin.status, Status::Ok, "{fin:?}");
+    assert!(
+        w.r.machine.cache_entry("ck").is_none(),
+        "an intermediate is never cached"
+    );
+}
+
+#[test]
+fn a_cached_step_run_whose_outputs_are_final_writes_its_cache_entry() {
+    let mut w = World::new();
+    let signer = job_key(1);
+    let _a = granted_start(&mut w, "first", &["a"], &grant(7, &[]));
+    let mut runs = vec![step_run("first", "a", 0)];
+    runs[0].cache_key = Some("ck".into());
+    let _d = decide(
+        &mut w,
+        "first",
+        "a",
+        StepVerdict::Start {
+            runs,
+            fan: FanOut::SINGLE,
+            cached: Vec::new(),
+        },
+    );
+    let _at = w.assign("first.a.0", &signer);
+    let entry = done_with(&w, "first.a.0", &signer, 3);
+    let fin = w.finish(entry);
+    assert_eq!(fin.status, Status::Ok, "{fin:?}");
+    assert!(w.r.machine.cache_entry("ck").is_some());
+}
+
+#[test]
+fn an_output_wrapped_under_another_key_than_its_steps_is_refused() {
+    let signer = job_key(1);
+    for (finals, scope) in [(&["a"][..], Some("first")), (&[][..], None)] {
+        let mut w = World::new();
+        let _a = granted_start(&mut w, "first", finals, &grant(7, &[]));
+        let _d = start_step(&mut w, "first", "a");
+        let _at = w.assign("first.a.0", &signer);
+        let mut entry = done_with(&w, "first.a.0", &signer, 3);
+        entry.outputs[0].scope = scope.map(str::to_owned);
+        let fin = w.finish(entry);
+        assert_eq!(
+            why(&fin),
+            "output is wrapped under another key than its step's"
+        );
+    }
+}
+
+#[test]
+fn an_input_the_app_stored_a_reference_to_survives_the_key_and_keeps_the_file_key() {
+    let mut w = World::new();
+    let bytes = super::call(w.last, None, vec![store_ref("saved", INPUT)]);
+    w.last += 1;
+    let stored = w.r.apply(w.last, &bytes);
+    assert!(!stored.conflict, "{stored:?}");
+    assert_eq!(refs(&w, INPUT), 1, "the app refers to it");
+    let before = wrap_of(&w, INPUT);
+    let a = granted_start(&mut w, "first", &["a"], &grant(7, &[(INPUT, 9)]));
+    assert_eq!(a.status, Status::Ok, "{a:?}");
+    assert_eq!(scope_of(&w, INPUT), None);
+    assert_eq!(wrap_of(&w, INPUT), before);
+    let _s = decide(&mut w, "first", "a", StepVerdict::Skipped);
+    let end = end_ms(&w, "first");
+    let _w = sweep(&mut w, end + DAY + HOUR + 1);
+    assert!(w.r.machine.run_key("first").is_none(), "the key is gone");
+    assert!(
+        has_file(&w, INPUT),
+        "the app's own reference holds the file"
+    );
+    assert_eq!(
+        wrap_of(&w, INPUT),
+        before,
+        "still openable with the app key"
+    );
+}
+
+#[test]
+fn a_file_entry_cannot_claim_a_run_key() {
+    let mut w = World::new();
+    let claimed = FileMark {
+        scope: Some("first".into()),
+        ..mark(5)
+    };
+    let a = w.push(&ComponentCmd::File {
+        mark: claimed,
+        ts_ms: 5,
+        key: None,
+        uploader: None,
+    });
+    assert_eq!(a.status, Status::Ok, "{a:?}");
+    assert_eq!(scope_of(&w, 5), None);
 }
