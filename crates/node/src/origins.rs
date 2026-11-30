@@ -247,7 +247,52 @@ pub fn covers_cluster(rp_id: &str, cluster_rp_id: &str) -> bool {
     within(cluster_rp_id, rp_id)
 }
 
+/// The site a passkey made on registered `origin` is held to
+/// ([`crate::types::Account::passkey_sites`]): registered anew, it is another.
+#[must_use]
+pub fn origin_site(origin: &str, registration: &str) -> String {
+    format!("origin:{registration}:{origin}")
+}
+
 impl SystemState {
+    /// The site of a frontend served under the apps domain: the package's own hosts, or one
+    /// deployment's, each named by what no later unit reusing its name reproduces.
+    #[must_use]
+    pub fn served_site(&self, site: &crate::app_host::Site) -> Option<String> {
+        let signer = &self.packages.get(&site.package)?.signer_id;
+        Some(match &site.deployment {
+            None => format!("package:{}:{signer}", site.package),
+            Some(id) => {
+                let created = self.deployments.get(id)?.created_at;
+                format!("deployment:{id}:{created}:{}:{signer}", site.package)
+            }
+        })
+    }
+
+    /// Every site a passkey here can be held to now.
+    #[must_use]
+    pub fn live_sites(&self) -> std::collections::BTreeSet<String> {
+        let served = self
+            .packages
+            .keys()
+            .map(|p| (p.clone(), None))
+            .chain(self.deployments.values().filter_map(|d| {
+                let package = crate::app_host::deployment_package(d)?;
+                Some((package.to_owned(), Some(d.id.clone())))
+            }))
+            .filter_map(|(package, deployment)| {
+                self.served_site(&crate::app_host::Site {
+                    package,
+                    deployment,
+                })
+            });
+        self.package_origins
+            .iter()
+            .map(|(origin, held)| origin_site(origin, &held.registration))
+            .chain(served)
+            .collect()
+    }
+
     /// Whether `account` manages `package`'s origins: where its signing key
     /// is bound to a publisher organization, that organization's org-wide
     /// `MANAGE_APPLICATION` holders; else the account that installed its

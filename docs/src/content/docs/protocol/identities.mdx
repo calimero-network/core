@@ -411,6 +411,7 @@ A site is named so that no later unit reusing its name matches: a registered ori
 The frontend's code may hold such a key outright (a software authenticator signs whatever origin and rpId it is told), so the site, not the rpId, is what binds it.
 A passkey without a record, the cluster's own, answers on the cluster's origins and the hosts it serves, never on a registered origin.
 A holder slice carries the records; one written before them restores its passkeys without records, as nothing in it tells a site's passkey apart.
+A restore carries no origin registration or deployment, so a passkey whose site this cluster does not hold signs in nowhere until that very site exists, and a site made anew under the same name is another: the import does not refuse it, but its answer (`lockedPasskeys`) and the node's log name each such account, with how many of its passkeys and which kinds of site.
 
 **Removal** ends it: from the next request every session opened on the
 origin, and its refresh token, is refused `401`, judged on fresh system

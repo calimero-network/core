@@ -641,26 +641,18 @@ impl AppOrigin {
     }
 }
 
-/// The site of a frontend served under the apps domain: the package's own hosts, or one
-/// deployment's, each named by what no later unit reusing its name reproduces.
-fn served_site(s: &SystemState, site: &crate::app_host::Site) -> Option<String> {
-    let signer = &s.packages.get(&site.package)?.signer_id;
-    Some(match &site.deployment {
-        None => format!("package:{}:{signer}", site.package),
-        Some(id) => {
-            let created = s.deployments.get(id)?.created_at;
-            format!("deployment:{id}:{created}:{}:{signer}", site.package)
-        }
-    })
-}
-
 /// The package frontend `origin` is, if any: a served one first, else a
 /// registered one whose rp-id cannot answer for the cluster's passkeys.
 pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
-    if let Some(served) = node.app_origin_site(origin) {
+    // One snapshot: the host's unit and the name of its site read together.
+    let served = node.sys(|s| {
+        let site = node.app_origin_site_in(s, origin)?;
+        Some((s.served_site(&site), site.package))
+    });
+    if let Some((site, package)) = served {
         return Some(AppOrigin {
-            site: node.sys(|s| served_site(s, &served))?,
-            package: served.package,
+            site: site?,
+            package,
             origin: origin.to_owned(),
             rp_id: None,
             registration: String::new(),
@@ -671,7 +663,7 @@ pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
         return None;
     }
     Some(AppOrigin {
-        site: format!("origin:{}:{origin}", held.registration),
+        site: crate::origins::origin_site(origin, &held.registration),
         package: held.package,
         origin: origin.to_owned(),
         rp_id: Some(held.rp_id),
@@ -3205,8 +3197,8 @@ mod tests {
     use calimero_sealed::SealedSession;
 
     use super::{
-        admit_pending, api_key_shaped, served_site, site_admits, typed_id, AppOrigin, Ceremonies,
-        Pending, SystemState, UnknownApiKeys, MAX_ACCOUNT_CHALLENGES, MAX_CEREMONIES_PER_SESSION,
+        admit_pending, api_key_shaped, site_admits, typed_id, AppOrigin, Ceremonies, Pending,
+        SystemState, UnknownApiKeys, MAX_ACCOUNT_CHALLENGES, MAX_CEREMONIES_PER_SESSION,
         MAX_CHALLENGES_PER_ACCOUNT, MAX_PENDING_CHALLENGES, MAX_UNKNOWN_API_KEYS,
     };
 
@@ -3256,13 +3248,10 @@ mod tests {
         };
         let _prev = s.deployments.insert("d".into(), deployment(1));
         let site = |s: &SystemState, package: &str, deployment: Option<&str>| {
-            served_site(
-                s,
-                &crate::app_host::Site {
-                    package: package.into(),
-                    deployment: deployment.map(Into::into),
-                },
-            )
+            s.served_site(&crate::app_host::Site {
+                package: package.into(),
+                deployment: deployment.map(Into::into),
+            })
             .unwrap()
         };
         let own = site(&s, "p", None);

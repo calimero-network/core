@@ -230,6 +230,13 @@ pub(super) async fn recover_holder(
             proof,
         })
         .await?;
+    for locked in out["lockedPasskeys"].as_array().into_iter().flatten() {
+        tracing::warn!(
+            account = %locked["account"].as_str().unwrap_or_default(),
+            passkeys = locked["locked"].as_u64().unwrap_or_default(),
+            "restored passkeys whose sites this cluster does not hold sign in nowhere here"
+        );
+    }
     let mut restored = Vec::new();
     for (app_id, opened, key, (old_key, new_key)) in files {
         let group = out["apps"]

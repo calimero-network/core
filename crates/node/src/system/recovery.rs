@@ -793,7 +793,33 @@ fn import_holder(
         set_by: OPERATOR.to_owned(),
     };
     let _prev = state.backup_keys.insert(holder.key(), key);
-    Ok(json!({ "apps": groups }))
+    let mut answer = json!({ "apps": groups });
+    let locked = locked_passkeys(state, &incoming);
+    if !locked.is_empty() {
+        answer["lockedPasskeys"] = json!(locked);
+    }
+    Ok(answer)
+}
+
+/// The accounts `incoming` brought whose recorded passkey sites this cluster does not hold (a
+/// site's registration or deployment is never carried over): those keys sign in nowhere here.
+fn locked_passkeys(state: &SystemState, incoming: &[&SliceAccount]) -> Vec<Value> {
+    let live = state.live_sites();
+    incoming
+        .iter()
+        .filter_map(|a| {
+            let gone: Vec<&String> = state
+                .accounts
+                .get(&a.account_id)?
+                .passkey_sites
+                .values()
+                .filter(|site| !live.contains(*site))
+                .collect();
+            let kinds: BTreeSet<&str> = gone.iter().filter_map(|s| s.split(':').next()).collect();
+            (!gone.is_empty())
+                .then(|| json!({ "account": a.account_id, "locked": gone.len(), "kinds": kinds }))
+        })
+        .collect()
 }
 
 /// Whether `record`'s release ships its bundle and compute part as this cluster will hold its
