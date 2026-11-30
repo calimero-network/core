@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ciborium::value::Integer;
-use ciborium::Value;
+use calimero_cbor::Value;
 use rand::Rng;
 use rand_chacha::ChaCha20Rng;
 use sha2::{Digest, Sha256};
@@ -537,10 +536,10 @@ impl HostCore {
             Some(bytes) => cbor_integer(&bytes)?,
         };
         let sum = current + i128::from(delta);
-        let sum = Integer::try_from(sum)
-            .map_err(|_| HostDenied::new("storage.add overflows a CBOR integer"))?;
-        let mut value = Vec::new();
-        ciborium::into_writer(&Value::Integer(sum), &mut value)
+        if !calimero_cbor::fits_integer(sum) {
+            return Err(HostDenied::new("storage.add overflows a CBOR integer"));
+        }
+        let value = calimero_cbor::to_vec(&sum)
             .map_err(|e| HostDenied::new(format!("storage.add encode: {e}")))?;
         if let Err(limit) = self.charge((key.len() - GENERATION_PREFIX).saturating_add(value.len()))
         {
@@ -1698,16 +1697,18 @@ const GENERATION_PREFIX: usize = 8;
 /// The value of a deterministic (shortest-form, single-item) CBOR integer.
 fn cbor_integer(bytes: &[u8]) -> Result<i128, HostDenied> {
     let not_integer = || HostDenied::new("storage.add on a value that is not a CBOR integer");
-    let value: Value = ciborium::from_reader(bytes).map_err(|_| not_integer())?;
+    let value: Value = calimero_cbor::from_slice(bytes).map_err(|_| not_integer())?;
     let Value::Integer(int) = value else {
         return Err(not_integer());
     };
-    let mut canonical = Vec::new();
-    ciborium::into_writer(&Value::Integer(int), &mut canonical).map_err(|_| not_integer())?;
+    if !calimero_cbor::fits_integer(int) {
+        return Err(not_integer());
+    }
+    let canonical = calimero_cbor::to_vec(&int).map_err(|_| not_integer())?;
     if canonical != bytes {
         return Err(not_integer());
     }
-    Ok(i128::from(int))
+    Ok(int)
 }
 
 /// The bytes an event hands the host: name, data and audience strings.

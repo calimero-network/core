@@ -1004,30 +1004,18 @@ impl TestApp {
     /// Never in practice: encoding byte strings cannot fail.
     #[must_use]
     pub fn export_state(&self) -> Vec<u8> {
-        let mut entries: Vec<(Vec<u8>, ciborium::Value)> = self
+        let map = self
             .state
             .iter()
             .map(|(k, v)| {
-                let mut enc = Vec::new();
-                // SAFETY: writing a byte string to a Vec cannot fail.
-                ciborium::into_writer(&ciborium::Value::Bytes(k.clone()), &mut enc)
-                    .expect("encode key");
-                (enc, ciborium::Value::Bytes(v.clone()))
+                (
+                    calimero_cbor::Value::Bytes(k.clone()),
+                    calimero_cbor::Value::Bytes(v.clone()),
+                )
             })
             .collect();
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        let map = entries
-            .into_iter()
-            .map(|(enc, v)| {
-                // SAFETY: `enc` was produced by the encoder above.
-                let key: ciborium::Value = ciborium::from_reader(enc.as_slice()).expect("key");
-                (key, v)
-            })
-            .collect();
-        let mut out = Vec::new();
-        // SAFETY: writing to a Vec cannot fail.
-        ciborium::into_writer(&ciborium::Value::Map(map), &mut out).expect("encode state");
-        out
+        // SAFETY: a map of byte strings always encodes; the encoder sorts it by encoded keys.
+        calimero_cbor::to_vec(&calimero_cbor::Value::Map(map)).expect("encode state")
     }
 
     fn next_seed(&mut self) -> [u8; 32] {
