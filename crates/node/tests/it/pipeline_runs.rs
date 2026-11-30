@@ -987,7 +987,7 @@ async fn a_pipeline_key_with_blob_reaches_only_its_pipelines_files() {
         let e = key.apps().blob_revoke(&rig.app, file).await;
         assert_eq!(refused(e).0, 403, "a pipeline key revokes {file}");
     }
-    key.apps().file_info(&rig.app, &mine).await.unwrap();
+    key.apps().file_info(&rig.app, &made[0]).await.unwrap();
 }
 
 /// The status a `GET` of `path` answers.
