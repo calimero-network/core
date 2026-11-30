@@ -845,9 +845,16 @@ async fn watchers_of_a_view_that_reads_the_caller_each_get_their_own_answer() {
     // again, Bob's and Carol's at the same state. Neither answer changed.
     let before = runs(&c, reruns);
     let _other = kv_app(&alice, json!({})).await;
-    assert!(frames_for(&mut cs, 3).await.is_empty());
-    assert!(frames_for(&mut bs, 1).await.is_empty());
+    // Bob's view ran for his new role just now, so its next run waits out his interval.
+    for _ in 0..100 {
+        if runs(&c, reruns) >= before + 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert!(runs(&c, reruns) >= before + 2);
+    assert!(frames_for(&mut cs, 300).await.is_empty());
+    assert!(frames_for(&mut bs, 300).await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
