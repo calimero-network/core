@@ -233,9 +233,19 @@ struct Reopen {
     /// Whether this group's leader serves strong reads from a lease
     /// ([`Group::set_read_lease`]).
     read_lease: AtomicBool,
-    /// When this group's current Raft core started: it refuses to vote for
-    /// [`vote_hold`] after ([`Group::holds_votes`]).
-    core_started: std::sync::Mutex<std::time::Instant>,
+    /// Until when this group's current Raft core refuses to vote ([`Group::holds_votes`]):
+    /// [`vote_hold`] after it started, if it had taken part in a term before (`None` for a
+    /// core that never heard from any leader: it acknowledged no lease, so it holds nothing,
+    /// and a new group elects its first leader at once).
+    votes_held_until: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+/// Until when a Raft core that starts now, under `config`, refuses to vote: [`vote_hold`] from
+/// now if its stored term is past 0 (it may have acknowledged a leader's lease before it
+/// stopped), else never.
+fn votes_held_until(raft: &Raft, config: &openraft::Config) -> Option<std::time::Instant> {
+    (raft.metrics().borrow().current_term > 0)
+        .then(|| std::time::Instant::now() + vote_hold(config))
 }
 
 /// A leader's read lease ([`Group::read_strong`]): until `until`, no other leader can have
@@ -411,9 +421,10 @@ impl<M: Machine> Group<M> {
         // again, and holds no lease.
         *self
             .reopen
-            .core_started
+            .votes_held_until
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = std::time::Instant::now();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            votes_held_until(&self.raft(), &self.reopen.config);
         *self
             .lease
             .lock()
@@ -563,17 +574,16 @@ impl<M: Machine> Group<M> {
         (tokio::time::Instant::now() < lease.until).then_some(committed)
     }
 
-    /// Whether this group refuses votes now: its Raft core started less than [`vote_hold`]
-    /// ago, and leases are on.
+    /// Whether this group refuses votes now: leases are on, and its Raft core, which had taken
+    /// part in a term before, started less than [`vote_hold`] ago.
     fn holds_votes(&self) -> bool {
         self.reopen.read_lease.load(Ordering::Acquire)
             && self
                 .reopen
-                .core_started
+                .votes_held_until
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .elapsed()
-                < vote_hold(&self.reopen.config)
+                .is_some_and(|until| std::time::Instant::now() < until)
     }
 
     /// Whether this node leads, without a majority round when its metrics
@@ -1524,6 +1534,7 @@ impl Engine {
                 )));
             }
         }
+        let held = votes_held_until(&raft, &config);
         let group = Arc::new(Group {
             id,
             node: self.node,
@@ -1536,7 +1547,7 @@ impl Engine {
                 closed: AtomicBool::new(false),
                 restarts: AtomicU64::new(0),
                 read_lease: AtomicBool::new(false),
-                core_started: std::sync::Mutex::new(std::time::Instant::now()),
+                votes_held_until: std::sync::Mutex::new(held),
             },
             shared,
             state,
