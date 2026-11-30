@@ -70,8 +70,10 @@ Generated from core's `docs/public/openapi.json`.
 | `pipelines_cancel(app, run)` | `POST /apps/{app}/pipeline-runs/{run}/cancel` | Cancel a pipeline run |
 | `pipelines_estimate_run(app, name, inputs=…, counts=…, params=…)` | `POST /apps/{app}/pipelines/{name}/estimate` | Estimate a pipeline run. *Refusals:* `400 BAD_INPUTS`, `400 BAD_PARAMS`, `404 NO_SUCH_PIPELINE` |
 | `pipelines_get(app, run)` | `GET /apps/{app}/pipeline-runs/{run}` | One pipeline run |
+| `pipelines_grant_reader(app, run, account)` | `PUT /apps/{app}/pipeline-runs/{run}/readers/{account}` | Let an account read a pipeline run. *Refusals:* `400 BAD_READER`, `409 FEATURE_NOT_ACTIVE`, `409 READERS_REFUSED` |
 | `pipelines_list(app, limit=…)` | `GET /apps/{app}/pipeline-runs` | An app's pipeline runs. *Refusals:* `400 BAD_LIMIT` |
 | `pipelines_retry(app, run, limits=…, max_cost=…, idempotency_key=…)` | `POST /apps/{app}/pipeline-runs/{run}/retry` | Retry a pipeline run. *Refusals:* `400 BAD_IDEMPOTENCY_KEY`, `400 BAD_LIMITS`, `400 BAD_MAX_COST`, `400 LIMIT_EXCEEDS_CAP`, `400 MAX_COST_REQUIRED`, `409 CLUSTER_NOT_UPGRADED`, `409 IDEMPOTENCY_KEY_REUSED`, `409 NO_PRICE_TABLE`, `409 STILL_RUNNING`, `410 INPUT_EXPIRED`, `429 TOO_MANY_PIPELINE_RUNS` |
+| `pipelines_revoke_reader(app, run, account)` | `DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}` | Take an account's read of a pipeline run back. *Refusals:* `400 BAD_READER`, `409 FEATURE_NOT_ACTIVE`, `409 READERS_REFUSED` |
 | `pipelines_start(app, name, inputs=…, params=…, max_cost=…, idempotency_key=…)` | `POST /apps/{app}/pipelines/{name}/runs` | Start a pipeline run. *Refusals:* `400 BAD_IDEMPOTENCY_KEY`, `400 BAD_INPUTS`, `400 BAD_MAX_COST`, `400 BAD_PARAMS`, `400 MAX_COST_REQUIRED`, `404 NO_SUCH_PIPELINE`, `409 CLUSTER_NOT_UPGRADED`, `409 IDEMPOTENCY_KEY_REUSED`, `409 NO_PRICE_TABLE`, `410 INPUT_EXPIRED`, `422 PIPELINES_NEED_ONE_SERVICE`, `429 TOO_MANY_PIPELINE_RUNS` |
 | `pipelines_validate(source, package=…, version=…)` | `POST /pipelines/validate` | Validate a pipeline. *Refusals:* `400 BAD_RELEASE` |
 | `policy(app)` | `GET /apps/{app}/upgrade-policy` | The update policy an app follows |

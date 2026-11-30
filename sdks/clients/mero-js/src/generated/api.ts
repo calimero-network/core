@@ -781,7 +781,7 @@ export interface paths {
         };
         /**
          * An app's pipeline runs
-         * @description The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
+         * @description The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Each run as `GET /apps/{app}/pipeline-runs/{run}` shows it to the caller: in full only for the run's starter, its organization's owners and the accounts granted it. A pipeline key lists the runs of its pipelines.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -803,7 +803,7 @@ export interface paths {
         };
         /**
          * One pipeline run
-         * @description Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+         * @description Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). All of it only for the run's starter, its organization's owners and the accounts granted it; everyone else who reaches the app gets the status, timing and step states.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -860,6 +860,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/apps/{app}/pipeline-runs/{run}/readers/{account}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Let an account read a pipeline run
+         * @description An owner of the app's organization lets the account read the run's files, results and text, as its starter does. At most 32 accounts per run; the grant goes with the run's record.
+         *
+         *     **Who:** signed in (a session or an API key).
+         */
+        put: operations["pipelines_grant_reader"];
+        post?: never;
+        /**
+         * Take an account's read of a pipeline run back
+         * @description An owner of the app's organization; the account reads the run no more unless it started it or owns the organization.
+         *
+         *     **Who:** signed in (a session or an API key).
+         */
+        delete: operations["pipelines_revoke_reader"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/apps/{app}/pipeline-runs/{run}/receipt": {
         parameters: {
             query?: never;
@@ -869,7 +897,7 @@ export interface paths {
         };
         /**
          * A pipeline run's receipt
-         * @description The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
+         * @description The run's starter, its organization's owners and the accounts granted it (`403 FORBIDDEN` otherwise). For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -893,7 +921,7 @@ export interface paths {
         put?: never;
         /**
          * Retry a pipeline run
-         * @description The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+         * @description The members who may run the app's pipelines, for a run they read in full (`403 FORBIDDEN` otherwise). A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -5027,6 +5055,12 @@ export interface components {
         PipelineCancelled: {
             run: string;
         };
+        /** @description What `PUT` and `DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}` answer: whether the account reads the run now. */
+        PipelineReaderSet: {
+            run: string;
+            account: string;
+            grant: boolean;
+        };
         /** @description `GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first. */
         PipelineRunList: {
             runs: components["schemas"]["PipelineRunView"][];
@@ -5082,14 +5116,14 @@ export interface components {
             /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             worstCase: string;
         };
-        /** @description A file a pipeline step made: its size and hash only to those who handle the app's files. */
+        /** @description A file a pipeline step made: its size and hash only to those who read the run in full. */
         PipelineRunOutput: {
             id: string;
             /** Format: int64 */
             size?: number;
             sha256?: string;
         };
-        /** @description One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap. */
+        /** @description One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list, and only to those who read the run in full; to everyone else a step has its status, counters and `fan` alone. `reason` is capped at 512 bytes and holds no control character. `cost` is a decimal string, under a cost cap. */
         PipelineRunStep: {
             /** @enum {string} */
             status: "pending" | "running" | "succeeded" | "failed" | "skipped" | "upstreamFailed" | "cancelled";
@@ -5128,7 +5162,7 @@ export interface components {
             result?: unknown;
             results?: unknown[] | null;
         };
-        /** @description A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap. */
+        /** @description A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader: files, hashes, results, error text, params, limits and cost only to those who read the run in full (its starter, its organization's owners and the accounts in `readers`), and everyone else gets its status, timing and step states. A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap. */
         PipelineRunView: {
             id: string;
             pipeline: string;
@@ -5182,6 +5216,7 @@ export interface components {
                 };
             };
             secretParams?: string[];
+            readers?: string[];
         };
         /** @description What a pipeline run's start (and retry) answers: its id, its worst-case cost under a cap, and the run it retries. */
         PipelineStarted: {
@@ -10727,6 +10762,162 @@ export interface operations {
             };
             /** @description `TOO_MANY_SUBSCRIBERS` */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    pipelines_grant_reader: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+                run: string;
+                account: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineReaderSet"];
+                };
+            };
+            /** @description `BAD_READER` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`; `READERS_REFUSED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    pipelines_revoke_reader: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+                run: string;
+                account: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineReaderSet"];
+                };
+            };
+            /** @description `BAD_READER` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`; `READERS_REFUSED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
                 headers: {
                     [name: string]: unknown;
                 };

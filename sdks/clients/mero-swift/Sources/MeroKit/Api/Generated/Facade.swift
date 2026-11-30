@@ -793,7 +793,7 @@ extension CalimeroClient {
 
         /// A pipeline run's receipt: `GET /apps/{app}/pipeline-runs/{run}/receipt` (`pipeline_receipt_receipt`).
         ///
-        /// The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
+        /// The run's starter, its organization's owners and the accounts granted it (`403 FORBIDDEN` otherwise). For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
@@ -832,7 +832,7 @@ extension CalimeroClient {
 
         /// One pipeline run: `GET /apps/{app}/pipeline-runs/{run}` (`pipelines_get`).
         ///
-        /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+        /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). All of it only for the run's starter, its organization's owners and the accounts granted it; everyone else who reaches the app gets the status, timing and step states.
         ///
         /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
         @discardableResult
@@ -843,9 +843,22 @@ extension CalimeroClient {
             }
         }
 
+        /// Let an account read a pipeline run: `PUT /apps/{app}/pipeline-runs/{run}/readers/{account}` (`pipelines_grant_reader`).
+        ///
+        /// An owner of the app's organization lets the account read the run's files, results and text, as its starter does. At most 32 accounts per run; the grant goes with the run's record.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func pipelinesGrantReader(app: Swift.String, run: Swift.String, account: Swift.String) async throws -> Components.Schemas.PipelineReaderSet {
+            let input = Operations.PipelinesGrantReader.Input(path: .init(app: app, run: run, account: account))
+            return try await client.perform { api in
+                try await api.pipelinesGrantReader(input).ok.body.json
+            }
+        }
+
         /// An app's pipeline runs: `GET /apps/{app}/pipeline-runs` (`pipelines_list`).
         ///
-        /// The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
+        /// The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Each run as `GET /apps/{app}/pipeline-runs/{run}` shows it to the caller: in full only for the run's starter, its organization's owners and the accounts granted it. A pipeline key lists the runs of its pipelines.
         ///
         /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
         @discardableResult
@@ -858,7 +871,7 @@ extension CalimeroClient {
 
         /// Retry a pipeline run: `POST /apps/{app}/pipeline-runs/{run}/retry` (`pipelines_retry`).
         ///
-        /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+        /// The members who may run the app's pipelines, for a run they read in full (`403 FORBIDDEN` otherwise). A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
@@ -866,6 +879,19 @@ extension CalimeroClient {
             let input = Operations.PipelinesRetry.Input(path: .init(app: app, run: run), body: .json(.init(limits: limits, maxCost: maxCost, idempotencyKey: idempotencyKey)))
             return try await client.perform(retry: idempotencyKey != nil) { api in
                 try await api.pipelinesRetry(input).ok.body.json
+            }
+        }
+
+        /// Take an account's read of a pipeline run back: `DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}` (`pipelines_revoke_reader`).
+        ///
+        /// An owner of the app's organization; the account reads the run no more unless it started it or owns the organization.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func pipelinesRevokeReader(app: Swift.String, run: Swift.String, account: Swift.String) async throws -> Components.Schemas.PipelineReaderSet {
+            let input = Operations.PipelinesRevokeReader.Input(path: .init(app: app, run: run, account: account))
+            return try await client.perform { api in
+                try await api.pipelinesRevokeReader(input).ok.body.json
             }
         }
 

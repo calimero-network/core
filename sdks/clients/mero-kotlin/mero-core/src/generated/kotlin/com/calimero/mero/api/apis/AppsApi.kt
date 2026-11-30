@@ -85,6 +85,7 @@ import com.calimero.mero.api.models.OutboundLog
 import com.calimero.mero.api.models.PackageOrigin
 import com.calimero.mero.api.models.PartTaken
 import com.calimero.mero.api.models.PipelineCancelled
+import com.calimero.mero.api.models.PipelineReaderSet
 import com.calimero.mero.api.models.PipelineRunList
 import com.calimero.mero.api.models.PipelineRunView
 import com.calimero.mero.api.models.PipelineSettings
@@ -4743,7 +4744,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/pipeline-runs/{run}/receipt
      * A pipeline run&#39;s receipt
-     * The owner and the organization&#39;s members. For an ended run: the receipt, the answering node and its signature over it, by the node&#39;s receipt key. &#x60;version&#x3D;2&#x60; adds what each job&#39;s report signs to its proof (&#x60;job&#x60;) and each job node&#39;s attestation (&#x60;jobAttestations&#x60;); the default, &#x60;1&#x60;, leaves them out.  **Who:** signed in (a session or an API key).
+     * The run&#39;s starter, its organization&#39;s owners and the accounts granted it (&#x60;403 FORBIDDEN&#x60; otherwise). For an ended run: the receipt, the answering node and its signature over it, by the node&#39;s receipt key. &#x60;version&#x3D;2&#x60; adds what each job&#39;s report signs to its proof (&#x60;job&#x60;) and each job node&#39;s attestation (&#x60;jobAttestations&#x60;); the default, &#x60;1&#x60;, leaves them out.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param run 
      * @param version  (optional)
@@ -4777,7 +4778,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/pipeline-runs/{run}/receipt
      * A pipeline run&#39;s receipt
-     * The owner and the organization&#39;s members. For an ended run: the receipt, the answering node and its signature over it, by the node&#39;s receipt key. &#x60;version&#x3D;2&#x60; adds what each job&#39;s report signs to its proof (&#x60;job&#x60;) and each job node&#39;s attestation (&#x60;jobAttestations&#x60;); the default, &#x60;1&#x60;, leaves them out.  **Who:** signed in (a session or an API key).
+     * The run&#39;s starter, its organization&#39;s owners and the accounts granted it (&#x60;403 FORBIDDEN&#x60; otherwise). For an ended run: the receipt, the answering node and its signature over it, by the node&#39;s receipt key. &#x60;version&#x3D;2&#x60; adds what each job&#39;s report signs to its proof (&#x60;job&#x60;) and each job node&#39;s attestation (&#x60;jobAttestations&#x60;); the default, &#x60;1&#x60;, leaves them out.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param run 
      * @param version  (optional)
@@ -4983,7 +4984,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/pipeline-runs/{run}
      * One pipeline run
-     * Its record: &#x60;state&#x60;, &#x60;version&#x60;, &#x60;hash&#x60;, &#x60;computeBundle&#x60;, &#x60;inputs&#x60;, &#x60;params&#x60;, per-step &#x60;status&#x60;, &#x60;runs&#x60;, &#x60;outputs&#x60;, &#x60;result&#x60;, &#x60;reason&#x60; and &#x60;cost&#x60; (&#x60;cost&#x60; and &#x60;costSoFar&#x60; for a run with a cap). Sizes, hashes and results only for callers who may list the app&#39;s files.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Its record: &#x60;state&#x60;, &#x60;version&#x60;, &#x60;hash&#x60;, &#x60;computeBundle&#x60;, &#x60;inputs&#x60;, &#x60;params&#x60;, per-step &#x60;status&#x60;, &#x60;runs&#x60;, &#x60;outputs&#x60;, &#x60;result&#x60;, &#x60;reason&#x60; and &#x60;cost&#x60; (&#x60;cost&#x60; and &#x60;costSoFar&#x60; for a run with a cap). All of it only for the run&#39;s starter, its organization&#39;s owners and the accounts granted it; everyone else who reaches the app gets the status, timing and step states.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param run 
      * @return PipelineRunView
@@ -5016,7 +5017,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/pipeline-runs/{run}
      * One pipeline run
-     * Its record: &#x60;state&#x60;, &#x60;version&#x60;, &#x60;hash&#x60;, &#x60;computeBundle&#x60;, &#x60;inputs&#x60;, &#x60;params&#x60;, per-step &#x60;status&#x60;, &#x60;runs&#x60;, &#x60;outputs&#x60;, &#x60;result&#x60;, &#x60;reason&#x60; and &#x60;cost&#x60; (&#x60;cost&#x60; and &#x60;costSoFar&#x60; for a run with a cap). Sizes, hashes and results only for callers who may list the app&#39;s files.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Its record: &#x60;state&#x60;, &#x60;version&#x60;, &#x60;hash&#x60;, &#x60;computeBundle&#x60;, &#x60;inputs&#x60;, &#x60;params&#x60;, per-step &#x60;status&#x60;, &#x60;runs&#x60;, &#x60;outputs&#x60;, &#x60;result&#x60;, &#x60;reason&#x60; and &#x60;cost&#x60; (&#x60;cost&#x60; and &#x60;costSoFar&#x60; for a run with a cap). All of it only for the run&#39;s starter, its organization&#39;s owners and the accounts granted it; everyone else who reaches the app gets the status, timing and step states.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param run 
      * @return ApiResponse<PipelineRunView?>
@@ -5057,9 +5058,88 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
+     * PUT /apps/{app}/pipeline-runs/{run}/readers/{account}
+     * Let an account read a pipeline run
+     * An owner of the app&#39;s organization lets the account read the run&#39;s files, results and text, as its starter does. At most 32 accounts per run; the grant goes with the run&#39;s record.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param run 
+     * @param account 
+     * @return PipelineReaderSet
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun pipelinesGrantReader(app: kotlin.String, run: kotlin.String, account: kotlin.String) : PipelineReaderSet = withContext(Dispatchers.IO) {
+        val localVarResponse = pipelinesGrantReaderWithHttpInfo(app = app, run = run, account = account)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineReaderSet
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * PUT /apps/{app}/pipeline-runs/{run}/readers/{account}
+     * Let an account read a pipeline run
+     * An owner of the app&#39;s organization lets the account read the run&#39;s files, results and text, as its starter does. At most 32 accounts per run; the grant goes with the run&#39;s record.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param run 
+     * @param account 
+     * @return ApiResponse<PipelineReaderSet?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun pipelinesGrantReaderWithHttpInfo(app: kotlin.String, run: kotlin.String, account: kotlin.String) : ApiResponse<PipelineReaderSet?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = pipelinesGrantReaderRequestConfig(app = app, run = run, account = account)
+
+        return@withContext request<Unit, PipelineReaderSet>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation pipelinesGrantReader
+     *
+     * @param app 
+     * @param run 
+     * @param account 
+     * @return RequestConfig
+     */
+    fun pipelinesGrantReaderRequestConfig(app: kotlin.String, run: kotlin.String, account: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.PUT,
+            path = "/apps/{app}/pipeline-runs/{run}/readers/{account}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"run"+"}", encodeURIComponent(run.toString())).replace("{"+"account"+"}", encodeURIComponent(account.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
      * GET /apps/{app}/pipeline-runs
      * An app&#39;s pipeline runs
-     * The recent runs, newest first, as &#x60;{ runs }&#x60;; &#x60;limit&#x60; 1 to 100. Sizes, hashes and results only for callers who may list the app&#39;s files. A pipeline key lists the runs of its pipelines.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * The recent runs, newest first, as &#x60;{ runs }&#x60;; &#x60;limit&#x60; 1 to 100. Each run as &#x60;GET /apps/{app}/pipeline-runs/{run}&#x60; shows it to the caller: in full only for the run&#39;s starter, its organization&#39;s owners and the accounts granted it. A pipeline key lists the runs of its pipelines.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param limit  (optional)
      * @return PipelineRunList
@@ -5092,7 +5172,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/pipeline-runs
      * An app&#39;s pipeline runs
-     * The recent runs, newest first, as &#x60;{ runs }&#x60;; &#x60;limit&#x60; 1 to 100. Sizes, hashes and results only for callers who may list the app&#39;s files. A pipeline key lists the runs of its pipelines.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * The recent runs, newest first, as &#x60;{ runs }&#x60;; &#x60;limit&#x60; 1 to 100. Each run as &#x60;GET /apps/{app}/pipeline-runs/{run}&#x60; shows it to the caller: in full only for the run&#39;s starter, its organization&#39;s owners and the accounts granted it. A pipeline key lists the runs of its pipelines.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param limit  (optional)
      * @return ApiResponse<PipelineRunList?>
@@ -5140,7 +5220,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/pipeline-runs/{run}/retry
      * Retry a pipeline run
-     * The owner and the organization&#39;s members. A new run of an ended run&#39;s pipeline at the same release, hash and compute component, with the same inputs and params, the &#x60;limits&#x60; applied and &#x60;retryOf&#x60; set. &#x60;maxCost&#x60; and &#x60;idempotencyKey&#x60; as on a start.  **Who:** signed in (a session or an API key).
+     * The members who may run the app&#39;s pipelines, for a run they read in full (&#x60;403 FORBIDDEN&#x60; otherwise). A new run of an ended run&#39;s pipeline at the same release, hash and compute component, with the same inputs and params, the &#x60;limits&#x60; applied and &#x60;retryOf&#x60; set. &#x60;maxCost&#x60; and &#x60;idempotencyKey&#x60; as on a start.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param run 
      * @param pipelinesRetryRequest 
@@ -5174,7 +5254,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/pipeline-runs/{run}/retry
      * Retry a pipeline run
-     * The owner and the organization&#39;s members. A new run of an ended run&#39;s pipeline at the same release, hash and compute component, with the same inputs and params, the &#x60;limits&#x60; applied and &#x60;retryOf&#x60; set. &#x60;maxCost&#x60; and &#x60;idempotencyKey&#x60; as on a start.  **Who:** signed in (a session or an API key).
+     * The members who may run the app&#39;s pipelines, for a run they read in full (&#x60;403 FORBIDDEN&#x60; otherwise). A new run of an ended run&#39;s pipeline at the same release, hash and compute component, with the same inputs and params, the &#x60;limits&#x60; applied and &#x60;retryOf&#x60; set. &#x60;maxCost&#x60; and &#x60;idempotencyKey&#x60; as on a start.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param run 
      * @param pipelinesRetryRequest 
@@ -5210,6 +5290,85 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/apps/{app}/pipeline-runs/{run}/retry".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"run"+"}", encodeURIComponent(run.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}
+     * Take an account&#39;s read of a pipeline run back
+     * An owner of the app&#39;s organization; the account reads the run no more unless it started it or owns the organization.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param run 
+     * @param account 
+     * @return PipelineReaderSet
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun pipelinesRevokeReader(app: kotlin.String, run: kotlin.String, account: kotlin.String) : PipelineReaderSet = withContext(Dispatchers.IO) {
+        val localVarResponse = pipelinesRevokeReaderWithHttpInfo(app = app, run = run, account = account)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineReaderSet
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}
+     * Take an account&#39;s read of a pipeline run back
+     * An owner of the app&#39;s organization; the account reads the run no more unless it started it or owns the organization.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param run 
+     * @param account 
+     * @return ApiResponse<PipelineReaderSet?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun pipelinesRevokeReaderWithHttpInfo(app: kotlin.String, run: kotlin.String, account: kotlin.String) : ApiResponse<PipelineReaderSet?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = pipelinesRevokeReaderRequestConfig(app = app, run = run, account = account)
+
+        return@withContext request<Unit, PipelineReaderSet>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation pipelinesRevokeReader
+     *
+     * @param app 
+     * @param run 
+     * @param account 
+     * @return RequestConfig
+     */
+    fun pipelinesRevokeReaderRequestConfig(app: kotlin.String, run: kotlin.String, account: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.DELETE,
+            path = "/apps/{app}/pipeline-runs/{run}/readers/{account}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"run"+"}", encodeURIComponent(run.toString())).replace("{"+"account"+"}", encodeURIComponent(account.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
