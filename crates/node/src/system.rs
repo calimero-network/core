@@ -9420,6 +9420,14 @@ pub struct SystemMachine {
     /// ([`SystemCmd::shard_in`]); one that reaches the wrong shard is a routing bug,
     /// refused rather than applied. Defaults to `Root`.
     role: shard::ShardId,
+    /// Which version of root's registries (the records a tenant replicates,
+    /// `tenant_sync::root_diff`) this machine's state holds: taken anew from
+    /// [`next_registries_epoch`] by every entry that may change one and by
+    /// every restore, never by one that cannot (a sign-in, a sign-up without an
+    /// invite, a key), so `Node::sync_tenant` scans a tenant's replica again only
+    /// once root's registries may have moved. Local to this process, never
+    /// logged or snapshotted: apply reads nothing from it.
+    registries_epoch: u64,
     /// Unit tests only: a machine made with `default()` applies every shard's
     /// commands, so one machine exercises every area's rules; one made with
     /// [`Self::new`] checks its role as a node's does.
@@ -9452,6 +9460,7 @@ impl SystemMachine {
             cluster,
             state,
             role,
+            registries_epoch: next_registries_epoch(),
             #[cfg(test)]
             every_shard: EveryShard(false),
             ..Self::default()
@@ -9506,11 +9515,42 @@ impl SystemMachine {
         self.routing.group_may_hold(&self.state, group, release)
     }
 
+    /// The version of root's registries this state holds (see the field):
+    /// equal at two reads only if no entry that may change a registry applied
+    /// between them.
+    #[must_use]
+    pub(crate) const fn registries_epoch(&self) -> u64 {
+        self.registries_epoch
+    }
+
     /// Drop what [`Self::app_of_group`], [`Self::apps_on`] and
     /// [`Self::group_may_hold`] derived: for a change to `state` made
     /// outside the log (tests).
     pub fn forget_routing(&mut self) {
         self.routing.forget();
+    }
+}
+
+/// A registries epoch no machine of this process has held
+/// ([`SystemMachine::registries_epoch`]): process-wide, so a group's machine made
+/// again (a snapshot install, a group hosted again) never repeats one an
+/// earlier machine had when a tenant's replica was checked against it.
+fn next_registries_epoch() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether applying `cmd` leaves root's registries as they were (the records
+/// `tenant_sync::root_diff` scans whole: packages, bundles, nodes,
+/// deployments, publishers, package origins, the cluster's records, and the
+/// organizations they name). Only the account and sign-up policy commands,
+/// the frequent ones, are named; any other command takes a new epoch. A sign-up with an invite
+/// may add its account to an organization, which a registry may name, so it
+/// takes one too.
+const fn keeps_registries(cmd: &SystemCmd) -> bool {
+    match cmd {
+        SystemCmd::CreateAccount { invite, .. } => invite.is_none(),
+        _ => matches!(cmd.area(), Area::Accounts | Area::SignUp),
     }
 }
 
@@ -9661,6 +9701,9 @@ impl SystemMachine {
 
     /// Apply `cmd` by its own rules, its proof already judged ([`Self::run`]).
     fn run_authorized(&mut self, cmd: SystemCmd) -> Result<Value, Rejection> {
+        if !keeps_registries(&cmd) {
+            self.registries_epoch = next_registries_epoch();
+        }
         match cmd.area() {
             Area::Fleet => fleet::apply(self, cmd),
             Area::Packages => packages::apply(self, cmd),
@@ -9780,6 +9823,7 @@ impl Machine for SystemMachine {
         self.state.own_org = self.role.tenant_org();
         crate::metrics::system_state_bytes(data.len());
         self.routing.forget();
+        self.registries_epoch = next_registries_epoch();
         Ok(())
     }
 }
