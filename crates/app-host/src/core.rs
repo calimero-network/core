@@ -334,7 +334,7 @@ impl HostCore {
     /// Notes, while recording, what the run read besides its own state
     /// ([`ReadSet::system_reads`], [`ReadSet::reads_blobs`], [`ReadSet::reads_clock`],
     /// [`ReadSet::reads_caller`]).
-    fn note(&self, f: impl FnOnce(&mut ReadSet)) {
+    pub(super) fn note(&self, f: impl FnOnce(&mut ReadSet)) {
         if let Some(set) = self.read_set.borrow_mut().as_mut() {
             f(set);
         }
