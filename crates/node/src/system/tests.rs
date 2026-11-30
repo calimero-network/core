@@ -17956,7 +17956,7 @@ fn each_audience_reaches_only_who_it_names() {
     let who = |m: &SystemMachine, a: &Audience| -> Vec<&'static str> {
         ["alice", "bob", "carol", "dave", "eve"]
             .into_iter()
-            .filter(|x| m.state.receives(&app, a, Some("bob"), Some(x)))
+            .filter(|x| m.state.receives_self(&app, a, Some("bob"), Some(x)))
             .collect()
     };
 
@@ -17978,7 +17978,7 @@ fn each_audience_reaches_only_who_it_names() {
     assert_eq!(who(&m, &admins), ["alice", "carol"]);
     assert!(who(&m, &other_org).is_empty(), "an org the app is not in");
     for a in [&caller, &accounts, &team, &members, &admins] {
-        assert!(!m.state.receives(&app, a, Some("bob"), None), "no account");
+        assert!(!m.state.receives_self(&app, a, Some("bob"), None), "no account");
     }
 
     // Membership is read at delivery, not when the event was sent.
