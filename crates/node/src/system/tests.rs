@@ -3301,6 +3301,7 @@ fn a_refusals_status_comes_from_its_kind_not_its_wording() {
             org: "no-such-org".into(),
             actor: "alice".into(),
             consent: Value::Null,
+            at: 0,
         })
         .unwrap_err();
     assert_eq!(
@@ -3398,6 +3399,7 @@ fn an_org_commands_refusals_keep_their_wording_and_code() {
                 org: "nope".into(),
                 actor: "alice".into(),
                 consent: Value::Null,
+                at: 0,
             },
             "no such organization",
         ),
@@ -8406,6 +8408,7 @@ fn a_deleted_organization_takes_its_publisher_bindings_with_it() {
             org: "pub".into(),
             actor: "pam".into(),
             consent: Value::Null,
+            at: 0,
         })
         .unwrap();
     let _ok = m
@@ -10886,6 +10889,7 @@ fn deployments_are_their_managers_and_keep_what_they_offer() {
         org: "org".into(),
         actor: "alice".into(),
         consent: serde_json::Value::Null,
+        at: 0,
     };
     assert!(m.run_unproven(delete_org).is_err());
 
@@ -12153,6 +12157,7 @@ fn deleting_an_app_or_an_org_frees_its_files() {
             org: "org".into(),
             actor: "alice".into(),
             consent: serde_json::Value::Null,
+            at: 0,
         })
         .unwrap();
     assert_eq!(m.state.file_bytes("org"), 0);
@@ -17992,4 +17997,54 @@ fn each_audience_reaches_only_who_it_names() {
     assert_eq!(who(&m, &members), ["alice", "carol", "dave"]);
     assert_eq!(who(&m, &admins), ["alice"], "carol was demoted");
     assert!(who(&m, &accounts).contains(&"carol"));
+}
+
+/// Creating and deleting organizations in a loop keeps no more tenant groups
+/// alive than the owner's quota: a deleted organization counts against
+/// `maxOrgsPerAccount` for `DELETED_ORG_HOLD_SECS`, while every node drops its
+/// group, and stops counting after. A deletion an earlier release logged (no
+/// time) frees its place at once, as it did.
+#[test]
+fn a_deleted_organization_counts_against_its_owner_while_its_group_is_dropped() {
+    let (mut m, _alice, _bob, _carol) = proven_cluster();
+    let owned = m
+        .state
+        .orgs
+        .values()
+        .filter(|o| !o.personal && o.role("alice") == Some(OrgRole::Owner))
+        .count();
+    m.state.quotas.max_orgs_per_account = u32::try_from(owned + 1).unwrap();
+    let create = |id: &str, at: u64| SystemCmd::CreateOrg {
+        org_id: id.into(),
+        name: "Team".into(),
+        actor: "alice".into(),
+        release: None,
+        recovery_key: None,
+        at,
+        name_fits: true,
+        personal: false,
+        app_team: None,
+        capabilities: None,
+    };
+    let delete = |id: &str, at: u64| SystemCmd::DeleteOrg {
+        org: id.into(),
+        actor: "alice".into(),
+        consent: Value::Null,
+        at,
+    };
+    let t = 1_000;
+    let _ok = m.run_unproven(create("loop1", t)).unwrap();
+    let _ok = m.run_unproven(delete("loop1", t + 1)).unwrap();
+    let held = m.run_unproven(create("loop2", t + 2)).unwrap_err();
+    assert_eq!(held.kind(), super::RejectionKind::QuotaExceeded, "{held:?}");
+    let _ok = m
+        .run_unproven(create("loop2", t + 1 + super::DELETED_ORG_HOLD_SECS))
+        .unwrap();
+    assert!(
+        m.state.held_deleted_orgs.is_empty(),
+        "a hold past its time is forgotten"
+    );
+    // An earlier release's deletion, with no time, holds nothing.
+    let _ok = m.run_unproven(delete("loop2", 0)).unwrap();
+    let _ok = m.run_unproven(create("loop3", 0)).unwrap();
 }

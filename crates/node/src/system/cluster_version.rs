@@ -302,10 +302,15 @@ pub enum Feature {
     /// ([Runs an app starts](https://calimero-network.github.io/core/protocol/compute-actions/#runs-an-app-starts)).
     /// An app's entry, not a system one: the node reads the logged version before the start.
     PipelineAppCaller,
+    /// `at` on `DeleteOrg`: the deleted organization still counts against its owner's
+    /// `maxOrgsPerAccount` while every node drops its tenant group
+    /// (`SystemState::held_deleted_orgs`). An earlier release drops the field and would
+    /// let the owner create another at once.
+    HeldDeletedOrgs,
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 65] = [
+pub const FEATURES: [Feature; 66] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -371,6 +376,7 @@ pub const FEATURES: [Feature; 65] = [
     Feature::XcallKeepsQueue,
     Feature::PipelinedCalls,
     Feature::PipelineAppCaller,
+    Feature::HeldDeletedOrgs,
 ];
 
 impl Feature {
@@ -443,6 +449,7 @@ impl Feature {
             Self::XcallKeepsQueue => "xcallKeepsQueue",
             Self::PipelinedCalls => "pipelinedCalls",
             Self::PipelineAppCaller => "pipelineAppCaller",
+            Self::HeldDeletedOrgs => "heldDeletedOrgs",
         }
     }
 
@@ -534,7 +541,9 @@ impl Feature {
             | Self::PinnedLineage
             | Self::AppOrigins
             | Self::XcallKeepsQueue => "1.0.0-rc.39",
-            Self::PipelinedCalls | Self::PipelineAppCaller => "1.0.0-rc.40",
+            Self::PipelinedCalls | Self::PipelineAppCaller | Self::HeldDeletedOrgs => {
+                "1.0.0-rc.40"
+            }
         }
     }
 }
@@ -958,6 +967,7 @@ impl SystemCmd {
             } => vec![Feature::TeamCloseDropsBelow],
             Self::SetAllApps { .. } => vec![Feature::AllApps],
             Self::RestoreApp { .. } | Self::FinishRestore { .. } => vec![Feature::RestoreApp],
+            Self::DeleteOrg { at, .. } if *at > 0 => vec![Feature::HeldDeletedOrgs],
             Self::RenameOrg { .. } => vec![Feature::RenameOrg],
             Self::AttributeByRelease => vec![Feature::AttributeByRelease],
             Self::RequireCurrentRules => vec![Feature::CurrentRules],
@@ -1573,6 +1583,8 @@ mod tests {
                 install(json!({ "visibility": "private", "orgs": ["org"] }))
             }
             Feature::PinnedLineage => install(json!({ "lineage": "pinned" })),
+            Feature::HeldDeletedOrgs => entry(json!({ "op": "deleteOrg", "org": "org",
+                "actor": "alice", "at": 1 })),
             Feature::Pipelines => install(json!({
                 "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
             })),
