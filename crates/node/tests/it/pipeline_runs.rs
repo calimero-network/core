@@ -1002,6 +1002,52 @@ async fn a_pipeline_key_waits_for_the_cluster_version() {
     let _key = rig.key_client(body).await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_ends_with_its_accounts_access_and_when_revoked() {
+    let mut rig = Rig::start(&[]).await;
+    set_prices(&rig).await;
+    let org: Value = wire(rig.alice.apps().get(&rig.app).await.unwrap());
+    let org = org["org"].as_str().unwrap().to_owned();
+    let (bob, mut bpk) = signed_up(&rig.c, 1, "bob").await;
+    let invite = rig
+        .alice
+        .orgs()
+        .invite_create(&org, typed(json!({ "role": "member" })), Some(&mut rig.pk))
+        .await
+        .unwrap();
+    let _joined = bob.orgs().invite_redeem(&invite.token).await.unwrap();
+    let body = json!({ "apps": [rig.app], "pipelines": ["slow"] });
+    let req = Request::new(Method::POST, "auth/apikeys").json(body);
+    let made = bob.transport().confirmed(req, &mut bpk).await.unwrap();
+    let key = rig.c.client(2);
+    key.use_api_key(made["key"].as_str().unwrap()).await;
+    let run = rig.capped_start(&key, &rig.app, "slow").await.unwrap();
+
+    let bob_id = bob.auth().me().await.unwrap().account_id;
+    let _gone = rig
+        .alice
+        .orgs()
+        .remove_member(&org, &bob_id, Some(&mut rig.pk))
+        .await
+        .unwrap();
+    let e = rig.capped_start(&key, &rig.app, "slow").await;
+    assert_eq!(refused(e).0, 404, "a removed member's key starts");
+    let e = key.pipeline_run(&rig.app, &run).await;
+    assert_eq!(refused(e).0, 404, "a removed member's key reads");
+    let e = key.cancel_pipeline_run(&rig.app, &run).await;
+    assert_eq!(refused(e).0, 404, "a removed member's key cancels");
+
+    let key_id = made["keyId"].as_str().unwrap();
+    let _revoked = bob
+        .auth()
+        .apikey_revoke(key_id, Some(&mut bpk))
+        .await
+        .unwrap();
+    let e = key.pipeline_runs(&rig.app).await;
+    assert_eq!(refused(e).0, 401, "a revoked key");
+    assert_eq!(rig.runs().await.len(), 1);
+}
+
 fn step_run(v: &Value, step: &str) -> String {
     let runs = v["steps"][step]["runs"].as_array().unwrap();
     assert_eq!(runs.len(), 1, "step {step} has exactly one run: {v}");
