@@ -74,7 +74,8 @@ use borsh::BorshDeserialize;
 use calimero_bundle::{is_forbidden_header, BundleSecret, SecretPlacement, SECRET_FORMAT_SLOT};
 use calimero_primitives::outbound::{
     OutboundMethod, OutboundRequest, OutboundResponse, MAX_HEADERS, MAX_HEADER_BYTES,
-    MAX_REQUEST_BODY, MAX_RESPONSE_BODY, MAX_URL, SECRETS_DOCS, SECRET_PLACEHOLDER, TIMEOUT_MS,
+    MAX_REQUEST_BODY, MAX_RESPONSE_BODY, MAX_URL, SECRETS_DOCS, SECRET_PLACEHOLDER, STREAM_HEADER,
+    STREAM_SSE, TIMEOUT_MS,
 };
 use eyre::{bail, eyre, Result as EyreResult};
 use serde::{Deserialize, Serialize};
@@ -82,10 +83,13 @@ use tracing::{info, warn};
 use zeroize::Zeroizing;
 
 mod audit;
+mod event_stream;
 mod redact;
 mod settings;
 
 pub use audit::*;
+pub use event_stream::MAX_STREAM_EVENT;
+use event_stream::{BadStream, Streamed};
 use redact::Redactor;
 pub use redact::{
     MAX_ENCODED_SECRET_BYTES, MAX_REDACTION_PATTERNS, MAX_SECRETS_PER_REQUEST,
@@ -439,6 +443,8 @@ pub struct Prepared {
     attached: Vec<String>,
     /// Their redaction from the response.
     redactor: Redactor,
+    /// The app asked for its answer as an event stream ([`STREAM_HEADER`]).
+    stream: bool,
 }
 
 /// Header names and sizes only: the values and the body carry secrets.
@@ -454,6 +460,7 @@ impl fmt::Debug for Prepared {
             .field("body_len", &self.body.len())
             .field("timeout", &self.timeout)
             .field("secrets", &self.secrets.len())
+            .field("stream", &self.stream)
             .finish()
     }
 }
@@ -463,6 +470,35 @@ pub trait Transport: Send + Sync + fmt::Debug {
     /// # Errors
     /// The request failed, timed out, or answered more than the limit.
     fn send(&self, request: &Prepared) -> EyreResult<(u16, Vec<u8>)>;
+
+    /// [`Self::send`], handing the response to `sink` as it arrives.
+    ///
+    /// # Errors
+    /// As [`Self::send`], or the sink's.
+    fn send_streamed(
+        &self,
+        request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        let (status, body) = self.send(request)?;
+        sink.head(status, false)?;
+        sink.chunk(&body)
+    }
+}
+
+/// Where a streamed response goes as it arrives.
+pub trait ResponseSink {
+    /// The status, and whether the body is `text/event-stream`; before any chunk.
+    ///
+    /// # Errors
+    /// The sink stops reading.
+    fn head(&mut self, status: u16, event_stream: bool) -> EyreResult<()>;
+
+    /// The next bytes of the body.
+    ///
+    /// # Errors
+    /// The sink stops reading.
+    fn chunk(&mut self, bytes: &[u8]) -> EyreResult<()>;
 }
 
 /// Cloudflare Turnstile's token check. The node posts a client's token here, through
@@ -723,8 +759,16 @@ impl OutboundService {
             .collect();
         let mut headers = Vec::with_capacity(request.headers.len() + bound.len());
         let mut content_type = None;
+        let mut stream = false;
         for (name, value) in request.headers {
             let lower = name.to_ascii_lowercase();
+            if lower == STREAM_HEADER {
+                if value != STREAM_SSE {
+                    bail!("header {STREAM_HEADER} takes {STREAM_SSE:?}");
+                }
+                stream = true;
+                continue;
+            }
             if name.is_empty()
                 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 || name.len() + value.len() > MAX_HEADER_BYTES
@@ -817,6 +861,11 @@ impl OutboundService {
             used.push(value);
             attached.push(name.clone());
         }
+        if stream && !used.is_empty() {
+            return Err(secret_refused(eyre!(
+                "a streamed request carries no secret: the node cannot tell where a split one lands"
+            )));
+        }
         let redactor = Redactor::new(&used).map_err(secret_refused)?;
         Ok(Prepared {
             method: request.method,
@@ -828,6 +877,7 @@ impl OutboundService {
             secrets: used,
             attached,
             redactor,
+            stream,
         })
     }
 
@@ -885,10 +935,7 @@ fn with_body_field(
     field: &str,
     value: &str,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
-    let media = content_type
-        .and_then(|c| c.split(';').next())
-        .map(|m| m.trim().to_ascii_lowercase())
-        .unwrap_or_default();
+    let media = media_type(content_type);
     let mut out = Zeroizing::new(Vec::with_capacity(
         body.len() + field.len() + value.len() + 8,
     ));
@@ -940,6 +987,14 @@ fn with_body_field(
         return Ok(out);
     }
     Err("the request needs a form-urlencoded or JSON body, by its Content-Type".to_owned())
+}
+
+/// A `Content-Type`'s media type, lower case.
+fn media_type(content_type: Option<&str>) -> String {
+    content_type
+        .and_then(|c| c.split(';').next())
+        .map(|m| m.trim().to_ascii_lowercase())
+        .unwrap_or_default()
 }
 
 /// One run's client: the service, bound to the run's app and its declared URLs.
@@ -1042,7 +1097,15 @@ impl OutboundService {
         started: Instant,
     ) -> Result<(u16, Vec<u8>), String> {
         let _before = sent.fetch_add(1, Ordering::Relaxed);
-        let (status, body) = match self.transport.send(prepared) {
+        let answer = if prepared.stream {
+            let mut streamed = Streamed::new(&prepared.redactor, None);
+            self.transport
+                .send_streamed(prepared, &mut streamed)
+                .and_then(|()| streamed.finish())
+        } else {
+            self.transport.send(prepared)
+        };
+        let (status, body) = match answer {
             Ok(answer) => answer,
             Err(error) => {
                 // Only the kind the node names, never the transport's words: they can
@@ -1109,41 +1172,68 @@ impl HttpsTransport {
     }
 }
 
+impl HttpsTransport {
+    /// `request` ready to send: no proxy, no redirect, this transport's resolver and roots.
+    fn request(&self, request: &Prepared) -> EyreResult<reqwest::RequestBuilder> {
+        let mut client = reqwest::Client::builder()
+            .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver2(Arc::clone(&self.resolver))
+            .connect_timeout(request.timeout)
+            .timeout(request.timeout);
+        if !self.roots.is_empty() {
+            client = client.tls_built_in_root_certs(false);
+            for root in &self.roots {
+                client = client.add_root_certificate(root.clone());
+            }
+        }
+        let client = client.build()?;
+        let method = match request.method {
+            OutboundMethod::Get => reqwest::Method::GET,
+            OutboundMethod::Post => reqwest::Method::POST,
+            OutboundMethod::Put => reqwest::Method::PUT,
+            OutboundMethod::Patch => reqwest::Method::PATCH,
+            OutboundMethod::Delete => reqwest::Method::DELETE,
+        };
+        let mut builder = client.request(method, request.url.clone());
+        if !request.body.is_empty() {
+            builder = builder.body(request.body.to_vec());
+        }
+        for (name, value) in &request.headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        Ok(builder)
+    }
+}
+
 impl Transport for HttpsTransport {
     fn send(&self, request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
         run_blocking(async {
-            let mut client = reqwest::Client::builder()
-                .https_only(true)
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .dns_resolver2(Arc::clone(&self.resolver))
-                .connect_timeout(request.timeout)
-                .timeout(request.timeout);
-            if !self.roots.is_empty() {
-                client = client.tls_built_in_root_certs(false);
-                for root in &self.roots {
-                    client = client.add_root_certificate(root.clone());
-                }
-            }
-            let client = client.build()?;
-            let method = match request.method {
-                OutboundMethod::Get => reqwest::Method::GET,
-                OutboundMethod::Post => reqwest::Method::POST,
-                OutboundMethod::Put => reqwest::Method::PUT,
-                OutboundMethod::Patch => reqwest::Method::PATCH,
-                OutboundMethod::Delete => reqwest::Method::DELETE,
-            };
-            let mut builder = client.request(method, request.url.clone());
-            if !request.body.is_empty() {
-                builder = builder.body(request.body.to_vec());
-            }
-            for (name, value) in &request.headers {
-                builder = builder.header(name.as_str(), value.as_str());
-            }
-            let response = builder.send().await?;
+            let response = self.request(request)?.send().await?;
             let status = response.status().as_u16();
             let body = read_capped(response, MAX_RESPONSE_BODY).await?;
             Ok((status, body))
+        })?
+    }
+
+    fn send_streamed(
+        &self,
+        request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        run_blocking(async {
+            let mut response = self.request(request)?.send().await?;
+            let event_stream = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| media_type(Some(v)) == "text/event-stream");
+            sink.head(response.status().as_u16(), event_stream)?;
+            while let Some(chunk) = response.chunk().await? {
+                sink.chunk(&chunk)?;
+            }
+            Ok(())
         })?
     }
 }
@@ -1231,6 +1321,8 @@ pub enum FailureKind {
     TooLarge,
     /// The upstream answered with a redirect, which is never followed.
     Redirect,
+    /// A streamed answer the node could not read: cut short, malformed or an event too long.
+    Stream,
     /// Anything else.
     Other,
 }
@@ -1242,6 +1334,9 @@ impl FailureKind {
         for cause in error.chain() {
             if cause.downcast_ref::<ResponseTooLarge>().is_some() {
                 return Self::TooLarge;
+            }
+            if cause.downcast_ref::<BadStream>().is_some() {
+                return Self::Stream;
             }
             if let Some(e) = cause.downcast_ref::<reqwest::Error>() {
                 if e.is_timeout() {
@@ -1266,6 +1361,7 @@ impl FailureKind {
             Self::Connect => "connect",
             Self::TooLarge => "too large",
             Self::Redirect => "redirect",
+            Self::Stream => "bad stream",
             Self::Other => "other",
         }
     }
@@ -1273,7 +1369,7 @@ impl FailureKind {
 
 /// An answer longer than the cap.
 #[derive(Debug)]
-struct ResponseTooLarge(usize);
+pub(crate) struct ResponseTooLarge(pub(crate) usize);
 
 impl fmt::Display for ResponseTooLarge {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
