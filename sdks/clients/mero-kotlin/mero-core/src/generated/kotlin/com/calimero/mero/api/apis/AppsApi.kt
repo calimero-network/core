@@ -3128,7 +3128,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/update
      * Whether an update is available for an app
-     * For whoever may read the app (&#x60;GET /apps/{app}&#x60;&#39;s rule; a session bound to its package&#39;s frontend included), so its frontend can offer the update and open the consent page. &#x60;available&#x60; carries the update classifier&#39;s verdict (&#x60;calimero_bundle::update::classify&#x60;; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as &#x60;upgrade-unit&#x60; would move them, else the app alone: &#x60;class&#x60; &#x60;red&#x60; when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, or a release declaring &#x60;lineage: pinned&#x60; pins an instance that was not (&#x60;reasons&#x60; lists each), else &#x60;green&#x60;; &#x60;egress&#x60;: the unit&#39;s destinations &#x60;before&#x60; and &#x60;after&#x60; (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those &#x60;added&#x60; and &#x60;removed&#x60;; &#x60;newMethods&#x60; and &#x60;removedMethods&#x60; (a member&#39;s as &#x60;&lt;path&gt;.&lt;method&gt;&#x60;). &#x60;available&#x60;: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment&#39;s owner may use it), when it is not the one running (&#x60;source: deployment&#x60;); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (&#x60;source: release&#x60;, as a report&#39;s &#x60;latestReachable&#x60;); else &#x60;null&#x60;. &#x60;unit&#x60;: whether the instance has apps of its own (&#x60;links&#x60;), which move with it: review it with &#x60;upgradeUnit&#x60;. &#x60;mayApprove&#x60;: whether the caller may approve the upgrade. &#x60;approvers&#x60;: &#x60;owner-and-admins&#x60; (the owner and admins of the app&#39;s organization), &#x60;operator&#x60; where the cluster gives it app upgrades, or &#x60;managers&#x60; on a cluster still below 1.0.0-rc.32 (the rule before: the owner or &#x60;MANAGE_APPLICATION&#x60; holders, or the publisher&#39;s). &#x60;policy&#x60;: the update policy the app follows and its &#x60;source&#x60;. &#x60;available.summary&#x60;: the update in one plain line for a banner (the new destinations it adds, else \&quot;Nothing changes where your data goes\&quot; when green, else its first reason), the same words the consent page and the node&#39;s updates page use; the design&#39;s &#x60;GET /apps/{app}/updates&#x60; is this route. &#x60;available.approvalsNeeded&#x60;: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; &#x60;available.approvedBy&#x60;: who approved it first, while that approval waits. &#x60;pendingApprovals&#x60;: the first approvals waiting for their second that cover this app (its own, or its unit&#39;s). &#x60;deployment&#x60;: the deployment the instance comes from, which chooses its updates, else &#x60;null&#x60;.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * For whoever may read the app (&#x60;GET /apps/{app}&#x60;&#39;s rule; a session bound to its package&#39;s frontend included), so its frontend can offer the update and open the consent page. &#x60;available&#x60; carries the update classifier&#39;s verdict (&#x60;calimero_bundle::update::classify&#x60;; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as &#x60;upgrade-unit&#x60; would move them, else the app alone: &#x60;class&#x60; &#x60;red&#x60; when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, a release declaring &#x60;lineage: pinned&#x60; pins an instance that was not, or a release newly declares &#x60;files.grants &#x3D; export&#x60; (&#x60;reasons&#x60; lists each), else &#x60;green&#x60;; &#x60;egress&#x60;: the unit&#39;s destinations &#x60;before&#x60; and &#x60;after&#x60; (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those &#x60;added&#x60; and &#x60;removed&#x60;; &#x60;newMethods&#x60; and &#x60;removedMethods&#x60; (a member&#39;s as &#x60;&lt;path&gt;.&lt;method&gt;&#x60;). &#x60;available&#x60;: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment&#39;s owner may use it), when it is not the one running (&#x60;source: deployment&#x60;); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (&#x60;source: release&#x60;, as a report&#39;s &#x60;latestReachable&#x60;); else &#x60;null&#x60;. &#x60;unit&#x60;: whether the instance has apps of its own (&#x60;links&#x60;), which move with it: review it with &#x60;upgradeUnit&#x60;. &#x60;mayApprove&#x60;: whether the caller may approve the upgrade. &#x60;approvers&#x60;: &#x60;owner-and-admins&#x60; (the owner and admins of the app&#39;s organization), &#x60;operator&#x60; where the cluster gives it app upgrades, or &#x60;managers&#x60; on a cluster still below 1.0.0-rc.32 (the rule before: the owner or &#x60;MANAGE_APPLICATION&#x60; holders, or the publisher&#39;s). &#x60;policy&#x60;: the update policy the app follows and its &#x60;source&#x60;. &#x60;available.summary&#x60;: the update in one plain line for a banner (the new destinations it adds, else \&quot;Nothing changes where your data goes\&quot; when green, else its first reason), the same words the consent page and the node&#39;s updates page use; the design&#39;s &#x60;GET /apps/{app}/updates&#x60; is this route. &#x60;available.approvalsNeeded&#x60;: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; &#x60;available.approvedBy&#x60;: who approved it first, while that approval waits. &#x60;pendingApprovals&#x60;: the first approvals waiting for their second that cover this app (its own, or its unit&#39;s). &#x60;deployment&#x60;: the deployment the instance comes from, which chooses its updates, else &#x60;null&#x60;.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return UpdateView
      * @throws IllegalStateException If the request is not correctly configured
@@ -3160,7 +3160,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/update
      * Whether an update is available for an app
-     * For whoever may read the app (&#x60;GET /apps/{app}&#x60;&#39;s rule; a session bound to its package&#39;s frontend included), so its frontend can offer the update and open the consent page. &#x60;available&#x60; carries the update classifier&#39;s verdict (&#x60;calimero_bundle::update::classify&#x60;; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as &#x60;upgrade-unit&#x60; would move them, else the app alone: &#x60;class&#x60; &#x60;red&#x60; when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, or a release declaring &#x60;lineage: pinned&#x60; pins an instance that was not (&#x60;reasons&#x60; lists each), else &#x60;green&#x60;; &#x60;egress&#x60;: the unit&#39;s destinations &#x60;before&#x60; and &#x60;after&#x60; (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those &#x60;added&#x60; and &#x60;removed&#x60;; &#x60;newMethods&#x60; and &#x60;removedMethods&#x60; (a member&#39;s as &#x60;&lt;path&gt;.&lt;method&gt;&#x60;). &#x60;available&#x60;: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment&#39;s owner may use it), when it is not the one running (&#x60;source: deployment&#x60;); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (&#x60;source: release&#x60;, as a report&#39;s &#x60;latestReachable&#x60;); else &#x60;null&#x60;. &#x60;unit&#x60;: whether the instance has apps of its own (&#x60;links&#x60;), which move with it: review it with &#x60;upgradeUnit&#x60;. &#x60;mayApprove&#x60;: whether the caller may approve the upgrade. &#x60;approvers&#x60;: &#x60;owner-and-admins&#x60; (the owner and admins of the app&#39;s organization), &#x60;operator&#x60; where the cluster gives it app upgrades, or &#x60;managers&#x60; on a cluster still below 1.0.0-rc.32 (the rule before: the owner or &#x60;MANAGE_APPLICATION&#x60; holders, or the publisher&#39;s). &#x60;policy&#x60;: the update policy the app follows and its &#x60;source&#x60;. &#x60;available.summary&#x60;: the update in one plain line for a banner (the new destinations it adds, else \&quot;Nothing changes where your data goes\&quot; when green, else its first reason), the same words the consent page and the node&#39;s updates page use; the design&#39;s &#x60;GET /apps/{app}/updates&#x60; is this route. &#x60;available.approvalsNeeded&#x60;: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; &#x60;available.approvedBy&#x60;: who approved it first, while that approval waits. &#x60;pendingApprovals&#x60;: the first approvals waiting for their second that cover this app (its own, or its unit&#39;s). &#x60;deployment&#x60;: the deployment the instance comes from, which chooses its updates, else &#x60;null&#x60;.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * For whoever may read the app (&#x60;GET /apps/{app}&#x60;&#39;s rule; a session bound to its package&#39;s frontend included), so its frontend can offer the update and open the consent page. &#x60;available&#x60; carries the update classifier&#39;s verdict (&#x60;calimero_bundle::update::classify&#x60;; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as &#x60;upgrade-unit&#x60; would move them, else the app alone: &#x60;class&#x60; &#x60;red&#x60; when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, a release declaring &#x60;lineage: pinned&#x60; pins an instance that was not, or a release newly declares &#x60;files.grants &#x3D; export&#x60; (&#x60;reasons&#x60; lists each), else &#x60;green&#x60;; &#x60;egress&#x60;: the unit&#39;s destinations &#x60;before&#x60; and &#x60;after&#x60; (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those &#x60;added&#x60; and &#x60;removed&#x60;; &#x60;newMethods&#x60; and &#x60;removedMethods&#x60; (a member&#39;s as &#x60;&lt;path&gt;.&lt;method&gt;&#x60;). &#x60;available&#x60;: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment&#39;s owner may use it), when it is not the one running (&#x60;source: deployment&#x60;); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (&#x60;source: release&#x60;, as a report&#39;s &#x60;latestReachable&#x60;); else &#x60;null&#x60;. &#x60;unit&#x60;: whether the instance has apps of its own (&#x60;links&#x60;), which move with it: review it with &#x60;upgradeUnit&#x60;. &#x60;mayApprove&#x60;: whether the caller may approve the upgrade. &#x60;approvers&#x60;: &#x60;owner-and-admins&#x60; (the owner and admins of the app&#39;s organization), &#x60;operator&#x60; where the cluster gives it app upgrades, or &#x60;managers&#x60; on a cluster still below 1.0.0-rc.32 (the rule before: the owner or &#x60;MANAGE_APPLICATION&#x60; holders, or the publisher&#39;s). &#x60;policy&#x60;: the update policy the app follows and its &#x60;source&#x60;. &#x60;available.summary&#x60;: the update in one plain line for a banner (the new destinations it adds, else \&quot;Nothing changes where your data goes\&quot; when green, else its first reason), the same words the consent page and the node&#39;s updates page use; the design&#39;s &#x60;GET /apps/{app}/updates&#x60; is this route. &#x60;available.approvalsNeeded&#x60;: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; &#x60;available.approvedBy&#x60;: who approved it first, while that approval waits. &#x60;pendingApprovals&#x60;: the first approvals waiting for their second that cover this app (its own, or its unit&#39;s). &#x60;deployment&#x60;: the deployment the instance comes from, which chooses its updates, else &#x60;null&#x60;.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return ApiResponse<UpdateView?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -4052,10 +4052,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/files/{id}/export
      * Export a sealed file&#39;s key
-     * The owner and the organization&#39;s members. &#x60;recipient&#x60; is an X25519 public key (64 hex characters); the file&#39;s data key comes back wrapped to it, with the file&#39;s &#x60;segments&#x60; (each one&#39;s hash, hex) and &#x60;ephemeral&#x60; public key. The node never answers plaintext or a key in the clear. 30 a minute per account.  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members, 30 a minute per account; or, with &#x60;grant&#x60;, an export grant one of the app&#39;s runs made (&#x60;runs.grant-export&#x60;, a release declaring &#x60;files.grants &#x3D; export&#x60;) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is &#x60;404&#x60;, and below cluster version 1.0.0-rc.40 &#x60;409 FEATURE_NOT_ACTIVE&#x60;. &#x60;recipient&#x60; is an X25519 public key (64 hex characters); the file&#39;s data key comes back wrapped to it, with the file&#39;s &#x60;segments&#x60; (each one&#39;s hash, hex) and &#x60;ephemeral&#x60; public key. The node never answers plaintext or a key in the clear.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param id 
      * @param exportsExportRequest 
+     * @param grant  (optional)
      * @return FileExport
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -4065,8 +4066,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun exportsExport(app: kotlin.String, id: kotlin.String, exportsExportRequest: ExportsExportRequest) : FileExport = withContext(Dispatchers.IO) {
-        val localVarResponse = exportsExportWithHttpInfo(app = app, id = id, exportsExportRequest = exportsExportRequest)
+    suspend fun exportsExport(app: kotlin.String, id: kotlin.String, exportsExportRequest: ExportsExportRequest, grant: kotlin.String? = null) : FileExport = withContext(Dispatchers.IO) {
+        val localVarResponse = exportsExportWithHttpInfo(app = app, id = id, exportsExportRequest = exportsExportRequest, grant = grant)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as FileExport
@@ -4086,18 +4087,19 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/files/{id}/export
      * Export a sealed file&#39;s key
-     * The owner and the organization&#39;s members. &#x60;recipient&#x60; is an X25519 public key (64 hex characters); the file&#39;s data key comes back wrapped to it, with the file&#39;s &#x60;segments&#x60; (each one&#39;s hash, hex) and &#x60;ephemeral&#x60; public key. The node never answers plaintext or a key in the clear. 30 a minute per account.  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members, 30 a minute per account; or, with &#x60;grant&#x60;, an export grant one of the app&#39;s runs made (&#x60;runs.grant-export&#x60;, a release declaring &#x60;files.grants &#x3D; export&#x60;) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is &#x60;404&#x60;, and below cluster version 1.0.0-rc.40 &#x60;409 FEATURE_NOT_ACTIVE&#x60;. &#x60;recipient&#x60; is an X25519 public key (64 hex characters); the file&#39;s data key comes back wrapped to it, with the file&#39;s &#x60;segments&#x60; (each one&#39;s hash, hex) and &#x60;ephemeral&#x60; public key. The node never answers plaintext or a key in the clear.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param id 
      * @param exportsExportRequest 
+     * @param grant  (optional)
      * @return ApiResponse<FileExport?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun exportsExportWithHttpInfo(app: kotlin.String, id: kotlin.String, exportsExportRequest: ExportsExportRequest) : ApiResponse<FileExport?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = exportsExportRequestConfig(app = app, id = id, exportsExportRequest = exportsExportRequest)
+    suspend fun exportsExportWithHttpInfo(app: kotlin.String, id: kotlin.String, exportsExportRequest: ExportsExportRequest, grant: kotlin.String?) : ApiResponse<FileExport?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = exportsExportRequestConfig(app = app, id = id, exportsExportRequest = exportsExportRequest, grant = grant)
 
         return@withContext request<ExportsExportRequest, FileExport>(
             localVariableConfig
@@ -4110,11 +4112,17 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * @param app 
      * @param id 
      * @param exportsExportRequest 
+     * @param grant  (optional)
      * @return RequestConfig
      */
-    fun exportsExportRequestConfig(app: kotlin.String, id: kotlin.String, exportsExportRequest: ExportsExportRequest) : RequestConfig<ExportsExportRequest> {
+    fun exportsExportRequestConfig(app: kotlin.String, id: kotlin.String, exportsExportRequest: ExportsExportRequest, grant: kotlin.String?) : RequestConfig<ExportsExportRequest> {
         val localVariableBody = exportsExportRequest
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (grant != null) {
+                    put("grant", listOf(grant.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Content-Type"] = "application/json"
         localVariableHeaders["Accept"] = "application/json"
@@ -4132,10 +4140,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/files/{id}/segments/{k}
      * One segment of a sealed file
-     * Segment &#x60;k&#x60; (from 0) of the file&#39;s ciphertext, raw; the owner and the organization&#39;s members.  **Who:** signed in (a session or an API key).
+     * Segment &#x60;k&#x60; (from 0) of the file&#39;s ciphertext, raw; the owner and the organization&#39;s members, or the holder of an export &#x60;grant&#x60; for the file (as &#x60;export&#x60;).  **Who:** signed in (a session or an API key).
      * @param app 
      * @param id 
      * @param k 
+     * @param grant  (optional)
      * @return kotlin.ByteArray
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -4145,8 +4154,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun exportsSegment(app: kotlin.String, id: kotlin.String, k: kotlin.String) : kotlin.ByteArray = withContext(Dispatchers.IO) {
-        val localVarResponse = exportsSegmentWithHttpInfo(app = app, id = id, k = k)
+    suspend fun exportsSegment(app: kotlin.String, id: kotlin.String, k: kotlin.String, grant: kotlin.String? = null) : kotlin.ByteArray = withContext(Dispatchers.IO) {
+        val localVarResponse = exportsSegmentWithHttpInfo(app = app, id = id, k = k, grant = grant)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as kotlin.ByteArray
@@ -4166,18 +4175,19 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/files/{id}/segments/{k}
      * One segment of a sealed file
-     * Segment &#x60;k&#x60; (from 0) of the file&#39;s ciphertext, raw; the owner and the organization&#39;s members.  **Who:** signed in (a session or an API key).
+     * Segment &#x60;k&#x60; (from 0) of the file&#39;s ciphertext, raw; the owner and the organization&#39;s members, or the holder of an export &#x60;grant&#x60; for the file (as &#x60;export&#x60;).  **Who:** signed in (a session or an API key).
      * @param app 
      * @param id 
      * @param k 
+     * @param grant  (optional)
      * @return ApiResponse<kotlin.ByteArray?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun exportsSegmentWithHttpInfo(app: kotlin.String, id: kotlin.String, k: kotlin.String) : ApiResponse<kotlin.ByteArray?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = exportsSegmentRequestConfig(app = app, id = id, k = k)
+    suspend fun exportsSegmentWithHttpInfo(app: kotlin.String, id: kotlin.String, k: kotlin.String, grant: kotlin.String?) : ApiResponse<kotlin.ByteArray?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = exportsSegmentRequestConfig(app = app, id = id, k = k, grant = grant)
 
         return@withContext request<Unit, kotlin.ByteArray>(
             localVariableConfig
@@ -4190,11 +4200,17 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * @param app 
      * @param id 
      * @param k 
+     * @param grant  (optional)
      * @return RequestConfig
      */
-    fun exportsSegmentRequestConfig(app: kotlin.String, id: kotlin.String, k: kotlin.String) : RequestConfig<Unit> {
+    fun exportsSegmentRequestConfig(app: kotlin.String, id: kotlin.String, k: kotlin.String, grant: kotlin.String?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (grant != null) {
+                    put("grant", listOf(grant.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 

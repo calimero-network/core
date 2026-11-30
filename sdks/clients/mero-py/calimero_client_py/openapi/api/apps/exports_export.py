@@ -10,7 +10,9 @@ from ... import errors
 from ...models.error import Error
 from ...models.exports_export_body import ExportsExportBody
 from ...models.file_export import FileExport
+from ...types import UNSET, Unset
 from typing import cast
+from typing import Union
 
 
 def _get_kwargs(
@@ -18,8 +20,15 @@ def _get_kwargs(
     id: str,
     *,
     body: ExportsExportBody,
+    grant: Union[Unset, str] = UNSET,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
+
+    params: dict[str, Any] = {}
+
+    params["grant"] = grant
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
     _kwargs: dict[str, Any] = {
         "method": "post",
@@ -27,6 +36,7 @@ def _get_kwargs(
             app=app,
             id=id,
         ),
+        "params": params,
     }
 
     _kwargs["json"] = body.to_dict()
@@ -65,6 +75,11 @@ def _parse_response(
 
         return response_404
 
+    if response.status_code == 409:
+        response_409 = Error.from_dict(response.json())
+
+        return response_409
+
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
@@ -98,19 +113,24 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: ExportsExportBody,
+    grant: Union[Unset, str] = UNSET,
 ) -> Response[Union[Error, FileExport]]:
     """Export a sealed file's key
 
-     The owner and the organization's members. `recipient` is an X25519 public key (64 hex characters);
-    the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and
-    `ephemeral` public key. The node never answers plaintext or a key in the clear. 30 a minute per
-    account.
+     The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant
+    one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for
+    the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a
+    minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409
+    FEATURE_NOT_ACTIVE`. `recipient` is an X25519 public key (64 hex characters); the file's data key
+    comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public
+    key. The node never answers plaintext or a key in the clear.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
         id (str):
+        grant (Union[Unset, str]):
         body (ExportsExportBody):
 
     Raises:
@@ -125,6 +145,7 @@ def sync_detailed(
         app=app,
         id=id,
         body=body,
+        grant=grant,
     )
 
     response = client.get_httpx_client().request(
@@ -140,19 +161,24 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: ExportsExportBody,
+    grant: Union[Unset, str] = UNSET,
 ) -> Optional[Union[Error, FileExport]]:
     """Export a sealed file's key
 
-     The owner and the organization's members. `recipient` is an X25519 public key (64 hex characters);
-    the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and
-    `ephemeral` public key. The node never answers plaintext or a key in the clear. 30 a minute per
-    account.
+     The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant
+    one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for
+    the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a
+    minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409
+    FEATURE_NOT_ACTIVE`. `recipient` is an X25519 public key (64 hex characters); the file's data key
+    comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public
+    key. The node never answers plaintext or a key in the clear.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
         id (str):
+        grant (Union[Unset, str]):
         body (ExportsExportBody):
 
     Raises:
@@ -168,6 +194,7 @@ def sync(
         id=id,
         client=client,
         body=body,
+        grant=grant,
     ).parsed
 
 
@@ -177,19 +204,24 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: ExportsExportBody,
+    grant: Union[Unset, str] = UNSET,
 ) -> Response[Union[Error, FileExport]]:
     """Export a sealed file's key
 
-     The owner and the organization's members. `recipient` is an X25519 public key (64 hex characters);
-    the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and
-    `ephemeral` public key. The node never answers plaintext or a key in the clear. 30 a minute per
-    account.
+     The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant
+    one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for
+    the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a
+    minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409
+    FEATURE_NOT_ACTIVE`. `recipient` is an X25519 public key (64 hex characters); the file's data key
+    comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public
+    key. The node never answers plaintext or a key in the clear.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
         id (str):
+        grant (Union[Unset, str]):
         body (ExportsExportBody):
 
     Raises:
@@ -204,6 +236,7 @@ async def asyncio_detailed(
         app=app,
         id=id,
         body=body,
+        grant=grant,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -217,19 +250,24 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: ExportsExportBody,
+    grant: Union[Unset, str] = UNSET,
 ) -> Optional[Union[Error, FileExport]]:
     """Export a sealed file's key
 
-     The owner and the organization's members. `recipient` is an X25519 public key (64 hex characters);
-    the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and
-    `ephemeral` public key. The node never answers plaintext or a key in the clear. 30 a minute per
-    account.
+     The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant
+    one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for
+    the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a
+    minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409
+    FEATURE_NOT_ACTIVE`. `recipient` is an X25519 public key (64 hex characters); the file's data key
+    comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public
+    key. The node never answers plaintext or a key in the clear.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
         id (str):
+        grant (Union[Unset, str]):
         body (ExportsExportBody):
 
     Raises:
@@ -246,5 +284,6 @@ async def asyncio(
             id=id,
             client=client,
             body=body,
+            grant=grant,
         )
     ).parsed

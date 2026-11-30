@@ -128,6 +128,7 @@ from .bundle_release import BundleRelease
 from .bundle_stored import BundleStored
 from .capabilities_body import CapabilitiesBody
 from .capability_card import CapabilityCard
+from .capability_card_file_grants import CapabilityCardFileGrants
 from .capability_card_members_type_0 import CapabilityCardMembersType0
 from .cluster_identity import ClusterIdentity
 from .cluster_owner_named import ClusterOwnerNamed
@@ -910,6 +911,7 @@ __all__ = (
     "BundleStored",
     "CapabilitiesBody",
     "CapabilityCard",
+    "CapabilityCardFileGrants",
     "CapabilityCardMembersType0",
     "ClusterIdentity",
     "ClusterOwnerNamed",
