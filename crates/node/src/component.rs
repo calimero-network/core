@@ -54,9 +54,10 @@ use crate::types::{AppId, Audience, Caller, EventRecord};
 
 pub use pipelines::{
     run_id, CostCap, FanOut, PipelineCancelEntry, PipelineRun, PipelineStartEntry, PipelineState,
-    StepDecisionEntry, StepRun, StepState, StepStatus, StepVerdict, COST_CAP,
-    FINISHED_PIPELINE_RUNS_KEPT, INPUT_NOT_HELD, KEY_TAKEN, MAX_ACTIVE_PIPELINE_RUNS,
-    MAX_STEP_RESULTS_BYTES, MAX_STEP_RESULT_BYTES, MAX_STEP_RUNS, NO_ROOM, TOO_MANY_PIPELINE_RUNS,
+    Retention, StepDecisionEntry, StepRun, StepState, StepStatus, StepVerdict, COST_CAP,
+    FINAL_OUTPUT_RETENTION_MS, FINISHED_PIPELINE_RUNS_KEPT, INPUT_NOT_HELD, INPUT_RETRY_WINDOW_MS,
+    KEY_TAKEN, MAX_ACTIVE_PIPELINE_RUNS, MAX_STEP_RESULTS_BYTES, MAX_STEP_RESULT_BYTES,
+    MAX_STEP_RUNS, NO_ROOM, SWEEP_EVERY_MS, TOO_MANY_PIPELINE_RUNS,
 };
 pub use runs::{
     Attempt, AttemptEntry, ComputeStart, FailedReason, Final, FinalEntry, FinalOutcome,
@@ -727,6 +728,11 @@ pub enum ComponentCmd {
     /// they leave the queue.
     #[serde(rename = "componentBlobsCollected")]
     BlobsCollected { ids: Vec<String> },
+    /// The leader's timer: releases what the
+    /// [file retention rules](https://calimero-network.github.io/core/protocol/compute-actions/#file-retention)
+    /// say is due at `ts_ms`, so an app nothing else writes to still expires its files.
+    #[serde(rename = "componentSweep")]
+    Sweep { ts_ms: u64 },
     /// The leader assigned a run to a job node. Applies to an active run whatever else was
     /// logged since (see [`AttemptEntry`]).
     #[serde(rename = "computeAttempt")]
@@ -992,6 +998,9 @@ pub struct ComponentHead {
     /// Keys of the pipeline step cache, oldest first.
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub step_cache: VecDeque<String>,
+    /// The timestamp of the last applied `componentSweep`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub last_sweep_ms: u64,
     /// The app's usage book: the summed [`RunUsage`] of its applied `init`,
     /// calls and ticks, per UTC day of their entry timestamps ([`utc_day`]).
     /// Outside the app's keyspace; a snapshot carries it with the rest of the
@@ -1547,6 +1556,7 @@ impl AppMachine {
             Ok(
                 ComponentCmd::Blob { ts_ms, .. }
                 | ComponentCmd::File { ts_ms, .. }
+                | ComponentCmd::Sweep { ts_ms }
                 | ComponentCmd::XcallDone { ts_ms, .. }
                 | ComponentCmd::ActionEnd { ts_ms, .. },
             ) => Some(*ts_ms),
@@ -1798,6 +1808,13 @@ impl AppMachine {
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
                 let done = c.head.xcall.done(tx, head, seq, dead.as_deref(), ts_ms);
                 host_answer(index, done, "not the outbox's head")
+            }
+            Ok(ComponentCmd::Sweep { ts_ms }) => {
+                let head = &mut self.state.component.head;
+                head.last_ts_ms = head.last_ts_ms.max(ts_ms);
+                head.last_sweep_ms = head.last_sweep_ms.max(ts_ms);
+                self.sweep_pipelines(tx, ts_ms);
+                host_answer(index, true, "")
             }
             Ok(ComponentCmd::BlobsCollected { ids }) => {
                 let head = &mut self.state.component.head;

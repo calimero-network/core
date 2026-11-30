@@ -284,7 +284,7 @@ Code: `component/blobs.rs`.
 - The mime is at most `MAX_BLOB_MIME_BYTES`, and an app holds at most `MAX_COMPONENT_BLOBS` and `MAX_APP_BLOB_BYTES` of plain blobs (`refuse_full_app`, in `api/files.rs`).
 - From `Feature::MeteredBlobs` (`Node::require_features`), `blob_upload` charges the size with `ChargeFileBytes` before storing, and `componentBlob { metered }` sets `BlobRecord::metered`. `BlobTable::upload` answers whether the record took the charge (not when it already held one, metered or published); the API refunds a charge the entry did not take. `forget_blob` and `expire` queue a metered record's size in `collect_files`, released by `BlobsCollected` like a file's.
 - The `BlobRef` CBOR tag is `calimero_app_host::BLOB_REF_TAG`; `apply` counts references with `ref_deltas`.
-- Idle blobs are forgotten by `expiry_now` at most `BLOB_EXPIRY_STEP` per entry and queued in `ComponentHead::collect`; the leader's timer poll collects them.
+- Idle blobs are forgotten by `expiry_now` at most `BLOB_EXPIRY_STEP` per entry and queued in `ComponentHead::collect`; the leader's timer poll collects them, for a compute-only app too, and logs a `componentSweep` when a hold is due so an app with no other entries still expires its files ([file retention](/protocol/compute-actions/#file-retention)).
 - Runs see the records through `RunBlobs` (`HostCore::with_blobs`); grants are keyed with `grant_key(K_c)`.
 
 ### The sealed file format

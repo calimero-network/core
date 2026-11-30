@@ -316,10 +316,17 @@ pub enum Feature {
     /// (`FileSeal::held`). An app's entry, not a system one: the node reads the logged version
     /// before the start, and an earlier release ignores the field and would let them out.
     FinalOutputsOnly,
+    /// `componentSweep` in an app's log, and `retention` on a `pipelineStart`: a pipeline run's
+    /// files are released by the
+    /// [file retention rules](https://calimero-network.github.io/core/protocol/compute-actions/#file-retention),
+    /// on a timer. An earlier release cannot decode the sweep and would keep every input and
+    /// output until the run's record is dropped. An app's entry, not a system one: the leader
+    /// writes both from the logged version.
+    FileRetention,
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 68] = [
+pub const FEATURES: [Feature; 69] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -388,6 +395,7 @@ pub const FEATURES: [Feature; 68] = [
     Feature::AppReadLease,
     Feature::PipelineKeyScope,
     Feature::FinalOutputsOnly,
+    Feature::FileRetention,
 ];
 
 impl Feature {
@@ -463,14 +471,15 @@ impl Feature {
             Self::AppReadLease => "appReadLease",
             Self::PipelineKeyScope => "pipelineKeyScope",
             Self::FinalOutputsOnly => "finalOutputsOnly",
+            Self::FileRetention => "fileRetention",
         }
     }
 
     /// Whether a system entry carries it ([`SystemCmd::features`] names it). `HeldTeamGrants`,
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
-    /// `PipelinedCalls`, `PipelineAppCaller` and `FinalOutputsOnly` shape an app's entry, which the node writes by
-    /// the logged version: no system entry names them.
+    /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly` and `FileRetention` shape an app's
+    /// entry, which the node writes by the logged version: no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
         !matches!(
@@ -486,6 +495,7 @@ impl Feature {
                 | Self::PipelineAppCaller
                 | Self::AppReadLease
                 | Self::FinalOutputsOnly
+                | Self::FileRetention
         )
     }
 
@@ -560,7 +570,8 @@ impl Feature {
             | Self::PipelineAppCaller
             | Self::AppReadLease
             | Self::PipelineKeyScope
-            | Self::FinalOutputsOnly => "1.0.0-rc.40",
+            | Self::FinalOutputsOnly
+            | Self::FileRetention => "1.0.0-rc.40",
         }
     }
 }
@@ -1624,7 +1635,8 @@ mod tests {
             | Feature::PipelinedCalls
             | Feature::PipelineAppCaller
             | Feature::AppReadLease
-            | Feature::FinalOutputsOnly => unreachable!("no system entry names {feature:?}"),
+            | Feature::FinalOutputsOnly
+            | Feature::FileRetention => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big",

@@ -28,6 +28,12 @@ use crate::types::Caller;
 pub const MAX_ACTIVE_PIPELINE_RUNS: usize = 8;
 /// Finished pipeline runs whose records are kept, oldest dropped first.
 pub const FINISHED_PIPELINE_RUNS_KEPT: usize = 64;
+/// How long after a run ends its inputs stay held, so a retry can use them.
+pub const INPUT_RETRY_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
+/// How long after a run ends its final outputs stay held; no organization setting exists.
+pub const FINAL_OUTPUT_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// The least time between two sweeps of an app.
+pub const SWEEP_EVERY_MS: u64 = 15 * 60 * 1000;
 /// The most of one run's result a record keeps.
 pub const MAX_STEP_RESULT_BYTES: usize = 64 * 1024;
 /// The most results a step keeps in all; past it a reference to `<step>.results` fails.
@@ -374,6 +380,23 @@ impl CostCap {
     }
 }
 
+/// Which holds of a run were released: a run that carries it, with its `final_steps`, follows the
+/// [file retention rules](https://calimero-network.github.io/core/protocol/compute-actions/#file-retention),
+/// one that does not holds everything until its record is dropped.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Retention {
+    /// Set once the inputs' holds were released.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inputs_released: bool,
+    /// Set once the holds on the other steps' outputs were released.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub intermediates_released: bool,
+    /// Set once the holds on the final outputs were released.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finals_released: bool,
+}
+
 /// The record of one pipeline run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -436,9 +459,17 @@ pub struct PipelineRun {
     /// occurrence, so dropping the record releases exactly what it counted.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub final_files: BTreeMap<String, u32>,
+    /// How its files are released; none holds them until the record is dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Retention>,
 }
 
 impl PipelineRun {
+    /// Whether the run's `outputs` name `step`.
+    fn is_final(&self, step: &str) -> bool {
+        self.final_steps.as_ref().is_some_and(|f| f.contains(step))
+    }
+
     /// What the run may already owe: its finished runs' usage plus the worst case of every active
     /// run of a running step.
     #[must_use]
@@ -508,6 +539,10 @@ pub struct PipelineStartEntry {
     /// Every other file the run reads or makes is held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_steps: Option<BTreeSet<String>>,
+    /// Set by the leader once the cluster brings `Feature::FileRetention`; read only for a run
+    /// that has `final_steps`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Retention>,
     pub ts_ms: u64,
 }
 
@@ -822,6 +857,11 @@ impl AppMachine {
             secret_params: entry.secret_params.clone(),
             final_steps: entry.final_steps.clone(),
             final_files: BTreeMap::new(),
+            retention: entry
+                .retention
+                .as_ref()
+                .filter(|_| entry.final_steps.is_some())
+                .map(|_| Retention::default()),
         };
         if record.final_steps.is_some() {
             self.hold_files(tx, record.input_files.keys());
@@ -1485,6 +1525,18 @@ impl AppMachine {
             PipelineState::Failed
         };
         pipeline.end_ts_ms = Some(ts_ms);
+        if pipeline
+            .retention
+            .as_ref()
+            .is_some_and(|r| !r.intermediates_released)
+        {
+            let files = Self::step_files(tx, pipeline, |s| !pipeline.is_final(s));
+            self.pin_files(tx, &files, -1, ts_ms);
+            pipeline
+                .retention
+                .iter_mut()
+                .for_each(|r| r.intermediates_released = true);
+        }
         let head = &mut self.state.component.head;
         let _was = head.active_pipelines.remove(&pipeline.id);
         head.finished_pipelines.push_back(pipeline.id.clone());
@@ -1494,18 +1546,131 @@ impl AppMachine {
             };
             if let Some(dropped) = get_json::<PipelineRun>(tx, rows::CPIPE, &old) {
                 Self::drop_step_proofs(tx, &dropped);
+                let held = Self::unreleased_outputs(tx, &dropped);
                 let outputs = Self::drop_step_items(tx, &dropped);
-                self.pin_files(tx, &outputs, -1, ts_ms);
+                self.pin_files(tx, held.as_ref().unwrap_or(&outputs), -1, ts_ms);
                 for (id, n) in &dropped.final_files {
                     let _held = self.count_final(tx, id, -i64::from(*n));
                 }
-                let inputs: BTreeSet<&String> = dropped.inputs.values().flatten().collect();
-                self.pin_files(tx, inputs, -1, ts_ms);
+                if !dropped
+                    .retention
+                    .as_ref()
+                    .is_some_and(|r| r.inputs_released)
+                {
+                    let inputs: BTreeSet<&String> = dropped.inputs.values().flatten().collect();
+                    self.pin_files(tx, inputs, -1, ts_ms);
+                }
                 if let Some(key) = &dropped.key {
                     tx.delete_hidden(rows::CPKEY, key.as_bytes());
                 }
             }
             tx.delete_hidden(rows::CPIPE, old.as_bytes());
+        }
+    }
+}
+
+impl AppMachine {
+    /// The files the item rows of the steps `keep` names pin, one per pin.
+    fn step_files(
+        tx: &StateTx<'_>,
+        pipeline: &PipelineRun,
+        keep: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        let mut files = Vec::new();
+        for (name, step) in pipeline.steps.iter().filter(|(n, _)| keep(n)) {
+            files.extend(step.outputs().map(|o| o.id.clone()));
+            for index in 0..step.started {
+                let key = item_key(&pipeline.id, name, index);
+                let item = get_json::<ItemRow>(tx, rows::CITEM, &key);
+                files.extend(item.into_iter().flat_map(|i| i.outputs).map(|o| o.id));
+            }
+        }
+        files
+    }
+
+    /// The output holds a run under the retention rules still has; none for a run without them.
+    fn unreleased_outputs(tx: &StateTx<'_>, run: &PipelineRun) -> Option<Vec<String>> {
+        let r = run.retention.as_ref()?;
+        let is_final = |s: &str| run.is_final(s);
+        let mut files = Vec::new();
+        if !r.intermediates_released {
+            files.extend(Self::step_files(tx, run, |s| !is_final(s)));
+        }
+        if !r.finals_released {
+            files.extend(Self::step_files(tx, run, is_final));
+        }
+        Some(files)
+    }
+
+    /// Whether a sweep at `now_ms` would release something: an idle blob, a cache entry or a
+    /// finished run's hold whose time came, and the last sweep was [`SWEEP_EVERY_MS`] ago.
+    #[must_use]
+    pub fn sweep_due(&self, now_ms: u64) -> bool {
+        let c = &self.state.component;
+        if c.head.last_sweep_ms.saturating_add(SWEEP_EVERY_MS) > now_ms {
+            return false;
+        }
+        let cache_due = c
+            .head
+            .step_cache
+            .front()
+            .and_then(|key| self.cache_entry(key))
+            .is_some_and(|e| e.ts_ms.saturating_add(super::step_cache::CACHE_TTL_MS) <= now_ms);
+        cache_due
+            || c.blobs.idle_due(now_ms)
+            || c.head.finished_pipelines.iter().any(|id| {
+                let Some(run) = self.pipeline_head(id) else {
+                    return false;
+                };
+                let (Some(end), Some(r)) = (run.end_ts_ms, run.retention) else {
+                    return false;
+                };
+                (!r.inputs_released && end.saturating_add(INPUT_RETRY_WINDOW_MS) <= now_ms)
+                    || (!r.finals_released
+                        && end.saturating_add(FINAL_OUTPUT_RETENTION_MS) <= now_ms)
+            })
+    }
+
+    /// Releases the holds of the finished runs whose time came at `now_ms`: the inputs
+    /// [`INPUT_RETRY_WINDOW_MS`] after the run ended, the final outputs
+    /// [`FINAL_OUTPUT_RETENTION_MS`] after.
+    pub(super) fn sweep_pipelines(&mut self, tx: &mut StateTx<'_>, now_ms: u64) {
+        let finished: Vec<String> = self
+            .state
+            .component
+            .head
+            .finished_pipelines
+            .iter()
+            .cloned()
+            .collect();
+        for id in finished {
+            let Some(mut run) = get_json::<PipelineRun>(tx, rows::CPIPE, &id) else {
+                continue;
+            };
+            let (Some(end), Some(r)) = (run.end_ts_ms, run.retention.clone()) else {
+                continue;
+            };
+            let due = |window: u64| end.saturating_add(window) <= now_ms;
+            if !r.inputs_released && due(INPUT_RETRY_WINDOW_MS) {
+                let inputs: BTreeSet<&String> = run.inputs.values().flatten().collect();
+                self.pin_files(tx, inputs, -1, now_ms);
+                run.retention
+                    .iter_mut()
+                    .for_each(|r| r.inputs_released = true);
+            }
+            if !r.finals_released && due(FINAL_OUTPUT_RETENTION_MS) {
+                let files = Self::step_files(tx, &run, |s| run.is_final(s));
+                self.pin_files(tx, &files, -1, now_ms);
+                for (id, n) in std::mem::take(&mut run.final_files) {
+                    let _held = self.count_final(tx, &id, -i64::from(n));
+                }
+                run.retention
+                    .iter_mut()
+                    .for_each(|r| r.finals_released = true);
+            }
+            if run.retention != Some(r) {
+                put_json(tx, rows::CPIPE, &id, &run);
+            }
         }
     }
 }
