@@ -48,6 +48,8 @@ that implements it. A module's own detail is in its `//!` doc. Read
   member of the group. Outbound bytes go only to peers `Node::may_send` allows.
 - **Raft addressee.** Every Raft message names its `target`; any other node refuses it
   `421 NOT_ADDRESSEE`, so a message that reaches a reused address moves no term or log.
+- **Strong views share their rounds.** Strong views of one app that arrive together share one
+  read-index round (`Node::app_read_round`, `ReadRounds::round`), never one begun before they arrived.
 - **Access is judged fresh.** A credentialed or gated request reads the system state at a read
   index (`Node::sys_fresh`), so a removal committed on another node holds at once.
 - **Entry format** (`component::ENTRY_FORMAT`). An entry starting `{"v":N,` is format `N`; no
