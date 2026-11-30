@@ -8,7 +8,7 @@ import time
 
 import ed25519_sign
 from upgrade_deep import (VOLATILE, _http, DeepCase, Failed, anyone, check, decision, decisions, eq, events, host,
-                          hosts, join, kv_wasm, new_org, people, person, same_decisions, same_read, scrub, snap, subset,
+                          hosts, install, join, kv_wasm, new_org, people, person, same_decisions, same_read, scrub, snap, subset,
                           team_id, until)
 from upgrade_deep import not_covered
 from upgrade_path import case
@@ -650,7 +650,9 @@ class AppOrigins(DeepCase):
 
     def populate(self, w):
         yara = person(w, "yara")
-        s = {"app": yara.deploy(kv_wasm(w), "origins"), "origin": "https://store-yara.example.test",
+        package, version = install(yara, w, "kv-b-1.0.0.mpk")
+        app = yara.raw("post", "apps", {"name": "origins", "package": package, "version": version})["appId"]
+        s = {"app": app, "origin": "https://store-yara.example.test",
              "gone": ["https://never-yara.example.test"]}
         yara.raw("post", self._path(s), {"origin": s["origin"]})
         s["decisions"] = self._decisions(w, s)
