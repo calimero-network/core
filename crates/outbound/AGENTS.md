@@ -86,9 +86,15 @@ app's or its connector's). A 2xx `text/event-stream` answer is read by the SSE f
 (`data:`, `event:`, `id:`, comments, CR, LF or CRLF lines, blank-line events), each event under
 `MAX_STREAM_EVENT` and the whole under `MAX_RESPONSE_BODY`, and answered as the events it held:
 `event:`, `id:` and `data:` lines, comments and `retry:` dropped, an unended last event dropped.
-A request that carries a secret may not ask for a stream: a secret echoed across events is in no
-one event for the whole-body redaction to find. Any other answer passes through as it came; an
-event too long or not UTF-8 fails as `FailureKind::Stream`.
+A secret echoed across events is in no one event for the whole-body redaction to find, so a
+request that carries one may ask for a stream only when each attached binding declares the same
+`stream.text` (`calimero_bundle::BundleStream`, a JSON Pointer into each event's `data` JSON):
+the string there goes through one `StreamRedactor` across events, which holds back the last
+`longest pattern - 1` bytes and writes them into a later event, and the answer is then redacted
+whole as any other (`stream_text`, test
+`a_secret_split_across_events_is_redacted_from_the_streamed_answer`). Any other answer passes
+through as it came; an event too long or not UTF-8 fails as `FailureKind::Stream`.
+`read_event_stream` answers a recorded stream as the node would, for a connector's tests.
 
 - `OutboundService::from_settings` → `for_run(app, declared, approval, context)`;
   `for_run_counted(.., sent, audit)` also counts each request handed to the transport

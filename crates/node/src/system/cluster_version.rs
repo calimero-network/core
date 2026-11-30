@@ -344,6 +344,10 @@ pub enum Feature {
     /// update check counts them. A node before it ignores the field, so a release that
     /// declares them is installed only once every node reads them.
     FrontendConnect,
+    /// `InstallPackage` of a release with a secret binding that declares `stream`
+    /// (`calimero_bundle::BundleStream`): an earlier release refuses the unknown field, so it
+    /// could not decode the entry.
+    SecretStreams,
 }
 
 /// Every feature, oldest first.
@@ -422,6 +426,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::PasskeyScopes,
     Feature::SiteGrants,
     Feature::FrontendConnect,
+    Feature::SecretStreams,
 ];
 
 impl Feature {
@@ -503,6 +508,7 @@ impl Feature {
             Self::PasskeyScopes => "passkeyScopes",
             Self::SiteGrants => "siteGrants",
             Self::FrontendConnect => "frontendConnect",
+            Self::SecretStreams => "secretStreams",
         }
     }
 
@@ -608,7 +614,8 @@ impl Feature {
             | Self::SignInApprovals
             | Self::PasskeyScopes
             | Self::SiteGrants
-            | Self::FrontendConnect => "1.0.0-rc.40",
+            | Self::FrontendConnect
+            | Self::SecretStreams => "1.0.0-rc.40",
         }
     }
 }
@@ -1157,6 +1164,9 @@ impl SystemCmd {
                 }
                 if !release.frontend_connect.is_empty() {
                     f.push(Feature::FrontendConnect);
+                }
+                if release.secrets.values().any(|s| s.stream.is_some()) {
+                    f.push(Feature::SecretStreams);
                 }
                 f
             }
@@ -1737,6 +1747,11 @@ mod tests {
                 "outbound": ["https://api.example.com/"],
                 "secrets": { "API_KEY": { "host": "api.example.com", "paths": ["/"], "header": "x-api-key" } },
             })),
+            Feature::SecretStreams => install(json!({
+                "outbound": ["https://api.example.com/"],
+                "secrets": { "API_KEY": { "host": "api.example.com", "paths": ["/"],
+                    "header": "x-api-key", "stream": { "text": "/t" } } },
+            })),
             Feature::HeldTeamGrants
             | Feature::InviteCreatorStanding
             | Feature::BackupKeyApprovers
@@ -2108,7 +2123,7 @@ mod tests {
         }
         // rc.22's wait for every node on rc.22 (an entry naming several is refused for the
         // first it needs: an unclassified approval for `upgradePolicies`, an undo with the
-        // installed-release rule for `restorePoints`).
+        // installed-release rule for `restorePoints`, a streamed binding for `declaredSecrets`).
         for &feature in &last {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
             let first = match feature {
@@ -2116,6 +2131,7 @@ mod tests {
                 Feature::UndoToInstalledRelease => Feature::RestorePoints,
                 Feature::AutoUpdateMembersStay => Feature::AutoUpdates,
                 Feature::SiteGrants => Feature::AccessGrants,
+                Feature::SecretStreams => Feature::DeclaredSecrets,
                 _ => feature,
             };
             assert_eq!(
@@ -2443,8 +2459,9 @@ mod tests {
         }
         propose(&mut nodes, &pinned_import(true)).unwrap();
         // rc.40's wait past rc.39: an rc.39 node drops a key's `pipelines`, refuses a sign-in
-        // stating `then`, drops a passkey's site, cannot decode a site grant, and drops a
-        // release's page origins, so its update check would not count them.
+        // stating `then`, drops a passkey's site, cannot decode a site grant, drops a
+        // release's page origins, so its update check would not count them, and refuses a
+        // binding that says where a streamed answer's text is.
         assert_eq!(
             rc40,
             [
@@ -2452,7 +2469,8 @@ mod tests {
                 Feature::SignInApprovals,
                 Feature::PasskeyScopes,
                 Feature::SiteGrants,
-                Feature::FrontendConnect
+                Feature::FrontendConnect,
+                Feature::SecretStreams
             ]
         );
         for &feature in &rc40 {

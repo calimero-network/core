@@ -88,7 +88,7 @@ mod redact;
 mod settings;
 
 pub use audit::*;
-pub use event_stream::MAX_STREAM_EVENT;
+pub use event_stream::{read_event_stream, MAX_STREAM_EVENT};
 use event_stream::{BadStream, Streamed};
 use redact::Redactor;
 pub use redact::{
@@ -445,6 +445,8 @@ pub struct Prepared {
     redactor: Redactor,
     /// The app asked for its answer as an event stream ([`STREAM_HEADER`]).
     stream: bool,
+    /// The JSON Pointer to a streamed event's text, which the attached bindings declare.
+    text: Option<String>,
 }
 
 /// Header names and sizes only: the values and the body carry secrets.
@@ -861,11 +863,11 @@ impl OutboundService {
             used.push(value);
             attached.push(name.clone());
         }
-        if stream && !used.is_empty() {
-            return Err(secret_refused(eyre!(
-                "a streamed request carries no secret: the node cannot tell where a split one lands"
-            )));
-        }
+        let text = if stream {
+            stream_text(&app.secrets, &attached)?
+        } else {
+            None
+        };
         let redactor = Redactor::new(&used).map_err(secret_refused)?;
         Ok(Prepared {
             method: request.method,
@@ -878,6 +880,7 @@ impl OutboundService {
             attached,
             redactor,
             stream,
+            text,
         })
     }
 
@@ -989,6 +992,30 @@ fn with_body_field(
     Err("the request needs a form-urlencoded or JSON body, by its Content-Type".to_owned())
 }
 
+/// Where a streamed answer carries its text, by the `attached` bindings: each must say, and
+/// all alike, or a secret echoed across events would pass unredacted.
+fn stream_text(
+    bound: &BTreeMap<String, BundleSecret>,
+    attached: &[String],
+) -> EyreResult<Option<String>> {
+    let mut text = None;
+    for name in attached {
+        let Some(stream) = bound.get(name).and_then(|b| b.stream.as_ref()) else {
+            return Err(binding_refused(
+                name,
+                eyre!("secret {name}'s binding declares no stream.text, so a request carrying it may not ask for a stream"),
+            ));
+        };
+        if *text.get_or_insert(&stream.text) != &stream.text {
+            return Err(binding_refused(
+                name,
+                eyre!("secret {name}'s stream.text differs from another binding's on this request"),
+            ));
+        }
+    }
+    Ok(text.cloned())
+}
+
 /// A `Content-Type`'s media type, lower case.
 fn media_type(content_type: Option<&str>) -> String {
     content_type
@@ -1098,7 +1125,7 @@ impl OutboundService {
     ) -> Result<(u16, Vec<u8>), String> {
         let _before = sent.fetch_add(1, Ordering::Relaxed);
         let answer = if prepared.stream {
-            let mut streamed = Streamed::new(&prepared.redactor, None);
+            let mut streamed = Streamed::new(&prepared.redactor, prepared.text.as_deref());
             self.transport
                 .send_streamed(prepared, &mut streamed)
                 .and_then(|()| streamed.finish())

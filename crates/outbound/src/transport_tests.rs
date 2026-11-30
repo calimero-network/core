@@ -162,6 +162,7 @@ fn request(server: &Server, method: OutboundMethod, path: &str, body: &str) -> P
         attached: Vec::new(),
         redactor: Redactor::new(&[]).unwrap(),
         stream: false,
+        text: None,
     }
 }
 

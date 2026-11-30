@@ -11,6 +11,7 @@ use std::fmt;
 
 use eyre::Result as EyreResult;
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 use calimero_primitives::outbound::MAX_RESPONSE_BODY;
 
@@ -267,10 +268,29 @@ impl ResponseSink for Streamed<'_> {
     }
 }
 
+/// A recorded event stream as the node answers it to a run whose request carried `secrets`,
+/// its text at the JSON Pointer `text`: for tests and tools outside the node.
+///
+/// # Errors
+/// An event the node refuses, or more secrets than a request may carry.
+pub fn read_event_stream(
+    stream: &[u8],
+    text: Option<&str>,
+    secrets: &[&str],
+) -> EyreResult<Vec<u8>> {
+    let secrets: Vec<_> = secrets
+        .iter()
+        .map(|s| Zeroizing::new((*s).to_owned()))
+        .collect();
+    let redactor = Redactor::new(&secrets)?;
+    let mut events = EventStream::new(&redactor, text);
+    events.push(stream)?;
+    Ok(redactor.redact(events.finish()))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use zeroize::Zeroizing;
 
     use super::*;
 

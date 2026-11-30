@@ -1669,18 +1669,63 @@ fn a_streamed_request_goes_out_as_written_and_answers_its_events() {
     assert_eq!(String::from_utf8(response.body).unwrap(), events);
 }
 
+/// A header binding of `/v1/` on the stream's host, declaring its text at `text`.
+fn stream_binding(header: &str, text: Option<&str>) -> BundleSecret {
+    BundleSecret {
+        stream: text.map(|t| calimero_bundle::BundleStream { text: t.to_owned() }),
+        ..BundleSecret::header("api.example.com", &["/v1/"], header, None)
+    }
+}
+
 #[test]
-fn a_streamed_request_carrying_a_secret_is_refused() {
-    let binding = BundleSecret::header("api.example.com", &["/v1/"], "authorization", None);
-    let transport = Streams::new(200, true, text_events(&["a"]));
-    let reason = send_streamed(
-        streaming_app(&[("KEY", binding)]),
-        &transport,
-        &streamed_request(&[], ""),
-    )
-    .expect_err("refused");
-    assert!(reason.contains("streamed request"), "{reason}");
-    assert!(transport.sent.lock().unwrap().is_empty());
+fn a_secret_split_across_events_is_redacted_from_the_streamed_answer() {
+    let app = || streaming_app(&[("KEY", stream_binding("authorization", Some("/t")))]);
+    for split in 1..STREAM_KEY.len() {
+        let (a, b) = STREAM_KEY.split_at(split);
+        let echo = format!("data: {}\n\n", serde_json::json!({ "u": STREAM_KEY }));
+        let events = text_events(&["key: ", a]) + &echo + &text_events(&[b, " ok"]);
+        let transport = Streams::new(200, true, events);
+        let response = send_streamed(app(), &transport, &streamed_request(&[], "")).expect("sent");
+
+        let body = String::from_utf8(response.body).unwrap();
+        let mut text = String::new();
+        for event in body.split("\n\n").filter(|e| !e.is_empty()) {
+            let data: serde_json::Value =
+                serde_json::from_str(event.strip_prefix("data: ").unwrap()).unwrap();
+            match data.get("t") {
+                Some(t) => text.push_str(t.as_str().unwrap()),
+                None => assert_eq!(data["u"], "[redacted]", "raw data is redacted whole"),
+            }
+        }
+        assert_eq!(text, "key: [redacted] ok", "split at {split}");
+    }
+}
+
+#[test]
+fn a_streamed_request_carrying_a_secret_needs_its_binding_to_say_where_the_text_is() {
+    for (bindings, refused) in [
+        (vec![("KEY", stream_binding("authorization", None))], "KEY"),
+        (
+            vec![
+                ("KEY", stream_binding("authorization", Some("/t"))),
+                ("OTHER", stream_binding("x-other", Some("/u"))),
+            ],
+            "OTHER",
+        ),
+    ] {
+        let transport = Streams::new(200, true, text_events(&["a"]));
+        let reason = send_streamed(
+            streaming_app(&bindings),
+            &transport,
+            &streamed_request(&[], ""),
+        )
+        .expect_err("refused");
+        assert!(
+            reason.contains(refused) && reason.contains("stream"),
+            "{reason}"
+        );
+        assert!(transport.sent.lock().unwrap().is_empty());
+    }
 }
 
 #[test]
