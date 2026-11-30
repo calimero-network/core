@@ -439,6 +439,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /apps/{app}/pipeline-runs/{run}/events`.
     /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/events/get(pipeline_events_events)`.
     func pipelineEventsEvents(_ input: Operations.PipelineEventsEvents.Input) async throws -> Operations.PipelineEventsEvents.Output
+    /// Export a pipeline run's outputs
+    ///
+    /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/{run}/export`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)`.
+    func exportsExportRun(_ input: Operations.ExportsExportRun.Input) async throws -> Operations.ExportsExportRun.Output
     /// A pipeline run's receipt
     ///
     /// The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
@@ -2642,6 +2651,25 @@ extension APIProtocol {
         try await pipelineEventsEvents(Operations.PipelineEventsEvents.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Export a pipeline run's outputs
+    ///
+    /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/{run}/export`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)`.
+    public func exportsExportRun(
+        path: Operations.ExportsExportRun.Input.Path,
+        headers: Operations.ExportsExportRun.Input.Headers = .init(),
+        body: Operations.ExportsExportRun.Input.Body
+    ) async throws -> Operations.ExportsExportRun.Output {
+        try await exportsExportRun(Operations.ExportsExportRun.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
     /// A pipeline run's receipt
@@ -8064,6 +8092,23 @@ public enum Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case run
+            }
+        }
+        /// What `POST /apps/{app}/pipeline-runs/{run}/export` answers: every file the run's steps made, each as a file export answers it.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PipelineRunExport`.
+        public struct PipelineRunExport: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PipelineRunExport/files`.
+            public var files: [Components.Schemas.FileExport]
+            /// Creates a new `PipelineRunExport`.
+            ///
+            /// - Parameters:
+            ///   - files:
+            public init(files: [Components.Schemas.FileExport]) {
+                self.files = files
+            }
+            public enum CodingKeys: String, CodingKey {
+                case files
             }
         }
         /// `GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.
@@ -28631,6 +28676,179 @@ public enum Operations {
             public static var allCases: [Self] {
                 [
                     .textEventStream
+                ]
+            }
+        }
+    }
+    /// Export a pipeline run's outputs
+    ///
+    /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/{run}/export`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)`.
+    public enum ExportsExportRun {
+        public static let id: Swift.String = "exports_export_run"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/path/run`.
+                public var run: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - run:
+                public init(
+                    app: Swift.String,
+                    run: Swift.String
+                ) {
+                    self.app = app
+                    self.run = run
+                }
+            }
+            public var path: Operations.ExportsExportRun.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportsExportRun.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportsExportRun.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ExportsExportRun.Input.Headers
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody/json/recipient`.
+                    public var recipient: Swift.String
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - recipient:
+                    public init(recipient: Swift.String) {
+                        self.recipient = recipient
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case recipient
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.recipient = try container.decode(
+                            Swift.String.self,
+                            forKey: .recipient
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "recipient"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody/content/application\/json`.
+                case json(Operations.ExportsExportRun.Input.Body.JsonPayload)
+            }
+            public var body: Operations.ExportsExportRun.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.ExportsExportRun.Input.Path,
+                headers: Operations.ExportsExportRun.Input.Headers = .init(),
+                body: Operations.ExportsExportRun.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PipelineRunExport)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PipelineRunExport {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ExportsExportRun.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ExportsExportRun.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ExportsExportRun.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ExportsExportRun.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
                 ]
             }
         }

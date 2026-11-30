@@ -100,6 +100,7 @@ from .openapi.api.apps import blob_list as _blob_list
 from .openapi.api.apps import blob_revoke as _blob_revoke
 from .openapi.api.apps import blob_upload as _blob_upload
 from .openapi.api.apps import exports_export as _exports_export
+from .openapi.api.apps import exports_export_run as _exports_export_run
 from .openapi.api.apps import exports_segment as _exports_segment
 from .openapi.api.apps import file_info as _file_info
 from .openapi.api.apps import files_list as _files_list
@@ -341,6 +342,7 @@ from .openapi.models import DeploymentSecretBody
 from .openapi.models import DeploymentTransferAcceptBody
 from .openapi.models import DeploymentTransferOfferBody
 from .openapi.models import ExportsExportBody
+from .openapi.models import ExportsExportRunBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
 from .openapi.models import LoginBeginBody
@@ -507,6 +509,12 @@ _EXPORTS_EXPORT = Operation(
     _exports_export,
     "exports_export",
     body=ExportsExportBody,
+    answer="json",
+)
+_EXPORTS_EXPORT_RUN = Operation(
+    _exports_export_run,
+    "exports_export_run",
+    body=ExportsExportRunBody,
     answer="json",
 )
 _EXPORTS_SEGMENT = Operation(
@@ -1221,6 +1229,30 @@ class Apps(Group):
             (
                 app,
                 id,
+            ),
+            {},
+            {"recipient": recipient},
+        )
+
+    def exports_export_run(self, *, app, run, recipient):
+        """Export a pipeline run's outputs (`POST /apps/{app}/pipeline-runs/{run}/export`, `exports_export_run`).
+
+        The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+            run: path
+            recipient: body `recipient`
+
+        Returns: PipelineRunExport
+        """
+        return self._run(
+            _EXPORTS_EXPORT_RUN,
+            (
+                app,
+                run,
             ),
             {},
             {"recipient": recipient},
