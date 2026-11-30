@@ -149,6 +149,10 @@ export interface UseViewResult<T> extends ResourceState<T | undefined> {
 }
 
 interface LiveState {
+  /** The watch this state belongs to (`generation` when it opened); 0 for none. */
+  owner: number;
+  /** The app, view and arguments it is for. */
+  key: string;
   data: unknown;
   index: number | null;
   loading: boolean;
@@ -156,7 +160,7 @@ interface LiveState {
   ended: string | null;
 }
 
-const NOT_LIVE: LiveState = { data: undefined, index: null, loading: false, error: null, ended: null };
+const NOT_LIVE: LiveState = { owner: 0, key: '', data: undefined, index: null, loading: false, error: null, ended: null };
 
 /**
  * A view's answer, read again when the method or its arguments change. With `live`, it
@@ -179,22 +183,32 @@ export function useView<T = unknown>(method: string, args: unknown = {}, options
   const [watched, setWatched] = useState<LiveState>(NOT_LIVE);
   const reportRef = useRef(reportError);
   reportRef.current = reportError;
+  // Each watch the effect opens gets a new generation: anything started for an earlier one
+  // (a refetch, a late callback) lands on nothing, even for the same view and arguments.
+  const generation = useRef(0);
   useEffect(() => {
+    const owner = ++generation.current;
     if (!live || !client || !id || !enabled) {
       setWatched(NOT_LIVE);
       return;
     }
-    setWatched({ ...NOT_LIVE, loading: true });
+    const key = `${id}\u0000${method}\u0000${argsKey}`;
+    const mine = (update: (prev: LiveState) => LiveState) => (prev: LiveState) => (prev.owner === owner ? update(prev) : prev);
+    setWatched({ ...NOT_LIVE, owner, key, loading: true });
     const handle = client.watchView(id, method, JSON.parse(argsKey), {
       intervalMs,
-      onAnswer: (answer, index) => setWatched({ data: answer, index, loading: false, error: null, ended: null }),
+      onAnswer: (answer, index) => setWatched(mine(() => ({ owner, key, data: answer, index, loading: false, error: null, ended: null }))),
       onError: (error) => {
+        if (generation.current !== owner) return;
         reportRef.current(error);
-        setWatched((prev) => ({ ...prev, loading: false, error: toError(error) }));
+        setWatched(mine((prev) => ({ ...prev, loading: false, error: toError(error) })));
       },
-      onEnded: (reason) => setWatched((prev) => ({ ...prev, loading: false, ended: reason ?? 'ended' })),
+      onEnded: (reason) => setWatched(mine((prev) => ({ ...prev, loading: false, ended: reason ?? 'ended' }))),
     });
-    return () => handle.close();
+    return () => {
+      if (generation.current === owner) generation.current += 1;
+      handle.close();
+    };
   }, [client, id, method, argsKey, enabled, live, intervalMs]);
 
   // The view and arguments the live state is for: a refetch of others lands too late.
@@ -204,29 +218,39 @@ export function useView<T = unknown>(method: string, args: unknown = {}, options
   const refetchLive = useCallback(async () => {
     if (!client || !id) return;
     const key = liveKey;
+    const owner = generation.current;
+    const current = () => liveKeyRef.current === key && generation.current === owner;
     try {
       const answer = await viewOf(client, id, method, JSON.parse(argsKey), {});
-      if (liveKeyRef.current !== key) return;
+      if (!current()) return;
       // An answer older than the one the watch already delivered is dropped.
       setWatched((prev) =>
-        prev.index !== null && answer.index < prev.index ? prev : { ...prev, data: answer.result, index: answer.index, error: null },
+        prev.owner !== owner || (prev.index !== null && answer.index < prev.index)
+          ? prev
+          : { ...prev, data: answer.result, index: answer.index, error: null },
       );
     } catch (error) {
-      if (liveKeyRef.current !== key) return;
+      if (!current()) return;
       reportRef.current(error);
-      setWatched((prev) => ({ ...prev, error: toError(error) }));
+      setWatched((prev) => (prev.owner === owner ? { ...prev, error: toError(error) } : prev));
     }
   }, [client, id, method, argsKey, liveKey]);
 
   if (live) {
+    // Before the effect replaces a watch, the state still holds the previous one's answer:
+    // never show it for another view, arguments or session.
+    const shown =
+      client && id && enabled && watched.owner === generation.current && watched.key === liveKey
+        ? watched
+        : { ...NOT_LIVE, loading: Boolean(client && id && enabled) };
     return {
-      data: watched.data as T | undefined,
-      index: watched.index,
-      loading: watched.loading,
-      error: watched.error,
-      failure: watched.error ? describeError(watched.error) : null,
+      data: shown.data as T | undefined,
+      index: shown.index,
+      loading: shown.loading,
+      error: shown.error,
+      failure: shown.error ? describeError(shown.error) : null,
       refetch: refetchLive,
-      ended: watched.ended,
+      ended: shown.ended,
     };
   }
   return {

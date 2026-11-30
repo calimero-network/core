@@ -123,6 +123,22 @@ describe('ViewWatches', () => {
     expect(seen).toEqual(['big@1', 'big@9']);
   });
 
+  it('does not report an add that fails after its watch was closed', async () => {
+    const host = new StandIn();
+    let refuse: ((e: unknown) => void) | undefined;
+    host.apps.watchAdd = () => new Promise((_resolve, reject) => (refuse = reject));
+    const watches = new ViewWatches(host, noSleep);
+    const errors: unknown[] = [];
+    const handle = watches.watch('app', 'get', {}, { onAnswer: () => undefined, onError: (e) => errors.push(e) });
+    await settle();
+    host.conn.push('stream', { stream: 's1' });
+    await settle();
+    handle.close();
+    refuse!(new Error('401 after sign-out'));
+    await settle();
+    expect(errors).toEqual([]);
+  });
+
   it('reports an app error answer through onError and keeps watching', async () => {
     const host = new StandIn();
     const watches = new ViewWatches(host, noSleep);

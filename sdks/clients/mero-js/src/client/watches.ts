@@ -78,6 +78,8 @@ interface Entry {
 /** Reconnect backoff: 200 ms doubling up to 5 s. */
 const RETRY_BASE_MS = 200;
 const RETRY_MAX_MS = 5_000;
+/** A connection open this long counts as healthy: the next drop retries from the base delay. */
+const RETRY_HEALTHY_MS = 5_000;
 
 /** One app's watch stream and the watches it carries. */
 class AppStream {
@@ -129,6 +131,7 @@ class AppStream {
     try {
       while (this.entries.size > 0) {
         this.abort = new AbortController();
+        const opened = Date.now();
         this.setState(this.stream ? 'reconnecting' : 'connecting');
         try {
           const frames = this.host.transport.events(`apps/${encodeURIComponent(this.app)}/events`, {
@@ -136,7 +139,6 @@ class AppStream {
             signal: this.abort.signal,
           });
           for await (const frame of frames) {
-            retry = 0;
             if (this.handle(frame) === 'reset') break;
           }
         } catch (error) {
@@ -144,6 +146,9 @@ class AppStream {
           void error;
         }
         if (this.entries.size === 0) break;
+        // Frames alone do not reset the backoff: a node that sends one and drops would
+        // otherwise be reconnected to every RETRY_BASE_MS.
+        if (Date.now() - opened >= RETRY_HEALTHY_MS) retry = 0;
         const delay = Math.min(RETRY_BASE_MS * 2 ** retry, RETRY_MAX_MS);
         retry += 1;
         await this.sleep(delay);
@@ -236,7 +241,7 @@ class AppStream {
       // `index` is the app's last applied entry, the one the stream's frames carry.
       this.deliver(entry, added.answer, added.index);
     } catch (error) {
-      entry.onError?.(error);
+      if (!entry.closed) entry.onError?.(error);
     }
   }
 

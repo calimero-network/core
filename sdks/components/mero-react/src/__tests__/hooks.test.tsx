@@ -205,6 +205,41 @@ describe('calls and views', () => {
     expect(result.current.data).toBe('b1');
   });
 
+  it('useView live drops a refetch that started before its watch was replaced', async () => {
+    type Opts = { onAnswer: (a: unknown, i: number) => void };
+    const watched: Opts[] = [];
+    const reads: ((r: { index: number; result: unknown }) => void)[] = [];
+    const client = fakeClient(
+      {
+        watchView: vi.fn((_app: string, _view: string, _args: unknown, opts: Opts) => {
+          watched.push(opts);
+          return { close: vi.fn() };
+        }),
+      },
+      { apps: { view: vi.fn(() => new Promise((resolve) => reads.push(resolve))) } },
+    );
+    const { result, rerender } = renderHook(({ enabled }) => useView<string>('get', { key: 'a' }, { live: true, enabled }), {
+      wrapper: wrapper(client),
+      initialProps: { enabled: true },
+    });
+    await waitFor(() => expect(watched).toHaveLength(1));
+    let pending: Promise<void> | undefined;
+    act(() => {
+      pending = result.current.refetch();
+    });
+    // The same view and arguments, on a new watch (another session signed in, say).
+    rerender({ enabled: false });
+    expect(result.current.data).toBeUndefined();
+    rerender({ enabled: true });
+    await waitFor(() => expect(watched).toHaveLength(2));
+    await act(async () => {
+      reads[0]!({ index: 7, result: 'old session' });
+      await pending;
+    });
+    expect(result.current.data).toBeUndefined();
+    expect(result.current.loading).toBe(true);
+  });
+
   it('useView live under StrictMode holds one open watch and closes it on unmount', async () => {
     const open = new Set<number>();
     let n = 0;
