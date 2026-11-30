@@ -1421,3 +1421,222 @@ fn an_app_cannot_read_a_secret_back_through_a_reflecting_upstream() {
         "the app read the secret back through the upstream: {read:?}"
     );
 }
+
+const NEAR_AI: &str = "https://cloud-api.near.ai/v1/chat/completions";
+const NEAR_AI_KEY: &str = "sk-near-0123456789abcdef";
+
+/// An app whose release binds `NEAR_AI_API_KEY` to NEAR AI's chat completions, with a
+/// value of its own.
+fn chat_app() -> AppIdentity {
+    AppIdentity {
+        package: "com.calimero.inference".to_owned(),
+        signer: "did:key:zInference".to_owned(),
+        secrets: BTreeMap::from([(
+            "NEAR_AI_API_KEY".to_owned(),
+            BundleSecret::header(
+                "cloud-api.near.ai",
+                &["/v1/chat/completions"],
+                "authorization",
+                Some("Bearer {}"),
+            ),
+        )]),
+        own: OwnSecrets(BTreeMap::from([(
+            "NEAR_AI_API_KEY".to_owned(),
+            Zeroizing::new(NEAR_AI_KEY.to_owned()),
+        )])),
+    }
+}
+
+/// Answers with a fixed status, content type and body, handed over `piece` bytes at a time.
+#[derive(Debug)]
+struct Streams {
+    status: u16,
+    event_stream: bool,
+    body: Vec<u8>,
+    piece: usize,
+    sent: Mutex<Vec<Sent>>,
+}
+
+impl Streams {
+    fn new(status: u16, event_stream: bool, body: impl Into<Vec<u8>>) -> Arc<Self> {
+        Arc::new(Self {
+            status,
+            event_stream,
+            body: body.into(),
+            piece: 7,
+            sent: Mutex::default(),
+        })
+    }
+}
+
+impl Transport for Streams {
+    fn send(&self, _request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
+        bail!("a streamed request is sent streamed")
+    }
+
+    fn send_streamed(
+        &self,
+        request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        self.sent.lock().unwrap().push((
+            request.url.to_string(),
+            request.body.to_vec(),
+            request
+                .headers
+                .iter()
+                .map(|(n, v)| (n.clone(), v.to_string()))
+                .collect(),
+        ));
+        sink.head(self.status, self.event_stream)?;
+        for piece in self.body.chunks(self.piece) {
+            sink.chunk(piece)?;
+        }
+        Ok(())
+    }
+}
+
+fn chat_request(headers: &[(&str, &str)], body: &str) -> OutboundRequest {
+    OutboundRequest {
+        method: OutboundMethod::Post,
+        url: NEAR_AI.to_owned(),
+        headers: headers
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect(),
+        body: body.as_bytes().to_vec(),
+    }
+}
+
+const STREAMED: [(&str, &str); 2] = [
+    ("content-type", "application/json"),
+    (STREAM_HEADER, STREAM_CHAT_COMPLETIONS),
+];
+
+/// `request` sent through a run whose transport is `transport`: the response or the reason.
+fn send_chat(
+    transport: &Arc<Streams>,
+    request: &OutboundRequest,
+) -> Result<OutboundResponse, String> {
+    let run = OutboundService::with_parts(&["cloud-api.near.ai"], None, transport.clone())
+        .for_run(
+            chat_app(),
+            vec![NEAR_AI.to_owned()],
+            Some(approving(&BTreeSet::from([NEAR_AI.to_owned()]))),
+            "ctx".to_owned(),
+        )
+        .expect("the app declares a URL");
+    run.send(&borsh::to_vec(request).unwrap())
+        .map(|bytes| OutboundResponse::try_from_slice(&bytes).unwrap())
+}
+
+/// A NEAR AI stream whose content deltas are `deltas`.
+fn chat_stream(deltas: &[&str]) -> String {
+    let mut out = String::new();
+    for delta in deltas {
+        out.push_str(&format!(
+            "data: {}\n\n",
+            serde_json::json!({ "id": "c1", "choices": [{ "index": 0, "delta": { "content": delta } }] })
+        ));
+    }
+    out + "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+        data: {\"id\":\"c1\",\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n\
+        data: [DONE]\n\n"
+}
+
+#[test]
+fn a_streamed_chat_completion_asks_for_a_stream_and_answers_the_whole_completion_redacted() {
+    let (a, b) = NEAR_AI_KEY.split_at(9);
+    let transport = Streams::new(200, true, chat_stream(&["key: ", a, b, ", done"]));
+    let response = send_chat(
+        &transport,
+        &chat_request(&STREAMED, r#"{"model":"m","messages":[]}"#),
+    )
+    .expect("sent");
+
+    let sent = transport.sent.lock().unwrap();
+    assert_eq!(
+        String::from_utf8(sent[0].1.clone()).unwrap(),
+        r#"{"stream":true,"stream_options":{"include_usage":true},"model":"m","messages":[]}"#
+    );
+    let names: Vec<&str> = sent[0].2.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        ["content-type", "authorization"],
+        "the node's own header stays home"
+    );
+
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(
+        body["choices"][0]["message"]["content"],
+        "key: [redacted], done"
+    );
+    assert_eq!(body["usage"]["total_tokens"], 3);
+}
+
+#[test]
+fn a_streamed_request_answered_without_a_stream_comes_back_as_it_was() {
+    for (status, event_stream, body) in [
+        (401, false, r#"{"error":{"message":"bad key"}}"#.to_owned()),
+        (200, false, format!(r#"{{"echo":"{NEAR_AI_KEY}"}}"#)),
+        (500, true, "data: oops\n\n".to_owned()),
+    ] {
+        let transport = Streams::new(status, event_stream, body.clone());
+        let response = send_chat(&transport, &chat_request(&STREAMED, "{}")).expect("sent");
+        assert_eq!(response.status, status);
+        assert_eq!(
+            String::from_utf8(response.body).unwrap(),
+            body.replace(NEAR_AI_KEY, "[redacted]")
+        );
+    }
+}
+
+#[test]
+fn a_stream_the_node_cannot_read_fails_as_a_bad_stream() {
+    for body in [
+        chat_stream(&["cut"]).replace("data: [DONE]\n\n", ""),
+        "data: {\n\n".to_owned(),
+        format!("data: {}", "x".repeat(MAX_STREAM_EVENT)),
+    ] {
+        let transport = Streams::new(200, true, body);
+        let reason = send_chat(&transport, &chat_request(&STREAMED, "{}")).expect_err("failed");
+        assert_eq!(
+            reason,
+            "the request to cloud-api.near.ai failed: bad stream"
+        );
+    }
+    let transport = Streams::new(200, true, "data: {}\n\n".repeat(MAX_RESPONSE_BODY / 10 + 1));
+    let reason = send_chat(&transport, &chat_request(&STREAMED, "{}")).expect_err("failed");
+    assert_eq!(reason, "the request to cloud-api.near.ai failed: too large");
+}
+
+#[test]
+fn a_stream_is_asked_for_only_of_a_json_post_that_leaves_the_stream_fields_to_the_node() {
+    let json = ("content-type", "application/json");
+    for (headers, body, why) in [
+        (vec![json, (STREAM_HEADER, "messages")], "{}", "takes"),
+        (STREAMED.to_vec(), r#"{"stream":false}"#, "the node sets"),
+        (
+            STREAMED.to_vec(),
+            r#"{"stream_options":{}}"#,
+            "the node sets",
+        ),
+        (STREAMED.to_vec(), "[]", "not an object"),
+        (
+            vec![("content-type", "text/plain"), STREAMED[1]],
+            "{}",
+            "JSON body",
+        ),
+    ] {
+        let transport = Streams::new(200, true, chat_stream(&[]));
+        let reason = send_chat(&transport, &chat_request(&headers, body)).expect_err("refused");
+        assert!(reason.contains(why), "{headers:?} {body}: {reason}");
+        assert!(transport.sent.lock().unwrap().is_empty());
+    }
+    let transport = Streams::new(200, true, chat_stream(&[]));
+    let mut get = chat_request(&STREAMED, "");
+    get.method = OutboundMethod::Get;
+    let reason = send_chat(&transport, &get).expect_err("refused");
+    assert!(reason.contains("with a POST"), "{reason}");
+}

@@ -316,3 +316,93 @@ fn the_retry_key_is_stable_per_request_and_differs_across_apps_and_prompts() {
         "the log position is not sent as is"
     );
 }
+
+/// `message` as NEAR AI streams it: a role chunk, reasoning, the content three characters
+/// at a time, each tool call's arguments in pieces, then `finish_reason`, usage and `[DONE]`.
+fn streamed(message: &Value, finish_reason: &str) -> Vec<u8> {
+    let event = |choices: Value, usage: Value| {
+        let chunk = json!({
+            "id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1_764_200_000,
+            "model": "qwen/qwen3.8-27b-fp8", "choices": choices, "usage": usage
+        });
+        format!("data: {chunk}\n\n")
+    };
+    let delta = |delta: Value| {
+        event(
+            json!([{ "index": 0, "delta": delta, "finish_reason": null }]),
+            Value::Null,
+        )
+    };
+    let mut out = delta(json!({ "role": "assistant", "content": "" }));
+    out += &delta(json!({ "reasoning_content": "Let me think about this." }));
+    let content: Vec<char> = message["content"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .collect();
+    for piece in content.chunks(3) {
+        out += &delta(json!({ "content": piece.iter().collect::<String>() }));
+    }
+    for (index, call) in message["tool_calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        out += &delta(json!({ "tool_calls": [{
+            "index": index, "id": call["id"], "type": "function",
+            "function": { "name": call["function"]["name"], "arguments": "" }
+        }] }));
+        let arguments: Vec<char> = call["function"]["arguments"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .collect();
+        for piece in arguments.chunks(5) {
+            out += &delta(json!({ "tool_calls": [{
+                "index": index, "function": { "arguments": piece.iter().collect::<String>() }
+            }] }));
+        }
+    }
+    out += &event(
+        json!([{ "index": 0, "delta": {}, "finish_reason": finish_reason }]),
+        Value::Null,
+    );
+    out += &event(
+        json!([]),
+        json!({ "prompt_tokens": 12, "completion_tokens": 30, "total_tokens": 42 }),
+    );
+    (out + "data: [DONE]\n\n").into_bytes()
+}
+
+#[test]
+fn a_streamed_answer_as_the_node_reads_it_is_the_answer_a_whole_one_is() {
+    let tool_only = json!({ "role": "assistant", "content": null, "tool_calls": [ticket_call()] });
+    for (message, finish_reason) in [
+        (assistant(json!("Paris is the capital of France.")), "stop"),
+        (tool_only, "tool_calls"),
+        (assistant(json!(null)), "length"),
+    ] {
+        let (status, body) =
+            calimero_outbound::chat_completion_from_stream(&streamed(&message, finish_reason))
+                .expect("a stream the node reads");
+        assert_eq!(
+            answer(status, &body),
+            answer(200, &completion(message.clone(), finish_reason)),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn an_error_mid_stream_reaches_the_app_as_an_error_status() {
+    let stream = b"data: {\"error\":{\"message\":\"Rate limit exceeded\",\"type\":\"rate_limit_exceeded\"}}\n\n";
+    let (status, body) = calimero_outbound::chat_completion_from_stream(stream).expect("read");
+    assert_eq!(
+        answer(status, &body),
+        Err(Error::Status {
+            status: 429,
+            message: Some("Rate limit exceeded".into())
+        })
+    );
+}

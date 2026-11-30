@@ -29,6 +29,8 @@ thiserror.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 calimero-app-build.workspace = true
 calimero-sdk = { workspace = true, features = ["testing"] }
+# The node's reading of a streamed answer, checked against this crate's reading of a whole one.
+calimero-outbound.workspace = true
 
 [lints]
 workspace = true

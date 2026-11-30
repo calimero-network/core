@@ -57,7 +57,7 @@ name the guest wrote; the guest gets the refusal's words (`log_tests`).
 
 A failed request reaches the guest and the `outbound request failed` log line (which
 ships to the operator) only as its `FailureKind` (`timeout`, `connect`, `too large`,
-`redirect`, `other`), never in the transport's words, which can quote the request.
+`redirect`, `bad stream`, `other`), never in the transport's words, which can quote the request.
 
 Redaction (`src/redact.rs`) replaces each secret a request carried in the response
 body, as sent and in the encodings an API commonly
@@ -65,8 +65,8 @@ echoes: hex (lower, upper), base64 (standard and URL-safe, padded or not, and th
 part the secret alone decides inside a longer base64 value such as Basic
 credentials), percent-encoding (RFC 3986 either case, `encodeURIComponent`, form)
 and JSON string escapes (`serde_json`, Python's ASCII-only, PHP's `\/`). The
-patterns are built once per request into one leftmost-longest Aho-Corasick scan;
-responses are read whole, so a match never spans chunks. Bounds:
+patterns are built once per request into one leftmost-longest Aho-Corasick scan over
+the whole body. Bounds:
 `MAX_SECRETS_PER_REQUEST` (32 distinct values, more is refused),
 `PATTERNS_PER_SECRET` (20), encodings only for a secret of
 `MIN_ENCODED_SECRET_BYTES` (8) to `MAX_ENCODED_SECRET_BYTES` (4096) bytes.
@@ -75,6 +75,17 @@ transformation (another or a nested encoding, mixed-case hex, compression,
 encryption), a hash or MAC of a secret, and a partial echo (a prefix, a suffix, a
 slice). Bindings keep the app from placing a secret where it is echoed; what the
 key may do at its bound host is still the app's to use.
+
+Streamed chat completions (`src/chat_stream.rs`): a request carrying
+`STREAM_HEADER: chat-completions` (`calimero_primitives::outbound`) loses that header,
+gets `"stream":true,"stream_options":{"include_usage":true}` spliced into its JSON body
+(a POST whose body sets neither), and goes out through `Transport::send_streamed`. A 2xx
+`text/event-stream` answer is read event by event (`MAX_STREAM_EVENT` each, the whole
+under `MAX_RESPONSE_BODY`) into the non-streamed completion the guest would have got;
+its content goes through `StreamRedactor`, which holds back the last `longest pattern - 1`
+bytes so a secret split across deltas is still caught, and `[DONE]` releases the rest. A
+mid-stream `{"error"}` answers its status; any other answer passes through as it came; a
+stream cut short or malformed fails as `FailureKind::Stream`.
 
 - `OutboundService::from_settings` → `for_run(app, declared, approval, context)`;
   `for_run_counted(.., sent, audit)` also counts each request handed to the transport

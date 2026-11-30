@@ -833,6 +833,7 @@ name = "calimero-connector-nearai"
 version = "0.0.0"
 dependencies = [
  "calimero-app-build",
+ "calimero-outbound",
  "calimero-sdk",
  "hex",
  "serde",

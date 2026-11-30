@@ -70,6 +70,13 @@ pub const SECRET_PLACEHOLDER: &str = "{{secret:";
 pub const SECRETS_DOCS: &str =
     "https://calimero-network.github.io/core/build/guides/outbound/#secrets";
 
+/// A request header the node takes rather than sends: [`STREAM_CHAT_COMPLETIONS`] has it
+/// stream an OpenAI-compatible chat completion and answer the completion whole.
+pub const STREAM_HEADER: &str = "calimero-stream";
+
+/// [`STREAM_HEADER`]'s value for an OpenAI-compatible chat completion.
+pub const STREAM_CHAT_COMPLETIONS: &str = "chat-completions";
+
 /// The methods a request may use. Append only: the borsh tag is the index.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "borsh", derive(BorshDeserialize, BorshSerialize))]

@@ -240,6 +240,16 @@ replicas apply the diff the call wrote; they never repeat the request and never
 see its response. Store the decision, not the response.
 </Aside>
 
+## Streamed chat completions
+
+A request to an OpenAI-compatible chat completions API may carry the header `calimero-stream: chat-completions`.
+The node takes that header off, asks the API for a stream (`"stream": true` and `"stream_options": {"include_usage": true}`, spliced first into the JSON body, which may set neither), and reads the server-sent events as they arrive.
+The app still gets one response: the completion a request without a stream would have answered (`choices[0].message` with its `content` and `tool_calls`, `finish_reason`, `usage`), status 200.
+An error the API sends after the stream began comes back as its status (429 for `rate_limit_exceeded`, 400 for `invalid_request_error`, else 502) and its `{"error": ...}`; any other status or body comes back as it came.
+Content is redacted as it arrives, so a secret split across chunks is still replaced, and the assembled body is redacted again like any other.
+A stream cut short, malformed or with one event over 64 KiB fails as `bad stream`; the whole stream is bounded by the 1 MiB response limit.
+Only a POST with a JSON body may ask for one.
+
 ## Approving the prefixes
 
 The organization's data is what a call can send, so the organization agrees to

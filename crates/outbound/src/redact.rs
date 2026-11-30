@@ -17,8 +17,9 @@
 //!
 //! One Aho-Corasick automaton holds every pattern of every secret, so the scan
 //! is linear in the bytes scanned, leftmost-longest so a padded form wins over
-//! its unpadded prefix. A response is read whole before it is redacted (no
-//! streaming), so no match is split across chunks.
+//! its unpadded prefix. A body is redacted whole; text that arrives in pieces (a
+//! streamed answer's content) goes through [`StreamRedactor`], which holds back
+//! what could still begin a match.
 //!
 //! **Not covered**, so this is defence in depth, not a guarantee: any other
 //! transformation (another encoding, nested or double encodings, mixed-case hex,
@@ -176,8 +177,10 @@ impl StreamRedactor<'_> {
     }
 
     /// The redacted rest, once no piece follows.
-    pub(crate) fn finish(self) -> String {
-        let rest = self.redactor.redact(self.held.into_bytes());
+    pub(crate) fn finish(&mut self) -> String {
+        let rest = self
+            .redactor
+            .redact(std::mem::take(&mut self.held).into_bytes());
         // SAFETY: valid text with whole matches replaced by ASCII is valid text.
         String::from_utf8(rest).expect("redacted text is UTF-8")
     }
