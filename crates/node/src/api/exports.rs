@@ -202,18 +202,25 @@ pub async fn export_run(
         .buffered(RUN_EXPORT_READS)
         .collect()
         .await;
-    let (files, _missing) = sort_exports(&ids, results)?;
-    Ok(Json(PipelineRunExport { files }))
+    let (files, missing) = sort_exports(&ids, results)?;
+    Ok(Json(PipelineRunExport { files, missing }))
 }
 
-/// The files of `results` (one per id of `ids`, in order), and the ids of those that are gone.
+/// The files of `results` (one per id of `ids`, in order), and the ids of those that are gone;
+/// any other refusal fails the export.
 fn sort_exports(
     ids: &[String],
     results: Vec<Result<FileExport, ApiError>>,
 ) -> Result<(Vec<FileExport>, Vec<String>), ApiError> {
-    let _ = ids;
-    let files = results.into_iter().collect::<Result<_, _>>()?;
-    Ok((files, Vec::new()))
+    let (mut files, mut missing) = (Vec::new(), Vec::new());
+    for (id, result) in ids.iter().zip(results) {
+        match result {
+            Ok(file) => files.push(file),
+            Err(e) if e.status == 404 => missing.push(id.clone()),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((files, missing))
 }
 
 /// Segment `k` of a sealed file's ciphertext, raw: from this node's store, else a replica's.
@@ -248,10 +255,13 @@ pub struct FileExport {
     wrapped: String,
 }
 
-/// What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files the run's steps made.
+/// What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files the run's final steps
+/// made, and the ids of those the app no longer holds.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PipelineRunExport {
     files: Vec<FileExport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    missing: Vec<String>,
 }
 
 #[cfg(test)]

@@ -8094,21 +8094,29 @@ public enum Components {
                 case run
             }
         }
-        /// What `POST /apps/{app}/pipeline-runs/{run}/export` answers: every file the run's steps made, each as a file export answers it.
+        /// What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files of the run's final steps, each as a file export answers it, and the ids of those the app no longer holds (`missing`).
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineRunExport`.
         public struct PipelineRunExport: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/PipelineRunExport/files`.
             public var files: [Components.Schemas.FileExport]
+            /// - Remark: Generated from `#/components/schemas/PipelineRunExport/missing`.
+            public var missing: [Swift.String]?
             /// Creates a new `PipelineRunExport`.
             ///
             /// - Parameters:
             ///   - files:
-            public init(files: [Components.Schemas.FileExport]) {
+            ///   - missing:
+            public init(
+                files: [Components.Schemas.FileExport],
+                missing: [Swift.String]? = nil
+            ) {
                 self.files = files
+                self.missing = missing
             }
             public enum CodingKeys: String, CodingKey {
                 case files
+                case missing
             }
         }
         /// `GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.

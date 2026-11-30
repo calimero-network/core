@@ -30,16 +30,20 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * What `POST /apps/{app}/pipeline-runs/{run}/export` answers: every file the run's steps made, each as a file export answers it.
+ * What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files of the run's final steps, each as a file export answers it, and the ids of those the app no longer holds (`missing`).
  *
  * @param files 
+ * @param missing 
  */
 @Serializable
 
 data class PipelineRunExport (
 
     @SerialName(value = "files")
-    val files: kotlin.collections.List<FileExport>
+    val files: kotlin.collections.List<FileExport>,
+
+    @SerialName(value = "missing")
+    val missing: kotlin.collections.List<kotlin.String>? = null
 
 ) {
 

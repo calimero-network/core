@@ -4098,7 +4098,9 @@ async fn a_run_export_holds_back_the_files_the_pipeline_does_not_name() {
     assert_eq!(status, 200, "{answer}");
     let got = exported_ids(&answer);
     assert_eq!(got, finals, "{answer}");
-    assert!(output_ids(&done, "a").iter().all(|id| !got.contains(id)));
+    let held = output_ids(&done, "a");
+    assert!(!held.is_empty(), "{done}");
+    assert!(held.iter().all(|id| !got.contains(id)), "{answer}");
 }
 
 /// A run export takes one export of the account's budget, which single-file exports share.

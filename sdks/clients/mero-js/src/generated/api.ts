@@ -5049,9 +5049,10 @@ export interface components {
         PipelineCancelled: {
             run: string;
         };
-        /** @description What `POST /apps/{app}/pipeline-runs/{run}/export` answers: every file the run's steps made, each as a file export answers it. */
+        /** @description What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files of the run's final steps, each as a file export answers it, and the ids of those the app no longer holds (`missing`). */
         PipelineRunExport: {
             files: components["schemas"]["FileExport"][];
+            missing?: string[];
         };
         /** @description `GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first. */
         PipelineRunList: {

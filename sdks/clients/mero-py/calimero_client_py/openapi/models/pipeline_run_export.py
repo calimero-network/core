@@ -6,7 +6,9 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
 from typing import cast
+from typing import Union
 
 if TYPE_CHECKING:
     from ..models.file_export import FileExport
@@ -17,14 +19,16 @@ T = TypeVar("T", bound="PipelineRunExport")
 
 @_attrs_define
 class PipelineRunExport:
-    """What `POST /apps/{app}/pipeline-runs/{run}/export` answers: every file the run's steps made, each as a file export
-    answers it.
+    """What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files of the run's final steps, each as a file
+    export answers it, and the ids of those the app no longer holds (`missing`).
 
         Attributes:
             files (list['FileExport']):
+            missing (Union[Unset, list[str]]):
     """
 
     files: list["FileExport"]
+    missing: Union[Unset, list[str]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -35,6 +39,10 @@ class PipelineRunExport:
             files_item = files_item_data.to_dict()
             files.append(files_item)
 
+        missing: Union[Unset, list[str]] = UNSET
+        if not isinstance(self.missing, Unset):
+            missing = self.missing
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -42,6 +50,8 @@ class PipelineRunExport:
                 "files": files,
             }
         )
+        if missing is not UNSET:
+            field_dict["missing"] = missing
 
         return field_dict
 
@@ -57,8 +67,11 @@ class PipelineRunExport:
 
             files.append(files_item)
 
+        missing = cast(list[str], d.pop("missing", UNSET))
+
         pipeline_run_export = cls(
             files=files,
+            missing=missing,
         )
 
         pipeline_run_export.additional_properties = d

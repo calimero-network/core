@@ -91,9 +91,17 @@ pub struct RunExport<'a> {
     secret: Zeroizing<[u8; 32]>,
     /// By file id; `None` from a node without the route, which is then asked file by file.
     files: Option<HashMap<String, FileExport>>,
+    /// The ids of the run's final outputs the app no longer holds.
+    missing: Vec<String>,
 }
 
 impl RunExport<'_> {
+    /// The run's final outputs the app no longer holds, which the export leaves out.
+    #[must_use]
+    pub fn missing(&self) -> &[String] {
+        &self.missing
+    }
+
     /// Whether the run's export names `id`; a node without the route is asked file by file.
     #[must_use]
     pub fn holds(&self, id: &str) -> bool {
@@ -187,16 +195,19 @@ impl Client {
             .apps()
             .exports_export_run(app, run, &hex::encode(public))
             .await;
-        let files = match asked {
-            Ok(answer) => Some(
-                (answer.files.into_iter())
-                    .map(|f| (f.id.clone(), f))
-                    .collect(),
+        let (files, missing) = match asked {
+            Ok(answer) => (
+                Some(
+                    (answer.files.into_iter())
+                        .map(|f| (f.id.clone(), f))
+                        .collect(),
+                ),
+                answer.missing.unwrap_or_default(),
             ),
             // A node without the route answers a bare 404; a node with it names `NOT_FOUND`.
             Err(Error::Api {
                 status: 404, code, ..
-            }) if code != "NOT_FOUND" => None,
+            }) if code != "NOT_FOUND" => (None, Vec::new()),
             Err(e) => return Err(e),
         };
         Ok(RunExport {
@@ -204,6 +215,7 @@ impl Client {
             app,
             secret,
             files,
+            missing,
         })
     }
 
@@ -576,7 +588,10 @@ mod tests {
                 ("POST", ["pipeline-runs", "r", "export"]) => {
                     let file = self.file.as_ref().unwrap();
                     let id = hex::encode(file_id(&file.listed));
-                    Outcome::Say(200, json!({ "files": [file.export(&id, recipient(body))] }))
+                    Outcome::Say(
+                        200,
+                        json!({ "files": [file.export(&id, recipient(body))], "missing": ["gone"] }),
+                    )
                 }
                 ("GET", [_, "segments", k]) => Outcome::Bytes(
                     self.file.as_ref().unwrap().segments[k.parse::<usize>().unwrap()].clone(),
@@ -1122,6 +1137,7 @@ mod tests {
         let plain = data(TWO_SEGMENTS);
         let (client, mock, id) = exporting(&plain).await;
         let run = client.export_run("app", "r").await.unwrap();
+        assert_eq!(run.missing(), ["gone"]);
         for _ in 0..2 {
             let mut out = Vec::new();
             let done = run.file_to(&id, &mut out).await.unwrap();

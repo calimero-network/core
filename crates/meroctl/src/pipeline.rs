@@ -178,7 +178,7 @@ async fn download_outputs(env: &Env, app: &str, run: &str, out: &Path) -> eyre::
             written.push(crate::file::download_output(&export, id, &path).await?);
         }
     }
-    Ok(json!({ "files": written }))
+    Ok(json!({ "files": written, "missing": export.missing() }))
 }
 
 /// The `(step, file id, sha256)` of every output the receipt names.
@@ -231,7 +231,9 @@ async fn receipt(
     if checked.iter().any(|c| c["matches"] != true) {
         bail!("an output does not match its receipt: {}", json!(checked));
     }
-    Ok(json!({ "verified": true, "node": answer.node, "outputs": checked }))
+    Ok(
+        json!({ "verified": true, "node": answer.node, "outputs": checked, "missing": export.missing() }),
+    )
 }
 
 fn split(arg: &str) -> eyre::Result<(&str, &str)> {

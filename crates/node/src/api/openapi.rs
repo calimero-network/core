@@ -997,8 +997,8 @@ fn components() -> Vec<Component> {
         .of::<super::pipelines::PipelineCancelled>(),
         component(
             "PipelineRunExport",
-            "What `POST /apps/{app}/pipeline-runs/{run}/export` answers: every file the run's steps made, each as a file export answers it.",
-            "{ files: #FileExport[] }",
+            "What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files of the run's final steps, each as a file export answers it, and the ids of those the app no longer holds (`missing`).",
+            "{ files: #FileExport[], missing?: string[] }",
         )
         .of::<super::exports::PipelineRunExport>(),
         component(
