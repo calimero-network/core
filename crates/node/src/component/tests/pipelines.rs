@@ -2658,17 +2658,22 @@ fn a_start_whose_input_key_is_gone_is_refused() {
 #[test]
 fn a_run_whose_input_key_is_gone_can_never_read_it() {
     let mut w = World::new();
+    let signer = job_key(1);
     let _a = granted_start(&mut w, "first", &["a"], &grant(7, &[(INPUT, 9)]));
-    w.start("r1");
+    let _d = start_step(&mut w, "first", "a");
+    let step = "first.a.0";
     assert!(
-        !w.r.machine.inputs_lost(&w.record("r1")),
+        !w.r.machine.inputs_lost(&w.record(step)),
         "the key is alive"
     );
-    let _s = decide(&mut w, "first", "a", StepVerdict::Skipped);
+    let _at = w.assign(step, &signer);
+    let entry = trapped(&w, step, &signer);
+    let fin = w.finish(entry);
+    assert_eq!(fin.status, Status::Ok, "{fin:?}");
     let end = end_ms(&w, "first");
     let _w = sweep(&mut w, end + DAY);
     assert!(w.r.machine.run_key("first").is_none());
-    assert!(w.r.machine.inputs_lost(&w.record("r1")), "the key is gone");
+    assert!(w.r.machine.inputs_lost(&w.record(step)), "the key is gone");
 }
 
 #[test]
@@ -2784,4 +2789,96 @@ fn a_file_entry_cannot_claim_a_run_key() {
     });
     assert_eq!(a.status, Status::Ok, "{a:?}");
     assert_eq!(scope_of(&w, 5), None);
+}
+
+#[test]
+fn another_runs_final_output_taken_as_an_input_keeps_the_file_key_and_survives_the_release() {
+    let mut w = World::new();
+    let signer = job_key(1);
+    let _a = granted_start(&mut w, "first", &["a"], &grant(7, &[]));
+    let _d = start_step(&mut w, "first", "a");
+    let _at = w.assign("first.a.0", &signer);
+    let fin = w.finish(done_with(&w, "first.a.0", &signer, 3));
+    assert_eq!(fin.status, Status::Ok, "{fin:?}");
+    let before = wrap_of(&w, 3);
+    assert_eq!(scope_of(&w, 3), None, "a final output is under the app key");
+
+    let mut entry = start_entry("second", &["a"]);
+    entry.inputs = BTreeMap::from([("in".to_owned(), vec![fid(3)])]);
+    entry.run_key = Some(grant(8, &[(3, 9)]));
+    let b = retained_start(&mut w, entry, &["a"]);
+    assert_eq!(b.status, Status::Ok, "{b:?}");
+    assert_eq!(
+        scope_of(&w, 3),
+        None,
+        "the final output was not moved under B's key"
+    );
+    assert_eq!(wrap_of(&w, 3), before);
+
+    let _s = decide(&mut w, "second", "a", StepVerdict::Skipped);
+    let end = end_ms(&w, "second");
+    let _w = sweep(&mut w, end + DAY);
+    assert!(w.r.machine.run_key("second").is_none(), "B's key is gone");
+    assert_eq!(scope_of(&w, 3), None);
+    assert_eq!(wrap_of(&w, 3), before, "still opens with the app key");
+}
+
+#[test]
+fn an_app_reference_to_a_file_under_a_run_key_counts_for_nothing() {
+    let mut w = World::new();
+    let _a = granted_start(&mut w, "first", &["a"], &grant(7, &[(INPUT, 9)]));
+    assert_eq!(scope_of(&w, INPUT).as_deref(), Some("first"));
+    let pinned = refs(&w, INPUT);
+    let bytes = super::call(w.last, None, vec![store_ref("late", INPUT)]);
+    w.last += 1;
+    let stored = w.r.apply(w.last, &bytes);
+    assert!(!stored.conflict, "{stored:?}");
+    assert_eq!(
+        refs(&w, INPUT),
+        pinned,
+        "the app's reference is not counted"
+    );
+    let _s = decide(&mut w, "first", "a", StepVerdict::Skipped);
+    let end = end_ms(&w, "first");
+    let _w = sweep(&mut w, end + DAY + HOUR + 1);
+    assert!(!has_file(&w, INPUT), "released and forgotten with its key");
+}
+
+#[test]
+fn a_start_whose_input_is_under_a_run_key_but_brings_no_key_is_refused() {
+    let mut w = World::new();
+    let _a = granted_start(&mut w, "first", &["a"], &grant(7, &[(INPUT, 9)]));
+    assert_eq!(scope_of(&w, INPUT).as_deref(), Some("first"));
+    let b = begin_retaining(&mut w, "second", &["a"], &["a"]);
+    assert_eq!(why(&b), INPUT_NOT_HELD);
+    assert_eq!(
+        w.r.machine.run_key("first").unwrap().holders,
+        BTreeSet::from(["first".to_owned()]),
+        "the refused start holds nothing"
+    );
+}
+
+#[test]
+fn a_compute_runs_output_taken_as_an_input_keeps_the_file_key() {
+    let mut w = World::new();
+    let signer = job_key(1);
+    w.start("r1");
+    let _at = w.assign("r1", &signer);
+    let done = w.done("r1", &signer);
+    let fin = w.finish(done);
+    assert_eq!(fin.status, Status::Ok, "{fin:?}");
+    let before = wrap_of(&w, 1);
+    assert_eq!(refs(&w, 1), 0, "an output nothing refers to");
+
+    let mut entry = start_entry("second", &["a"]);
+    entry.inputs = BTreeMap::from([("in".to_owned(), vec![fid(1)])]);
+    entry.run_key = Some(grant(8, &[(1, 9)]));
+    let b = retained_start(&mut w, entry, &["a"]);
+    assert_eq!(b.status, Status::Ok, "{b:?}");
+    assert_eq!(
+        scope_of(&w, 1),
+        None,
+        "a run's output is not an upload to move"
+    );
+    assert_eq!(wrap_of(&w, 1), before);
 }
