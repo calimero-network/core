@@ -1232,6 +1232,9 @@ impl Node {
             config.data_dir.join("components"),
             &component::component_cache_key(&cluster_key),
         )?);
+        wasm.observe_phases(Arc::new(|phase, took| {
+            crate::metrics::run_phase(phase.into(), took);
+        }));
         let compute_wasm = Arc::new(calimero_app_engine_wasmtime::WasmtimeEngine::for_compute()?);
         let clock = Clock::new(config.clock_offset_ms);
         let quoter = crate::attest::Quoter::new(config.attestation);
