@@ -1353,6 +1353,27 @@ mod tests {
         }
     }
 
+    /// An import needs passkey scopes only for a slice that records a passkey's site: one that
+    /// records none, as every slice a release written since makes, imports below it.
+    #[test]
+    fn an_import_needs_passkey_scopes_only_for_a_recorded_site() {
+        let import = |records: Value| {
+            entry(
+                json!({ "op": "importHolder", "holder": { "kind": "org", "id": "org" },
+                "slice": { "holder": { "kind": "org", "id": "org" }, "accounts": [{
+                    "accountId": "a", "name": "a", "createdAt": 1, "passkeys": [],
+                    "passkeyRpIds": records }], "apps": {}, "bundles": {}, "packages": {} },
+                "slice_sha256": "ab", "public_key": "cd", "seed": 1, "apps": [], "at": 1,
+                "proof": null }),
+            )
+        };
+        assert_eq!(import(json!({})).features(), [Feature::BackupKeys]);
+        assert_eq!(
+            import(json!({ "k": "https://site.example.com" })).features(),
+            [Feature::BackupKeys, Feature::PasskeyScopes]
+        );
+    }
+
     /// An approval or upgrade whose class carries `pinsLineage` names the feature: an
     /// earlier release cannot decode the reason.
     #[test]

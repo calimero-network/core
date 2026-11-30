@@ -18292,7 +18292,6 @@ fn a_removed_passkey_forgets_its_relying_party() {
 #[test]
 fn an_import_carries_its_passkeys_relying_parties() {
     use super::{BackupHolder, ImportedApp};
-    use crate::types::UNKNOWN_RP_ID;
     let old = lineage_fixture();
     let holder = BackupHolder::Org("org".into());
     let mut slice = old.state.holder_slice(&holder);
@@ -18347,7 +18346,7 @@ fn an_import_carries_its_passkeys_relying_parties() {
     for (slice, origins, want) in [
         (&slice, false, Some("notes.example.com")),
         (&legacy, false, None),
-        (&legacy, true, Some(UNKNOWN_RP_ID)),
+        (&legacy, true, None),
     ] {
         let mut m = SystemMachine::default();
         let _ok = m.run_unproven(genesis(Governance::default())).unwrap();

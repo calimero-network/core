@@ -24,6 +24,8 @@ const KV: &str = "com.test.kv";
 /// A customer's own site for one store.
 const SITE: &str = "https://flags.acme.example";
 const SITE_RP: &str = "flags.acme.example";
+/// Another store's site under the same rp-id.
+const SIBLING: &str = "https://x.flags.acme.example";
 
 /// The flow a store's owner runs for a site of theirs: register it, let a
 /// person who signed up there in, and that person's session reaches this store
@@ -611,6 +613,54 @@ async fn a_passkey_signs_in_only_under_the_relying_party_it_was_registered_under
     let again = c.client(1).sign_in(&mut alice_pk).await.unwrap();
     let claims = calimero_identity::peek_session(&again.session_token).unwrap();
     assert_eq!((claims.app, claims.origin), (None, None));
+
+    // Another site under the same rp-id is another site: its passkey does not answer here.
+    let other = alice
+        .apps()
+        .create(typed(json!({ "name": "other", "package": KV, "org": org })))
+        .await
+        .unwrap()
+        .app_id;
+    let _ok = alice
+        .apps()
+        .origin_add(&other, SIBLING, Some(SITE_RP), Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let mut sibling_pk = SoftAuthenticator::new(SITE_RP, SIBLING);
+    let _s = c
+        .client(2)
+        .sign_up_at(&mut sibling_pk, "dave", Some(SIBLING))
+        .await
+        .unwrap();
+    let mut here = SoftAuthenticator::with_key(&sibling_pk, SITE_RP, SITE);
+    let e = c.client(1).sign_in(&mut here).await.unwrap_err();
+    assert_eq!(status(&e), 401, "{e}");
+}
+
+/// A passkey made on a package's frontend the cluster serves, under the cluster's own rp-id,
+/// answers there alone: the frontend's code never gets a key for the cluster's own pages.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passkey_made_on_a_served_frontend_never_signs_in_to_the_console() {
+    let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    into_catalog(&c, release(KV, "1.0.0")).await;
+    let port = url::Url::parse(&c.urls[2]).unwrap().port().unwrap();
+    let frontend = format!(
+        "http://{}.localhost:{port}",
+        calimero_node::app_host::label(KV)
+    );
+    let mut pk = SoftAuthenticator::new("localhost", &frontend);
+    let _s = c
+        .client(2)
+        .sign_up_at(&mut pk, "carol", Some(&frontend))
+        .await
+        .unwrap();
+    let again = c.client(2).sign_in(&mut pk).await.unwrap();
+    let claims = calimero_identity::peek_session(&again.session_token).unwrap();
+    assert_eq!(claims.app.as_deref(), Some(KV));
+
+    let mut on_console = SoftAuthenticator::with_key(&pk, "localhost", crate::common::ORIGIN);
+    let e = c.client(0).sign_in(&mut on_console).await.unwrap_err();
+    assert_eq!(status(&e), 401, "{e}");
 }
 
 /// `store`'s manager registers [`SITE`] for it, and `name` signs up there.
