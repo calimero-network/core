@@ -43,6 +43,10 @@ bench = false
 name = "guest_memory"
 harness = false
 
+[[bench]]
+name = "run_phases"
+harness = false
+
 [features]
 # Exposes `WasmtimeEngine::with_pool_size` to integration tests.
 testing = []
