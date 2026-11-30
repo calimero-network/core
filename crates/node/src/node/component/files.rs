@@ -56,6 +56,8 @@ pub(in crate::node) const MAX_RUN_OPEN_BYTES: usize = 256 << 20;
 pub(in crate::node) const MAX_PENDING_FILE_BYTES: usize = 256 << 20;
 /// Bytes of the account id a peer names as a file's uploader.
 const MAX_UPLOADER_BYTES: usize = 128;
+/// Joins an account and a pipeline key's id in the name that key's uploads are recorded under.
+const KEY_UPLOADER_SEP: char = '#';
 /// The bytes being pushed to replicas at once, across all calls of the node.
 pub(in crate::node) const MAX_PUSH_BYTES: usize = 512 << 20;
 /// What an open reader holds at most: a segment's ciphertext and the plaintext it opens to.
@@ -1289,6 +1291,17 @@ pub(super) fn stored_of_blobs(blobs: &[Blob]) -> Stored {
         segments: named(true),
         ..Stored::default()
     }
+}
+
+/// The name a pipeline key's uploads are recorded under: its account and its id, so the key's
+/// files are its own and a start can tell them from the account's.
+pub(crate) fn key_uploader(account: &str, key_id: &str) -> String {
+    format!("{account}{KEY_UPLOADER_SEP}{key_id}")
+}
+
+/// Whether `who` is [`key_uploader`]'s name.
+pub(crate) fn is_key_uploader(who: &str) -> bool {
+    who.contains(KEY_UPLOADER_SEP)
 }
 
 /// Whether a peer's uploader is an account id: printable ASCII, at most [`MAX_UPLOADER_BYTES`].

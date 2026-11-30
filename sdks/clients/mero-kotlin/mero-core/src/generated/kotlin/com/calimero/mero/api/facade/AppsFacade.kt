@@ -1142,7 +1142,7 @@ class AppsFacade internal constructor(
     /**
      * An app's pipeline runs
      *
-     * The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files.
+     * The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -1159,7 +1159,7 @@ class AppsFacade internal constructor(
     /**
      * Retry a pipeline run
      *
-     * The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `idempotencyKey` as on a start.
+     * The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -1179,7 +1179,7 @@ class AppsFacade internal constructor(
     /**
      * Start a pipeline run
      *
-     * The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it. With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
+     * The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
      *
      * **Who:** signed in (a session or an API key).
      *

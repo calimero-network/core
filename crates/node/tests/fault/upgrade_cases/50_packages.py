@@ -70,6 +70,7 @@ class Packages(DeepCase):
 class ReleaseVisibility(DeepCase):
     name = "release-visibility"
     area = "Packages"
+    until = "1.0.0-rc.38"
     seeds = ("kv-b 1.0.0 installed from the registry by an account whose organization holds a second member, "
              "who never installed it (a release recorded before it was public or private)")
     verifies = ("the release from before keeps exactly its rule: the member lists it on every node and, on the "

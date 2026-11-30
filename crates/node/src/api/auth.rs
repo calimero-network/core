@@ -6,6 +6,8 @@
 )]
 use super::*;
 
+/// The most pipelines one API key names.
+const MAX_KEY_PIPELINES: usize = 64;
 /// The most confirm calls one API key's consent approves with it (`then`).
 const MAX_KEY_FOLLOW_UPS: usize = 4;
 /// The most bytes those calls take as JSON, so the key's entry and each call's stay small.
@@ -1422,6 +1424,9 @@ pub(super) struct ApiKeyBody {
     apps: Option<Vec<String>>,
     #[serde(default)]
     methods: Option<Vec<String>>,
+    /// Pipelines of `apps` the key runs, and nothing else besides `methods`.
+    #[serde(default)]
+    pipelines: Option<Vec<String>>,
     #[serde(default)]
     read_only: bool,
     #[serde(default)]
@@ -1836,6 +1841,29 @@ fn key_room(node: &Node, account: &str) -> Result<(), ApiError> {
         .map_err(crate::node::rejected)
 }
 
+/// `400 BAD_PIPELINE_SCOPE`: `pipelines` names pipelines of the apps the key is scoped to, and
+/// the key's only method may be `__blob`.
+fn pipeline_scope_fits(body: &ApiKeyBody) -> Result<(), ApiError> {
+    let Some(names) = &body.pipelines else {
+        return Ok(());
+    };
+    let bad = |message: String| Err(ApiError::bad_request("BAD_PIPELINE_SCOPE", &message));
+    if body.apps.as_ref().is_none_or(Vec::is_empty) {
+        return bad("name the key's `apps` too: a pipeline name holds in each of them".to_owned());
+    }
+    if body.methods.iter().flatten().any(|m| m != "__blob") {
+        return bad("a pipeline key names no method but `__blob` (to upload inputs)".to_owned());
+    }
+    if !(1..=MAX_KEY_PIPELINES).contains(&names.len()) {
+        return bad(format!("a key names 1 to {MAX_KEY_PIPELINES} pipelines"));
+    }
+    let most = calimero_pipeline::MAX_NAME_BYTES;
+    if names.iter().any(|n| !(1..=most).contains(&n.len())) {
+        return bad(format!("a pipeline name is 1 to {most} bytes"));
+    }
+    Ok(())
+}
+
 /// Create an API key: the account's, approved with a passkey over the key's
 /// record and hash (412 first). The first request makes the key, its id and
 /// expiry and keeps them with the challenge; the retry logs what was
@@ -1848,6 +1876,10 @@ async fn apikey_create(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
+    pipeline_scope_fits(&body)?;
+    if body.pipelines.is_some() {
+        node.require_features(&[Feature::PipelineKeyScope]).await?;
+    }
     let follow_ups = follow_ups(&node, &headers, &body).await?;
     let (key, hash) = calimero_identity::new_api_key();
     // An upgrade key is made, and used, only by whom the rule in force lets upgrade
@@ -1870,6 +1902,7 @@ async fn apikey_create(
         label: body.label,
         apps: body.apps,
         methods: body.methods,
+        pipelines: body.pipelines,
         read_only: body.read_only,
         allow_confirm: body.allow_confirm,
         expires_at: now_secs()

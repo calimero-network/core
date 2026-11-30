@@ -223,6 +223,12 @@ async fn internal_raft(
             }
         }
     }
+    #[cfg(feature = "testing")]
+    if crate::testing::raft_held(&node.config.public_url, body.group) {
+        return Err(ApiError::unavailable(
+            "a test holds this group's Raft messages",
+        ));
+    }
     admit_raft(&node, &caller, body.group, &body.rpc)?;
     let r = node.engine.handle_rpc(body.group, body.rpc).await;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))

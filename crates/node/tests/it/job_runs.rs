@@ -608,7 +608,7 @@ async fn a_run_streams_its_input_and_seals_its_output_and_a_second_node_writes_t
     assert_eq!(plain_a.len(), INPUT_LEN);
     assert_eq!(
         plain_a,
-        expected_output(&input.plain, noise_seed(&rig.file_key, run))
+        expected_output(&input.plain, *noise_seed(&rig.file_key, run))
     );
     assert_ne!(plain_a, input.plain);
     assert_eq!(job_a.status(&a, &token_a).await.1["state"], "done");

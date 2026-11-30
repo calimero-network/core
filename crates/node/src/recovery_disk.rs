@@ -34,7 +34,7 @@ use eyre::Result as EyreResult;
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use calimero_client::recovery::signing_message;
 pub use calimero_client::recovery::{
@@ -72,12 +72,27 @@ pub struct Subject {
 /// What an `app` body starts with: the app's directory record and the key
 /// its sealed files' data keys are wrapped under, so its files open again
 /// once they are on the disk too.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppMeta {
     pub record: Value,
     /// `backup::file_key(K_c, app)` (hex).
     pub file_key: String,
+}
+
+impl std::fmt::Debug for AppMeta {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppMeta")
+            .field("record", &self.record)
+            .field("file_key", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Drop for AppMeta {
+    fn drop(&mut self) {
+        self.file_key.zeroize();
+    }
 }
 
 /// The node's signer: its receipt key and that key's attestation.
@@ -503,6 +518,17 @@ pub fn prune(dir: &Path, prefix: &str) -> EyreResult<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_meta_prints_no_file_key() {
+        let meta = AppMeta {
+            record: serde_json::json!({ "appId": "app" }),
+            file_key: hex::encode([5; 32]),
+        };
+        let shown = format!("{meta:?}");
+        assert!(!shown.contains(&meta.file_key), "{shown}");
+        assert!(shown.contains("appId"), "{shown}");
+    }
 
     fn subject(kind: Kind) -> Subject {
         Subject {
