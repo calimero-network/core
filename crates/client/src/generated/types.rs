@@ -1176,7 +1176,18 @@ pub struct OpsStatusGroupsItem {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, and its rollback counter (`null`: unprotected).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpsStatusOutbound {
+    pub enabled: bool,
+    #[serde(rename = "anyHost")]
+    pub any_host: bool,
+    pub hosts: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpsStatus {
     pub node: u64,
@@ -1187,6 +1198,7 @@ pub struct OpsStatus {
     pub apps: u64,
     pub accounts: u64,
     pub rollback: Option<RollbackStatus>,
+    pub outbound: OpsStatusOutbound,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

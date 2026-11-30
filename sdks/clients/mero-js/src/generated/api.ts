@@ -5006,7 +5006,7 @@ export interface components {
                 [key: string]: number;
             };
         };
-        /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, and its rollback counter (`null`: unprotected). */
+        /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. */
         OpsStatus: {
             /** Format: int64 */
             node: number;
@@ -5022,6 +5022,12 @@ export interface components {
             /** Format: int64 */
             accounts: number;
             rollback: components["schemas"]["RollbackStatus"] | null;
+            outbound: {
+                enabled: boolean;
+                anyHost: boolean;
+                /** Format: int64 */
+                hosts: number;
+            };
         };
         /** @description What `POST /apps/{app}/pipeline-runs/{run}/cancel` answers: the run cancelled. */
         PipelineCancelled: {

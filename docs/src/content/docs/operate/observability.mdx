@@ -14,7 +14,7 @@ and, for billing, each app's usage under its opaque id.
 | Source | Access | What |
 | --- | --- | --- |
 | `GET /health` | public, in the clear | `{ ok, node, systemLeader, release, clusterVersion, rollbackEpoch }`, and `waiting` on a node still waiting for the cluster key |
-| `GET /ops/status` | ops token, sealed | Raft status of the system group and of every app group this node hosts, governance, the fleet directory, counts, the rollback counter |
+| `GET /ops/status` | ops token, sealed | Raft status of the system group and of every app group this node hosts, governance, the fleet directory, counts, the rollback counter, and `outbound: { enabled, anyHost, hosts }` (hosts is a count) |
 | `GET /ops/metrics` | ops token, sealed | Prometheus text (`text/plain; version=0.0.4`) |
 | `GET /metrics` on `--metrics-listen` | plain HTTP, no credential, off by default | The same Prometheus text |
 | stdout | the host | `tracing` log lines |
