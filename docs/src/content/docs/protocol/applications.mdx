@@ -274,10 +274,8 @@ uses `localhost`.
   `https://staging.cloud.calimero.network` for a page under staging's apps
   domain, as mero-js picks it; where the page's client gets the release's
   signed measurements and Intel's collateral; both are signed, so the mirror is
-  trusted with nothing) added to `connect-src`, plus Hugging Face
-  (`https://huggingface.co`, `https://*.huggingface.co`, `https://*.hf.co`)
-  for models a page runs in the browser. `media-src 'self' data: blob:` lets a
-  page play audio and video it holds in memory.
+  trusted with nothing) added to `connect-src`. `media-src 'self' data: blob:`
+  lets a page play audio and video it holds in memory.
 
 `GET /packages/{package}/{version}/frontend` (anyone, over the sealed channel
 like every route) answers the release's entry and every file with its SHA-256

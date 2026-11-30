@@ -28,22 +28,16 @@ The node serves each file with a fixed content security policy:
 
 ```
 default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:;
-media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none';
-base-uri 'none'; form-action 'self'; frame-ancestors 'self';
-connect-src 'self' <the attestation mirror> <the cluster's API origins> https://huggingface.co https://*.huggingface.co https://*.hf.co
+media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none';
+form-action 'self'; frame-ancestors 'self'; connect-src 'self' <the cluster's API origins> <the attestation mirror>
 ```
 
 So the build must:
 
 - **ship everything it loads.** No script, style, font or image from another
-  origin; the page reaches only the cluster's API, the attestation mirror
-  mero-js reads release measurements and Intel's collateral from, and Hugging
-  Face, for open models the page runs in the browser (transformers.js).
-  Only the model files come from there: ship the ONNX runtime's `.wasm` in the
-  bundle (`env.backends.onnx.wasm.wasmPaths` pointing at your own files, not
-  the default CDN) and start workers from your own files, since `blob:`
-  workers are refused. Audio and video play from the page's own files,
-  `blob:` and `data:` URLs.
+  origin; the page reaches only the cluster's API (and the attestation mirror
+  mero-js reads release measurements and Intel's collateral from). Audio and
+  video play from the page's own files, `blob:` and `data:` URLs.
 - **run no inline script.** Inline styles are allowed, inline `<script>` and
   `on*=` handlers are not.
 - **use relative URLs.** The page is served under `/{version}/`, so an
