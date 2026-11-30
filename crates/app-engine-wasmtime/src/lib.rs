@@ -109,6 +109,15 @@ const POOL_COMPONENT_INSTANCES: u32 = 256;
 const POOL_CORE_INSTANCES_PER_INSTANCE: u32 = MAX_INSTANCES as u32;
 const POOL_MEMORIES_PER_INSTANCE: u32 = MAX_MEMORIES as u32;
 const POOL_TABLES_PER_INSTANCE: u32 = MAX_TABLES as u32;
+/// Linear memory a pool slot keeps resident when it is reset for its next instance: the pages
+/// a run dirtied up to this size are written back to their initial contents in place
+/// (found with `PAGEMAP_SCAN`) instead of being dropped and faulted in again. Bounds the
+/// resident memory the pool holds to this much per warm slot (wasmtime keeps up to 100).
+const POOL_KEEP_RESIDENT_BYTES: usize = 1 << 20;
+/// The same for a slot's tables.
+const POOL_TABLE_KEEP_RESIDENT_BYTES: usize = 64 << 10;
+/// Slot decommits wasmtime batches into one system call.
+const POOL_DECOMMIT_BATCH: usize = 16;
 
 /// Proposals refused at compile time. Several are compiled out with the crate
 /// features anyway; naming them keeps the set explicit if a feature is turned back on.
@@ -260,6 +269,18 @@ impl WasmtimeEngine {
             .total_tables(instances.saturating_mul(POOL_TABLES_PER_INSTANCE))
             .max_memory_size(MAX_MEMORY_BYTES)
             .table_elements(MAX_TABLE_ELEMENTS);
+        // A slot is reset for its next instance by scanning which pages the run dirtied
+        // (`PAGEMAP_SCAN`, Linux 6.7+; `Auto` falls back to `madvise` elsewhere) and
+        // writing back the first `POOL_KEEP_RESIDENT_BYTES` of them in place rather than
+        // dropping them, with decommits batched and the tables kept resident too.
+        // `benches/guest_memory.rs` (`noop`, the fixed cost of a call): 20.9-22.2 µs
+        // before, 9.3-11.3 µs after; keeping memory resident without the scan was slower
+        // (51 µs), and a compute-bound call is unchanged.
+        let _ = pool
+            .pagemap_scan(wasmtime::Enabled::Auto)
+            .linear_memory_keep_resident(POOL_KEEP_RESIDENT_BYTES)
+            .table_keep_resident(POOL_TABLE_KEEP_RESIDENT_BYTES)
+            .decommit_batch_size(POOL_DECOMMIT_BATCH);
         let mut config = Self::config();
         let _ = config
             .memory_reservation(reservation)
