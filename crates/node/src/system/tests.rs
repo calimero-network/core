@@ -17978,7 +17978,10 @@ fn each_audience_reaches_only_who_it_names() {
     assert_eq!(who(&m, &admins), ["alice", "carol"]);
     assert!(who(&m, &other_org).is_empty(), "an org the app is not in");
     for a in [&caller, &accounts, &team, &members, &admins] {
-        assert!(!m.state.receives_self(&app, a, Some("bob"), None), "no account");
+        assert!(
+            !m.state.receives_self(&app, a, Some("bob"), None),
+            "no account"
+        );
     }
 
     // Membership is read at delivery, not when the event was sent.
@@ -18013,5 +18016,9 @@ fn only_a_write_that_may_change_a_registry_moves_the_registries_epoch() {
         "a sign-up without an invite changed a registry"
     );
     register(&mut m, 7, "replica");
-    assert_ne!(m.registries_epoch(), epoch, "a node registered kept the epoch");
+    assert_ne!(
+        m.registries_epoch(),
+        epoch,
+        "a node registered kept the epoch"
+    );
 }
