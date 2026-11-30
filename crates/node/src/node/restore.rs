@@ -364,7 +364,7 @@ impl Node {
         let missing = super::off_workers(|| {
             let mut missing = 0_usize;
             for hash in segments {
-                if self.segment_store().get(&hash).ok().flatten().is_some() {
+                if self.engine.get_segment(&hash).ok().flatten().is_some() {
                     continue;
                 }
                 let Ok(bytes) = std::fs::read(at.join(segment_file(&hash))) else {
@@ -375,8 +375,8 @@ impl Node {
                     missing += 1;
                     continue;
                 }
-                self.segment_store()
-                    .put(&hash, &bytes)
+                self.disk()
+                    .put_segment(&hash, &bytes)
                     .map_err(|e| ApiError::internal(&e.to_string()))?;
             }
             Ok::<_, ApiError>(missing)

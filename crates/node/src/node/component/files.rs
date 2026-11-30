@@ -607,7 +607,7 @@ impl SealedWriter {
     fn store(&mut self, segment: Segment) -> Result<(), FileError> {
         let node = self.node.upgrade().ok_or(FileError::Unavailable)?;
         let hash = hex::encode(segment.hash);
-        (node.segment_store().put(&hash, &segment.bytes)).map_err(|_| FileError::Unavailable)?;
+        (node.disk().put_segment(&hash, &segment.bytes)).map_err(|_| FileError::Unavailable)?;
         (self.made.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(hash);
@@ -773,10 +773,9 @@ where
 impl Node {
     /// Deletes this node's copy of the segments of `blobs`: files no entry will mark.
     pub(super) fn forget_local(&self, blobs: &[Blob]) {
-        let segments: Vec<&str> = (blobs.iter().filter(|b| b.segment))
-            .map(|b| b.id.as_str())
-            .collect();
-        let _failed = self.segment_store().delete_each(&segments);
+        let segments = blobs.iter().filter(|b| b.segment);
+        self.disk()
+            .delete_segments(segments.map(|b| b.id.as_str()), |_, _| {});
     }
 
     /// Stores a run's new files here and on the app's replicas; `503 FILES_UNAVAILABLE` unless
@@ -887,14 +886,13 @@ impl Node {
     /// The bytes of `blob`, stored here: a segment a writer stored is read back.
     async fn stored_bytes(&self, blob: &Blob) -> Result<axum::body::Bytes, ApiError> {
         let engine = Arc::clone(&self.engine);
-        let segments = Arc::clone(self.segment_store());
         let guards = Arc::clone(&self.blob_guards);
         let (id, held, segment) = (blob.id.clone(), blob.bytes.clone(), blob.segment);
         let found = tokio::task::spawn_blocking(move || {
             let disk = Disk::of(&engine);
             match held {
-                None => segments.get(&id),
-                Some(held) if segment => segments.put(&id, &held).map(|()| Some(held.to_vec())),
+                None => engine.get_segment(&id),
+                Some(held) if segment => disk.put_segment(&id, &held).map(|()| Some(held.to_vec())),
                 Some(held) => disk
                     .put_guarded_blob(&guards, &id, &held)
                     .map(|()| Some(held.to_vec())),
@@ -1028,7 +1026,7 @@ impl Node {
         if self.holds_segment(hash) {
             return;
         }
-        if let Err(e) = self.segment_store().delete(hash) {
+        if let Err(e) = self.disk().delete_segment(hash) {
             warn!(segment = %hash, error = %e, "file bytes not deleted");
         }
     }

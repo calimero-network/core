@@ -80,10 +80,6 @@ that implements it. A module's own detail is in its `//!` doc. Read
   makes the build answer a reply, and the call is built again on the applied state.
 - **Disk work leaves the async workers.** Every store write goes through `node::disk::Disk`
   (`Node::disk()`); `crates/node/clippy.toml` disallows the direct `Engine` writes elsewhere.
-- **Segments go through one store.** Every write, read, listing and delete of a sealed file's
-  segment goes through `node::segment_store::SegmentStore` (`Node::segment_store()`; today
-  `LocalSegments`, this node's store); `crates/node/clippy.toml` disallows the `Engine` segment
-  methods elsewhere.
 - **Bundles are blobs, not log entries.** WASM and `.mpk` bytes sit in the sealed blob store on
   a majority; the log records their hash. Entries stay under `calimero_log::MAX_ENTRY_BYTES`.
 - **Operator logs carry no user data.** `info!`, `warn!` and `error!` name ids, kinds, codes and
@@ -119,8 +115,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **Keys and attestation**: `kms.rs` (K_r), `cluster_key.rs` (K_c), `signing_key.rs` (receipt
   key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs`.
 - **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
-  `node/segments.rs`, `node/segment_store.rs`, `node/disk.rs`, `backup.rs`, `node/restore.rs`,
-  `recovery_disk.rs` and `node/recovery_disk.rs`, `node/digests.rs`.
+  `node/segments.rs`, `node/disk.rs`, `backup.rs`, `node/restore.rs`, `recovery_disk.rs` and
+  `node/recovery_disk.rs`, `node/digests.rs`.
 - **Job nodes**: `job_node.rs` and `job_node/`, `job_wire.rs`, `node/job.rs`.
 - **Accounting and logs**: `usage.rs`, `log_safe.rs`.
 

@@ -40,7 +40,6 @@ pub use restore_points::{
     MAX_RESTORE_POINTS_PER_APP, RESTORE_POINTS_DIR, RESTORE_POINT_SWEEP_EVERY,
 };
 mod runtime;
-mod segment_store;
 mod segments;
 
 pub use segments::{SegmentPin, SEGMENT_GRACE, SWEEP_EVERY};
@@ -604,8 +603,6 @@ pub const ISSUER_WARM_EVERY: Duration = Duration::from_secs(2);
 pub struct Node {
     pub config: Config,
     pub engine: Arc<Engine>,
-    /// Where the segments of sealed files are kept ([`Node::segment_store`]).
-    segment_store: Arc<dyn segment_store::SegmentStore>,
     pub system: Arc<Group<SystemMachine>>,
     /// The client requests this node serves at once (`Config::max_inflight_requests`;
     /// `None`: no bound), taken by `api::admit`.
@@ -1255,7 +1252,6 @@ impl Node {
             cluster_key,
             key_releases: tokio::sync::Semaphore::new(crate::api::MAX_CONCURRENT_KEY_RELEASES),
             config,
-            segment_store: Arc::new(segment_store::LocalSegments::new(Arc::clone(&engine))),
             engine: Arc::clone(&engine),
             system,
             inflight,
@@ -3022,10 +3018,10 @@ impl Node {
                 .flat_map(|f| f.segments.clone())
                 .collect()
         });
-        let hashes: Vec<&str> = segments.iter().map(String::as_str).collect();
-        for (hash, e) in self.segment_store().delete_each(&hashes) {
-            warn!(segment = %hash, error = %e, "file bytes not deleted");
-        }
+        self.disk()
+            .delete_segments(segments.iter().map(String::as_str), |hash, e| {
+                warn!(segment = %hash, error = %e, "file bytes not deleted");
+            });
     }
 
     /// Whether `hash` is code (a bundle, a package release): any node may fetch it, and it is
@@ -3126,7 +3122,7 @@ impl Node {
     /// The bytes of segment `hash` stored here, read off the async workers; one that is not its
     /// hash is dropped.
     pub(crate) fn local_segment(&self, hash: &str) -> Option<Vec<u8>> {
-        match off_workers(|| self.segment_store().get(hash)) {
+        match off_workers(|| self.engine.get_segment(hash)) {
             Ok(Some(bytes))
                 if off_workers(|| hex::encode(calimero_identity::sha256(&bytes))) == hash =>
             {
@@ -3134,7 +3130,7 @@ impl Node {
             }
             Ok(Some(_)) => {
                 warn!(segment = %hash, "a stored segment is not its hash; dropping it");
-                let _dropped = self.segment_store().delete(hash);
+                let _dropped = self.disk().delete_segment(hash);
                 None
             }
             _ => None,
@@ -3172,8 +3168,8 @@ impl Node {
     where
         B: AsRef<[u8]> + Send + 'static,
     {
-        self.segment_store()
-            .put(hash, bytes.as_ref())
+        self.disk()
+            .put_segment(hash, bytes.as_ref())
             .map(|()| bytes)
             .map_err(|e| ApiError::internal(&e.to_string()))
     }

@@ -5,15 +5,11 @@ allow-unwrap-in-tests = true
 # The store's writes wait for the disk (a synced write, or one queued behind
 # another's fsync), and every Raft group of the node shares the async workers:
 # the node writes only through `node::disk::Disk`, which runs each off them
-# (crates/node/AGENTS.md, "Disk work leaves the async workers"). The segments of
-# sealed files, reads included, go only through `node::segment_store::SegmentStore`,
-# so a store other than this node's disk sees every one.
+# (crates/node/AGENTS.md, "Disk work leaves the async workers").
 disallowed-methods = [
     { path = "calimero_log::Engine::put_blob", reason = "write through node::disk::Disk, off the async workers" },
     { path = "calimero_log::Engine::delete_blob", reason = "write through node::disk::Disk, off the async workers" },
-    { path = "calimero_log::Engine::put_segment", reason = "go through node::segment_store::SegmentStore" },
-    { path = "calimero_log::Engine::delete_segment", reason = "go through node::segment_store::SegmentStore" },
-    { path = "calimero_log::Engine::get_segment", reason = "go through node::segment_store::SegmentStore" },
-    { path = "calimero_log::Engine::list_segments", reason = "go through node::segment_store::SegmentStore" },
+    { path = "calimero_log::Engine::put_segment", reason = "write through node::disk::Disk, off the async workers" },
+    { path = "calimero_log::Engine::delete_segment", reason = "write through node::disk::Disk, off the async workers" },
     { path = "calimero_log::Engine::put_node_meta", reason = "write through node::disk::Disk, off the async workers" },
 ]

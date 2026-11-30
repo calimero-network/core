@@ -329,7 +329,7 @@ impl Node {
         if path.exists() {
             return Ok(false);
         }
-        let Some(bytes) = self.segment_store().get(hash)? else {
+        let Some(bytes) = self.engine.get_segment(hash)? else {
             return Ok(false);
         };
         let tmp = at.join(format!(".{}.tmp", segment_file(hash)));

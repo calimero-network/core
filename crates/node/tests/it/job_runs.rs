@@ -2,9 +2,6 @@
 //! the real node's receipt key, wraps keys with the files crypto and checks the signed reports.
 //! The input is a real sealed file of the `files` fixture; the runs are the `compute` fixture's.
 
-// Tests read a node's stored segments directly, off any runtime path.
-#![allow(clippy::disallowed_methods)]
-
 use crate::common;
 
 use std::sync::Mutex;
