@@ -8,8 +8,8 @@ import random
 import tarfile
 
 from rv2 import CliError
-from upgrade_deep import (DeepCase, Failed, check, decision, eq, kv_wasm, new_org, ops, pack, person, refused, release_key,
-                          scratch, signed_ops, until)
+from upgrade_deep import (DeepCase, Failed, check, decision, eq, join, kv_wasm, new_org, ops, pack, person, refused,
+                          release_key, scratch, signed_ops, until)
 from upgrade_deep import not_covered
 from upgrade_path import OLD_JOB, case
 
@@ -72,7 +72,8 @@ class Pipelines(DeepCase):
                 "24 hours, both succeed; the app's result retention reads 7 days, is set to 30 by its owner, refused for "
                 "91 days and for a stranger; the run made on the new release wraps its inputs and intermediates under its own "
                 "key, so its retry reads them through that key, and the run seeded on the old release, whose files "
-                "carry the app's file key, still downloads after the roll")
+                "carry the app's file key, still downloads after the roll; on the new release a member who did not start a run sees its status only, "
+                "reads it once the owner grants that run to them, and no more once the grant is taken back")
 
     def _retry(self, p, s, run):
         started = p.cli("cloud", "compute", "pipeline", "retry", s["app"], run["id"])["run"]
@@ -213,7 +214,24 @@ class Pipelines(DeepCase):
         check(s["files"][6]["id"] not in listed, "the input of a run started on the new release is listed")
         self._retry(pax, s, s["runs"][0])
         self._retry(pax, s, s["runs"][3])
+        self._share(w, pax, s, s["runs"][3]["id"])
         self._result_days(w, pax, s)
+
+    def _share(self, w, pax, s, run):
+        """A member who did not start the run sees its status only, until the owner grants that run to them."""
+        sal = person(w, "sal")
+        join(pax, pax.get(f"apps/{s['app']}")["org"], sal)
+        path = f"apps/{s['app']}/pipeline-runs/{run}"
+
+        def private(view):
+            return [n for n, st in view["steps"].items() if st.get("outputs") or st.get("result")] + list(view["inputs"])
+
+        check(not private(sal.get(path)), f"a member who did not start the run reads its files: {sal.get(path)}")
+        check(private(pax.get(path)), "the starter reads its run")
+        pax.raw("put", f"{path}/readers/{sal.id}")
+        check(private(sal.get(path)), "a granted member reads the run")
+        pax.raw("delete", f"{path}/readers/{sal.id}")
+        check(not private(sal.get(path)), "a member whose grant was taken back reads the run")
 
     def _result_days(self, w, pax, s):
         zeb = person(w, "zeb")
