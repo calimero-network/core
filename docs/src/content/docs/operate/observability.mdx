@@ -122,7 +122,7 @@ group's read index, so a read made right after a call counts it on any node
 
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
-| `calimero_app_calls_total` | counter | `app`, `org`, `developer`, `kind` | WASM calls this node ran for the app whose answer stood. `kind` is `mutation` (a call through `/intents`, the app's `init`, an upgrade's migration), `view` (a view, strong or stale, and a declared `#[app::view]` called through `/intents`), `followup` (an event handler, a timer, an xcall, counted on the app it called) or `compute` (a compute run that ended with a job node's signed report). |
+| `calimero_app_calls_total` | counter | `app`, `org`, `developer`, `kind` | WASM calls this node ran for the app whose answer stood. `kind` is `mutation` (a call through `/intents`, the app's `init`, an upgrade's migration), `view` (a view, strong or stale, and a declared `#[app::view]` called through `/intents`), `followup` (an event handler, a timer, an xcall, counted on the app it called), `compute` (a compute run that ended with a job node's signed report) or `action` (one attempt at an `#[app::action]`, on the leader that ran it, once its end entry applied as that attempt's: a timed-out attempt that is retried counts, and so does the attempt that ends it). A call or tick that timed out counts in no kind; its CPU and memory are in the two counters below, and its fuel in the app's usage book. |
 | `calimero_app_wasm_cpu_seconds_total` | counter | `app`, `org`, `developer` | CPU seconds the app's WASM runs took on this node: the run's **thread CPU time** (`CLOCK_THREAD_CPUTIME_ID` around the run, which runs on one thread) on Linux and other Unix systems; wall time elsewhere (the metric's `# HELP` says which). Includes the host functions the run called (state reads, sealing), not the time an outbound request waits (that runs on a thread of its own). |
 | `calimero_app_wasm_memory_byte_seconds_total` | counter | `app`, `org`, `developer` | Linear memory bytes × wall seconds of the app's runs on this node. The bytes are the linear memory the module declares at instantiation, a floor of the run's peak: the runtime does not report how far an instance grew yet. |
 | `calimero_app_compute_cpu_seconds_total` | counter | `app`, `org`, `developer` | CPU seconds the compute runs this node ended for the app took on job nodes, as the job node's signed report states. Counted by the node that committed the run's final entry; a lost attempt is not charged. Calls that ended with a report also count in `calimero_app_calls_total{kind="compute"}`. |
@@ -180,6 +180,7 @@ Queries for each billing meter (MetricsQL; PromQL reads them the same way):
 sum by (developer, app) (increase(calimero_app_calls_total{kind="mutation"}[1h]))
 sum by (developer, app) (increase(calimero_app_calls_total{kind="view"}[1h]))
 sum by (developer, app) (increase(calimero_app_calls_total{kind="followup"}[1h]))
+sum by (developer, app) (increase(calimero_app_calls_total{kind="action"}[1h]))
 
 # vCPU-seconds while the app's WASM ran
 sum by (developer, app) (increase(calimero_app_wasm_cpu_seconds_total[1h]))

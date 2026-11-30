@@ -2295,6 +2295,9 @@ async fn call_once(
         .map_err(Box::new)
 }
 
+/// A call that times out is not logged as a call and does not spend its key; once the
+/// cluster version brings `meteredRuns`, the one entry it leaves is what it used
+/// (`componentUnloggedRun`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn timeouts_are_not_logged() {
     let c = Cluster::start_with(3, |cfg| {
@@ -2304,6 +2307,7 @@ async fn timeouts_are_not_logged() {
         });
     })
     .await;
+    metered_runs_everywhere(&c).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
         .packages()
@@ -2331,7 +2335,8 @@ async fn timeouts_are_not_logged() {
     let e = call_once(&alice, &app, "spin", "k-1").await.unwrap_err();
     assert_eq!(e.code(), Some("TIMEOUT"), "{e}");
     assert!(e.details().unwrap()["retryAfter"].is_u64(), "{e}");
-    assert_eq!(applied(), before, "a timeout was logged");
+    assert_eq!(applied(), before + 1, "only its usage is logged");
+    let before = applied();
     // The key was not spent: the same key on a fast method runs it.
     let r = alice
         .apps()
@@ -2357,6 +2362,234 @@ async fn timeouts_are_not_logged() {
         .await
         .unwrap();
     assert_eq!(v.result, json!("1"));
+}
+
+/// Waits until every running node applied a cluster version that brings `meteredRuns`:
+/// from it, a leader logs what each action attempt and each timed-out run used.
+async fn metered_runs_everywhere(c: &Cluster) {
+    use calimero_node::system::cluster_version::{check, Feature};
+    crate::harness::poll::until(
+        Duration::from_secs(30),
+        "the cluster version brings meteredRuns",
+        || {
+            c.nodes.iter().flatten().all(|r| {
+                r.node
+                    .sys(|s| check(s.cluster_version.as_deref(), &[Feature::MeteredRuns]).is_ok())
+            })
+        },
+    )
+    .await;
+}
+
+/// `family`'s value for `app` on each node (0 for a stopped node or none), summed over
+/// the series whose labels contain `select` (`""`: all of them).
+async fn metric_on_each_node(c: &Cluster, family: &str, app: &str, select: &str) -> Vec<f64> {
+    let http = reqwest::Client::new();
+    let mut out = Vec::new();
+    for r in &c.nodes {
+        let Some(r) = r else {
+            out.push(0.0);
+            continue;
+        };
+        let text = http
+            .get(format!("http://{}/metrics", r.metrics_addr.unwrap()))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        out.push(
+            text.lines()
+                .filter(|l| {
+                    l.starts_with(&format!("{family}{{"))
+                        && l.contains(&format!("app=\"{app}\""))
+                        && l.contains(select)
+                })
+                .map(|l| l.rsplit(' ').next().unwrap().parse::<f64>().unwrap())
+                .sum(),
+        );
+    }
+    out
+}
+
+/// An action counts once per attempt, on the leader that ran it, in
+/// `calimero_app_calls_total{kind="action"}`, and what the attempt used goes into the app's
+/// usage book, the same on every replica, which the developer's daily fuel cap reads: an
+/// action's fuel alone takes a developer over its cap. A call that times out is no
+/// mutation call, but its CPU is in the counters and the fuel it burned up to its deadline
+/// is in the book as one run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn actions_and_timed_out_calls_are_metered() {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
+        cfg.budget = Some(calimero_app_host::Budget {
+            fuel: u64::MAX,
+            ..calimero_app_host::Budget::call()
+        });
+    })
+    .await;
+    metered_runs_everywhere(&c).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let _r = alice
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "acme", "value": "acme.com" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let leader = c.app_leader(&app).unwrap();
+    let book = |answers: &[Value]| {
+        assert!(
+            answers.iter().all(|a| *a == answers[0]),
+            "replicas differ: {answers:#?}"
+        );
+        usage_totals(&answers[0])
+    };
+    let (runs0, fuel0) =
+        book(&usage_on_every_node(&c, &mut pk, &app, c.applied_on(leader, &app)).await);
+    let calls = |kind: &'static str| {
+        let (c, app) = (&c, &app);
+        async move {
+            metric_on_each_node(
+                c,
+                "calimero_app_calls_total",
+                app,
+                &format!("kind=\"{kind}\""),
+            )
+            .await
+        }
+    };
+    assert_eq!(calls("action").await.iter().sum::<f64>(), 0.0);
+
+    // An action that fails with an app error: one attempt, then `onActionFailed` (a call).
+    let _r = alice
+        .apps()
+        .call(&app, "explode", Some(json!({})), None, None)
+        .await
+        .unwrap();
+    let f = eventually(&alice, &app, "actionFailures", json!({}), |f| {
+        f["explode"].is_string()
+    })
+    .await;
+    let (runs1, fuel1) =
+        book(&usage_on_every_node(&c, &mut pk, &app, c.applied_on(leader, &app)).await);
+    assert_eq!(
+        runs1,
+        runs0 + 3,
+        "the call that started it, its one attempt and onActionFailed"
+    );
+    assert!(fuel1 > fuel0);
+    let actions = calls("action").await;
+    assert_eq!(actions.iter().sum::<f64>(), 1.0, "{actions:?}");
+    assert_eq!(
+        actions[leader], 1.0,
+        "counted on the leader that ran it: {actions:?}"
+    );
+
+    // The handler's own fuel, called the same way by hand: the action's attempt is what the
+    // round added past it (an earlier release added the handler's alone).
+    let _r = alice
+        .apps()
+        .call(
+            &app,
+            "onActionFailed",
+            Some(json!({
+                "actionId": f["explode"].as_str().unwrap().split('|').next().unwrap(),
+                "method": "explode",
+                "reason": f["explode"].as_str().unwrap().split_once('|').unwrap().1,
+            })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let (runs2, fuel2) =
+        book(&usage_on_every_node(&c, &mut pk, &app, c.applied_on(leader, &app)).await);
+    assert_eq!(runs2, runs1 + 1);
+    let handler_fuel = fuel2 - fuel1;
+    assert!(
+        fuel1 - fuel0 > handler_fuel,
+        "the attempt's fuel is in the book: the round added {}, the handler alone {handler_fuel}",
+        fuel1 - fuel0
+    );
+    assert_eq!(
+        calls("action").await.iter().sum::<f64>(),
+        1.0,
+        "a call is no action"
+    );
+
+    // A call that times out: no mutation call, its CPU counted, its fuel in the book.
+    let mutations = calls("mutation").await.iter().sum::<f64>();
+    let cpu: f64 = metric_on_each_node(&c, "calimero_app_wasm_cpu_seconds_total", &app, "")
+        .await
+        .iter()
+        .sum();
+    let e = call_once(&alice, &app, "spin", "spin-1").await.unwrap_err();
+    assert_eq!(e.code(), Some("TIMEOUT"), "{e}");
+    let (runs3, fuel3) =
+        book(&usage_on_every_node(&c, &mut pk, &app, c.applied_on(leader, &app)).await);
+    assert_eq!(runs3, runs2 + 1, "the timed-out call is one run");
+    assert!(
+        fuel3 > fuel2,
+        "the fuel it burned up to its deadline is in the book"
+    );
+    assert_eq!(
+        calls("mutation").await.iter().sum::<f64>(),
+        mutations,
+        "a timeout is no mutation call"
+    );
+    let cpu_after: f64 = metric_on_each_node(&c, "calimero_app_wasm_cpu_seconds_total", &app, "")
+        .await
+        .iter()
+        .sum();
+    assert!(cpu_after > cpu, "its CPU is counted: {cpu} -> {cpu_after}");
+
+    // The fuel cap reads the book: set just above today's fuel, a call runs, times out, and
+    // the fuel it burned alone takes the developer over, so the next call is refused (an
+    // earlier release let it run).
+    let ops = c.client(1);
+    ops.use_api_key("ops-secret").await;
+    let used = figure(&developer_usage(&alice, &app).await["developerFuelToday"]);
+    assert_eq!(
+        used, fuel3,
+        "the developer's only app: its book is the cap's figure"
+    );
+    set_fuel_limit(&ops, used + 1).await;
+    fuel_limit_everywhere(&c, used + 1).await;
+    let e = call_once(&alice, &app, "spin", "spin-2").await.unwrap_err();
+    assert_eq!(e.code(), Some("TIMEOUT"), "{e}");
+    let (_, fuel4) =
+        book(&usage_on_every_node(&c, &mut pk, &app, c.applied_on(leader, &app)).await);
+    assert!(fuel4 > used + 1, "{fuel4}");
+    let refused = alice
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "k", "value": "v" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Some("QUOTA_EXCEEDED"), "{refused}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -4057,6 +4290,7 @@ async fn a_timed_out_tick_is_not_logged_and_its_slot_runs_again() {
         });
     })
     .await;
+    metered_runs_everywhere(&c).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
         .packages()
@@ -4087,10 +4321,18 @@ async fn a_timed_out_tick_is_not_logged_and_its_slot_runs_again() {
     let at = c.applied_on(leader, &app);
     c.advance_all(HOUR);
     tokio::time::sleep(Duration::from_millis(700)).await;
+    // Not logged as a tick: the timer has no applied slot. Once the cluster version brings
+    // `meteredRuns`, each timed-out run leaves its usage (`componentUnloggedRun`), and
+    // nothing else.
+    let g = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
     assert_eq!(
-        c.applied_on(leader, &app),
-        at,
+        g.read_local(|m, _| m.state.component.head.timers.get("beat").copied()),
+        None,
         "a timed-out tick was logged"
+    );
+    assert!(
+        c.applied_on(leader, &app) > at,
+        "a timed-out tick's usage was not logged"
     );
     assert!(beats(&alice, &app).await.is_empty());
     let rows = beats_reach(&alice, &app, 1, 10).await;

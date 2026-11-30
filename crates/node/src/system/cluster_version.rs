@@ -298,10 +298,17 @@ pub enum Feature {
     /// a state it did not run on. An app's entry, not a system one: the leader pipelines from
     /// the logged version.
     PipelinedCalls,
+    /// `componentActionEnd { attempt, usage }` and `componentUnloggedRun` in an app's log: an
+    /// action attempt's usage, and the usage of a call or tick that timed out, go into the
+    /// app's usage book (and so the developer's daily fuel cap), and an action's end of an
+    /// attempt that ended already applies as nothing. An earlier release ignores the fields
+    /// and cannot decode the entry, so its replicas would hold another book. An app's entry,
+    /// not a system one: the leader writes them from the logged version.
+    MeteredRuns,
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 64] = [
+pub const FEATURES: [Feature; 65] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -366,6 +373,7 @@ pub const FEATURES: [Feature; 64] = [
     Feature::AppOrigins,
     Feature::XcallKeepsQueue,
     Feature::PipelinedCalls,
+    Feature::MeteredRuns,
 ];
 
 impl Feature {
@@ -437,13 +445,14 @@ impl Feature {
             Self::AppOrigins => "appOrigins",
             Self::XcallKeepsQueue => "xcallKeepsQueue",
             Self::PipelinedCalls => "pipelinedCalls",
+            Self::MeteredRuns => "meteredRuns",
         }
     }
 
     /// Whether a system entry carries it ([`SystemCmd::features`] names it). `HeldTeamGrants`,
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
-    /// the logged version, and `MeteredBlobs`, `XcallBudget` and `XcallKeepsQueue` are fields
-    /// of an app's entry,
+    /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`, `PipelinedCalls`
+    /// and `MeteredRuns` are fields or entries of an app's log,
     /// which the leader shapes from the logged version: no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
@@ -457,6 +466,7 @@ impl Feature {
                 | Self::XcallBudget
                 | Self::XcallKeepsQueue
                 | Self::PipelinedCalls
+                | Self::MeteredRuns
         )
     }
 
@@ -527,7 +537,7 @@ impl Feature {
             | Self::PinnedLineage
             | Self::AppOrigins
             | Self::XcallKeepsQueue => "1.0.0-rc.39",
-            Self::PipelinedCalls => "1.0.0-rc.40",
+            Self::PipelinedCalls | Self::MeteredRuns => "1.0.0-rc.40",
         }
     }
 }
@@ -1550,7 +1560,8 @@ mod tests {
             | Feature::MeteredBlobs
             | Feature::XcallBudget
             | Feature::XcallKeepsQueue
-            | Feature::PipelinedCalls => unreachable!("no system entry names {feature:?}"),
+            | Feature::PipelinedCalls
+            | Feature::MeteredRuns => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big",
