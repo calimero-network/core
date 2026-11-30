@@ -126,7 +126,7 @@ Generated from core's `docs/public/openapi.json`.
 | `apikey_create(label=…, apps=…, methods=…, pipelines=…, read_only=…, allow_confirm=…, ttl_secs=…, upgrades=…, then=…, confirm=None)` | `POST /auth/apikeys` | Make an API key. **passkey**. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_PIPELINE_SCOPE`, `400 BAD_UPGRADE_KEY`, `400 RESERVED_METHOD`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `413 ARGS_TOO_LARGE`, `422 FOLLOW_UP_FAILED`, `429 QUOTA_EXCEEDED` |
 | `apikey_list()` | `GET /auth/apikeys` | The account's API keys |
 | `apikey_revoke(key, confirm=None)` | `DELETE /auth/apikeys/{key}` | Revoke an API key. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED` |
-| `login_begin(origin=…, holder_key=…)` | `POST /auth/passkey/login/begin` | Start a sign-in. *Refusals:* `400 BAD_HOLDER_KEY`, `409 FEATURE_NOT_ACTIVE` |
+| `login_begin(origin=…, holder_key=…, then=…)` | `POST /auth/passkey/login/begin` | Start a sign-in. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_HOLDER_KEY`, `409 FEATURE_NOT_ACTIVE` |
 | `login_finish(challenge_id, assertion)` | `POST /auth/passkey/login/finish` | Finish a sign-in. *Refusals:* `401 PASSKEY_UNKNOWN_HERE`, `403 SIGN_COUNT_REPLAYED` |
 | `logout()` | `POST /auth/logout` | End this session |
 | `logout_all()` | `POST /auth/logout-all` | End every session of the account |

@@ -7,7 +7,12 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from ..types import UNSET, Unset
+from typing import cast
 from typing import Union
+
+if TYPE_CHECKING:
+    from ..models.login_begin_body_then_item import LoginBeginBodyThenItem
+
 
 T = TypeVar("T", bound="LoginBeginBody")
 
@@ -18,16 +23,27 @@ class LoginBeginBody:
     Attributes:
         origin (Union[Unset, str]):
         holder_key (Union[Unset, str]):
+        then (Union[Unset, list['LoginBeginBodyThenItem']]):
     """
 
     origin: Union[Unset, str] = UNSET
     holder_key: Union[Unset, str] = UNSET
+    then: Union[Unset, list["LoginBeginBodyThenItem"]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.login_begin_body_then_item import LoginBeginBodyThenItem
+
         origin = self.origin
 
         holder_key = self.holder_key
+
+        then: Union[Unset, list[dict[str, Any]]] = UNSET
+        if not isinstance(self.then, Unset):
+            then = []
+            for then_item_data in self.then:
+                then_item = then_item_data.to_dict()
+                then.append(then_item)
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -36,19 +52,31 @@ class LoginBeginBody:
             field_dict["origin"] = origin
         if holder_key is not UNSET:
             field_dict["holderKey"] = holder_key
+        if then is not UNSET:
+            field_dict["then"] = then
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.login_begin_body_then_item import LoginBeginBodyThenItem
+
         d = dict(src_dict)
         origin = d.pop("origin", UNSET)
 
         holder_key = d.pop("holderKey", UNSET)
 
+        then = []
+        _then = d.pop("then", UNSET)
+        for then_item_data in _then or []:
+            then_item = LoginBeginBodyThenItem.from_dict(then_item_data)
+
+            then.append(then_item)
+
         login_begin_body = cls(
             origin=origin,
             holder_key=holder_key,
+            then=then,
         )
 
         login_begin_body.additional_properties = d

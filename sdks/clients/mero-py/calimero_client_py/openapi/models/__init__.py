@@ -357,6 +357,10 @@ from .link_row import LinkRow
 from .link_view import LinkView
 from .logged import Logged
 from .login_begin_body import LoginBeginBody
+from .login_begin_body_then_item import LoginBeginBodyThenItem
+from .login_begin_body_then_item_approve_outbound import (
+    LoginBeginBodyThenItemApproveOutbound,
+)
 from .login_finish_body import LoginFinishBody
 from .logout_response_200 import LogoutResponse200
 from .member_body import MemberBody
@@ -679,6 +683,7 @@ from .service_refused import ServiceRefused
 from .session import Session
 from .session_list import SessionList
 from .session_revoke_response_200 import SessionRevokeResponse200
+from .session_then_item import SessionThenItem
 from .session_view import SessionView
 from .sessions_revoked import SessionsRevoked
 from .sign_up import SignUp
@@ -1118,6 +1123,8 @@ __all__ = (
     "LinkView",
     "Logged",
     "LoginBeginBody",
+    "LoginBeginBodyThenItem",
+    "LoginBeginBodyThenItemApproveOutbound",
     "LoginFinishBody",
     "LogoutResponse200",
     "MemberBody",
@@ -1415,6 +1422,7 @@ __all__ = (
     "SessionList",
     "SessionRevokeResponse200",
     "SessionsRevoked",
+    "SessionThenItem",
     "SessionView",
     "SignedPipelineReceipt",
     "SignUp",

@@ -1729,7 +1729,7 @@ export interface paths {
         put?: never;
         /**
          * Start a sign-in
-         * @description A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+         * @description A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
          *
          *     **Who:** anyone.
          */
@@ -6238,13 +6238,22 @@ export interface components {
             attestationObject: string;
             clientDataJson: string;
         };
-        /** @description A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`. */
+        /** @description A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`. `then`: what each step-up a sign-in approved with it answered, in order. */
         Session: {
             accountId: string;
             sessionToken: string;
             /** Format: int64 */
             expiresAt: number;
             refreshToken: string;
+            then?: {
+                /** Format: int64 */
+                index: number;
+                org: string;
+                /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+                result?: unknown;
+                /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+                error?: unknown;
+            }[];
         };
         /** @description A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X25519 public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers. */
         BackupKeyAnswer: {
@@ -13926,6 +13935,15 @@ export interface operations {
                 "application/json": {
                     origin?: string;
                     holderKey?: string;
+                    then?: {
+                        approveOutbound: {
+                            org?: string;
+                            newOrg?: string;
+                            package: string;
+                            prefixes: string[];
+                            replace?: boolean;
+                        };
+                    }[];
                 };
             };
         };
@@ -13939,8 +13957,17 @@ export interface operations {
                     "application/json": components["schemas"]["PasskeyChallenge"];
                 };
             };
-            /** @description `BAD_HOLDER_KEY` */
+            /** @description `BAD_FOLLOW_UP`; `BAD_HOLDER_KEY` */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14011,7 +14038,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `SIGN_COUNT_REPLAYED` */
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
