@@ -43,9 +43,14 @@ for a missing approval starts with a stable word an app can match on:
   off: nothing leaves the cluster for this app, whatever was approved. Tell the
   user their organization chose that; there is nothing to approve.
 
-A run with no outbound client at all (outbound is off, the app is not a signed
-release declaring a prefix, or the run is not a writing call) and a second
-request in one run trap the run.
+A run with no outbound client answers `Fetch` with the plain reason, as the
+`message` and with no wrapper around it:
+
+- `this node's operator has not turned on outbound requests`
+- `this app runs no signed release`
+- `its signed release declares no outbound prefix`
+
+A run that is not a writing call, and a second request in one run, trap the run.
 
 ## Secrets
 

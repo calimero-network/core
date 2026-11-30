@@ -3916,9 +3916,27 @@ fn parse_args(args: &[u8]) -> Result<Value, String> {
     serde_json::from_slice(args).map_err(|e| format!("arguments are not JSON: {e}"))
 }
 
+/// Why a run has no outbound client (`Node::outbound_for`).
+#[derive(Clone, Copy)]
+pub(super) enum NoOutbound {
+    NotEnabled,
+    NoSignedRelease,
+    NoPrefix,
+}
+
+impl NoOutbound {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::NotEnabled => "this node's operator has not turned on outbound requests",
+            Self::NoSignedRelease => "this app runs no signed release",
+            Self::NoPrefix => "its signed release declares no outbound prefix",
+        }
+    }
+}
+
 /// An action's outbound HTTP through the node's gate: the signed release's
 /// declared prefixes, the owner's approval, the operator's hosts, secrets filled in.
-struct NodeHttp(Option<Arc<dyn calimero_outbound::OutboundHost>>);
+struct NodeHttp(Result<Arc<dyn calimero_outbound::OutboundHost>, NoOutbound>);
 
 impl calimero_app_host::HttpHost for NodeHttp {
     fn send(
@@ -3926,9 +3944,7 @@ impl calimero_app_host::HttpHost for NodeHttp {
         request: &calimero_app_host::HttpRequest,
     ) -> Result<calimero_app_host::HttpResponse, String> {
         use calimero_primitives::outbound::{OutboundMethod, OutboundRequest, OutboundResponse};
-        let Some(gate) = &self.0 else {
-            return Err("this app declares no outbound hosts in a signed release".into());
-        };
+        let gate = self.0.as_ref().map_err(|e| e.reason().to_owned())?;
         let method = match request.method.as_str() {
             "GET" => OutboundMethod::Get,
             "POST" => OutboundMethod::Post,

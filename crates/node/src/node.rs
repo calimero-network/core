@@ -57,6 +57,7 @@ pub use component::ComputeLimits;
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
 
+use component::NoOutbound;
 pub use component::{
     app_refusal, args_bytes, args_too_large, due_slot, timeout_error, Clock, BAD_BUNDLE, JOB_POLL,
     MAX_ARGS_BYTES, NOT_REACHED, TIMER_POLL, USAGE_REFRESH,
@@ -4820,9 +4821,9 @@ impl Node {
         Err(ApiError::unavailable("no peer holds the bundle"))
     }
 
-    /// The outbound client for a writing run of `app_id` on `bundle`: `None`
-    /// when the operator turned outbound off, or the bundle is no signed
-    /// release declaring a prefix. A declared prefix not approved for the app
+    /// The outbound client for a writing run of `app_id` on `bundle`, or why it has none:
+    /// the operator turned outbound off, the bundle is no signed release, or its release
+    /// declares no prefix. A declared prefix not approved for the app
     /// still gets a client, whose refusal (`AWAITING_APPROVAL`, `NOT_APPROVED`)
     /// the app can show. Every client asks the egress switch before each request
     /// (`SystemState::egress_off`) and refuses with `EGRESS_OFF` while it is off.
@@ -4834,8 +4835,12 @@ impl Node {
         sent: Arc<std::sync::atomic::AtomicU64>,
         own: &crate::component::InstanceSecrets,
         timeout: Duration,
-    ) -> Option<Arc<dyn calimero_outbound::OutboundHost>> {
-        let service = self.config.outbound.as_ref()?;
+    ) -> Result<Arc<dyn calimero_outbound::OutboundHost>, NoOutbound> {
+        let service = self
+            .config
+            .outbound
+            .as_ref()
+            .ok_or(NoOutbound::NotEnabled)?;
         // The release the app runs, when its record names one for this bundle: releases may
         // share a WASM, and each declares its own prefixes and secrets. Else (a record from
         // before, or a run on a bundle the record has moved past) the bundle's release.
@@ -4843,50 +4848,55 @@ impl Node {
         let release = record
             .filter(|a| a.bundle == bundle)
             .and_then(|a| self.release_of_app(&a))
-            .or_else(|| self.release_of(bundle))?;
-        let (identity, approval) = self.sys(|s| {
-            let signer = s.packages.get(&release.at.package)?.signer_id.clone();
-            let approval = s.apps.get(app_id).and_then(|app| {
-                s.outbound_approval(app, &signer)
-                    .map(|a| calimero_outbound::Approval {
-                        prefixes: a.prefixes.clone(),
-                        reviewed: a.reviewed.clone(),
-                    })
-            });
-            Some((
-                calimero_outbound::AppIdentity {
-                    package: release.at.package.clone(),
-                    signer,
-                    // The credentials the release binds: the outbound gate attaches each
-                    // to its host's requests itself; a release binding none sends none.
-                    secrets: release.version.secrets.clone(),
-                    // The owner's own values, then the deployment's (read from this
-                    // node's system state at run time), for names the release still
-                    // binds; the deployment's only for a release of a package it
-                    // offers, whatever the record says the instance runs.
-                    own: crate::component::run_secrets(
-                        own,
-                        s.deployment_secrets_of(app_id, &release.at.package),
-                        &release.version.secrets,
-                    ),
-                },
+            .or_else(|| self.release_of(bundle))
+            .ok_or(NoOutbound::NoSignedRelease)?;
+        let (identity, approval) = self
+            .sys(|s| {
+                let signer = s.packages.get(&release.at.package)?.signer_id.clone();
+                let approval = s.apps.get(app_id).and_then(|app| {
+                    s.outbound_approval(app, &signer)
+                        .map(|a| calimero_outbound::Approval {
+                            prefixes: a.prefixes.clone(),
+                            reviewed: a.reviewed.clone(),
+                        })
+                });
+                Some((
+                    calimero_outbound::AppIdentity {
+                        package: release.at.package.clone(),
+                        signer,
+                        // The credentials the release binds: the outbound gate attaches each
+                        // to its host's requests itself; a release binding none sends none.
+                        secrets: release.version.secrets.clone(),
+                        // The owner's own values, then the deployment's (read from this
+                        // node's system state at run time), for names the release still
+                        // binds; the deployment's only for a release of a package it
+                        // offers, whatever the record says the instance runs.
+                        own: crate::component::run_secrets(
+                            own,
+                            s.deployment_secrets_of(app_id, &release.at.package),
+                            &release.version.secrets,
+                        ),
+                    },
+                    approval,
+                ))
+            })
+            .ok_or(NoOutbound::NoSignedRelease)?;
+        let gate = service
+            .for_run_counted(
+                identity,
+                release.version.outbound.clone(),
                 approval,
-            ))
-        })?;
-        let gate = service.for_run_counted(
-            identity,
-            release.version.outbound.clone(),
-            approval,
-            app_id.to_owned(),
-            sent,
-            Arc::clone(&self.outbound_audit),
-            timeout,
-        )?;
+                app_id.to_owned(),
+                sent,
+                Arc::clone(&self.outbound_audit),
+                timeout,
+            )
+            .ok_or(NoOutbound::NoPrefix)?;
         // The egress switch, asked before each request on this node's system state, so one
         // turned off refuses the next request of a run already going, over every approval.
         let system = Arc::clone(&self.system);
         let app = app_id.to_owned();
-        Some(calimero_outbound::egress_gated(
+        Ok(calimero_outbound::egress_gated(
             gate,
             Arc::new(move || {
                 system.read_local(|m, _| {
