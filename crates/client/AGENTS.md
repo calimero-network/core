@@ -124,6 +124,18 @@ is retried too. A call that did commit is answered from its record. A call sent
 with a passkey (a `confirm` method) is not retried: its challenge is single-use. Tests: `retry_tests`, and `calls_without_a_key_each_run_once` in
 `crates/node/tests/it/cluster.rs`.
 
+`Client::follow_leaders(true)` (`Transport::follow_leaders`, off by default) sends each app's calls
+and strong views (`POST apps/{app}/intents`, `views` and `methods/{method}` unless `consistency:
+"stale"`) to the node a replica named in `x-calimero-leader` (`LEADER_HEADER`), sparing its forward
+([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
+The leader's channel is a `Transport` of its own, attested under the same policy, sharing the
+credential (`Held`: the session, its refresh, `forget`); at most `MAX_LEADER_HINTS` apps and
+channels are kept, past which all are forgotten. A leader that cannot be reached or answers `421`
+is forgotten, and the request goes to the node the client connected to, when sending it twice is
+safe (`Request::resendable`: a view, or a call with its idempotency key, never one carrying
+`confirm`). Test: `a_client_following_leaders_sends_calls_and_strong_views_to_the_leader`
+(`crates/node/tests/it/leader_hints.rs`).
+
 Files are uploaded by `Client::upload_file(app, reader, size)` (`files.rs`, `meroctl file upload`):
 a file of at most one part (`FILE_PART_BYTES`, 16 MiB) is one `POST /apps/{app}/files`; a larger one
 begins a session (`POST .../files/uploads`) and sends each part with `PUT .../parts/{k}`, reading one

@@ -284,6 +284,27 @@ impl Pending {
     }
 }
 
+/// The response header naming an app's leader on a call or strong view a replica that does not
+/// lead answered (`Node::app_leader_hint`): where the client sends the app's next ones
+/// ([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
+pub const LEADER_HEADER: &str = "x-calimero-leader";
+
+/// `answer` with [`LEADER_HEADER`] naming `app`'s leader, when this node knows a leader other
+/// than itself.
+pub(crate) fn with_leader_hint(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    mut answer: Response,
+) -> Response {
+    let Some(leader) = node.app_leader_hint(app) else {
+        return answer;
+    };
+    if let Ok(value) = axum::http::HeaderValue::from_str(&leader) {
+        let _prev = answer.headers_mut().insert(LEADER_HEADER, value);
+    }
+    answer
+}
+
 /// The most ceremonies a node holds open for callers it does not know yet (sign-in,
 /// sign-up, a recovery's finish). Each lives at most `CHALLENGE_TTL`; past this a new one
 /// displaces the oldest of the caller holding the most (`admit_pending`), so the pool never

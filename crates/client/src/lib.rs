@@ -275,6 +275,12 @@ impl Client {
         })
     }
 
+    /// Send each app's calls and strong views to its leader once a node named it, sparing a
+    /// follower's forward ([`Transport::follow_leaders`]). Off by default.
+    pub fn follow_leaders(&self, follow: bool) {
+        self.transport.follow_leaders(follow);
+    }
+
     /// Use an API key for every request.
     pub async fn use_api_key(&self, key: &str) {
         self.transport.use_api_key(key).await;

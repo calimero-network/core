@@ -211,6 +211,20 @@ Calls without a client key get a node key (`node:…`, kept 10 min) first, so a 
 that did commit.
 System-log forwards keep the long timeout: some system commands are not idempotent yet.
 
+### Clients are sent to the leader
+
+A replica that does not lead an app's group answers its calls and strong views with the leader's
+address in `x-calimero-leader` (`api::LEADER_HEADER`, from `Node::app_leader_hint`), sealed with
+the rest of the answer. A client may send that app's next calls and strong views there, saving the
+forward (or the read-index round) this node made; it attests that node before it sends anything,
+as it would any node, so the header only picks where to go. A node that leads, holds no replica,
+or knows no leader adds nothing. `calimero-client` follows it once asked
+(`Client::follow_leaders`), and goes back to the node it connected to when the leader cannot be
+reached or refuses (`421`). Test: `leader_hints::a_client_following_leaders_sends_calls_and_strong_views_to_the_leader`.
+One kv app on 3 nodes in one process (`request_latency`, p50): through a follower a strong view took
+2.35 ms and a call 4.78 ms; following the leader, 1.78 ms and 4.00 ms, as through the leader itself
+(1.75 ms, 4.08 ms).
+
 ### Runs leave the async workers
 
 Code: `node::off_workers`.

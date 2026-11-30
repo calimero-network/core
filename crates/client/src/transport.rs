@@ -12,6 +12,8 @@
 //! HTTP through [`Transport::send`].
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use calimero_sealed::client::{SealedRefusal, SealedTransport};
@@ -138,6 +140,47 @@ impl Request {
     fn carries_confirm(&self) -> bool {
         matches!(&self.body, Body::Json(Value::Object(b)) if b.contains_key("confirm"))
     }
+
+    /// The app whose leader this request is best sent to: a call or a strong view
+    /// (`POST apps/{app}/intents`, `apps/{app}/views`, `apps/{app}/methods/{method}`, the
+    /// last two unless the body asks for `consistency: "stale"`). `None` for any other.
+    fn leader_app(&self) -> Option<&str> {
+        if self.method != Method::POST {
+            return None;
+        }
+        let path = self.relative_path().split('?').next().unwrap_or_default();
+        let rest = path.strip_prefix("apps/")?;
+        let (app, route) = rest.split_once('/')?;
+        let call = match route.split_once('/') {
+            None if route == "intents" => true,
+            None if route == "views" => false,
+            Some(("methods", method)) if !method.is_empty() && !method.contains('/') => false,
+            _ => return None,
+        };
+        let stale = matches!(
+            &self.body,
+            Body::Json(Value::Object(b)) if b.get("consistency").and_then(Value::as_str) == Some("stale")
+        );
+        (!app.is_empty() && (call || !stale)).then_some(app)
+    }
+
+    /// Whether this request may be sent again to another node after one failed to answer it:
+    /// a view, or a call that carries its idempotency key (the node answers a second send
+    /// from the first one's record), never one that carries a passkey's approval.
+    fn resendable(&self) -> bool {
+        if self.carries_confirm() {
+            return false;
+        }
+        let key = matches!(
+            &self.body,
+            Body::Json(Value::Object(b)) if b.get("idempotencyKey").is_some_and(Value::is_string)
+        );
+        key || self
+            .relative_path()
+            .split('?')
+            .next()
+            .is_some_and(|p| p.ends_with("/views"))
+    }
 }
 
 /// The error a node's answer `status` with body `v` stands for.
@@ -186,12 +229,20 @@ pub(crate) fn sealed_error(e: eyre::Report) -> Error {
     }
 }
 
-/// The sealed, attested channel to one node, with the credential its
-/// requests carry.
-pub struct Transport {
-    base: Url,
-    http: reqwest::Client,
-    sealed: Arc<SealedTransport>,
+/// The response header in which a replica that does not lead an app names the node that
+/// does, on a call or strong view it answered: where [`Transport::follow_leaders`] sends the
+/// app's next ones
+/// ([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
+pub const LEADER_HEADER: &str = "x-calimero-leader";
+
+/// Most apps whose leader a transport remembers, and most leader channels it keeps open; past
+/// either, it forgets them all and learns them again from the next answers.
+pub const MAX_LEADER_HINTS: usize = 256;
+
+/// The credential a transport's requests carry, shared with the channels it opens to the apps'
+/// leaders, so a sign-in, a refresh or a `forget` holds for every node it talks to.
+#[derive(Default)]
+struct Held {
     auth: RwLock<Option<String>>,
     session: RwLock<Option<Session>>,
     /// A visitor through a public link, whose credential is signed fresh for each request.
@@ -199,6 +250,28 @@ pub struct Transport {
     /// One refresh at a time: requests that got a `401` together refresh once
     /// (a refresh token presented twice ends the session).
     refreshing: tokio::sync::Mutex<()>,
+}
+
+/// The leaders a transport learned ([`LEADER_HEADER`]): each app's, and one channel per
+/// leader node.
+#[derive(Default)]
+struct Leaders {
+    by_app: HashMap<String, Url>,
+    channels: HashMap<Url, Arc<Transport>>,
+}
+
+/// The sealed, attested channel to one node, with the credential its
+/// requests carry.
+pub struct Transport {
+    base: Url,
+    http: reqwest::Client,
+    sealed: Arc<SealedTransport>,
+    policy: Policy,
+    held: Arc<Held>,
+    /// Whether calls and strong views go to the app's leader once a node named it
+    /// ([`Self::follow_leaders`]).
+    follow: AtomicBool,
+    leaders: std::sync::Mutex<Leaders>,
 }
 
 impl Transport {
@@ -224,23 +297,40 @@ impl Transport {
         } else {
             format!("{base}/").parse()?
         };
+        Ok(Self::attested(base, policy, http, Arc::default()))
+    }
+
+    /// The channel to the node at `base`, attested under `policy`, carrying `held`'s credential.
+    fn attested(base: Url, policy: Policy, http: reqwest::Client, held: Arc<Held>) -> Self {
         let sealed = Arc::new(SealedTransport::attested(
             base.clone(),
             http.clone(),
             Arc::new(HttpAttestor {
-                policy,
+                policy: policy.clone(),
                 seen_release: Arc::default(),
             }),
         ));
-        Ok(Self {
+        Self {
             base,
             http,
             sealed,
-            auth: RwLock::new(None),
-            session: RwLock::new(None),
-            visitor: RwLock::new(None),
-            refreshing: tokio::sync::Mutex::new(()),
-        })
+            policy,
+            held,
+            follow: AtomicBool::new(false),
+            leaders: std::sync::Mutex::default(),
+        }
+    }
+
+    /// Send each app's calls and strong views to its leader once a node named it
+    /// ([`LEADER_HEADER`]), sparing the forward a node that does not lead makes; the leader
+    /// is attested under this transport's policy first, as any node is. A leader that cannot
+    /// be reached or answers `421` is forgotten, and the request goes to this transport's node.
+    /// Off by default: every request goes to the node this transport connected to.
+    pub fn follow_leaders(&self, follow: bool) {
+        self.follow.store(follow, Ordering::Relaxed);
+        if !follow {
+            *self.leaders() = Leaders::default();
+        }
     }
 
     /// A transport over a sealed channel made elsewhere (a test's, sealed to
@@ -255,10 +345,10 @@ impl Transport {
             base,
             http,
             sealed,
-            auth: RwLock::new(None),
-            session: RwLock::new(None),
-            visitor: RwLock::new(None),
-            refreshing: tokio::sync::Mutex::new(()),
+            policy: Policy::default(),
+            held: Arc::default(),
+            follow: AtomicBool::new(false),
+            leaders: std::sync::Mutex::default(),
         }
     }
 
@@ -286,34 +376,34 @@ impl Transport {
 
     /// Use an API key for every request.
     pub async fn use_api_key(&self, key: &str) {
-        *self.visitor.write().await = None;
-        *self.auth.write().await = Some(key.to_owned());
+        *self.held.visitor.write().await = None;
+        *self.held.auth.write().await = Some(key.to_owned());
     }
 
     /// Call as `visitor` through its public link: each request signs a fresh credential.
     pub async fn use_visitor(&self, visitor: crate::visitor::Visitor) {
-        *self.auth.write().await = None;
-        *self.session.write().await = None;
-        *self.visitor.write().await = Some(visitor);
+        *self.held.auth.write().await = None;
+        *self.held.session.write().await = None;
+        *self.held.visitor.write().await = Some(visitor);
     }
 
     /// Carry no credential: drop the API key, the session and the visitor.
     pub async fn forget(&self) {
-        *self.visitor.write().await = None;
-        *self.auth.write().await = None;
-        *self.session.write().await = None;
+        *self.held.visitor.write().await = None;
+        *self.held.auth.write().await = None;
+        *self.held.session.write().await = None;
     }
 
     /// Use a session token for every request, refreshed on a `401`.
     pub async fn use_session(&self, session: Session) {
-        *self.visitor.write().await = None;
-        *self.auth.write().await = Some(session.session_token.clone());
-        *self.session.write().await = Some(session);
+        *self.held.visitor.write().await = None;
+        *self.held.auth.write().await = Some(session.session_token.clone());
+        *self.held.session.write().await = Some(session);
     }
 
     /// The session held now (a refresh replaces it).
     pub async fn session(&self) -> Option<Session> {
-        self.session.read().await.clone()
+        self.held.session.read().await.clone()
     }
 
     /// Send `req` and answer the node's response, whatever its status. With
@@ -330,8 +420,103 @@ impl Transport {
     /// ([`Error::Transport`]); a sealed envelope it refuses as too large is
     /// [`Error::Api`] `413 TOO_LARGE`.
     pub async fn send(&self, req: Request) -> Result<reqwest::Response> {
+        let app = if self.follow.load(Ordering::Relaxed) {
+            req.leader_app().map(str::to_owned)
+        } else {
+            None
+        };
+        let Some(app) = app else {
+            return self.send_here(req).await;
+        };
+        if let Some(leader) = self.leader_of(&app) {
+            match leader.send_here(req.clone()).await {
+                Ok(resp) if resp.status().as_u16() != 421 => {
+                    self.learn_leader(&app, &resp);
+                    return Ok(resp);
+                }
+                Ok(resp) => {
+                    self.forget_leader(&app);
+                    if !req.resendable() {
+                        return Ok(resp);
+                    }
+                }
+                Err(e) => {
+                    self.forget_leader(&app);
+                    if !req.resendable() {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        let resp = self.send_here(req).await?;
+        self.learn_leader(&app, &resp);
+        Ok(resp)
+    }
+
+    /// The channel to `app`'s leader, when a node named one other than this transport's.
+    fn leader_of(&self, app: &str) -> Option<Arc<Transport>> {
+        let leaders = self.leaders();
+        let url = leaders.by_app.get(app)?;
+        leaders.channels.get(url).cloned()
+    }
+
+    /// Remember the leader `resp` names for `app` ([`LEADER_HEADER`]), opening a channel to it
+    /// that shares this transport's credential; one naming this transport's node forgets it.
+    /// An answer that names none leaves what is known.
+    fn learn_leader(&self, app: &str, resp: &reqwest::Response) {
+        let Some(named) = resp
+            .headers()
+            .get(LEADER_HEADER)
+            .and_then(|v| v.to_str().ok())
+        else {
+            return;
+        };
+        let url = if named.ends_with('/') {
+            Url::parse(named)
+        } else {
+            Url::parse(&format!("{named}/"))
+        };
+        let Ok(url) = url else { return };
+        if !matches!(url.scheme(), "http" | "https") {
+            return;
+        }
+        if url == self.base {
+            self.forget_leader(app);
+            return;
+        }
+        let mut leaders = self.leaders();
+        if leaders.by_app.len() >= MAX_LEADER_HINTS && !leaders.by_app.contains_key(app)
+            || leaders.channels.len() >= MAX_LEADER_HINTS && !leaders.channels.contains_key(&url)
+        {
+            *leaders = Leaders::default();
+        }
+        if !leaders.channels.contains_key(&url) {
+            let channel = Self::attested(
+                url.clone(),
+                self.policy.clone(),
+                self.http.clone(),
+                Arc::clone(&self.held),
+            );
+            let _prev = leaders.channels.insert(url.clone(), Arc::new(channel));
+        }
+        let _prev = leaders.by_app.insert(app.to_owned(), url);
+    }
+
+    /// Send `app`'s requests to this transport's node again.
+    fn forget_leader(&self, app: &str) {
+        let _gone = self.leaders().by_app.remove(app);
+    }
+
+    fn leaders(&self) -> std::sync::MutexGuard<'_, Leaders> {
+        self.leaders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// [`Self::send`] to this transport's node, whatever leader it knows.
+    async fn send_here(&self, req: Request) -> Result<reqwest::Response> {
         let held = matches!(req.credential, Credential::Held);
-        let visitor = self.visitor.read().await.clone();
+        let visitor = self.held.visitor.read().await.clone();
         let token = match (held, visitor) {
             (true, Some(v)) => Some(
                 v.bearer(
@@ -340,7 +525,7 @@ impl Transport {
                         .map_or(0, |d| d.as_secs()),
                 ),
             ),
-            (true, None) => self.auth.read().await.clone(),
+            (true, None) => self.held.auth.read().await.clone(),
             (false, _) => None,
         };
         let resp = self.send_once(&req, token.as_deref()).await?;
@@ -466,7 +651,7 @@ impl Transport {
             .session()
             .await
             .ok_or_else(|| eyre::eyre!("no session"))?;
-        let token = self.auth.read().await.clone();
+        let token = self.held.auth.read().await.clone();
         let req = Request::new(Method::POST, REFRESH_PATH)
             .json(json!({ "refreshToken": current.refresh_token }));
         let resp = self.send_once(&req, token.as_deref()).await?;
@@ -480,10 +665,10 @@ impl Transport {
     /// `sent` is not a session this transport can refresh (an API key, a
     /// session without its refresh token) or the refresh fails.
     async fn refreshed_after(&self, sent: &str) -> Option<String> {
-        let _one = self.refreshing.lock().await;
-        let session = self.session.read().await.clone()?;
+        let _one = self.held.refreshing.lock().await;
+        let session = self.held.session.read().await.clone()?;
         if session.session_token != sent {
-            let current = self.auth.read().await.clone()?;
+            let current = self.held.auth.read().await.clone()?;
             return (current != sent && current == session.session_token).then_some(current);
         }
         if session.refresh_token.is_empty() {
@@ -581,6 +766,44 @@ mod tests {
         let raw = Request::new(Method::POST, "packages").bytes("application/octet-stream", vec![1]);
         assert!(
             matches!(raw.body, Body::Bytes { ref content_type, ref bytes } if content_type == "application/octet-stream" && bytes.as_ref() == [1])
+        );
+    }
+
+    /// Calls and strong views go to an app's leader; stale views and every other route stay on
+    /// the node the client connected to. Only a view, or a call with its key, is sent twice.
+    #[test]
+    fn only_calls_and_strong_views_follow_the_leader() {
+        let post =
+            |path: &str, body: serde_json::Value| Request::new(Method::POST, path).json(body);
+        let call = post(
+            "apps/a1/intents",
+            json!({ "method": "set", "idempotencyKey": "k" }),
+        );
+        assert_eq!(call.leader_app(), Some("a1"));
+        assert!(call.resendable());
+        let keyless = post("/apps/a1/intents", json!({ "method": "set" }));
+        assert_eq!(keyless.leader_app(), Some("a1"));
+        assert!(!keyless.resendable());
+        let confirmed = post(
+            "apps/a1/intents",
+            json!({ "method": "pay", "idempotencyKey": "k", "confirm": {} }),
+        );
+        assert!(!confirmed.resendable());
+        let strong = post("apps/a1/views", json!({ "method": "get" }));
+        assert_eq!(strong.leader_app(), Some("a1"));
+        assert!(strong.resendable());
+        let stale = post(
+            "apps/a1/views",
+            json!({ "method": "get", "consistency": "stale" }),
+        );
+        assert_eq!(stale.leader_app(), None);
+        let method = post("apps/a1/methods/get", json!({ "args": {} }));
+        assert_eq!(method.leader_app(), Some("a1"));
+        assert_eq!(post("apps/a1/files", json!({})).leader_app(), None);
+        assert_eq!(post("apps/a1/methods/a/b", json!({})).leader_app(), None);
+        assert_eq!(
+            Request::new(Method::GET, "apps/a1/views").leader_app(),
+            None
         );
     }
 
