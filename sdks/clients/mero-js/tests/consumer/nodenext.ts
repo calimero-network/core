@@ -11,7 +11,7 @@ import {
   upgradeConsent,
   withdrawConsent,
 } from '@calimero-network/mero-js';
-import type { CalimeroClientOptions, CalimeroSession, Kv, KvClient, NodePolicy, UpgradeRun } from '@calimero-network/mero-js';
+import type { Ai, AiClient, CalimeroClientOptions, CalimeroSession, Kv, KvClient, NodePolicy, UpgradeRun } from '@calimero-network/mero-js';
 
 const policy: NodePolicy = { release: { minReleaseVersion: '2.3.109' } };
 const options: CalimeroClientOptions = { baseUrl: 'https://node.example', policy };
@@ -141,6 +141,14 @@ export const badOrgRole = () => setMemberRoleConsent('o', 'a', 'lead', back);
 export const badTeamRole = () => setMemberTeamsConsent('o', 'a', [{ team: 't', role: 'admin' }], back);
 // @ts-expect-error capabilities are required
 export const noCaps = () => setCapabilitiesConsent({ org: 'o', team: 't' }, back);
+
+export async function ask(): Promise<string | null> {
+  const ai: AiClient = (await Calimero.fromEnv({ CALIMERO_CLUSTER: 'eu-shared-1' })).ai();
+  const answer: Ai.Answer = await ai.complete('m', [{ role: 'user', content: 'Hi' }], { max_tokens: 64 });
+  // @ts-expect-error a message names its role
+  await ai.complete('m', [{ content: 'Hi' }]);
+  return answer.message.content;
+}
 
 export async function setFlag(): Promise<string> {
   const kv: KvClient = (await Calimero.fromEnv({ CALIMERO_CLUSTER: 'eu-shared-1' })).kv();

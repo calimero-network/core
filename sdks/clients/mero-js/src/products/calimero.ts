@@ -1,10 +1,12 @@
-// `Calimero.fromEnv()`: a client from a service's environment, and `kv()`: the generated
-// Confidential KV client on it.
+// `Calimero.fromEnv()`: a client from a service's environment, `kv()`: the generated
+// Confidential KV client on it, and `ai()`: Private Inference on it.
 
 import { CalimeroClient } from '../client/calimero-client.js';
 import type { NodePolicy } from '../runtime/attestation.js';
 import { CLOUD_ENVIRONMENTS, type CloudEnvironment } from '../runtime/directory.js';
 import { cloudCollateralUrl } from '../sealed/release.js';
+import { AiClient } from './ai.js';
+import { InferenceClient } from './ai/client.js';
 import { KvClient } from './kv/client.js';
 
 /** The environment `fromEnv` reads, `process.env` by default. */
@@ -12,9 +14,10 @@ export type CalimeroEnv = Record<string, string | undefined>;
 
 export class Calimero {
   private constructor(
-    /** The signed-in client, for every route the KV client does not cover. */
+    /** The signed-in client, for every route the KV and inference clients do not cover. */
     readonly client: CalimeroClient,
     private readonly store: string | undefined,
+    private readonly endpoint: string | undefined,
   ) {}
 
   /**
@@ -30,13 +33,19 @@ export class Calimero {
       ? await CalimeroClient.connect({ cluster, policy, ...(environment ? { environment } : {}), ...(directory ? { directory } : {}) })
       : new CalimeroClient({ baseUrl: nodeUrl, policy });
     client.useApiKey(apiKey);
-    return new Calimero(client, env.CALIMERO_KV_STORE || undefined);
+    return new Calimero(client, env.CALIMERO_KV_STORE || undefined, env.CALIMERO_INFERENCE_ENDPOINT || undefined);
   }
 
   /** The Confidential KV `store` (its app id; default `CALIMERO_KV_STORE`). */
   kv(store = this.store): KvClient<CalimeroClient> {
     if (!store) throw new Error('CALIMERO_KV_STORE is not set: set it to the store\'s app id, or pass one to kv()');
     return new KvClient(this.client, store);
+  }
+
+  /** The Private Inference `endpoint` (its app id; default `CALIMERO_INFERENCE_ENDPOINT`). */
+  ai(endpoint = this.endpoint): AiClient {
+    if (!endpoint) throw new Error('CALIMERO_INFERENCE_ENDPOINT is not set: set it to the endpoint\'s app id, or pass one to ai()');
+    return new AiClient(new InferenceClient(this.client, endpoint));
   }
 }
 

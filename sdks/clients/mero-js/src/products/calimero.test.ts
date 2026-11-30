@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { StandInNode } from '../../tests/support/stand-in-node.js';
 import { CalimeroClient } from '../client/index.js';
+import { AiClient } from './ai.js';
 import { Calimero } from './calimero.js';
 import { KvClient } from './kv/client.js';
 
@@ -28,6 +29,7 @@ const devEnv = () => ({
   CALIMERO_ALLOW_UNATTESTED: '1',
   CALIMERO_API_KEY: 'cal_test',
   CALIMERO_KV_STORE: 'kv-1',
+  CALIMERO_INFERENCE_ENDPOINT: 'inf-1',
 });
 const failure = (p: Promise<unknown>) => p.then(() => undefined, (e: unknown) => e);
 
@@ -50,6 +52,33 @@ describe('Calimero.fromEnv: a dev node', () => {
   it('kv() without CALIMERO_KV_STORE or a store names the variable', async () => {
     const calimero = await Calimero.fromEnv({ ...devEnv(), CALIMERO_KV_STORE: '' });
     expect(() => calimero.kv()).toThrow(/CALIMERO_KV_STORE/);
+  });
+
+  it('ai().complete asks the endpoint and reads its result, with the API key', async () => {
+    const answer = { message: { role: 'assistant', content: 'Hello.' }, finish_reason: 'stop', usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } };
+    node.answer = (head) =>
+      head.path.endsWith('/intents')
+        ? { status: 200, json: { index: 3, result: 'req-1', events: [] } }
+        : { status: 200, json: { index: 3, result: { requestId: 'req-1', model: 'm', status: 'done', answer, error: null, createdAt: '1' } } };
+    const ai = (await Calimero.fromEnv(devEnv())).ai();
+    expect(ai).toBeInstanceOf(AiClient);
+    expect(await ai.complete('m', [{ role: 'user', content: 'Hi' }])).toEqual(answer);
+    expect(node.requests.map((r) => [r.head.path, r.body.method])).toEqual([
+      ['/apps/inf-1/intents', 'complete'],
+      ['/apps/inf-1/views', 'result'],
+    ]);
+    expect(node.requests[0]?.head.headers).toContainEqual(['authorization', 'Bearer cal_test']);
+  });
+
+  it('ai(endpoint) binds another endpoint', async () => {
+    node.answer = () => ({ status: 200, json: { index: 3, result: ['m'] } });
+    expect(await (await Calimero.fromEnv(devEnv())).ai('inf-2').app.models()).toEqual(['m']);
+    expect(node.requests.map((r) => r.head.path)).toContain('/apps/inf-2/views');
+  });
+
+  it('ai() without CALIMERO_INFERENCE_ENDPOINT or an endpoint names the variable', async () => {
+    const calimero = await Calimero.fromEnv({ ...devEnv(), CALIMERO_INFERENCE_ENDPOINT: '' });
+    expect(() => calimero.ai()).toThrow(/CALIMERO_INFERENCE_ENDPOINT/);
   });
 
   it('refuses the stand-in mock quote without CALIMERO_ALLOW_UNATTESTED=1', async () => {

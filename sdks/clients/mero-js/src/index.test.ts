@@ -55,6 +55,8 @@ describe('the package root', () => {
       'Calimero',
       'KvClient',
       'Kv',
+      'AiClient',
+      'Ai',
     ]) {
       expect(root, name).toHaveProperty(name);
     }
