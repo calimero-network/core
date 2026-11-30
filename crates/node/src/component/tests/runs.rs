@@ -26,7 +26,7 @@ impl World {
     pub(super) fn new() -> Self {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let _f = r.apply(2, &file_cmd(INPUT, 0, None));
+        let _f = r.apply(2, &file_by(INPUT, 0, None, Some("a")));
         Self { r, last: 2 }
     }
 

@@ -40,7 +40,7 @@ steps:
   a: { method: digest, inputs: [inputs.docs] }
   b: { method: digest, inputs: [a.outputs] }
   c: { method: echo, args: { value: b.result } }
-outputs: [b.outputs]
+outputs: [b.outputs, c.outputs]
 ";
 
 const BROKEN: &str = "apiVersion: compute.calimero.network/v1
@@ -142,6 +142,7 @@ params:
   tag: { type: string, default: plain }
 steps:
   a: { method: echo, args: { value: [params.salt, params.tag] } }
+outputs: [a.outputs]
 ";
 
 const FRESH: &str = "apiVersion: compute.calimero.network/v1
@@ -654,14 +655,15 @@ async fn an_apps_idempotency_key_is_its_own() {
     rig.link(&site).await;
     let shop = rig.calling_app("shop").await;
     rig.link(&shop).await;
-    let file = rig.upload(b"some document").await;
-    let docs = json!({ "docs": [file] });
+    // A file a run took in is held, and only its uploader names it again: each start gets its own.
+    let fresh = async |text: &[u8]| json!({ "docs": [rig.upload(text).await] });
+    let docs = fresh(b"the site's document").await;
     let person = rig
         .alice
         .start_pipeline_run_with(
             &rig.app,
             "chain",
-            json!({ "inputs": docs, "idempotencyKey": "k" }),
+            json!({ "inputs": fresh(b"the person's document").await, "idempotencyKey": "k" }),
         )
         .await
         .unwrap()["run"]
@@ -671,7 +673,15 @@ async fn an_apps_idempotency_key_is_its_own() {
     let start = async |app: &str| rig.app_start(app, "chain", docs.clone(), Some("k")).await;
     let first = start(&site).await.unwrap();
     assert_eq!(start(&site).await.unwrap(), first, "the same app, again");
-    let other = start(&shop).await.unwrap();
+    let other = rig
+        .app_start(
+            &shop,
+            "chain",
+            fresh(b"the shop's document").await,
+            Some("k"),
+        )
+        .await
+        .unwrap();
     assert!(first != person && other != person && first != other);
 
     let changed = rig.upload(b"another document").await;
@@ -680,10 +690,14 @@ async fn an_apps_idempotency_key_is_its_own() {
         .await;
     assert_eq!(refusal(e.unwrap_err()).0, "IDEMPOTENCY_KEY_REUSED");
 
-    let keyless = || rig.app_start(&site, "chain", docs.clone(), None);
+    let keyless = async |text: &[u8]| {
+        rig.app_start(&site, "chain", fresh(text).await, None)
+            .await
+            .unwrap()
+    };
     assert_ne!(
-        keyless().await.unwrap(),
-        keyless().await.unwrap(),
+        keyless(b"one").await,
+        keyless(b"two").await,
         "two calls without a key are two runs"
     );
     assert_eq!(rig.runs().await.len(), 5);
@@ -948,7 +962,9 @@ async fn a_pipeline_key_with_blob_reaches_only_its_pipelines_files() {
     }
     let bytes = key.export_file(&rig.app, &made[0]).await.unwrap();
     assert!(!bytes.is_empty(), "its run's output reads");
-    for file in other.iter().chain([&theirs, &mine]) {
+    let e = key.apps().file_info(&rig.app, &mine).await;
+    assert_eq!(refused(e).0, 404, "its own upload a run took in is held");
+    for file in other.iter().chain([&theirs]) {
         assert!(!listed.contains(&file.as_str()), "listed {file}");
         let e = key.apps().file_info(&rig.app, file).await;
         assert_eq!(refused(e).0, 404, "info of {file}");
@@ -1076,6 +1092,7 @@ async fn a_pipeline_key_reaches_no_segment_or_log_it_may_not() {
         .unwrap();
     let done = rig.ended(run["run"].as_str().unwrap()).await;
 
+    let made = output_ids(&done, "b").remove(0);
     let segment = |id: &str| format!("apps/{}/files/{id}/segments/0", rig.app);
     assert_eq!(
         status_of(&key, segment(&theirs)).await,
@@ -1083,9 +1100,9 @@ async fn a_pipeline_key_reaches_no_segment_or_log_it_may_not() {
         "another file's segment"
     );
     assert_eq!(
-        status_of(&key, segment(&mine)).await,
+        status_of(&key, segment(&made)).await,
         200,
-        "its own file's segment"
+        "its run's output's segment"
     );
     let logs = format!("apps/{}/runs/{}/logs", rig.app, step_run(&done, "a"));
     assert_eq!(status_of(&key, logs.clone()).await, 403, "a run's log");
