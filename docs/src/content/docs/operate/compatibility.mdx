@@ -160,7 +160,13 @@ one, in the same PR:
   `SNAPSHOT_FORMAT` too;
 - an app's log entry: raise `ENTRY_FORMAT`, keep decoding format 1 (no
   marker), and write the new format only once every replica of the group
-  reads it;
+  reads it. A field added to an entry is the exception when a `Feature`
+  gates it (`system::cluster_version::FEATURES`): no leader writes it below
+  the cluster version that brings it, which the system leader raises only once
+  every node reads it, so no replica meets it unread, and an entry without it
+  applies as before. That gate does what the format raise would (`keepQueue`,
+  `XcallKeepsQueue`; `baseDigest`, `PipelinedCalls`); a field no gate covers
+  raises the format;
 - a test opens data in the old shape: a data directory, a row or an entry
   written as the previous release wrote it (`crates/node/tests/it/upgrade_replay.rs`).
 
