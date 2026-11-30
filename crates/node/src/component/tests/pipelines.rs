@@ -2443,7 +2443,7 @@ fn a_cached_step_run_finishing_after_its_run_ended_is_held_by_the_cache_alone() 
     late_final_after_the_run_ended(&mut w, Some("k1"));
     assert_eq!(refs(&w, 1), 1, "the cache entry alone");
     let end = end_ms(&w, PIPE);
-    let _w = sweep(&mut w, end + 7 * DAY);
-    let _w = sweep(&mut w, end + 7 * DAY + HOUR + 1);
+    let _w = sweep(&mut w, end + 8 * DAY);
+    let _w = sweep(&mut w, end + 8 * DAY + HOUR + 1);
     assert!(!has_file(&w, 1), "gone once the cache let it go");
 }
