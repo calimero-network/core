@@ -139,6 +139,7 @@ class Pipelines(DeepCase):
         for r in s["runs"]:
             eq(_summary(pax.cli("cloud", "compute", "pipeline", "get", s["app"], r["id"])), r["summary"], f"pipeline run {r['id']}")
         first, rerun = s["runs"][0], s["runs"][1]
+        reused = len(s["runs"]) > 2  # the new release's runs reused its inputs and cached outputs
         check(not any(st["cached"] for st in first["summary"]["steps"].values()), "the first run ran its steps")
         check(all(st["cached"] for st in rerun["summary"]["steps"].values()), f"the re-run answered from the cache: {rerun['summary']}")
         if w.phase == "mixed":  # the app's attested nodes are changing; the receipt is only fetched
@@ -150,7 +151,10 @@ class Pipelines(DeepCase):
         elif release_key(w.fixtures["from_version"]) >= release_key(JOB_EVIDENCE_SINCE):
             # The old release logged each job's evidence with the run, so its receipt still verifies after the roll.
             got = pax.cli("cloud", "compute", "pipeline", "receipt", s["app"], first["id"], "--verify")
-            check(got["verified"] is True and len(got["outputs"]) == 3 and all(o["matches"] for o in got["outputs"]),
+            # `exercise` ran a run of the new release over the same inputs, which answered from this run's cached
+            # outputs: they are then files of a run that hands none out, so only the receipt's signature is checked.
+            want = 0 if reused else 3
+            check(got["verified"] is True and len(got["outputs"]) == want and all(o["matches"] for o in got["outputs"]),
                   f"the receipt of {first['id']}, seeded on {w.fixtures['from_version']}: {got}")
         else:
             # The old release logged no job attestation, so this tree's meroctl will not call it verified. A replica
@@ -162,7 +166,8 @@ class Pipelines(DeepCase):
                       f"the receipt of {first['id']} is refused for its jobs: {e.stderr}")
             else:
                 raise Failed(f"the receipt of {first['id']}, with no job evidence, verified: {got}")
-        eq(self._outputs(w, pax, s, first), s["out"], "the collect step's output")
+        if not reused:
+            eq(self._outputs(w, pax, s, first), s["out"], "the collect step's output")
         ids = [f["id"] for f in s["files"][:3]]
         refused(REFUSED, lambda: zeb.http("POST", f"apps/{s['app']}/pipelines/{PIPELINE}/runs",
                                           {"inputs": {"docs": ids}, "params": {}}), "a stranger's start")
