@@ -110,6 +110,9 @@ pub enum KeysCmd {
         /// the Cloud refuses a scope it does not offer and names those it does.
         #[arg(long = "scope", value_delimiter = ',', required = true)]
         scopes: Vec<String>,
+        /// Days until the key stops working (1 to 3650; default: never).
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=3650))]
+        expires_in_days: Option<u16>,
         /// The organization (default: your personal one).
         #[arg(long)]
         org: Option<String>,
@@ -308,9 +311,17 @@ async fn keys(cmd: KeysCmd, home: &Home) -> eyre::Result<Value> {
             let path = org_path(&org_slug(home, org).await?)?;
             call(home, Method::GET, &path, None).await
         }
-        KeysCmd::Create { name, scopes, org } => {
+        KeysCmd::Create {
+            name,
+            scopes,
+            expires_in_days,
+            org,
+        } => {
             let path = org_path(&org_slug(home, org).await?)?;
-            let body = json!({ "name": name, "scopes": scopes });
+            let mut body = json!({ "name": name, "scopes": scopes });
+            if let Some(days) = expires_in_days {
+                body["expires_in_days"] = json!(days);
+            }
             call(home, Method::POST, &path, Some(body)).await
         }
         KeysCmd::Revoke { id, org } => {

@@ -188,7 +188,8 @@ async fn key_create(
     (
         StatusCode::CREATED,
         Json(
-            json!({ "id": 7, "name": body["name"], "scopes": body["scopes"], "key": "ck_live_secret" }),
+            json!({ "id": 7, "name": body["name"], "scopes": body["scopes"],
+                "expires_in_days": body["expires_in_days"], "key": "ck_live_secret" }),
         ),
     )
 }
@@ -279,9 +280,11 @@ async fn cloud_makes_an_org_key_and_signs_in_with_it() {
             "create",
             "agent",
             "--scope",
-            "clusters:read,clusters:write",
+            "clusters:read,clusters:create",
             "--scope",
             "usage:read",
+            "--expires-in-days",
+            "30",
         ],
     )
     .await
@@ -289,8 +292,9 @@ async fn cloud_makes_an_org_key_and_signs_in_with_it() {
     assert_eq!(made["key"], "ck_live_secret");
     assert_eq!(
         made["scopes"],
-        json!(["clusters:read", "clusters:write", "usage:read"])
+        json!(["clusters:read", "clusters:create", "usage:read"])
     );
+    assert_eq!(made["expires_in_days"], 30);
     let listed = ok(&run(vec![], &["cloud", "keys", "ls", "--org", "acme"])
         .await
         .unwrap());
