@@ -48,7 +48,7 @@ use calimero_app_host::{
     Budget, Engine as _, HostCore, Invocation, InvocationKind, MethodKind, Prepared, Runs,
     TimerCtx, TrapKind,
 };
-use calimero_log::{Group, GroupId, Proposal, Stage, Staged, WriteError};
+use calimero_log::{Basis, Group, GroupId, Proposal, Stage, Staged, WriteError};
 use serde_json::{json, Value};
 use tracing::debug;
 
@@ -1735,233 +1735,247 @@ impl Node {
         let mut ran_for = None;
         let mut proposed_at = None;
         let mut moved_runs = false;
-        let p = g
-            .propose_led_staged(|stage, leadership| {
-                let (m, applied) = match stage {
-                    Stage::Read(m, applied) => (m, applied),
-                    Stage::Run(run) => {
-                        let LoggedRun {
-                            state,
-                            applied,
-                            base_index,
-                            ts_ms,
-                            id_term,
-                            id_seq,
-                            runs,
-                            compute_component,
-                            secrets,
-                        } = run;
-                        let starts_action = prepared
-                            .abi
-                            .methods
-                            .get(&req.method)
-                            .is_some_and(|m| m.kind == MethodKind::Action);
-                        let ran = if starts_action {
-                            // Started, not run here: logged as started, run by the action runner.
-                            let id = format!("a.{id_term}.{id_seq}.0");
-                            Ran {
-                                outcome: Outcome {
-                                    status: Status::Ok,
-                                    result: json!({ "actionId": id }),
-                                    actions: vec![crate::component::action::ActionOut {
-                                        id,
-                                        method: req.method.clone(),
-                                        args: req.args.clone(),
-                                    }],
-                                    ..Outcome::default()
-                                },
-                                blobs: Vec::new(),
-                                _pending: None,
-                            }
-                        } else {
-                            let started = Instant::now();
-                            let ran = self.run_logged(
-                                &meter,
-                                &prepared,
-                                &req.app_id,
-                                state,
-                                applied,
-                                Invocation {
-                                    kind,
-                                    method: req.method.clone(),
-                                    args: args.clone(),
-                                    caller: req.caller.to_host(),
-                                    entry_ts_ms: ts_ms,
-                                    id_term,
-                                    id_seq,
-                                    seed: calimero_identity::random::<32>(),
-                                    timer: None,
-                                    compute: None,
-                                },
-                                RunExtras {
-                                    // The caller is part of the key: two callers' calls under the
-                                    // same key are two calls of the target.
-                                    key: Some(format!(
-                                        "call:{}:{}",
-                                        // SAFETY: guaranteed by `Caller`'s shape (an enum of
-                                        // strings); an empty caller would merge two callers' keys.
-                                        serde_json::to_string(&req.caller)
-                                            .expect("a caller always serializes"),
-                                        req.idempotency_key.as_deref().unwrap_or_default()
-                                    )),
-                                    // A read-only member's run reaches no outbound host, and
-                                    // views other apps without calling them.
-                                    outbound: !read_only,
-                                    read_only,
-                                    runs: Some(runs),
-                                    compute_component,
-                                    via: req.via.clone(),
-                                    secrets,
-                                    searches: None,
-                                    xcall_budget: req
-                                        .xcall
-                                        .as_ref()
-                                        .and_then(|x| x.budget)
-                                        .or(req.chain_budget),
-                                },
-                            );
-                            ran_for = Some(started.elapsed());
-                            ran
-                        };
-                        let outcome = ran.outcome;
-                        // A retryable run (wall clock or node unavailable) is not logged and does not spend the
-                        // key.
-                        if outcome.is_retryable() {
-                            let a = Applied::unlogged(applied, outcome);
-                            return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                                a.index, &a,
-                            )));
-                        }
-                        answered = true;
-                        moved_runs = moves_runs(&outcome);
-                        // A view reached through a call (an API node that read an older ABI)
-                        // still may not write for a read-only member. Events and files are
-                        // logged side effects too: an emit-only run is refused like
-                        // one that writes keys.
-                        if read_only && writes(&outcome) {
-                            return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                                applied,
-                                &read_only_refusal(applied),
-                            )));
-                        }
-                        let cmd = ComponentCmd::Call(Box::new(CallEntry {
-                            method: req.method.clone(),
-                            args: req.args.clone(),
-                            caller: req.caller.clone(),
-                            idempotency_key: req.idempotency_key.clone(),
-                            consent: req.consent.clone(),
-                            ts_ms,
-                            base_index,
-                            id_term,
-                            id_seq,
-                            outcome,
-                            xcall: req.xcall.clone(),
-                        }));
-                        // The files are on a majority of the replicas before the entry that marks
-                        // them is proposed; if not, nothing is logged and the key is not spent.
-                        return Staged::Done(
-                            match self.logged_entry(&req.app_id, cmd, &ran.blobs) {
-                                Ok((entry, stored)) => {
-                                    persisted = stored;
-                                    proposed_at = Some(Instant::now());
-                                    Proposal::Append(entry)
-                                }
-                                Err(e) => {
-                                    answered = false;
-                                    refused = Some(e);
-                                    Proposal::Reply(Vec::new())
-                                }
-                            },
-                        );
-                    }
-                };
-                refused = None;
-                answered = false;
-                moved_runs = false;
-                ran_for = None;
-                proposed_at = None;
-                // A retry of a call that committed is its recorded answer, whatever
-                // the bundle runs now: the replay comes before the ABI check.
-                if let Some(key) = &req.idempotency_key {
-                    if let Some(prev) = m.component_replay(&req.caller, key) {
-                        return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                            prev.index, &prev,
-                        )));
-                    }
-                }
-                // A message applied here already answers as delivered (the target keeps the
-                // highest message it applied from each source).
-                if let Some(from) = &req.xcall {
-                    if m.state.component.head.xcall.seen(from) {
-                        let seen = Applied::unlogged(
-                            applied,
-                            Outcome {
+        // Built before the calls ahead of it commit, once every replica refuses such a call on
+        // a state it did not run on (`CallEntry::base_digest`).
+        let pipelined = self.pipelines_calls();
+        let mut build = |stage: Stage<'_, AppMachine, LoggedRun>, basis: Basis| {
+            let leadership = basis.leadership;
+            let (m, applied) = match stage {
+                Stage::Read(m, applied) => (m, applied),
+                Stage::Run(run) => {
+                    let LoggedRun {
+                        state,
+                        applied,
+                        base_index,
+                        ts_ms,
+                        id_term,
+                        id_seq,
+                        runs,
+                        compute_component,
+                        secrets,
+                    } = run;
+                    let starts_action = prepared
+                        .abi
+                        .methods
+                        .get(&req.method)
+                        .is_some_and(|m| m.kind == MethodKind::Action);
+                    let ran = if starts_action {
+                        // Started, not run here: logged as started, run by the action runner.
+                        let id = format!("a.{id_term}.{id_seq}.0");
+                        Ran {
+                            outcome: Outcome {
                                 status: Status::Ok,
+                                result: json!({ "actionId": id }),
+                                actions: vec![crate::component::action::ActionOut {
+                                    id,
+                                    method: req.method.clone(),
+                                    args: req.args.clone(),
+                                }],
                                 ..Outcome::default()
                             },
+                            blobs: Vec::new(),
+                            _pending: None,
+                        }
+                    } else {
+                        let started = Instant::now();
+                        let ran = self.run_logged(
+                            &meter,
+                            &prepared,
+                            &req.app_id,
+                            state,
+                            applied,
+                            Invocation {
+                                kind,
+                                method: req.method.clone(),
+                                args: args.clone(),
+                                caller: req.caller.to_host(),
+                                entry_ts_ms: ts_ms,
+                                id_term,
+                                id_seq,
+                                seed: calimero_identity::random::<32>(),
+                                timer: None,
+                                compute: None,
+                            },
+                            RunExtras {
+                                // The caller is part of the key: two callers' calls under the
+                                // same key are two calls of the target.
+                                key: Some(format!(
+                                    "call:{}:{}",
+                                    // SAFETY: guaranteed by `Caller`'s shape (an enum of
+                                    // strings); an empty caller would merge two callers' keys.
+                                    serde_json::to_string(&req.caller)
+                                        .expect("a caller always serializes"),
+                                    req.idempotency_key.as_deref().unwrap_or_default()
+                                )),
+                                // A read-only member's run reaches no outbound host, and
+                                // views other apps without calling them.
+                                outbound: !read_only,
+                                read_only,
+                                runs: Some(runs),
+                                compute_component,
+                                via: req.via.clone(),
+                                secrets,
+                                searches: None,
+                                xcall_budget: req
+                                    .xcall
+                                    .as_ref()
+                                    .and_then(|x| x.budget)
+                                    .or(req.chain_budget),
+                            },
                         );
+                        ran_for = Some(started.elapsed());
+                        ran
+                    };
+                    let outcome = ran.outcome;
+                    // A retryable run (wall clock or node unavailable) is not logged and does not spend the
+                    // key.
+                    if outcome.is_retryable() {
+                        let a = Applied::unlogged(applied, outcome);
                         return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                            seen.index, &seen,
+                            a.index, &a,
                         )));
                     }
+                    answered = true;
+                    moved_runs = moves_runs(&outcome);
+                    // A view reached through a call (an API node that read an older ABI)
+                    // still may not write for a read-only member. Events and files are
+                    // logged side effects too: an emit-only run is refused like
+                    // one that writes keys.
+                    if read_only && writes(&outcome) {
+                        return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
+                            applied,
+                            &read_only_refusal(applied),
+                        )));
+                    }
+                    let cmd = ComponentCmd::Call(Box::new(CallEntry {
+                        method: req.method.clone(),
+                        args: req.args.clone(),
+                        caller: req.caller.clone(),
+                        idempotency_key: req.idempotency_key.clone(),
+                        consent: req.consent.clone(),
+                        ts_ms,
+                        base_index,
+                        id_term,
+                        id_seq,
+                        outcome,
+                        xcall: req.xcall.clone(),
+                        base_digest: pipelined.then(|| hex::encode(basis.digest)),
+                    }));
+                    // The files are on a majority of the replicas before the entry that marks
+                    // them is proposed; if not, nothing is logged and the key is not spent.
+                    return Staged::Done(match self.logged_entry(&req.app_id, cmd, &ran.blobs) {
+                        Ok((entry, stored)) => {
+                            persisted = stored;
+                            proposed_at = Some(Instant::now());
+                            Proposal::Append(entry)
+                        }
+                        Err(e) => {
+                            answered = false;
+                            refused = Some(e);
+                            Proposal::Reply(Vec::new())
+                        }
+                    });
                 }
-                if let Some(e) = &over_quota {
-                    refused = Some(e.clone());
-                    return Staged::Done(Proposal::Reply(Vec::new()));
-                }
-                // An upgrade applied since the checks: run it again on the new bundle.
-                if m.state.bundle.as_deref() != Some(bundle.as_str()) {
-                    let again = Applied {
-                        conflict: true,
-                        ..Applied::unlogged(applied, Outcome::default())
-                    };
+            };
+            refused = None;
+            answered = false;
+            moved_runs = false;
+            ran_for = None;
+            proposed_at = None;
+            // A retry of a call that committed is its recorded answer, whatever
+            // the bundle runs now: the replay comes before the ABI check.
+            if let Some(key) = &req.idempotency_key {
+                if let Some(prev) = m.component_replay(&req.caller, key) {
                     return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                        again.index,
-                        &again,
+                        prev.index, &prev,
                     )));
                 }
-                // The ABI checks again, against the bundle this replica runs.
-                if let Err(e) = abi_check(
-                    &prepared,
-                    &req.method,
-                    &req.caller,
-                    false,
-                    req.consent.is_some(),
-                    req.action.is_some(),
-                ) {
-                    refused = Some(e);
-                    return Staged::Done(Proposal::Reply(Vec::new()));
-                }
-                // A read-only member reaches views only: any other method is refused
-                // before it runs, so no run burns the developer's fuel uncounted.
-                let view = prepared
-                    .abi
-                    .methods
-                    .get(&req.method)
-                    .is_some_and(|m| m.kind == MethodKind::View);
-                if read_only && !view {
-                    return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
+            }
+            // A message applied here already answers as delivered (the target keeps the
+            // highest message it applied from each source).
+            if let Some(from) = &req.xcall {
+                if m.state.component.head.xcall.seen(from) {
+                    let seen = Applied::unlogged(
                         applied,
-                        &read_only_refusal(applied),
+                        Outcome {
+                            status: Status::Ok,
+                            ..Outcome::default()
+                        },
+                    );
+                    return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
+                        seen.index, &seen,
                     )));
                 }
-                let ts_ms = self.stamp(m);
-                let (id_term, id_seq) =
-                    self.next_id(g.id(), leadership.term, &m.state.component.head);
-                Staged::Run(LoggedRun {
-                    state: (m.view(), m.blob_view()),
+            }
+            if let Some(e) = &over_quota {
+                refused = Some(e.clone());
+                return Staged::Done(Proposal::Reply(Vec::new()));
+            }
+            // An upgrade applied since the checks: run it again on the new bundle.
+            if m.state.bundle.as_deref() != Some(bundle.as_str()) {
+                let again = Applied {
+                    conflict: true,
+                    ..Applied::unlogged(applied, Outcome::default())
+                };
+                return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
+                    again.index,
+                    &again,
+                )));
+            }
+            // The ABI checks again, against the bundle this replica runs.
+            if let Err(e) = abi_check(
+                &prepared,
+                &req.method,
+                &req.caller,
+                false,
+                req.consent.is_some(),
+                req.action.is_some(),
+            ) {
+                refused = Some(e);
+                return Staged::Done(Proposal::Reply(Vec::new()));
+            }
+            // A read-only member reaches views only: any other method is refused
+            // before it runs, so no run burns the developer's fuel uncounted.
+            let view = prepared
+                .abi
+                .methods
+                .get(&req.method)
+                .is_some_and(|m| m.kind == MethodKind::View);
+            if read_only && !view {
+                return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
                     applied,
-                    base_index: m.state.last_index,
-                    ts_ms,
-                    id_term,
-                    id_seq,
-                    runs: m.runs_provider(None),
-                    compute_component: m.state.component.head.compute_bundle.is_some(),
-                    secrets: m.instance_secrets(),
-                })
+                    &read_only_refusal(applied),
+                )));
+            }
+            let ts_ms = self.stamp(m);
+            let (id_term, id_seq) = self.next_id(g.id(), leadership.term, &m.state.component.head);
+            Staged::Run(LoggedRun {
+                state: (m.view(), m.blob_view()),
+                applied,
+                base_index: m.state.last_index,
+                ts_ms,
+                id_term,
+                id_seq,
+                runs: m.runs_provider(None),
+                compute_component: m.state.component.head.compute_bundle.is_some(),
+                secrets: m.instance_secrets(),
+            })
+        };
+        let p = if pipelined {
+            g.propose_pipelined(&mut build).await
+        } else {
+            g.propose_led_staged(|stage, leadership| {
+                build(
+                    stage,
+                    Basis {
+                        leadership,
+                        digest: [0; 32],
+                    },
+                )
             })
             .await
-            .inspect_err(|e| self.discard_failed(&req.app_id, std::mem::take(&mut persisted), e))?;
+        }
+        .inspect_err(|e| self.discard_failed(&req.app_id, std::mem::take(&mut persisted), e))?;
         if let Some(e) = refused {
             return Err(LocalError::Refused(e));
         }
@@ -3294,6 +3308,20 @@ impl Node {
         })
     }
 
+    /// Whether a call is built before the calls ahead of it commit
+    /// (`calimero_log::Group::propose_pipelined`): from the logged cluster version that
+    /// brings `Feature::PipelinedCalls` on, so every replica refuses such a call on a state it
+    /// did not run on (`CallEntry::base_digest`).
+    fn pipelines_calls(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::PipelinedCalls],
+            )
+            .is_ok()
+        })
+    }
+
     /// Whether a run's entry marks its xcalls to keep the outbox's queue when it is full
     /// (`Outcome::keep_queue`): for a run that sent any, from the logged cluster version that
     /// brings `Feature::XcallKeepsQueue` on, so every replica keeps it alike.
@@ -3868,6 +3896,7 @@ mod tests {
             size: 7,
         };
         let cmd = ComponentCmd::Call(Box::new(crate::component::CallEntry {
+            base_digest: None,
             outcome: Outcome {
                 published: vec![
                     publish("aa", "s1"),

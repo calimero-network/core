@@ -72,6 +72,10 @@ that implements it. A module's own detail is in its `//!` doc. Read
   `node::off_workers` (`block_in_place`), so Raft heartbeats and HTTP keep their workers.
 - **Logged runs hold no read lock.** `Group::propose_led_staged` reads the applied state, drops
   the lock, then runs the guest; an entry that commits meanwhile makes the run a `conflict`.
+- **Calls overlap their commits.** Once the logged cluster version brings `PipelinedCalls`, a call
+  builds through `Group::propose_pipelined` on a fork of the app's machine (`AppMachine::fork`)
+  with the calls in flight applied ahead; its entry carries `CallEntry::base_digest`, and apply
+  answers `conflict` on any other state digest, so `Node::call` runs it again.
 - **Disk work leaves the async workers.** Every store write goes through `node::disk::Disk`
   (`Node::disk()`); `crates/node/clippy.toml` disallows the direct `Engine` writes elsewhere.
 - **Bundles are blobs, not log entries.** WASM and `.mpk` bytes sit in the sealed blob store on
