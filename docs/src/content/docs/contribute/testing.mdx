@@ -434,6 +434,7 @@ Safari cannot be driven with a virtual authenticator, so it is not covered.
 It packs the compute fixture and its `fanout.yaml` into a package signed with `--key` (or a generated key), installs it and creates the compute-only app.
 It then uploads three sealed files, runs the fan-out and collect pipeline, and waits for it to end within `--timeout`.
 It checks the run succeeded, the `each` outputs byte for byte, the `all` output's size, `meroctl cloud compute pipeline receipt --verify`, and that a re-run is answered from the step cache with the same bytes.
+A second pipeline makes 40 files, more than one account may export one by one in a minute, and its run is downloaded and verified too.
 Each step prints `PASS` or `FAIL`, and the exit code is 1 if any failed.
 
 ```bash
