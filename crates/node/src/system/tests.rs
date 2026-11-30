@@ -17993,3 +17993,25 @@ fn each_audience_reaches_only_who_it_names() {
     assert_eq!(who(&m, &admins), ["alice"], "carol was demoted");
     assert!(who(&m, &accounts).contains(&"carol"));
 }
+
+/// A root write that changes no registry (a sign-up without an invite) keeps
+/// root's registries epoch, so `Node::sync_tenant` scans no tenant's replica
+/// again for it; one that may change a registry (a node registered) takes a
+/// new one. Design: <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>.
+#[test]
+fn only_a_write_that_may_change_a_registry_moves_the_registries_epoch() {
+    let mut m = SystemMachine::default();
+    let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
+    let before = m.state.clone();
+    let epoch = m.registries_epoch();
+    let _ok = m.run_authorized(account("alice")).unwrap();
+    assert_eq!(m.registries_epoch(), epoch, "a sign-up moved the epoch");
+    // What it kept the epoch for: no registry a tenant replicates changed.
+    assert!(
+        super::tenant_sync::root_diff(&before, &m.state, "elsewhere", &Default::default(), true)
+            .is_empty(),
+        "a sign-up without an invite changed a registry"
+    );
+    register(&mut m, 7, "replica");
+    assert_ne!(m.registries_epoch(), epoch, "a node registered kept the epoch");
+}
