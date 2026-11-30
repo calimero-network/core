@@ -784,8 +784,7 @@ impl AppMachine {
             return no_op(TOO_MANY_PIPELINE_RUNS);
         }
         let files: BTreeSet<&String> = entry.inputs.values().flatten().collect();
-        let account = entry.caller.account();
-        if !files.iter().all(|f| self.may_name_input(f, account)) {
+        if !files.iter().all(|f| self.may_name_input(f, &entry.caller)) {
             return no_op(INPUT_NOT_HELD);
         }
         let Some(held) = self.file_refs(files.iter().copied()) else {
@@ -1230,14 +1229,25 @@ impl AppMachine {
         }
     }
 
-    /// Whether `account` may name the sealed file `id` as an input of a new run
-    /// ([`crate::component::blobs::FileSeal::named_by`]).
-    fn may_name_input(&self, id: &str, account: Option<&str>) -> bool {
+    /// Whether `caller` may name the sealed file `id` as an input of a new run
+    /// ([`crate::component::blobs::FileSeal::named_by`]). A key's uploads carry its name and,
+    /// for a key that acts as the person, the account's; apply cannot tell the two apart, so the
+    /// API (which can) holds a pipeline key to its own.
+    fn may_name_input(&self, id: &str, caller: &Caller) -> bool {
+        let keyed = match caller {
+            Caller::ApiKey { key, account } => Some(crate::node::key_uploader(account, key)),
+            _ => None,
+        };
+        let names: Vec<&str> = keyed
+            .as_deref()
+            .into_iter()
+            .chain(caller.account())
+            .collect();
         let blobs = &self.state.component.blobs.records;
         parse_hex32(id)
             .and_then(|id| blobs.get(&id))
             .and_then(|r| r.file.as_ref())
-            .is_some_and(|f| f.named_by(account))
+            .is_some_and(|f| f.named_by(&names))
     }
 
     /// Settles the visibility of the files `step` of `pipeline` made: a final step's are counted

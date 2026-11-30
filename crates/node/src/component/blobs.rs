@@ -149,13 +149,18 @@ fn is_zero_u32(n: &u32) -> bool {
 }
 
 impl FileSeal {
-    /// Whether `account` may name the file as an input of a new run: any file that may leave, or
-    /// a held upload of its own. Another run's held output, and another account's held upload,
-    /// are never an input, so no pipeline passes them on as a final output.
+    /// Whether a caller whose uploads are recorded under any of `uploaders` may name the file as
+    /// an input of a new run: any file that may leave, or a held upload of its own. Another run's
+    /// held output, and another caller's held upload, are never an input, so no pipeline passes
+    /// them on as a final output.
     #[must_use]
-    pub fn named_by(&self, account: Option<&str>) -> bool {
+    pub fn named_by(&self, uploaders: &[&str]) -> bool {
         self.leaves()
-            || (!self.output && self.uploader.is_some() && self.uploader.as_deref() == account)
+            || (!self.output
+                && self
+                    .uploader
+                    .as_deref()
+                    .is_some_and(|u| uploaders.contains(&u)))
     }
 
     /// Whether the file may be listed, exported or published: no pipeline run holds it, or some
