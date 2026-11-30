@@ -639,6 +639,11 @@ impl Node {
                 installers: BTreeSet::new(),
                 upgrades,
                 lineage: manifest.lineage.unwrap_or_default(),
+                frontend_connect: manifest
+                    .frontend
+                    .as_ref()
+                    .map(|f| f.connect.clone())
+                    .unwrap_or_default(),
                 components: if only_compute {
                     Components::ComputeOnly
                 } else {

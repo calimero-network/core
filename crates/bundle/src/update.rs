@@ -222,7 +222,15 @@ pub fn covers(prefix: &str, url: &str) -> bool {
     let (Some(p), Some(u)) = (Destination::parse(prefix), Destination::parse(url)) else {
         return false;
     };
-    if p.authority != u.authority {
+    // `*.example.net` (a page origin's wildcard, as CSP reads it) covers every host below
+    // `example.net`, and `*.example.net` itself, but not `example.net`.
+    let same_host = p.authority == u.authority
+        || p.authority.strip_prefix('*').is_some_and(|suffix| {
+            suffix.starts_with('.')
+                && u.authority.ends_with(suffix)
+                && u.authority.len() > suffix.len()
+        });
+    if !same_host {
         return false;
     }
     let (base, path) = (p.path.as_str(), u.path.as_str());
@@ -970,6 +978,39 @@ mod tests {
         same.version = "1.0.2".into();
         assert_eq!(
             classify(&Unit::of(next), &Unit::of(same)).class,
+            Class::Green
+        );
+    }
+
+    #[test]
+    fn a_wildcard_origin_covers_the_hosts_below_it() {
+        assert!(covers("https://*.example.net/", "https://api.example.net/"));
+        assert!(covers("https://*.example.net/", "https://a.b.example.net/"));
+        assert!(covers("https://*.example.net/", "https://*.example.net/"));
+        assert!(!covers("https://*.example.net/", "https://example.net/"));
+        assert!(!covers("https://*.example.net/", "https://badexample.net/"));
+        assert!(!covers(
+            "https://api.example.net/",
+            "https://*.example.net/"
+        ));
+    }
+
+    #[test]
+    fn narrowing_a_wildcard_origin_is_green() {
+        let base = Release {
+            package: "p".into(),
+            version: "1.0.0".into(),
+            signer: "did:key:a".into(),
+            connect: ["https://*.example.net".to_owned()].into(),
+            ..Release::default()
+        };
+        let next = Release {
+            version: "1.0.1".into(),
+            connect: ["https://api.example.net".to_owned()].into(),
+            ..base.clone()
+        };
+        assert_eq!(
+            classify(&Unit::of(base), &Unit::of(next)).class,
             Class::Green
         );
     }

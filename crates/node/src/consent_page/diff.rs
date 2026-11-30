@@ -493,10 +493,6 @@ mod tests {
         assert_eq!(card["uses"]["inference"]["mode"], json!("create"));
     }
 
-    /// The fixture pair: 1.0.0 calls one host and has one alias; 2.0.0 calls
-    /// a second host, moves its frontend, adds an alias, a confirmed method, a
-    /// public view, an event and a timer, changes a timer's period, drops a
-    /// method, and declares its state at version 2.
     /// An origin the target's page may connect to that the current one's may not is
     /// listed as added: data the page holds may go there.
     #[test]
@@ -532,6 +528,10 @@ mod tests {
         assert_eq!(sheet["frontend"]["connect"]["removed"], json!([]));
     }
 
+    /// The fixture pair: 1.0.0 calls one host and has one alias; 2.0.0 calls
+    /// a second host, moves its frontend, adds an alias, a confirmed method, a
+    /// public view, an event and a timer, changes a timer's period, drops a
+    /// method, and declares its state at version 2.
     #[test]
     fn the_sheet_lists_what_the_target_adds_and_drops() {
         let from = manifest(json!({

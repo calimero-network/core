@@ -275,9 +275,14 @@ uses `localhost`.
   domain, as mero-js picks it; where the page's client gets the release's
   signed measurements and Intel's collateral; both are signed, so the mirror is
   trusted with nothing) added to `connect-src`, and the origins the release's
-  signed manifest lists under `frontend.connect` (each `https://` and a DNS name,
-  its leftmost label optionally `*`, at most `MAX_FRONTEND_CONNECT`). They count
-  as the release's egress, so one added by an update makes it red.
+  signed manifest lists under `frontend.connect`, as the node recorded them at install
+  (`PackageVersion::frontend_connect`; each `https://` and a DNS name,
+  its leftmost label optionally `*`, no IP address, at most `MAX_FRONTEND_CONNECT`).
+  A release that declares any is installed only from `Feature::FrontendConnect`
+  (1.0.0-rc.40), so every node records and counts them. They count as the release's
+  egress, so one added by an update makes it red. A page is served per release, so
+  they are not under an organization's outbound approvals or egress switch;
+  `GET /apps/{app}/egress` names them while egress is off.
   `media-src 'self' data: blob:` lets a page play audio and video it holds in memory.
 
 `GET /packages/{package}/{version}/frontend` (anyone, over the sealed channel

@@ -114,7 +114,7 @@ fn attestation_mirror(host: &str) -> &'static str {
 
 /// A served page's content security policy: it talks to its own origin, its
 /// attestation `mirror`, the cluster's nodes (`api_origins`) and the origins its
-/// release declares under `frontend.connect` (`connect`), and nothing else. A
+/// release recorded from `frontend.connect` (`connect`), and nothing else. A
 /// declared origin is written only if [`is_connect_origin`] still holds, so
 /// nothing but an origin ever reaches the header, whatever a manifest said.
 fn page_csp(mirror: &str, api_origins: &[String], connect: &[String]) -> String {
@@ -219,14 +219,12 @@ pub struct Frontend {
     /// `GET /packages/{package}/{version}/frontend` answers, computed once at load
     /// so a public request never hashes a release again.
     digests: BTreeMap<String, String>,
-    /// The origins its signed manifest lets the page connect to (`frontend.connect`).
-    connect: Vec<String>,
 }
 
 impl Frontend {
     /// A frontend of `entry` and `files` (paths relative to the frontend root), with
     /// each file's digest.
-    fn new(entry: String, files: BTreeMap<String, Arc<[u8]>>, connect: Vec<String>) -> Self {
+    fn new(entry: String, files: BTreeMap<String, Arc<[u8]>>) -> Self {
         let digests = files
             .iter()
             .map(|(p, b)| (p.clone(), hex::encode(calimero_identity::sha256(b))))
@@ -235,7 +233,6 @@ impl Frontend {
             entry,
             files,
             digests,
-            connect,
         }
     }
 
@@ -499,11 +496,7 @@ impl Node {
             .get_or_load(key, || async {
                 let mpk = self.release_mpk(package, &v).await?;
                 let (bundle, _wasm) = crate::packages::verify(Arc::clone(&mpk)).await?;
-                let Some((entry, connect)) = bundle
-                    .manifest()
-                    .frontend
-                    .as_ref()
-                    .map(|f| (f.entry.clone(), f.connect.clone()))
+                let Some(entry) = bundle.manifest().frontend.as_ref().map(|f| f.entry.clone())
                 else {
                     return Ok(None);
                 };
@@ -518,7 +511,6 @@ impl Node {
                         .into_iter()
                         .map(|(p, b)| (strip(&p), b))
                         .collect(),
-                    connect,
                 ))))
             })
             .await
@@ -713,6 +705,17 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
     if !versions.iter().any(|v| v == version) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    // The origins the installed release recorded from its signed manifest
+    // (`PackageVersion::frontend_connect`), the same list every node's update check reads.
+    let connect = node
+        .sys(|s| {
+            s.packages
+                .get(package)?
+                .versions
+                .get(version)
+                .map(|v| v.frontend_connect.clone())
+        })
+        .unwrap_or_default();
     let frontend = match node.frontend(package, version).await {
         Ok(Some(f)) => f,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
@@ -732,11 +735,7 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or_default();
-    let csp = page_csp(
-        attestation_mirror(host),
-        &node.api_origins(),
-        &frontend.connect,
-    );
+    let csp = page_csp(attestation_mirror(host), &node.api_origins(), &connect);
     let mut resp = if req.method() == Method::HEAD {
         Response::new(Body::empty())
     } else {
@@ -857,7 +856,6 @@ mod tests {
             ]
             .into_iter()
             .collect(),
-            Vec::new(),
         )
     }
 

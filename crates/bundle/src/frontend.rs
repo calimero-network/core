@@ -47,7 +47,7 @@ const MIME_TYPES: &[(&str, &str)] = &[
 pub struct BundleFrontend {
     pub entry: String,
     pub files: Vec<BundleArtifact>,
-    /// Origins the served page may also connect to (`fetch`, workers' requests,
+    /// Origins the served page may also connect to (`fetch`, `XMLHttpRequest`,
     /// WebSockets), added to its `connect-src` for this release only: `https://`
     /// and a DNS name, its leftmost label optionally `*`, no port or path
     /// ([`is_connect_origin`]). Signed with the rest and shown before install, as
@@ -165,8 +165,9 @@ impl BundleFrontend {
 
 /// Whether `origin` may be listed under a frontend's `connect`: `https://` and a
 /// lowercase DNS name of at least two labels, each of letters, digits and inner
-/// hyphens, the leftmost optionally `*` (every subdomain, as CSP reads it), and
-/// nothing else: no port, path, query, credentials or space. The node writes each
+/// hyphens, the leftmost optionally `*` (every subdomain, as CSP reads it), the last
+/// not all digits (so no IP address), and nothing else: no port, path, query,
+/// credentials or space. The node writes each
 /// one into the page's `Content-Security-Policy` as is, so nothing that could end
 /// the directive (`;`, `,`, a quote, whitespace) ever reaches the header.
 #[must_use]
@@ -179,7 +180,9 @@ pub fn is_connect_origin(origin: &str) -> bool {
     }
     let host = host.strip_prefix("*.").unwrap_or(host);
     let labels: Vec<&str> = host.split('.').collect();
+    let top_level = labels.last().copied().unwrap_or_default();
     labels.len() >= 2
+        && !top_level.bytes().all(|b| b.is_ascii_digit())
         && labels.iter().all(|l| {
             !l.is_empty()
                 && l.len() <= 63
@@ -449,6 +452,8 @@ mod tests {
             "https://a.co; script-src *",
             "https://a.co 'unsafe-eval'",
             "https://a.co,b.co",
+            "https://10.0.0.1",
+            "https://*.168.1.1",
             "'self'",
             "*",
             "",
