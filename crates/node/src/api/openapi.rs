@@ -2410,7 +2410,7 @@ fn operations() -> Vec<Op> {
             .about("A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
             .opt_json::<super::LoginBegin>("{ origin?: string, holderKey?: string, then?: { approveOutbound: { org?: string, newOrg?: string, package: string, prefixes: string[], replace?: bool } }[] }")
             .ok("#PasskeyChallenge")
-            .errors(&[(400, "BAD_HOLDER_KEY"), (400, "BAD_FOLLOW_UP"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (429, "RATE_LIMITED")]),
+            .errors(&[(400, "BAD_HOLDER_KEY"), (400, "BAD_FOLLOW_UP"), (409, "FEATURE_NOT_ACTIVE"), (429, "RATE_LIMITED")]),
         post("/auth/passkey/login/finish", "login_finish", Anyone, "Finish a sign-in")
             .json::<super::AssertionBody>("{ challengeId: string, assertion: #Assertion }")
             .ok("#Session")

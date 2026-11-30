@@ -11673,19 +11673,6 @@
               "BAD_HOLDER_KEY"
             ]
           },
-          "404": {
-            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "NOT_FOUND"
-            ]
-          },
           "409": {
             "description": "`FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
             "content": {

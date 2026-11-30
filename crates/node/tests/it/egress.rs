@@ -239,6 +239,26 @@ async fn one_sign_in_prompt_approves_the_outbound_host() {
     );
 }
 
+/// Begin answers a challenge for a package the node does not have, as for one it has, so an
+/// unauthenticated caller learns nothing of what is installed; the follow-up is refused after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_sign_in_judges_its_package_only_once_signed_in() {
+    let (c, alice, mut pk) = outbound_cluster().await;
+    let org = home_org(&alice).await;
+    let then = json!([{ "approveOutbound": {
+        "org": org, "package": "com.calimero.not-installed", "prefixes": [PREFIX],
+    } }]);
+
+    let s = sign_in_approving(&c, 0, &mut pk, then).await;
+    assert!(s["sessionToken"].is_string(), "{s}");
+    assert_eq!(s["then"][0]["error"]["status"], 404, "{s}");
+    let o = get(&alice, &format!("orgs/{org}")).await;
+    assert!(
+        o["outboundApprovals"].as_object().unwrap().is_empty(),
+        "{o}"
+    );
+}
+
 async fn get(cl: &Client, path: &str) -> Value {
     cl.transport()
         .json(Request::new(Method::GET, path))

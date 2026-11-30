@@ -572,8 +572,8 @@ async fn login_begin(
 }
 
 /// The step-ups a sign-in asks to approve, as its statement names them: `409
-/// FEATURE_NOT_ACTIVE` below the cluster version, an explicit prefix list for an installed
-/// package, and for `newOrg` the id of the organization the sign-in will make.
+/// FEATURE_NOT_ACTIVE` below the cluster version, an explicit prefix list, and for `newOrg` the
+/// id of the organization the sign-in will make. The package is judged once the caller is known.
 async fn sign_in_follow_ups(
     node: &Node,
     then: Vec<crate::types::SignInFollowUp>,
@@ -613,9 +613,6 @@ async fn sign_in_follow_ups(
                 return Err(bad_follow_up(
                     "an outbound approval at sign-in names its prefixes",
                 ));
-            }
-            if !node.sys(|s| s.packages.contains_key(&package)) {
-                return Err(ApiError::not_found("no such package"));
             }
             Ok(crate::types::SignInFollowUp::ApproveOutbound {
                 org,
