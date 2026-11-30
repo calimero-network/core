@@ -2484,6 +2484,11 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     );
     let _r = writeln!(
         out,
+        "# HELP calimero_parallel_reruns_total Calls this node ran beside others whose reads an earlier call overwrote before their turn, run again on the state their entry follows.\n# TYPE calimero_parallel_reruns_total counter\ncalimero_parallel_reruns_total {}",
+        node.parallel_reruns.load(std::sync::atomic::Ordering::Relaxed)
+    );
+    let _r = writeln!(
+        out,
         "# HELP calimero_system_read_rounds_total Read-index rounds this node began on the system group (one per request that needs fresh system state, shared by requests that wait together).\n# TYPE calimero_system_read_rounds_total counter\ncalimero_system_read_rounds_total {}",
         node.sys_rounds.load(std::sync::atomic::Ordering::Relaxed)
     );

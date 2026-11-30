@@ -11,12 +11,16 @@
 //! - `call`: the kv app's `set`, a logged write;
 //! - each of the app requests sent to the app's leader node and to a follower;
 //! - then writes under concurrency: `--clients` (default `1,4,16`) writers,
-//!   each calling `set` back to back for `--secs` (default 5) on the leader.
+//!   each calling `set` back to back for `--secs` (default 5) on the leader:
+//!   with `--keys disjoint` (the default) each writer on 64 keys of its own, with
+//!   `--keys hot` every writer on one key. Each row reports the conflict rate: the
+//!   runs that had to run again (an entry that applied as a conflict, or a parallel
+//!   run whose reads an earlier call overwrote) per call that committed.
 //!
 //! ```text
 //! cargo bench -p calimero-node --bench request_latency -- [--nodes 3] [--n 300] \
-//!     [--sys-read-lease-ms 0] [--clients 1,4,16] [--secs 5] [--urls URL,URL,...] [--allow-mock] \
-//!     [--out FILE.json]
+//!     [--sys-read-lease-ms 0] [--clients 1,4,16] [--keys disjoint|hot] [--secs 5] \
+//!     [--urls URL,URL,...] [--allow-mock] [--out FILE.json]
 //! ```
 
 #![allow(
@@ -242,9 +246,28 @@ async fn main() {
         .map(|c| c.parse().unwrap())
         .collect();
     let secs = Duration::from_secs(arg("--secs").map_or(5, |s| s.parse().unwrap()));
+    let hot = match arg("--keys").as_deref() {
+        None | Some("disjoint") => false,
+        Some("hot") => true,
+        Some(other) => panic!("--keys is disjoint or hot, not {other}"),
+    };
+    // The runs made again on this process's nodes (unknown on a remote cluster).
+    let reruns = || {
+        local.as_ref().map(|c| {
+            c.nodes
+                .iter()
+                .flatten()
+                .map(|r| r.node.reruns())
+                .sum::<u64>()
+        })
+    };
     println!();
-    println!("| writers | calls/s | p50 ms | p99 ms | errors |");
-    println!("|---|---|---|---|---|");
+    println!(
+        "keys: {}",
+        if hot { "one hot key" } else { "64 per writer" }
+    );
+    println!("| writers | calls/s | p50 ms | p99 ms | errors | conflict rate |");
+    println!("|---|---|---|---|---|---|");
     let mut throughput = Vec::new();
     for &n_clients in &clients {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -263,7 +286,11 @@ async fn main() {
                         .call(
                             &app,
                             "set",
-                            Some(json!({ "key": format!("w{w}-{}", i % 64), "value": "v" })),
+                            Some(if hot {
+                                json!({ "key": "hot", "value": format!("w{w}-{i}") })
+                            } else {
+                                json!({ "key": format!("w{w}-{}", i % 64), "value": "v" })
+                            }),
                             None,
                             None,
                         )
@@ -278,6 +305,7 @@ async fn main() {
                 (times, errors)
             }));
         }
+        let reruns_before = reruns();
         let started = Instant::now();
         tokio::time::sleep(secs).await;
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -290,13 +318,19 @@ async fn main() {
         }
         all.sort();
         let rate = all.len() as f64 / measured;
+        let conflict_rate = reruns()
+            .zip(reruns_before)
+            .map(|(after, before)| (after - before) as f64 / all.len().max(1) as f64);
         println!(
-            "| {n_clients} | {rate:.0} | {:.2} | {:.2} | {errors} |",
+            "| {n_clients} | {rate:.0} | {:.2} | {:.2} | {errors} | {} |",
             pct(&all, 0.5),
-            pct(&all, 0.99)
+            pct(&all, 0.99),
+            conflict_rate.map_or_else(|| "-".to_owned(), |r| format!("{:.1} %", r * 100.0))
         );
         throughput.push(json!({
             "writers": n_clients,
+            "hotKey": hot,
+            "conflictRate": conflict_rate,
             "callsPerSecond": rate,
             "p50Ms": pct(&all, 0.5),
             "p99Ms": pct(&all, 0.99),

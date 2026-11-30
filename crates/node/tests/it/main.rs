@@ -58,6 +58,7 @@ mod org_member_security;
 mod org_recovery;
 mod org_rename;
 mod package_origins;
+mod parallel_calls;
 mod peer_tls;
 mod pipeline_runs;
 mod public_links;

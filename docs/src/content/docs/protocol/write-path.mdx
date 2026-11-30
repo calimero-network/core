@@ -274,3 +274,46 @@ flight commit.
 Regressions (`crates/log/tests/pipeline.rs`): `pipelined_increments_lose_none`,
 `an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment` (without the digest check, 26 of
 300 increments were lost).
+
+
+### Parallel runs within one app
+
+(`calimero_log::Group::propose_parallel`, `Step`, `MAX_PARALLEL_RUNS`; `node/component/reads.rs`.)
+
+Overlapping commits still left one app's runs taking turns: the next call's run began only once the
+call before it was handed to Raft, so one app's writes were held to one core's WASM time per call,
+whatever the node had, even for calls on keys that no other call touched.
+Calls now run their guests at the same time, as Block-STM runs a block's transactions, while the log
+keeps the shape and the rule above: only the leader's order of building changes, so followers, apply
+and the entry are as they were.
+
+1. **Read.** Under the proposal lock, briefly: a call takes the state ahead of the log as
+   pipelining reads it (`AppMachine::view`, an O(1) copy), its unique ids and its timestamp (each run
+   its own: `Node::next_id`, `Node::stamp_run`), and a turn, the order its entry will take.
+2. **Run.** With no lock, beside up to `MAX_PARALLEL_RUNS` (8) of the app's other runs. The run
+   records what it reads (`Reads`): each key `StateView::get` answered, each range `StateView::range`
+   yielded (the entries it took, and whether it read past the last), each as a hash of the value, and
+   whether the guest read the applied index.
+3. **Settle.** At its turn, once every earlier turn is appended, under the proposal lock, on the state
+   its entry will follow (the earlier calls applied ahead of the log): the call's checks are made again
+   (a replay, a delivery already applied, an upgrade), and its reads are read again there. If every
+   one answers as it did, the guest would have run the same on this state, so its outcome is the
+   entry's, logged with this state's `baseDigest` and `base_index` exactly as a pipelined call is. If
+   one answers otherwise (an earlier call wrote a key it read, or inserted into a range it scanned),
+   the call runs again in its turn, with the lock held, on this state, as a pipelined call builds; its
+   entry then follows at once. The blob records, active runs and secrets it was handed count as reads
+   too, as does a stamp an entry from elsewhere has passed.
+
+A call that would reach outside its app (a synchronous xcall, an outbound request) is stopped where it
+tries, as a call built ahead of the log is (`RunExtras::ahead`), since a run beside others may yet
+follow a state that never exists: in its turn it runs again alone, once the calls in flight have
+their answers, on the applied state, with the lock held so no later call is appended before it.
+With nothing in flight and no other call waiting, a call is built that way at once, so a lone call
+runs as it did.
+Conflicts are found on the leader only: an entry from elsewhere landing between (a timer, an action,
+another leader's) still refuses the chain built after it at apply, as above.
+
+Regressions (`crates/log/tests/parallel.rs`): `parallel_increments_of_one_key_lose_none`,
+`parallel_writers_on_disjoint_keys_never_conflict`,
+`a_run_reaching_outside_the_group_is_made_alone_on_the_applied_state`; the node's
+(`crates/node/tests/it/parallel_calls.rs`) run the same three through the kv fixture.

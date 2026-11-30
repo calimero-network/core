@@ -189,6 +189,8 @@ pub struct HostCore {
     app_id: String,
     state: Arc<dyn StateView>,
     applied_index: u64,
+    /// Set once the run reads [`Self::applied_index`] ([`HostCore::with_index_watch`]).
+    index_read: Option<Arc<std::sync::atomic::AtomicBool>>,
     inv: Invocation,
     /// The app a person's call came through ([`HostCore::with_via`]).
     via: Option<String>,
@@ -272,6 +274,7 @@ impl HostCore {
             app_id: app_id.to_owned(),
             state,
             applied_index,
+            index_read: None,
             inv,
             via: None,
             dir,
@@ -666,6 +669,15 @@ impl HostCore {
         self.via.as_deref()
     }
 
+    /// Sets `read` once the run reads [`Self::applied_index`]: an embedder that logs the run
+    /// on a later state than it ran on (the node's parallel calls) knows the guest saw the
+    /// index it ran at.
+    #[must_use]
+    pub fn with_index_watch(mut self, read: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.index_read = Some(read);
+        self
+    }
+
     /// Names the app a person's call came through. Only a run another app delivered (a
     /// delivery or a view) whose caller is that person, an account or an API key, carries
     /// one: anything else is the node's mistake, refused here.
@@ -780,6 +792,9 @@ impl HostCore {
     pub fn applied_index(&self) -> u64 {
         if self.is_compute() {
             return 0;
+        }
+        if let Some(read) = &self.index_read {
+            read.store(true, std::sync::atomic::Ordering::Release);
         }
         self.applied_index
     }

@@ -59,6 +59,24 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   waits for one to answer. Regressions (`tests/pipeline.rs`): `pipelined_increments_lose_none`,
   `an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment`,
   `an_effect_outside_the_group_is_never_made_from_a_build_ahead_of_the_log`.
+- `Group::propose_parallel` (`parallel.rs`) is `propose_pipelined` with the build's slow part run
+  beside other proposals' (Block-STM style, leader only; the log is unchanged). The builder gets
+  `Step::Read(&M, index)` under the proposal lock on the state ahead of the log (`Basis::ahead`
+  set) and answers `Stepped::Run(P)`; the run takes a turn (`Turn`, the order its entry is
+  appended in) and the lock is released; `Step::Run(P)` runs with no lock, at most
+  `MAX_PARALLEL_RUNS` (8) of a group at once, and answers `Stepped::Ran(R)`; at its turn, under the
+  lock, `Step::Settle(&M, index, R)` gets the state the entry will follow (its digest in
+  `Basis::digest`) and answers the entry, or `Stepped::Again` when what the run read changed there:
+  the build then runs again in its turn with the lock held (`build_in_turn`), as
+  `propose_pipelined` builds. `Stepped::Again` from `Step::Run` (an effect outside the group) and
+  a reply made from a state ahead of the log run again in the turn alone, on the applied state once
+  the entries in flight have their answers (`Basis::ahead` clear). With nothing in flight and no
+  turn waiting, a proposal is built that way at once. The machine's contract is
+  `propose_pipelined`'s; what a run read, and how to check it, is the builder's. A turn is given up
+  when dropped (served or not), so a caller that goes away never holds the later ones. Regressions
+  (`tests/parallel.rs`): `parallel_increments_of_one_key_lose_none`,
+  `parallel_writers_on_disjoint_keys_never_conflict`,
+  `a_run_reaching_outside_the_group_is_made_alone_on_the_applied_state`.
 - A stopped Raft core restarts (`supervise`, one task per group, ended with it):
   openraft stops a group's core for good on a storage error, a failed apply or a
   panic, so as it stops `StateMachine::apply` drops what it applied in memory and

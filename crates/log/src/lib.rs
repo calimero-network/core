@@ -31,6 +31,7 @@ pub mod digest;
 pub mod format;
 pub mod machine;
 pub mod network;
+mod parallel;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -43,6 +44,7 @@ pub use machine::{
     read_snapshot_file, read_snapshot_rows, Applied, Machine, PortableRow, Shared, SNAPSHOT_FORMAT,
 };
 use network::Batcher;
+pub use parallel::{Step, Stepped, MAX_PARALLEL_RUNS};
 pub use network::{
     BoxFuture, RpcRequest, RpcResponse, Transport, HEARTBEAT_BATCH_WINDOW, MAX_HEARTBEATS_PER_BATCH,
 };
@@ -345,6 +347,8 @@ pub struct Group<M: Machine> {
     /// leave it, while any is in flight.
     spec: std::sync::Mutex<Option<Spec<M>>>,
     pipeline: Arc<Pipeline>,
+    /// The runs of [`Group::propose_parallel`] under way, and the order they append in.
+    parallel: Arc<parallel::Parallel>,
     /// The term this node last caught up in ([`Group::propose_led`]): it applied
     /// its whole log once after taking the lead in that term. 0: never.
     caught_up: std::sync::atomic::AtomicU64,
@@ -703,24 +707,7 @@ impl<M: Machine> Group<M> {
         self.pipeline.room().await;
         let leadership = self.led_term().await?;
         self.catch_up(leadership).await?;
-        let mut spec = self
-            .spec
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if self.pipeline.inflight() == 0 {
-            // Every entry built ahead has its answer: the applied state holds them.
-            spec = None;
-            self.pipeline.broken.store(false, Ordering::Release);
-        }
-        let stale = spec.as_ref().is_some_and(|s| s.term != leadership.term)
-            || self.pipeline.broken.load(Ordering::Acquire);
-        if stale || spec.is_none() {
-            // Build on the applied state, which must then hold every entry proposed.
-            spec = None;
-            self.pipeline.drained().await;
-            self.pipeline.broken.store(false, Ordering::Release);
-        }
+        let mut spec = self.ahead_of_log(leadership).await;
         let (mut proposal, mut built_at) = match &spec {
             Some(s) => {
                 let basis = Basis {
@@ -792,11 +779,55 @@ impl<M: Machine> Group<M> {
                 }
             }
         };
+        self.append_ahead(guard, spec, leadership, cmd).await
+    }
+
+    /// The machine as the entries in flight leave it, for the next proposal to build on, with
+    /// the proposal lock held; `None`: build on the applied state, which then holds every entry
+    /// this node proposed (a broken chain, another term or nothing in flight).
+    async fn ahead_of_log(&self, leadership: Leadership) -> Option<Spec<M>> {
+        let mut spec = self
+            .spec
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if self.pipeline.inflight() == 0 {
+            // Every entry built ahead has its answer: the applied state holds them.
+            spec = None;
+            self.pipeline.broken.store(false, Ordering::Release);
+        }
+        let stale = spec.as_ref().is_some_and(|s| s.term != leadership.term)
+            || self.pipeline.broken.load(Ordering::Acquire);
+        if stale || spec.is_none() {
+            // Build on the applied state, which must then hold every entry proposed.
+            spec = None;
+            self.pipeline.drained().await;
+            self.pipeline.broken.store(false, Ordering::Release);
+        }
+        spec
+    }
+
+    /// Keep `spec` for the next proposal: this one appended nothing on it.
+    fn keep_ahead(&self, spec: Option<Spec<M>>) {
+        *self
+            .spec
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = spec;
+    }
+
+    /// Append `cmd`, built on `spec` (the applied state when `None`), without waiting for the
+    /// commit before the next proposal builds ([`Self::propose_pipelined`]): it is applied
+    /// ahead of the log to a copy of the machine, the proposal lock (`guard`) is released once
+    /// Raft has it, and the answer is awaited.
+    async fn append_ahead(
+        &self,
+        guard: tokio::sync::MutexGuard<'_, ()>,
+        spec: Option<Spec<M>>,
+        leadership: Leadership,
+        cmd: Vec<u8>,
+    ) -> Result<Proposed, WriteError> {
         if cmd.len() > MAX_ENTRY_BYTES {
-            *self
-                .spec
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = spec;
+            self.keep_ahead(spec);
             return Err(WriteError::TooLarge {
                 size: cmd.len(),
                 max: MAX_ENTRY_BYTES,
@@ -1701,6 +1732,7 @@ impl Engine {
                 inflight: watch::channel(0).0,
                 broken: AtomicBool::new(false),
             }),
+            parallel: Arc::new(parallel::Parallel::new()),
             caught_up: std::sync::atomic::AtomicU64::new(0),
         });
         // Checked under the lock a removal takes the group out under: a

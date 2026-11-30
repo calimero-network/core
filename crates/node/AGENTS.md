@@ -78,6 +78,15 @@ that implements it. A module's own detail is in its `//!` doc. Read
   answers `conflict` on any other state digest, so `Node::call` runs it again. A run built
   ahead calls no other app and sends no outbound request (`RunExtras::ahead`): the first try
   makes the build answer a reply, and the call is built again on the applied state.
+- **Calls run beside each other.** Pipelined calls build through `Group::propose_parallel`: up to
+  `MAX_PARALLEL_RUNS` guests of one app run at once, each on the state ahead of the log as it read
+  it, recording what it reads (`node/component/reads.rs`: keys, ranges, the applied index, through
+  `HostCore::with_index_watch`); at its turn each is checked on the state its entry follows (its
+  checks again, its reads, the blob records, runs and secrets it was handed, its stamp) and logged
+  with that state's `base_digest` and `base_index`, or run again there
+  (`Node::parallel_reruns`, `calimero_parallel_reruns_total`). Stamps and ids are taken in the read
+  step, one per run (`Node::stamp_run`, `Node::next_id`). A run that would reach another app or
+  send a request runs again alone on the applied state.
 - **Disk work leaves the async workers.** Every store write goes through `node::disk::Disk`
   (`Node::disk()`); `crates/node/clippy.toml` disallows the direct `Engine` writes elsewhere.
 - **Bundles are blobs, not log entries.** WASM and `.mpk` bytes sit in the sealed blob store on

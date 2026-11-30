@@ -655,6 +655,9 @@ pub struct Node {
     /// Per component app group: the term this node last led it in, and its
     /// execution counter in that term (`id_seq`), the `seq` of its unique ids `term.seq.n`.
     id_seqs: Mutex<HashMap<GroupId, (u64, u64)>>,
+    /// Per component app group: the last stamp this node gave a call's run
+    /// (`Node::stamp_run`), so runs beside each other never share one.
+    stamps: Mutex<HashMap<GroupId, u64>>,
     /// Component app groups whose timer ticks are being run now (one round per
     /// app at a time).
     ticking: Mutex<HashSet<GroupId>>,
@@ -790,6 +793,10 @@ pub struct Node {
     /// Entries this node appended that applied as conflicts (built on state
     /// that changed before they applied) and were run again.
     pub conflicts: std::sync::atomic::AtomicU64,
+    /// Calls this node ran beside others whose reads an earlier call overwrote before their
+    /// turn, run again on the state their entry follows
+    /// (`calimero_log::Group::propose_parallel`).
+    pub parallel_reruns: std::sync::atomic::AtomicU64,
     /// Per-app usage of the runs this node made, for `/metrics` ([`crate::usage`]).
     pub usage: Usage,
     /// The outbound requests this node's runs made, per instance, for the
@@ -1282,6 +1289,7 @@ impl Node {
             probes: component::Probes::default(),
             clock,
             id_seqs: Mutex::new(HashMap::new()),
+            stamps: Mutex::new(HashMap::new()),
             ticking: Mutex::new(HashSet::new()),
             peer_usage: Mutex::default(),
             xcall_retry: Mutex::new(HashMap::new()),
@@ -1334,6 +1342,7 @@ impl Node {
             app_read_rounds: std::sync::atomic::AtomicU64::new(0),
             replica_strong_views: std::sync::atomic::AtomicU64::new(0),
             conflicts: std::sync::atomic::AtomicU64::new(0),
+            parallel_reruns: std::sync::atomic::AtomicU64::new(0),
             usage: Usage::default(),
             outbound_audit: Arc::default(),
             starting: tokio::sync::Mutex::new(()),
@@ -3647,6 +3656,15 @@ impl Node {
             self.usage
                 .stored(&app, &billed, stats.bytes, stats.blob_bytes);
         }
+    }
+
+    /// The calls this node had to run again: entries it appended that applied as conflicts,
+    /// and calls run beside others whose reads were overwritten before their turn.
+    pub fn reruns(&self) -> u64 {
+        self.conflicts.load(std::sync::atomic::Ordering::Relaxed)
+            + self
+                .parallel_reruns
+                .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Count an appended entry that applied as a conflict.

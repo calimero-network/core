@@ -191,6 +191,14 @@ pub(crate) struct Probes {
     pub run_kicks: std::sync::atomic::AtomicU64,
     pub blob_puts_seen: std::sync::atomic::AtomicU64,
     pub conflict_next_call: std::sync::atomic::AtomicBool,
+    /// Calls' guest runs running now on this node, and the most that ever ran at once.
+    pub call_runs: std::sync::atomic::AtomicU64,
+    pub call_runs_peak: std::sync::atomic::AtomicU64,
+    /// Calls' runs stopped as they tried to reach another app from a state ahead of the log
+    /// or beside other runs; synchronous xcalls made from a state the log did not hold alone
+    /// (read at an index other than the applied one, or with entries after it).
+    pub runs_stopped_ahead: std::sync::atomic::AtomicU64,
+    pub xcalls_ahead_of_log: std::sync::atomic::AtomicU64,
     /// While set, every run final this node logs conflicts.
     pub conflict_finals: std::sync::atomic::AtomicBool,
     /// Names a bogus source in the next call's publish marks, as a faulty leader would.
@@ -264,6 +272,10 @@ impl Default for Probes {
             run_kicks: std::sync::atomic::AtomicU64::new(0),
             blob_puts_seen: std::sync::atomic::AtomicU64::new(0),
             conflict_next_call: std::sync::atomic::AtomicBool::new(false),
+            call_runs: std::sync::atomic::AtomicU64::new(0),
+            call_runs_peak: std::sync::atomic::AtomicU64::new(0),
+            runs_stopped_ahead: std::sync::atomic::AtomicU64::new(0),
+            xcalls_ahead_of_log: std::sync::atomic::AtomicU64::new(0),
             conflict_finals: std::sync::atomic::AtomicBool::new(false),
             forge_next_publish: std::sync::atomic::AtomicBool::new(false),
             run_open_cap: std::sync::atomic::AtomicUsize::new(MAX_RUN_OPEN_BYTES),

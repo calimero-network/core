@@ -18,6 +18,7 @@
 
 mod compute;
 mod files;
+mod reads;
 mod uploads;
 
 #[cfg(feature = "testing")]
@@ -48,11 +49,12 @@ use calimero_app_host::{
     Budget, Engine as _, HostCore, Invocation, InvocationKind, MethodKind, Prepared, Runs,
     TimerCtx, TrapKind,
 };
-use calimero_log::{Basis, Group, GroupId, Proposal, Stage, Staged, WriteError};
+use calimero_log::{Basis, Group, GroupId, Proposal, Stage, Staged, Step, Stepped, WriteError};
 use serde_json::{json, Value};
 use tracing::debug;
 
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
+use self::reads::Reads;
 use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::pipelines::{self, AppMethod};
 use crate::app::{AppMachine, Status};
@@ -594,6 +596,27 @@ impl Node {
         self.probes.blob_puts_seen.load(Ordering::Relaxed)
     }
 
+    /// The most calls' guest runs this node ran at once. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn call_runs_peak(&self) -> u64 {
+        self.probes.call_runs_peak.load(Ordering::SeqCst)
+    }
+
+    /// Calls' runs this node stopped as they tried to reach another app from a state ahead of
+    /// the log or beside other runs. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn runs_stopped_ahead(&self) -> u64 {
+        self.probes.runs_stopped_ahead.load(Ordering::SeqCst)
+    }
+
+    /// Synchronous xcalls this node's runs made from a state the app's log did not hold alone
+    /// (read at an index other than its applied one, or with entries appended after it). Tests
+    /// only.
+    #[cfg(feature = "testing")]
+    pub fn xcalls_ahead_of_log(&self) -> u64 {
+        self.probes.xcalls_ahead_of_log.load(Ordering::SeqCst)
+    }
+
     /// Makes the next call or run final this node logs conflict with the state it was built on. Tests only.
     #[cfg(feature = "testing")]
     pub fn conflict_next_call(&self) {
@@ -983,6 +1006,8 @@ impl Node {
                 searches: searches.clone(),
                 deadline,
                 ahead: extras.ahead.clone(),
+                #[cfg(feature = "testing")]
+                read_at: Some(applied),
             }) as Arc<dyn calimero_app_host::XcallHost>)
         });
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
@@ -1000,7 +1025,12 @@ impl Node {
             .sys(|s| s.apps.get(app_id).map(|a| a.owner.clone()))
             .unwrap_or_default();
         let (kind, method) = (invocation.kind, invocation.method.clone());
+        let index_read = extras.index_read.clone();
         match HostCore::new(app_id, state, applied, invocation, directory)
+            .map(|host| match index_read {
+                Some(read) => host.with_index_watch(read),
+                None => host,
+            })
             .and_then(|host| host.with_via(via))
             .map(|host| host.with_search_budget(searches))
         {
@@ -1239,6 +1269,19 @@ impl Node {
     /// The timestamp of a component's next entry: never before the last one applied.
     fn stamp(&self, m: &AppMachine) -> u64 {
         (m.state.component.head.last_ts_ms + 1).max(self.clock.now_ms())
+    }
+
+    /// [`Self::stamp`] for a call's run, also after every stamp this node gave the app's runs
+    /// before: runs that read the same state run at once, and their entries are appended in
+    /// the order they took their stamps (`calimero_log::Group::propose_parallel`).
+    fn stamp_run(&self, group: GroupId, m: &AppMachine) -> u64 {
+        let mut stamps = self
+            .stamps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let last = stamps.entry(group).or_insert(0);
+        *last = self.stamp(m).max(*last + 1);
+        *last
     }
 
     /// `init` of a component app, on this node, the app group's leader.
@@ -1741,17 +1784,95 @@ impl Node {
         let mut proposed_at = None;
         let mut moved_runs = false;
         // Built before the calls ahead of it commit, once every replica refuses such a call on
-        // a state it did not run on (`CallEntry::base_digest`).
+        // a state it did not run on (`CallEntry::base_digest`); then run beside the app's
+        // other calls, each entry checked against the state it follows
+        // (`calimero_log::Group::propose_parallel`).
         let pipelined = self.pipelines_calls();
-        let mut build = |stage: Stage<'_, AppMachine, LoggedRun>, basis: Basis| {
+        // The stamp and ids the run takes, kept while its build runs again in the same term
+        // and the stamp is still after the app's last entry: runs beside it took later ones.
+        let mut taken: Option<(u64, u64, u64, u64)> = None;
+        // What the run reads besides its keys, as its read step saw it: the app's blob
+        // records, active runs and secrets.
+        let mut read_besides: Option<(Blobs, Vec<String>, crate::component::InstanceSecrets)> =
+            None;
+        // The checks a call passes before it runs, and again on the state its entry follows:
+        // a replay, a delivery already applied, a quota, an upgrade, the ABI, a read-only
+        // member's method.
+        let precheck = |m: &AppMachine, applied: u64| -> Option<Result<Proposal, ApiError>> {
+            // A retry of a call that committed is its recorded answer, whatever
+            // the bundle runs now: the replay comes before the ABI check.
+            if let Some(key) = &req.idempotency_key {
+                if let Some(prev) = m.component_replay(&req.caller, key) {
+                    return Some(Ok(Proposal::Reply(crate::app::applied_bytes(
+                        prev.index, &prev,
+                    ))));
+                }
+            }
+            // A message applied here already answers as delivered (the target keeps the
+            // highest message it applied from each source).
+            if let Some(from) = &req.xcall {
+                if m.state.component.head.xcall.seen(from) {
+                    let seen = Applied::unlogged(
+                        applied,
+                        Outcome {
+                            status: Status::Ok,
+                            ..Outcome::default()
+                        },
+                    );
+                    return Some(Ok(Proposal::Reply(crate::app::applied_bytes(
+                        seen.index, &seen,
+                    ))));
+                }
+            }
+            if let Some(e) = &over_quota {
+                return Some(Err(e.clone()));
+            }
+            // An upgrade applied since the checks: run it again on the new bundle.
+            if m.state.bundle.as_deref() != Some(bundle.as_str()) {
+                let again = Applied {
+                    conflict: true,
+                    ..Applied::unlogged(applied, Outcome::default())
+                };
+                return Some(Ok(Proposal::Reply(crate::app::applied_bytes(
+                    again.index,
+                    &again,
+                ))));
+            }
+            // The ABI checks again, against the bundle this replica runs.
+            if let Err(e) = abi_check(
+                &prepared,
+                &req.method,
+                &req.caller,
+                false,
+                req.consent.is_some(),
+                req.action.is_some(),
+            ) {
+                return Some(Err(e));
+            }
+            // A read-only member reaches views only: any other method is refused
+            // before it runs, so no run burns the developer's fuel uncounted.
+            let view = prepared
+                .abi
+                .methods
+                .get(&req.method)
+                .is_some_and(|m| m.kind == MethodKind::View);
+            if read_only && !view {
+                return Some(Ok(Proposal::Reply(crate::app::applied_bytes(
+                    applied,
+                    &read_only_refusal(applied),
+                ))));
+            }
+            None
+        };
+        let mut build = |step: Step<'_, AppMachine, LoggedRun, Built>, basis: Basis| {
             let leadership = basis.leadership;
-            let (m, applied) = match stage {
-                Stage::Read(m, applied) => (m, applied),
-                Stage::Run(run) => {
+            let (m, applied) = match step {
+                Step::Read(m, applied) => (m, applied),
+                Step::Run(run) => {
                     let LoggedRun {
                         state,
                         applied,
-                        base_index,
+                        base_index: _,
                         ts_ms,
                         id_term,
                         id_seq,
@@ -1759,6 +1880,7 @@ impl Node {
                         compute_component,
                         secrets,
                     } = run;
+                    let (view, reads) = Reads::record(state.0);
                     let starts_action = prepared
                         .abi
                         .methods
@@ -1783,14 +1905,19 @@ impl Node {
                         }
                     } else {
                         let started = Instant::now();
-                        // Built ahead of the log, the run reaches no other app and sends no
-                        // request: it rests on calls not yet committed.
+                        #[cfg(feature = "testing")]
+                        {
+                            let now = self.probes.call_runs.fetch_add(1, Ordering::SeqCst) + 1;
+                            let _peak = self.probes.call_runs_peak.fetch_max(now, Ordering::SeqCst);
+                        }
+                        // Built ahead of the log or beside other calls, the run reaches no
+                        // other app and sends no request: it rests on calls not yet committed.
                         let ahead = basis.ahead.then(|| Arc::new(AtomicBool::new(false)));
                         let ran = self.run_logged(
                             &meter,
                             &prepared,
                             &req.app_id,
-                            state,
+                            (view, state.1),
                             applied,
                             Invocation {
                                 kind,
@@ -1806,6 +1933,7 @@ impl Node {
                             },
                             RunExtras {
                                 ahead: ahead.clone(),
+                                index_read: Some(Arc::clone(&reads.index)),
                                 // The caller is part of the key: two callers' calls under the
                                 // same key are two calls of the target.
                                 key: Some(format!(
@@ -1833,20 +1961,66 @@ impl Node {
                             },
                         );
                         ran_for = Some(started.elapsed());
+                        #[cfg(feature = "testing")]
+                        let _left = self.probes.call_runs.fetch_sub(1, Ordering::SeqCst);
                         if ahead.is_some_and(|a| a.load(Ordering::Acquire)) {
-                            // It tried to leave the group: built again on the applied state once
-                            // the calls in flight committed (`propose_pipelined` builds a reply
-                            // made ahead of the log again), where the effect is real.
-                            return Staged::Done(Proposal::Reply(Vec::new()));
+                            // It tried to leave the app: run again alone, on the applied state
+                            // once the calls in flight committed, where the effect is real.
+                            #[cfg(feature = "testing")]
+                            let _n = self.probes.runs_stopped_ahead.fetch_add(1, Ordering::SeqCst);
+                            return Stepped::Again;
                         }
                         ran
                     };
+                    return Stepped::Ran(Built {
+                        ran,
+                        reads,
+                        applied,
+                        ts_ms,
+                        id_term,
+                        id_seq,
+                    });
+                }
+                Step::Settle(m, at, built) => {
+                    let Built {
+                        ran,
+                        reads,
+                        applied,
+                        ts_ms,
+                        id_term,
+                        id_seq,
+                    } = built;
+                    match precheck(m, at) {
+                        Some(Ok(answer)) => return Stepped::Done(answer),
+                        Some(Err(e)) => {
+                            refused = Some(e);
+                            return Stepped::Done(Proposal::Reply(Vec::new()));
+                        }
+                        None => {}
+                    }
+                    // What the run read must read the same here, or it would not have run
+                    // the same: run again on this state.
+                    let besides_hold = read_besides.as_ref().is_some_and(|(blobs, runs, secrets)| {
+                        Arc::ptr_eq(blobs, &m.blob_view())
+                            && *runs == m.active_runs()
+                            && *secrets == m.instance_secrets()
+                    });
+                    let index_holds = at == applied || !reads.index.load(Ordering::Acquire);
+                    let stamp_holds = ts_ms > m.state.component.head.last_ts_ms;
+                    if !(besides_hold && index_holds && stamp_holds && reads.hold_on(&*m.view()))
+                    {
+                        if !stamp_holds {
+                            taken = None;
+                        }
+                        let _prev = self.parallel_reruns.fetch_add(1, Ordering::Relaxed);
+                        return Stepped::Again;
+                    }
                     let outcome = ran.outcome;
                     // A retryable run (wall clock or node unavailable) is not logged and does not spend the
                     // key.
                     if outcome.is_retryable() {
-                        let a = Applied::unlogged(applied, outcome);
-                        return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
+                        let a = Applied::unlogged(at, outcome);
+                        return Stepped::Done(Proposal::Reply(crate::app::applied_bytes(
                             a.index, &a,
                         )));
                     }
@@ -1857,9 +2031,9 @@ impl Node {
                     // logged side effects too: an emit-only run is refused like
                     // one that writes keys.
                     if read_only && writes(&outcome) {
-                        return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                            applied,
-                            &read_only_refusal(applied),
+                        return Stepped::Done(Proposal::Reply(crate::app::applied_bytes(
+                            at,
+                            &read_only_refusal(at),
                         )));
                     }
                     let cmd = ComponentCmd::Call(Box::new(CallEntry {
@@ -1869,7 +2043,7 @@ impl Node {
                         idempotency_key: req.idempotency_key.clone(),
                         consent: req.consent.clone(),
                         ts_ms,
-                        base_index,
+                        base_index: m.state.last_index,
                         id_term,
                         id_seq,
                         outcome,
@@ -1878,7 +2052,7 @@ impl Node {
                     }));
                     // The files are on a majority of the replicas before the entry that marks
                     // them is proposed; if not, nothing is logged and the key is not spent.
-                    return Staged::Done(match self.logged_entry(&req.app_id, cmd, &ran.blobs) {
+                    return Stepped::Done(match self.logged_entry(&req.app_id, cmd, &ran.blobs) {
                         Ok((entry, stored)) => {
                             persisted = stored;
                             proposed_at = Some(Instant::now());
@@ -1897,75 +2071,32 @@ impl Node {
             moved_runs = false;
             ran_for = None;
             proposed_at = None;
-            // A retry of a call that committed is its recorded answer, whatever
-            // the bundle runs now: the replay comes before the ABI check.
-            if let Some(key) = &req.idempotency_key {
-                if let Some(prev) = m.component_replay(&req.caller, key) {
-                    return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                        prev.index, &prev,
-                    )));
+            match precheck(m, applied) {
+                Some(Ok(answer)) => return Stepped::Done(answer),
+                Some(Err(e)) => {
+                    refused = Some(e);
+                    return Stepped::Done(Proposal::Reply(Vec::new()));
                 }
+                None => {}
             }
-            // A message applied here already answers as delivered (the target keeps the
-            // highest message it applied from each source).
-            if let Some(from) = &req.xcall {
-                if m.state.component.head.xcall.seen(from) {
-                    let seen = Applied::unlogged(
-                        applied,
-                        Outcome {
-                            status: Status::Ok,
-                            ..Outcome::default()
-                        },
-                    );
-                    return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                        seen.index, &seen,
-                    )));
+            let head = &m.state.component.head;
+            let (ts_ms, id_term, id_seq) = match taken {
+                Some((term, ts_ms, id_term, id_seq))
+                    if term == leadership.term && ts_ms > head.last_ts_ms =>
+                {
+                    (ts_ms, id_term, id_seq)
                 }
-            }
-            if let Some(e) = &over_quota {
-                refused = Some(e.clone());
-                return Staged::Done(Proposal::Reply(Vec::new()));
-            }
-            // An upgrade applied since the checks: run it again on the new bundle.
-            if m.state.bundle.as_deref() != Some(bundle.as_str()) {
-                let again = Applied {
-                    conflict: true,
-                    ..Applied::unlogged(applied, Outcome::default())
-                };
-                return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                    again.index,
-                    &again,
-                )));
-            }
-            // The ABI checks again, against the bundle this replica runs.
-            if let Err(e) = abi_check(
-                &prepared,
-                &req.method,
-                &req.caller,
-                false,
-                req.consent.is_some(),
-                req.action.is_some(),
-            ) {
-                refused = Some(e);
-                return Staged::Done(Proposal::Reply(Vec::new()));
-            }
-            // A read-only member reaches views only: any other method is refused
-            // before it runs, so no run burns the developer's fuel uncounted.
-            let view = prepared
-                .abi
-                .methods
-                .get(&req.method)
-                .is_some_and(|m| m.kind == MethodKind::View);
-            if read_only && !view {
-                return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                    applied,
-                    &read_only_refusal(applied),
-                )));
-            }
-            let ts_ms = self.stamp(m);
-            let (id_term, id_seq) = self.next_id(g.id(), leadership.term, &m.state.component.head);
-            Staged::Run(LoggedRun {
-                state: (m.view(), m.blob_view()),
+                _ => {
+                    let ts_ms = self.stamp_run(g.id(), m);
+                    let (id_term, id_seq) = self.next_id(g.id(), leadership.term, head);
+                    taken = Some((leadership.term, ts_ms, id_term, id_seq));
+                    (ts_ms, id_term, id_seq)
+                }
+            };
+            let (blobs, secrets) = (m.blob_view(), m.instance_secrets());
+            read_besides = Some((Arc::clone(&blobs), m.active_runs(), secrets.clone()));
+            Stepped::Run(LoggedRun {
+                state: (m.view(), blobs),
                 applied,
                 base_index: m.state.last_index,
                 ts_ms,
@@ -1973,21 +2104,44 @@ impl Node {
                 id_seq,
                 runs: m.runs_provider(None),
                 compute_component: m.state.component.head.compute_bundle.is_some(),
-                secrets: m.instance_secrets(),
+                secrets,
             })
         };
         let p = if pipelined {
-            g.propose_pipelined(&mut build).await
+            g.propose_parallel(&mut build).await
         } else {
             g.propose_led_staged(|stage, leadership| {
-                build(
-                    stage,
-                    Basis {
-                        leadership,
-                        digest: [0; 32],
-                        ahead: false,
+                let basis = Basis {
+                    leadership,
+                    digest: [0; 32],
+                    ahead: false,
+                };
+                // One at a time: the run's entry follows the state it read, unless an entry
+                // from elsewhere applied meanwhile (then a conflict, run again).
+                let again = |at: u64| {
+                    let a = Applied {
+                        conflict: true,
+                        ..Applied::unlogged(at, Outcome::default())
+                    };
+                    Staged::Done(Proposal::Reply(crate::app::applied_bytes(a.index, &a)))
+                };
+                match stage {
+                    Stage::Read(m, applied) => match build(Step::Read(m, applied), basis) {
+                        Stepped::Run(run) => Staged::Run(run),
+                        Stepped::Done(p) => Staged::Done(p),
+                        Stepped::Ran(_) | Stepped::Again => again(applied),
                     },
-                )
+                    Stage::Run(run) => match build(Step::Run(run), basis) {
+                        Stepped::Ran(built) => g.read_local(|m, at| {
+                            match build(Step::Settle(m, at, built), basis) {
+                                Stepped::Done(p) => Staged::Done(p),
+                                Stepped::Run(_) | Stepped::Ran(_) | Stepped::Again => again(at),
+                            }
+                        }),
+                        Stepped::Done(p) => Staged::Done(p),
+                        Stepped::Run(_) | Stepped::Again => again(0),
+                    },
+                }
             })
             .await
         }
@@ -2744,6 +2898,8 @@ impl Node {
             searches: searches.clone(),
             deadline,
             ahead: None,
+            #[cfg(feature = "testing")]
+            read_at: None,
         });
         let meter = self.meter(app_id, &prepared.hash);
         // An action runs outside the machine's lock: the instance's own secrets as applied here.
@@ -3419,6 +3575,18 @@ struct LoggedRun {
     secrets: crate::component::InstanceSecrets,
 }
 
+/// What a call's run made, and what it read, for its entry to be checked against the state it
+/// follows (`calimero_log::Step::Settle`).
+struct Built {
+    ran: Ran,
+    reads: Arc<Reads>,
+    /// The index the run read at, which the guest may have read too (`Reads::index`).
+    applied: u64,
+    ts_ms: u64,
+    id_term: u64,
+    id_seq: u64,
+}
+
 /// What a component run reaches besides its own state, by the kind of run.
 #[derive(Clone, Default)]
 struct RunExtras {
@@ -3452,6 +3620,9 @@ struct RunExtras {
     /// not yet committed, so it calls no other app and sends no request. The first try sets
     /// the flag and fails, and the call is built again on the applied state.
     ahead: Option<Arc<AtomicBool>>,
+    /// Set once the guest reads the applied index (`HostCore::with_index_watch`): a call run
+    /// beside others is logged on a later state only if it did not.
+    index_read: Option<Arc<AtomicBool>>,
 }
 
 /// How long a call, timer or delivery waits for one outbound response: within the
@@ -3529,6 +3700,10 @@ struct NodeXcall {
     deadline: Instant,
     /// A run built ahead of the log ([`RunExtras::ahead`]): a call sets it and fails.
     ahead: Option<Arc<AtomicBool>>,
+    /// The index a logged run read at, which a call checks against the source's log (an
+    /// action reads no logged state). Tests only.
+    #[cfg(feature = "testing")]
+    read_at: Option<u64>,
 }
 
 /// The node's refusal of a synchronous xcall, for the guest: the target's ABI refusal as
@@ -3587,6 +3762,13 @@ impl NodeXcall {
         if let Some(ahead) = &self.ahead {
             ahead.store(true, Ordering::Release);
             return Err(xcall_failure(BUILT_AHEAD));
+        }
+        #[cfg(feature = "testing")]
+        if let (Some(g), Some(read_at)) = (self.node.hosted(&self.source), self.read_at) {
+            let status = g.status();
+            if status.applied != read_at || status.last_log != Some(read_at) {
+                let _n = (self.node.probes.xcalls_ahead_of_log).fetch_add(1, Ordering::SeqCst);
+            }
         }
         let target = self.target(app)?;
         let args = parse_args(args).map_err(|e| xcall_failure(&e))?;
