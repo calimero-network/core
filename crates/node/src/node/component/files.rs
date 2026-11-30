@@ -405,11 +405,11 @@ impl NodeFiles {
         let Some(node) = self.node.upgrade() else {
             return;
         };
-        let dropped: Vec<&str> = (made.iter())
-            .filter(|hash| !kept.iter().any(|b| b.segment && b.id == **hash))
-            .map(String::as_str)
-            .collect();
-        let _failed = node.segment_store().delete_each(&dropped);
+        let dropped = made
+            .iter()
+            .filter(|hash| !kept.iter().any(|b| b.segment && b.id == **hash));
+        node.disk()
+            .delete_segments(dropped.map(String::as_str), |_, _| {});
     }
 
     /// The key the app's data keys are wrapped under, derived when a run touches a file.
