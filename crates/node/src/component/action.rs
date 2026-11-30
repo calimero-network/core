@@ -99,7 +99,7 @@ impl ActionsHead {
                 started_ms: ts_ms,
                 attempts: 0,
             };
-            match serde_json::to_vec(&record) {
+            match crate::stored::row(&record) {
                 Ok(v) => tx.put_hidden(rows::CACT, &action_key(&a.id), &v),
                 Err(e) => tx.fail(e),
             }
@@ -111,7 +111,7 @@ impl ActionsHead {
     /// An attempt of `record` timed out: count it.
     pub fn retried(&mut self, tx: &mut StateTx<'_>, mut record: ActionRecord) {
         record.attempts = record.attempts.saturating_add(1);
-        match serde_json::to_vec(&record) {
+        match crate::stored::row(&record) {
             Ok(v) => tx.put_hidden(rows::CACT, &action_key(&record.id), &v),
             Err(e) => tx.fail(e),
         }

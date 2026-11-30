@@ -336,7 +336,8 @@ pub fn typed<T: serde::Serialize + serde::de::DeserializeOwned>(body: serde_json
     typed
 }
 
-/// Append a forged system command (raw JSON, never judged by the API) to the
+/// Append a forged system command (written as JSON, logged as the node logs one, never
+/// judged by the API) to the
 /// log of the shard it routes to (`Node::write_routed`): on whichever node
 /// leads that shard, as a node that skipped every check would. Its output, or
 /// the refusal `apply` answered.
@@ -344,7 +345,7 @@ pub async fn append_routed(
     c: &Cluster,
     cmd: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let bytes = serde_json::to_vec(cmd).unwrap();
+    let bytes = calimero_node::stored::entry(cmd).unwrap();
     for _ in 0..100 {
         for r in c.nodes.iter().flatten() {
             if let Ok((_index, out)) = r.node.write_routed(bytes.clone()).await {

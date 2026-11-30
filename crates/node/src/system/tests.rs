@@ -576,7 +576,7 @@ fn moving_a_team_to_the_top_survives_the_log() {
         close_drops_below: true,
     };
     let round = |cmd: &SystemCmd| -> SystemCmd {
-        serde_json::from_slice(&serde_json::to_vec(cmd).unwrap()).unwrap()
+        crate::system::decode_cmd(&crate::system::encode_cmd(cmd).unwrap()).unwrap()
     };
     assert!(matches!(
         round(&update(Some(None))),

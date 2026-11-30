@@ -17,7 +17,7 @@
 )]
 
 use std::collections::VecDeque;
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LockResult, RwLock, RwLockReadGuard, TryLockError};
@@ -165,24 +165,17 @@ fn digest_of_rows(db: &Db, group: GroupId, generation: u32) -> eyre::Result<Stat
 /// snapshot file holds that machine's whole state).
 pub const CHECKPOINT_KEY: &[u8] = b"\0calimero.log.checkpoint";
 
-/// The newest snapshot file format this release reads, and the one it writes when a row spans
-/// frames: the number in the file's first line, `CALIMERO-SNAPSHOT-<format>\n`. Format 1 (every
-/// release since the store, backups included) holds each row in one frame, so a row past
-/// `MAX_FRAME_BYTES` (an in-memory machine's checkpoint: the whole system state) could not be
-/// read back. Format 2 lets a row span frames (`PIECE`). A file with no such row is written
-/// as format 1 (`WHOLE_ROWS_FORMAT`), which the release before reads: a rollout never sends
-/// a node a format it cannot read that it read before. A change to the framing, or to the rows
-/// a snapshot carries (`format::STORE_FORMAT`), raises it.
-pub const SNAPSHOT_FORMAT: u32 = 2;
-/// The format a snapshot file with every row in one frame says: format 1, as before rows
-/// could span frames.
-const WHOLE_ROWS_FORMAT: u32 = 1;
-// The first line is written before the rows and patched to [`SNAPSHOT_FORMAT`] in place when a
-// row was split: both numbers take one digit.
-const _: () = assert!(WHOLE_ROWS_FORMAT < 10 && SNAPSHOT_FORMAT < 10);
-/// In format 2, a row entry whose value length has this bit set is a piece of the row: the
-/// next entry, under the same key, continues it. Format 1 never sets it (a frame's values are
-/// far below 2 GiB).
+/// The snapshot file format this release writes, and the only one it reads: the number in the
+/// file's first line, `CALIMERO-SNAPSHOT-<format>\n`. Format 1 held each row in one frame;
+/// format 2 let a row span frames (`PIECE`), so an in-memory machine's checkpoint (the whole
+/// system state) past `MAX_FRAME_BYTES` reads back; format 3 is format 2's framing with the
+/// rows of store format 4 (`format::STORE_FORMAT`: CBOR where they were JSON), a hard cutover,
+/// so a file of an earlier format is refused, backups included. A change to the framing, or to
+/// the rows a snapshot carries, raises it.
+/// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions))
+pub const SNAPSHOT_FORMAT: u32 = 3;
+/// A row entry whose value length has this bit set is a piece of the row: the next entry,
+/// under the same key, continues it (a frame's values are far below 2 GiB).
 const PIECE: u32 = 1 << 31;
 /// The first line of a snapshot file, before its format number.
 const SNAPSHOT_MAGIC_PREFIX: &[u8] = b"CALIMERO-SNAPSHOT-";
@@ -250,8 +243,6 @@ struct FrameWriter<'a> {
     buf: Vec<u8>,
     rows: u32,
     n: u64,
-    /// A row was written in pieces: the file is format 2.
-    split: bool,
 }
 
 impl FrameWriter<'_> {
@@ -264,7 +255,6 @@ impl FrameWriter<'_> {
         if size <= MAX_WHOLE_ROW_BYTES {
             return self.entry(key, sealed, false);
         }
-        self.split = true;
         let mut pieces = sealed.chunks(FRAME_BYTES).peekable();
         while let Some(piece) = pieces.next() {
             self.entry(key, piece, pieces.peek().is_some())?;
@@ -305,22 +295,17 @@ impl FrameWriter<'_> {
 
     fn finish(mut self) -> eyre::Result<()> {
         self.flush(true)?;
-        let mut file = self.out.into_inner().map_err(|e| eyre::eyre!("{e}"))?;
-        if self.split {
-            file.seek(SeekFrom::Start(SNAPSHOT_MAGIC_PREFIX.len() as u64))?;
-            file.write_all(SNAPSHOT_FORMAT.to_string().as_bytes())?;
-        }
+        let file = self.out.into_inner().map_err(|e| eyre::eyre!("{e}"))?;
         file.sync_all()?;
         Ok(())
     }
 }
 
-/// The first line of a snapshot file this release writes, until a row is split
-/// ([`FrameWriter::finish`] then makes it [`SNAPSHOT_FORMAT`]).
+/// The first line of a snapshot file this release writes.
 fn first_line() -> Vec<u8> {
     [
         SNAPSHOT_MAGIC_PREFIX,
-        format!("{WHOLE_ROWS_FORMAT}\n").as_bytes(),
+        format!("{SNAPSHOT_FORMAT}\n").as_bytes(),
     ]
     .concat()
 }
@@ -362,10 +347,13 @@ fn read_frames(
              snapshot format {SNAPSHOT_FORMAT}"
         );
     }
-    if format == 0 {
-        eyre::bail!("snapshot file format {format}, which no release wrote");
+    if format < SNAPSHOT_FORMAT {
+        eyre::bail!(
+            "snapshot file format {format}, from before a hard cutover (format \
+             {SNAPSHOT_FORMAT}: CBOR rows); this release reads snapshot format {SNAPSHOT_FORMAT} \
+             only"
+        );
     }
-    let pieces = format >= 2;
     // The row whose pieces are being read: its key and its value so far.
     let mut pending: Option<(Vec<u8>, Vec<u8>)> = None;
     let mut n = 0_u64;
@@ -391,8 +379,8 @@ fn read_frames(
             let klen = take_u32(&mut buf)?;
             let key = take(&mut buf, klen)?;
             let raw = u32::from_be_bytes(take(&mut buf, 4)?.try_into()?);
-            let more = pieces && raw & PIECE != 0;
-            let vlen = if pieces { raw & !PIECE } else { raw };
+            let more = raw & PIECE != 0;
+            let vlen = raw & !PIECE;
             let value = take(&mut buf, vlen as usize)?;
             match pending.take() {
                 None if !more => f(key, value)?,
@@ -790,7 +778,6 @@ impl<M: Machine> StateMachine<M> {
             buf: Vec::new(),
             rows: 0,
             n: 0,
-            split: false,
         };
         let prefix = {
             let mut p = self.group.to_be_bytes().to_vec();
@@ -1422,15 +1409,11 @@ mod snapshot_format {
         read_format(&mut &bytes[..])
     }
 
-    /// Every snapshot and backup written so far begins `CALIMERO-SNAPSHOT-1\n`.
+    /// This release's files begin `CALIMERO-SNAPSHOT-3\n`, and the first line reads back.
     #[test]
-    fn the_first_line_written_so_far_reads_as_format_1() {
-        assert_eq!(read_header(b"CALIMERO-SNAPSHOT-1\n\x01").unwrap(), 1);
-        assert_eq!(
-            first_line(),
-            b"CALIMERO-SNAPSHOT-1\n",
-            "what this release writes, a node of the release before reads"
-        );
+    fn the_first_line_written_reads_as_format_3() {
+        assert_eq!(first_line(), b"CALIMERO-SNAPSHOT-3\n");
+        assert_eq!(read_header(&first_line()).unwrap(), SNAPSHOT_FORMAT);
     }
 
     #[test]
@@ -1455,12 +1438,12 @@ mod snapshot_format {
     fn a_snapshot_from_a_later_release_is_refused_by_its_format() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("g1-x.snap");
-        std::fs::write(&path, b"CALIMERO-SNAPSHOT-3\n\x01\x00\x00\x00\x00").unwrap();
+        std::fs::write(&path, b"CALIMERO-SNAPSHOT-4\n\x01\x00\x00\x00\x00").unwrap();
         let e = read_snapshot_file(&[0; 32], 1, "x", &path, |_, _| Ok(()))
             .unwrap_err()
             .to_string();
         assert!(
-            e.contains("format 3") && e.contains("snapshot format 2"),
+            e.contains("format 4") && e.contains("snapshot format 3"),
             "{e}"
         );
     }
@@ -1612,60 +1595,37 @@ mod large_rows {
         assert!(held.iter().enumerate().all(|(i, b)| *b == (i % 251) as u8));
     }
 
-    /// A state whose rows each fit a frame is written as format 1, byte for byte as before
-    /// rows could span frames: the release before reads it, so a rollout needs no gate. Only
-    /// a file with a split row says format 2, and a format 1 file of that row was refused by
-    /// every reader anyway.
+    /// Every file says format 3, a row split across frames or not.
     #[tokio::test]
-    async fn only_a_file_with_a_split_row_says_format_2() {
-        let (format, held) = send(FRAME_BYTES * 2).await.unwrap();
-        assert_eq!((format, held.len()), (1, FRAME_BYTES * 2));
-        let whole = MAX_WHOLE_ROW_BYTES - 64;
-        let (format, held) = send(whole).await.unwrap();
-        assert_eq!((format, held.len()), (1, whole));
-        let (format, held) = send(MAX_FRAME_BYTES + 1).await.unwrap();
-        assert_eq!((format, held.len()), (2, MAX_FRAME_BYTES + 1));
+    async fn every_file_says_format_3() {
+        for len in [
+            FRAME_BYTES * 2,
+            MAX_WHOLE_ROW_BYTES - 64,
+            MAX_FRAME_BYTES + 1,
+        ] {
+            let (format, held) = send(len).await.unwrap();
+            assert_eq!((format, held.len()), (SNAPSHOT_FORMAT, len));
+        }
     }
 
-    /// A snapshot file as the release before wrote it (format 1, built here byte by byte,
-    /// not with this release's writer) reads back row for row.
+    /// A snapshot file from before the cutover (format 1 and 2, JSON rows) is refused, and
+    /// says why, not read as rows it would misread.
     #[test]
-    fn a_format_1_file_from_the_release_before_reads() {
+    fn a_file_from_before_the_cutover_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(dir.path(), &[7; 32]).unwrap();
-        let rows: [(&[u8], &[u8]); 3] = [(b"a", b"1"), (CHECKPOINT_KEY, b"{\"n\":2}"), (b"z", b"")];
-        let mut plain = 3_u32.to_be_bytes().to_vec();
-        for (k, v) in rows {
-            let sealed = db.seal_state(4, k, v).unwrap();
-            plain.extend_from_slice(&u32::try_from(k.len()).unwrap().to_be_bytes());
-            plain.extend_from_slice(k);
-            plain.extend_from_slice(&u32::try_from(sealed.len()).unwrap().to_be_bytes());
-            plain.extend_from_slice(&sealed);
+        for format in [1, 2] {
+            let path = dir.path().join("old.snap");
+            std::fs::write(&path, format!("CALIMERO-SNAPSHOT-{format}\n\x01")).unwrap();
+            let e = read_frames(
+                &db.snapshot_sealer,
+                4,
+                "old",
+                std::fs::File::open(&path).unwrap(),
+                |_, _| Ok(()),
+            )
+            .unwrap_err();
+            assert!(e.to_string().contains("hard cutover"), "{e}");
         }
-        let frame = db
-            .snapshot_sealer
-            .seal(&frame_aad(4, "old", 0, true), &plain)
-            .unwrap();
-        let mut file = b"CALIMERO-SNAPSHOT-1\n\x01".to_vec();
-        file.extend_from_slice(&u32::try_from(frame.len()).unwrap().to_be_bytes());
-        file.extend_from_slice(&frame);
-        let path = dir.path().join("old.snap");
-        std::fs::write(&path, file).unwrap();
-
-        let mut read = Vec::new();
-        read_frames(
-            &db.snapshot_sealer,
-            4,
-            "old",
-            std::fs::File::open(&path).unwrap(),
-            |k, sealed| {
-                read.push((k.to_vec(), db.open_state(4, k, sealed)?));
-                Ok(())
-            },
-        )
-        .unwrap();
-        let want: Vec<(Vec<u8>, Vec<u8>)> =
-            rows.iter().map(|(k, v)| (k.to_vec(), v.to_vec())).collect();
-        assert_eq!(read, want);
     }
 }

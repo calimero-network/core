@@ -329,7 +329,7 @@ pub fn final_too_large() -> ApiError {
 /// call trapped `HostDenied`; a final loses only its result method's outcome. See
 /// [Limits](https://calimero-network.github.io/core/protocol/limits/#execution-limits).
 fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
-    let bytes = crate::component::entry_json(cmd);
+    let bytes = crate::component::encode_entry(cmd);
     if bytes.len() <= calimero_log::MAX_ENTRY_BYTES {
         return (bytes, false);
     }
@@ -356,7 +356,7 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::XcallDone { .. }
         | ComponentCmd::ActionEnd { .. } => {}
     }
-    (crate::component::entry_json(cmd), true)
+    (crate::component::encode_entry(cmd), true)
 }
 
 /// Whether an applied entry recorded none of the blobs it stored: it conflicted, or apply
@@ -2566,7 +2566,7 @@ impl Node {
                     "__blob_revoke" => ComponentCmd::BlobRevoke { id: id.clone() },
                     _ => ComponentCmd::BlobForget { id: id.clone() },
                 };
-                Proposal::Append(crate::component::entry_json(&cmd))
+                Proposal::Append(crate::component::encode_entry(&cmd))
             })
             .await?;
         let a: Applied = serde_json::from_slice(&p.output)
@@ -2602,7 +2602,7 @@ impl Node {
             ComponentCmd::SecretClear { name }
         };
         let p = g
-            .propose_led(|_, _, _| Proposal::Append(serde_json::to_vec(&cmd).unwrap_or_default()))
+            .propose_led(|_, _, _| Proposal::Append(crate::component::encode_entry(&cmd)))
             .await?;
         let a: Applied = serde_json::from_slice(&p.output)
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
@@ -2686,7 +2686,7 @@ impl Node {
                 if m.action_record(&id).is_none() {
                     return Proposal::Reply(Vec::new());
                 }
-                Proposal::Append(crate::component::entry_json(&ComponentCmd::ActionEnd {
+                Proposal::Append(crate::component::encode_entry(&ComponentCmd::ActionEnd {
                     id: id.clone(),
                     failed: failed.clone(),
                     retry,
@@ -2895,7 +2895,7 @@ impl Node {
             let reason = dead.clone();
             let done = g
                 .propose_led(|m, _, _| {
-                    Proposal::Append(crate::component::entry_json(&ComponentCmd::XcallDone {
+                    Proposal::Append(crate::component::encode_entry(&ComponentCmd::XcallDone {
                         seq,
                         dead: reason.clone(),
                         ts_ms: self.stamp(m),
@@ -3035,7 +3035,7 @@ impl Node {
         }
         let cmd = ComponentCmd::BlobsCollected { ids };
         let logged = g
-            .propose_led(|_, _, _| Proposal::Append(crate::component::entry_json(&cmd)))
+            .propose_led(|_, _, _| Proposal::Append(crate::component::encode_entry(&cmd)))
             .await;
         match logged {
             // Released by the entry that really took the files off the queue, so a repeat frees nothing.

@@ -6,7 +6,7 @@ use calimero_log::StateTx;
 
 use super::pipelines::{reason_code, run_id, PipelineRun};
 use super::runs::{FinalEntry, FinalOutcome, RunRecord};
-use super::{get_json, parse_hex32, put_json};
+use super::{get_row, parse_hex32, put_row};
 use crate::app::{rows, AppMachine};
 use crate::attest::AttestationDoc;
 use crate::job_wire::report_message;
@@ -35,7 +35,7 @@ impl AppMachine {
             .kv
             .group()?
             .get_hidden(rows::CPROOF, run.as_bytes())?;
-        serde_json::from_slice(&raw).ok()
+        crate::stored::read(&raw).ok()
     }
 
     /// Keeps the proof of a linked run that ended with `entry`, and the attestation of the job
@@ -51,7 +51,7 @@ impl AppMachine {
                 .as_ref()
                 .filter(|d| d.job_key.as_deref() == Some(a.job_key.as_str()))
             {
-                put_json(tx, rows::CJOB, &rows::cjob(&link.run, &a.job_key), doc);
+                put_row(tx, rows::CJOB, &rows::cjob(&link.run, &a.job_key), doc);
             }
         }
         let proof = StepRunProof {
@@ -88,9 +88,9 @@ impl AppMachine {
                 segments: r.outputs.iter().map(|o| o.segments.clone()).collect(),
                 log: r.log.clone(),
             };
-            put_json(tx, rows::CREPORT, &record.run, &evidence);
+            put_row(tx, rows::CREPORT, &record.run, &evidence);
         }
-        put_json(tx, rows::CPROOF, &record.run, &proof);
+        put_row(tx, rows::CPROOF, &record.run, &proof);
     }
 
     /// Drops the proofs of every run `pipeline` started, and the job attestations they name,
@@ -100,7 +100,7 @@ impl AppMachine {
             for index in 0..step.started as usize {
                 let id = run_id(&pipeline.id, name, index);
                 if let Some(key) =
-                    get_json::<StepRunProof>(tx, rows::CPROOF, &id).and_then(|p| p.job_key)
+                    get_row::<StepRunProof>(tx, rows::CPROOF, &id).and_then(|p| p.job_key)
                 {
                     tx.delete_hidden(rows::CJOB, rows::cjob(&pipeline.id, &key).as_bytes());
                 }
@@ -118,7 +118,7 @@ impl AppMachine {
             .kv
             .group()?
             .get_hidden(rows::CREPORT, run.as_bytes())?;
-        serde_json::from_slice(&raw).ok()
+        crate::stored::read(&raw).ok()
     }
 
     /// The attestation of job key `key` kept for pipeline run `pipeline`.
@@ -129,6 +129,6 @@ impl AppMachine {
             .kv
             .group()?
             .get_hidden(rows::CJOB, rows::cjob(pipeline, key).as_bytes())?;
-        serde_json::from_slice(&raw).ok()
+        crate::stored::read(&raw).ok()
     }
 }

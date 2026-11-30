@@ -32,7 +32,8 @@ impl World {
 
     pub(super) fn push(&mut self, cmd: &ComponentCmd) -> Applied {
         self.last += 1;
-        self.r.apply(self.last, &serde_json::to_vec(cmd).unwrap())
+        self.r
+            .apply(self.last, &crate::component::encode_entry(cmd))
     }
 
     pub(super) fn record(&self, run: &str) -> RunRecord {
@@ -50,7 +51,7 @@ impl World {
     /// A call that starts `starts` and cancels `cancels`.
     fn call(&mut self, starts: Vec<ComputeStart>, cancels: &[&str]) -> Applied {
         let mut cmd: ComponentCmd =
-            serde_json::from_slice(&super::call(self.last, None, Vec::new())).unwrap();
+            crate::component::decode_entry(&super::call(self.last, None, Vec::new())).unwrap();
         if let ComponentCmd::Call(c) = &mut cmd {
             c.outcome.compute_starts = starts;
             c.outcome.compute_cancels = cancels.iter().map(|c| (*c).to_owned()).collect();
@@ -335,7 +336,7 @@ fn a_run_pins_the_compute_component_the_groups_bundle_shipped_with() {
 fn a_run_started_by_a_call_that_did_not_end_ok_is_not_recorded() {
     let mut w = World::new();
     let mut cmd: ComponentCmd =
-        serde_json::from_slice(&super::call(w.last, None, Vec::new())).unwrap();
+        crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap();
     if let ComponentCmd::Call(c) = &mut cmd {
         c.outcome.status = Status::AppError;
         c.outcome.compute_starts = vec![started("r1")];
@@ -1053,7 +1054,7 @@ fn an_output_whose_id_is_not_a_blob_id_is_refused() {
 
 fn call_entry(base: u64) -> CallEntry {
     let ComponentCmd::Call(c) =
-        serde_json::from_slice(&super::call(base, None, Vec::new())).unwrap()
+        crate::component::decode_entry(&super::call(base, None, Vec::new())).unwrap()
     else {
         unreachable!()
     };
@@ -1201,7 +1202,7 @@ fn the_entries_have_a_fixed_wire_shape() {
     w.start("r1");
     let _a = w.assign("r1", &k);
     let entry = ComponentCmd::ComputeFinal(Box::new(leader(&w, "r1", FinalOutcome::Cancelled)));
-    let back: ComponentCmd = serde_json::from_slice(&serde_json::to_vec(&entry).unwrap()).unwrap();
+    let back = crate::component::decode_entry(&crate::component::encode_entry(&entry)).unwrap();
     assert!(matches!(back, ComponentCmd::ComputeFinal(_)));
     assert_eq!(serde_json::to_value(&entry).unwrap()["op"], "computeFinal");
 }
@@ -1282,7 +1283,7 @@ fn a_started_run_of_the_host_becomes_the_nodes_start() {
 #[test]
 fn a_run_started_by_init_is_recorded_with_inits_bundle_and_can_be_cancelled() {
     let mut r = Rig::new();
-    let mut init: ComponentCmd = serde_json::from_slice(&init(0)).unwrap();
+    let mut init: ComponentCmd = crate::component::decode_entry(&init(0)).unwrap();
     if let ComponentCmd::Init { outcome, .. } = &mut init {
         // The app holds no file yet when init runs.
         let boot = ComputeStart {
@@ -1291,7 +1292,7 @@ fn a_run_started_by_init_is_recorded_with_inits_bundle_and_can_be_cancelled() {
         };
         outcome.compute_starts = vec![boot];
     }
-    let a = r.apply(1, &serde_json::to_vec(&init).unwrap());
+    let a = r.apply(1, &crate::component::encode_entry(&init));
     assert!(!a.conflict, "{a:?}");
     let rec = r
         .machine
@@ -1307,11 +1308,11 @@ fn a_run_started_by_init_is_recorded_with_inits_bundle_and_can_be_cancelled() {
 #[test]
 fn an_init_that_conflicts_starts_nothing_and_leaves_no_bundle() {
     let mut r = Rig::new();
-    let mut init: ComponentCmd = serde_json::from_slice(&init(7)).unwrap();
+    let mut init: ComponentCmd = crate::component::decode_entry(&init(7)).unwrap();
     if let ComponentCmd::Init { outcome, .. } = &mut init {
         outcome.compute_starts = vec![started("boot")];
     }
-    assert!(r.apply(1, &serde_json::to_vec(&init).unwrap()).conflict);
+    assert!(r.apply(1, &crate::component::encode_entry(&init)).conflict);
     assert!(r.machine.active_runs().is_empty());
     assert_eq!(r.machine.state.bundle, None);
 }
@@ -1662,7 +1663,8 @@ fn a_run_whose_acquire_was_refused_for_good_can_end_refused_only_before_any_atte
 /// A call at `ts_ms` that writes `write`.
 fn touch(w: &mut World, ts_ms: u64, write: Write) -> Applied {
     let mut cmd: ComponentCmd =
-        serde_json::from_slice(&file_call(w.last, ts_ms, Status::Ok, vec![], vec![write])).unwrap();
+        crate::component::decode_entry(&file_call(w.last, ts_ms, Status::Ok, vec![], vec![write]))
+            .unwrap();
     if let ComponentCmd::Call(c) = &mut cmd {
         c.id_seq = w.last;
     }
@@ -1816,7 +1818,7 @@ fn a_signed_result_over_the_limit_is_refused() {
 
 fn start_at(w: &mut World, run: &str, ts_ms: u64) {
     let mut cmd: ComponentCmd =
-        serde_json::from_slice(&super::call(w.last, None, Vec::new())).unwrap();
+        crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap();
     if let ComponentCmd::Call(c) = &mut cmd {
         c.ts_ms = ts_ms;
         c.outcome.compute_starts = vec![started(run)];
@@ -1934,7 +1936,8 @@ fn publishing_what_is_no_done_runs_output_is_refused_and_changes_nothing() {
     let mut w = done_world();
     // An uploaded file, a file a call made, an unknown id, a plain blob.
     let _f = w.push(
-        &serde_json::from_slice(&file_call(w.last, 1, Status::Ok, vec![mark(7)], vec![])).unwrap(),
+        &crate::component::decode_entry(&file_call(w.last, 1, Status::Ok, vec![mark(7)], vec![]))
+            .unwrap(),
     );
     for source in [fid(INPUT), fid(7), fid(99)] {
         let marks = vec![published(&source, &plain(1), out(1).size)];
@@ -2026,7 +2029,7 @@ fn published_world() -> World {
 
 fn owner_cmd(w: &mut World, cmd: &ComponentCmd) -> Applied {
     w.last += 1;
-    w.r.apply(w.last, &serde_json::to_vec(cmd).unwrap())
+    w.r.apply(w.last, &crate::component::encode_entry(cmd))
 }
 
 #[test]
@@ -2224,7 +2227,7 @@ fn a_revoke_at_the_last_epoch_is_refused_and_changes_nothing() {
     record.epoch = u32::MAX;
     let state = w.r.engine.group_state(5);
     let mut tx = StateTx::new(&state);
-    tx.put_hidden(rows::CBLOB, &[2; 32], &serde_json::to_vec(&record).unwrap());
+    tx.put_hidden(rows::CBLOB, &[2; 32], &crate::stored::row(&record).unwrap());
     tx.commit().unwrap();
     calimero_log::Machine::restore(&mut w.r.machine, &[]).unwrap();
     let revoke = ComponentCmd::BlobRevoke { id: plain(1) };

@@ -4225,14 +4225,13 @@ async fn the_abi_gate_reads_the_bundle_the_app_runs() {
     let g = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
     let _p = g
         .propose(|m, _| {
-            calimero_log::Proposal::Append(
-                serde_json::to_vec(&calimero_node::component::ComponentCmd::Upgrade {
+            calimero_log::Proposal::Append(calimero_node::component::encode_entry(
+                &calimero_node::component::ComponentCmd::Upgrade {
                     bundle: kv.clone(),
                     compute_bundle: None,
                     base_index: m.state.last_index,
-                })
-                .unwrap(),
-            )
+                },
+            ))
         })
         .await
         .unwrap();
@@ -4713,7 +4712,7 @@ async fn a_logged_run_waiting_in_a_host_call_holds_up_no_apply_or_read_of_its_ap
             let g = Arc::clone(&g);
             tokio::spawn(async move {
                 let at = std::time::Instant::now();
-                let entry = calimero_node::component::entry_json(
+                let entry = calimero_node::component::encode_entry(
                     &calimero_node::component::ComponentCmd::Barrier,
                 );
                 g.write(entry).await.unwrap();
@@ -4808,8 +4807,9 @@ async fn a_call_whose_app_moved_on_while_it_ran_runs_again_and_answers_once() {
     };
     let barrier = async {
         tokio::time::sleep(WALL / 2).await;
-        let entry =
-            calimero_node::component::entry_json(&calimero_node::component::ComponentCmd::Barrier);
+        let entry = calimero_node::component::encode_entry(
+            &calimero_node::component::ComponentCmd::Barrier,
+        );
         g.write(entry).await.unwrap();
     };
     let (busy, answer, ()) = tokio::join!(busy, call, barrier);
@@ -9483,14 +9483,13 @@ async fn a_confirm_method_a_stale_front_missed_still_asks_for_a_passkey() {
     let g = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
     let _p = g
         .propose(|m, _| {
-            calimero_log::Proposal::Append(
-                serde_json::to_vec(&calimero_node::component::ComponentCmd::Upgrade {
+            calimero_log::Proposal::Append(calimero_node::component::encode_entry(
+                &calimero_node::component::ComponentCmd::Upgrade {
                     bundle: kv.clone(),
                     compute_bundle: None,
                     base_index: m.state.last_index,
-                })
-                .unwrap(),
-            )
+                },
+            ))
         })
         .await
         .unwrap();

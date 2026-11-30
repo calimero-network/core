@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use calimero_cbor::{from_slice, to_vec, Error, Tagged, Value, MAX_DEPTH};
+use calimero_cbor::{from_slice, to_vec, to_vec_in_order, Error, Tagged, Value, MAX_DEPTH};
 use serde::{Deserialize, Serialize};
 
 /// The SDK's encoder before this crate, as it was: serialize into a ciborium tree, sort every
@@ -346,5 +346,19 @@ fn corrupted_input_reads_as_ciborium_reads_it_or_not_at_all() {
                 assert_eq!(to_vec(&ours).ok(), Some(want), "{bytes:02x?}");
             }
         }
+    }
+}
+
+/// In order, the same items in the value's own order: each reads back to the value, and
+/// sorted again is the deterministic encoding.
+#[test]
+fn in_order_bytes_hold_the_same_value() {
+    let mut rng = Rng(11);
+    for i in 0..5_000 {
+        let p = post(&mut rng, i);
+        let bytes = to_vec_in_order(&p).unwrap();
+        assert_eq!(from_slice::<Post>(&bytes).unwrap(), p, "post {i}");
+        let item: Value = from_slice(&bytes).unwrap();
+        assert_eq!(to_vec(&item).unwrap(), to_vec(&p).unwrap(), "post {i}");
     }
 }

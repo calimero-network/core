@@ -560,8 +560,7 @@ impl Node {
         }
         let rows = super::off_workers(|| fill(&g))
             .map_err(|e| ApiError::internal(&format!("cannot seed the new group: {e:#}")))?;
-        let marker = serde_json::to_vec(&ComponentCmd::Restored { from_index })
-            .map_err(|e| ApiError::internal(&e.to_string()))?;
+        let marker = crate::component::encode_entry(&ComponentCmd::Restored { from_index });
         let (index, _out) = g
             .write(marker)
             .await

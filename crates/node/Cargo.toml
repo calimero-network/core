@@ -45,6 +45,7 @@ calimero-app-downloader.workspace = true
 calimero-app-engine-wasmtime.workspace = true
 calimero-app-host.workspace = true
 calimero-bundle.workspace = true
+calimero-cbor.workspace = true
 calimero-client.workspace = true
 calimero-identity.workspace = true
 calimero-kms-client.workspace = true
@@ -66,7 +67,6 @@ toml.workspace = true
 
 [dev-dependencies]
 calimero-app-build.workspace = true
-calimero-cbor.workspace = true
 # Itself with `testing`, so the cluster tests can move app time (`Node::advance_clock`)
 # and the log can lose its unsynced writes on a stop (the D52 restart test).
 calimero-node = { workspace = true, features = ["testing"] }

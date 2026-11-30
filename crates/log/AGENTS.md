@@ -131,7 +131,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
 - Storage (`store.rs`): one RocksDB per node (`<data-dir>/store`), opened with
   `tuning`'s column and table options (one bounded block cache,
   `BLOCK_CACHE_BYTES`). Column families `log`, `meta`, `state`, `blobs`. Rows are
-  stored as they are (store formats 2 and 3): the data directory is on the data disk the TD
+  stored as they are (store formats 2 to 4), every value CBOR (`calimero-cbor`; store format 4,
+  where they were JSON): the data directory is on the data disk the TD
   encrypts itself (mero-tee's LUKS2 volume with integrity, keyed by mero-kms), which
   merod requires of a node whose storage key comes from mero-kms (`--kms-disk-evidence`,
   else a data directory on tmpfs). Sealed with AES-256-GCM under the storage key, bound
@@ -219,21 +220,21 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   synced like a vote: the node's rollback counter lives in the same store as the
   data, so a copy of the store carries the counter it had.
 - Format versions (`format.rs`, `machine::SNAPSHOT_FORMAT`): the store keeps its format in
-  the sealed node row `format` (`STORE_FORMAT`, 3). `Engine::open` settles it before anything
+  the sealed node row `format` (`STORE_FORMAT`, 4). `Engine::open` settles it before anything
   else: an empty one is marked current, any other format is refused.
-  This release reads format 3 only (format 3, 1.0.0-rc.40, shards the system group: a hard cutover), and refuses any other (`OtherStore`, the node does not
+  This release reads format 4 only (format 3, 1.0.0-rc.40's development, shards the system group;
+  format 4 makes every row CBOR: hard cutovers), and refuses any other (`OtherStore`, the node does not
   start); there is no migration step, and no reader of the redb store before RocksDB. A
   rollout never meets an older store: a new release's nodes start on empty data directories
   (each release has its own K_r) and receive their data by snapshot, whose format is
   unchanged; only a node restarted in place on an older directory (development) is refused. Tests: `format::tests`
   (`any_other_store_format_is_refused_and_left_as_it_was`).
-  A snapshot file's first line is `CALIMERO-SNAPSHOT-<n>`; a later format than
-  `SNAPSHOT_FORMAT` (2) is refused by it, not by its frames. Format 2 lets a row span frames
-  (pieces of `FRAME_BYTES`, the value length's top bit marking "continued"): a reader refuses
-  a frame over `MAX_FRAME_BYTES` (64 MiB), and an in-memory machine's checkpoint (the whole
-  system state) is one row. A file with no such row is written as format 1, which the
-  release before reads, so a rollout needs no gate; the first line is patched to 2 only when
-  a row was split. Regression: `machine::large_rows`. A change to any row's shape raises `STORE_FORMAT` (and
+  A snapshot file's first line is `CALIMERO-SNAPSHOT-<n>`; any format but `SNAPSHOT_FORMAT`
+  (3) is refused by it, not by its frames (a later one, or one from before the CBOR cutover,
+  backups included). A row may span frames (pieces of `FRAME_BYTES`, the value length's top
+  bit marking "continued"): a reader refuses a frame over `MAX_FRAME_BYTES` (64 MiB), and an
+  in-memory machine's checkpoint (the whole system state) is one row. Regression:
+  `machine::large_rows`. A change to any row's shape raises `STORE_FORMAT` (and
   `SNAPSHOT_FORMAT`, since snapshots carry rows) and appends its step. Tests:
   `format::tests`, `machine::snapshot_format`.
 - Entries are capped at `MAX_ENTRY_BYTES` (1 MiB; `WriteError::TooLarge`): openraft

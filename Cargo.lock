@@ -730,7 +730,6 @@ dependencies = [
 name = "calimero-app-host"
 version = "0.0.0"
 dependencies = [
- "base64 0.23.1",
  "calimero-app-host",
  "calimero-app-wit",
  "calimero-cbor",
@@ -901,6 +900,7 @@ name = "calimero-log"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "calimero-cbor",
  "calimero-log",
  "criterion",
  "eyre",

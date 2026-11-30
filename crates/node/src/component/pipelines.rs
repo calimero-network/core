@@ -20,7 +20,7 @@ use super::runs::{
     FailedReason, FinalOutcome, PipelineLink, RunCaps, RunInputRef, RunRecord, RunState,
 };
 use super::step_cache::{CacheEntry, CachedRun, MAX_CACHED_PER_DECISION};
-use super::{get_json, host_answer, parse_hex32, put_json, Applied, FileMark};
+use super::{get_row, host_answer, parse_hex32, put_row, Applied, FileMark};
 use crate::app::{rows, AppMachine};
 use crate::types::Caller;
 
@@ -284,7 +284,7 @@ impl StepState {
             let Some(raw) = read(&item_key(run, name, index)) else {
                 continue;
             };
-            let Ok(item) = serde_json::from_slice::<ItemRow>(&raw) else {
+            let Ok(item) = crate::stored::read::<ItemRow>(&raw) else {
                 break;
             };
             found += 1;
@@ -615,7 +615,7 @@ impl AppMachine {
             .kv
             .group()?
             .get_hidden(rows::CPKEY, key.as_bytes())?;
-        serde_json::from_slice(&raw).ok()
+        crate::stored::read(&raw).ok()
     }
 
     /// The record without its steps' runs, outputs and results: counters and flags only.
@@ -626,7 +626,7 @@ impl AppMachine {
             .kv
             .group()?
             .get_hidden(rows::CPIPE, run.as_bytes())?;
-        serde_json::from_slice(&raw).ok()
+        crate::stored::read(&raw).ok()
     }
 
     /// Reads the item rows of the steps of `record` that `wanted` names into it.
@@ -672,7 +672,7 @@ impl AppMachine {
     }
 
     fn write_item(tx: &mut StateTx<'_>, run: &str, step: &str, index: u32, item: &ItemRow) {
-        put_json(tx, rows::CITEM, &item_key(run, step, index), item);
+        put_row(tx, rows::CITEM, &item_key(run, step, index), item);
     }
 
     /// Deletes the item rows of `pipeline` and answers the files they pinned.
@@ -684,7 +684,7 @@ impl AppMachine {
             let mut found = step.legacy_items;
             for index in 0..step.started {
                 let key = item_key(&pipeline.id, name, index);
-                let item = get_json::<ItemRow>(tx, rows::CITEM, &key);
+                let item = get_row::<ItemRow>(tx, rows::CITEM, &key);
                 found += u32::from(item.is_some());
                 files.extend(item.into_iter().flat_map(|i| i.outputs).map(|o| o.id));
                 tx.delete_hidden(rows::CITEM, key.as_bytes());
@@ -749,7 +749,7 @@ impl AppMachine {
         if !well_formed {
             return no_op(BAD_START);
         }
-        if let Some(known) = get_json::<PipelineRun>(tx, rows::CPIPE, &entry.id) {
+        if let Some(known) = get_row::<PipelineRun>(tx, rows::CPIPE, &entry.id) {
             // A start the leader re-proposed after losing its answer is the same run: say so.
             return if same_start(&known, entry) {
                 host_answer(index, true, "")
@@ -763,7 +763,7 @@ impl AppMachine {
         if entry
             .key
             .as_ref()
-            .is_some_and(|k| get_json::<String>(tx, rows::CPKEY, k).is_some())
+            .is_some_and(|k| get_row::<String>(tx, rows::CPKEY, k).is_some())
         {
             return no_op(KEY_TAKEN);
         }
@@ -805,9 +805,9 @@ impl AppMachine {
             key: entry.key.clone(),
             secret_params: entry.secret_params.clone(),
         };
-        put_json(tx, rows::CPIPE, &record.id, &record);
+        put_row(tx, rows::CPIPE, &record.id, &record);
         if let Some(key) = &record.key {
-            put_json(tx, rows::CPKEY, key, &record.id);
+            put_row(tx, rows::CPKEY, key, &record.id);
         }
         let _new = self
             .state
@@ -831,7 +831,7 @@ impl AppMachine {
         entry: &StepDecisionEntry,
     ) -> Applied {
         let no_op = |why| host_answer(index, false, why);
-        let Some(mut pipeline) = get_json::<PipelineRun>(tx, rows::CPIPE, &entry.run) else {
+        let Some(mut pipeline) = get_row::<PipelineRun>(tx, rows::CPIPE, &entry.run) else {
             return no_op(NOT_RUNNING);
         };
         if pipeline.state != PipelineState::Running {
@@ -952,7 +952,7 @@ impl AppMachine {
             self.settle_step(tx, &mut pipeline, &entry.step);
         }
         self.settle_after_change(tx, &mut pipeline, ts_ms);
-        put_json(tx, rows::CPIPE, &pipeline.id, &pipeline);
+        put_row(tx, rows::CPIPE, &pipeline.id, &pipeline);
         host_answer(index, true, "")
     }
 
@@ -1000,7 +1000,7 @@ impl AppMachine {
         let mut kept = slots.len();
         for (n, slot) in slots.iter().enumerate() {
             let Slot::Hit(index, c) = slot else { continue };
-            let held = get_json::<CacheEntry>(tx, rows::CCACHE, &c.key)
+            let held = get_row::<CacheEntry>(tx, rows::CCACHE, &c.key)
                 .filter(|e| self.file_refs(e.outputs.iter().map(|o| &o.id)).is_some());
             let Some(entry) = held else {
                 kept = n;
@@ -1087,7 +1087,7 @@ impl AppMachine {
         }
         if runs.iter().any(|(_, r)| {
             head.active_runs.contains(&r.run)
-                || get_json::<RunRecord>(tx, rows::CRUN, &r.run).is_some()
+                || get_row::<RunRecord>(tx, rows::CRUN, &r.run).is_some()
         }) {
             return Err(Refusal::Failed("RUN_EXISTS"));
         }
@@ -1134,7 +1134,7 @@ impl AppMachine {
                 pool: r.pool.clone(),
                 log: None,
             };
-            put_json(tx, rows::CRUN, &record.run, &record);
+            put_row(tx, rows::CRUN, &record.run, &record);
             let _new = self.state.component.head.active_runs.insert(r.run.clone());
             self.pin_inputs(tx, &inputs, 1, ts_ms);
         }
@@ -1146,7 +1146,7 @@ impl AppMachine {
         let prefix = format!("{pipeline}.");
         let active = self.state.component.head.active_runs.iter();
         for run in active.filter(|r| r.starts_with(&prefix)) {
-            let Some(mut record) = get_json::<RunRecord>(tx, rows::CRUN, run) else {
+            let Some(mut record) = get_row::<RunRecord>(tx, rows::CRUN, run) else {
                 continue;
             };
             let linked = record
@@ -1155,7 +1155,7 @@ impl AppMachine {
                 .is_some_and(|l| l.run == pipeline && step.is_none_or(|s| l.step == s));
             if linked && !record.cancel_requested {
                 record.cancel_requested = true;
-                put_json(tx, rows::CRUN, &record.run, &record);
+                put_row(tx, rows::CRUN, &record.run, &record);
             }
         }
     }
@@ -1172,7 +1172,7 @@ impl AppMachine {
         index: u64,
         entry: &PipelineCancelEntry,
     ) -> Applied {
-        let Some(mut pipeline) = get_json::<PipelineRun>(tx, rows::CPIPE, &entry.run) else {
+        let Some(mut pipeline) = get_row::<PipelineRun>(tx, rows::CPIPE, &entry.run) else {
             return host_answer(index, false, NOT_RUNNING);
         };
         if pipeline.cancel_requested {
@@ -1187,7 +1187,7 @@ impl AppMachine {
         self.flag_cancel(tx, &pipeline.id, None);
         self.settle_running_steps(tx, &mut pipeline);
         self.settle_pipeline(tx, &mut pipeline, entry.ts_ms);
-        put_json(tx, rows::CPIPE, &pipeline.id, &pipeline);
+        put_row(tx, rows::CPIPE, &pipeline.id, &pipeline);
         host_answer(index, true, "")
     }
 
@@ -1224,7 +1224,7 @@ impl AppMachine {
                 self.cache_put(tx, key, entry, ts_ms);
             }
         }
-        let Some(mut pipeline) = get_json::<PipelineRun>(tx, rows::CPIPE, &link.run) else {
+        let Some(mut pipeline) = get_row::<PipelineRun>(tx, rows::CPIPE, &link.run) else {
             return;
         };
         let spent = pipeline.cost.map_or(0, |cap| {
@@ -1250,7 +1250,7 @@ impl AppMachine {
         step.cost = step.cost.saturating_add(spent);
         if step.status != StepStatus::Running {
             if pipeline.cost.is_some() {
-                put_json(tx, rows::CPIPE, &pipeline.id, &pipeline);
+                put_row(tx, rows::CPIPE, &pipeline.id, &pipeline);
             }
             return;
         }
@@ -1277,7 +1277,7 @@ impl AppMachine {
         }
         self.settle_step(tx, &mut pipeline, &link.step);
         self.settle_after_change(tx, &mut pipeline, ts_ms);
-        put_json(tx, rows::CPIPE, &pipeline.id, &pipeline);
+        put_row(tx, rows::CPIPE, &pipeline.id, &pipeline);
     }
 
     /// How many items of `step` may fail: none once the run is being stopped.
@@ -1394,7 +1394,7 @@ impl AppMachine {
             let Some(old) = self.state.component.head.finished_pipelines.pop_front() else {
                 break;
             };
-            if let Some(dropped) = get_json::<PipelineRun>(tx, rows::CPIPE, &old) {
+            if let Some(dropped) = get_row::<PipelineRun>(tx, rows::CPIPE, &old) {
                 Self::drop_step_proofs(tx, &dropped);
                 let outputs = Self::drop_step_items(tx, &dropped);
                 self.pin_files(tx, &outputs, -1, ts_ms);
@@ -1593,7 +1593,7 @@ mod earlier_shape_tests {
         step.finished += 1;
         let stored = serde_json::to_value(&step).unwrap();
         let mut step: StepState = serde_json::from_value(stored).unwrap();
-        let row = serde_json::to_vec(&ItemRow {
+        let row = crate::stored::row(&ItemRow {
             cached_key: None,
             outputs: vec![],
             result: None,
