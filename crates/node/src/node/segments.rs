@@ -71,7 +71,7 @@ impl Node {
     /// [`SEGMENT_GRACE`] since first seen so (the earliest `now` a sweep saw it unlisted at); a pin
     /// restarts that time.
     pub fn sweep_segments_at(&self, now: Instant) {
-        let stored = match self.engine.list_segments() {
+        let stored = match self.segment_store().list() {
             Ok(stored) => stored,
             Err(e) => {
                 warn!(error = %e, "the stored segments could not be listed");
@@ -106,7 +106,7 @@ impl Node {
             if now.saturating_duration_since(first) < SEGMENT_GRACE {
                 continue;
             }
-            match self.disk().delete_segment(hash) {
+            match self.segment_store().delete(hash) {
                 Ok(()) => {
                     let _gone = seen.unreferenced.remove(hash);
                 }

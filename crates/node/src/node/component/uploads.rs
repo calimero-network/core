@@ -745,8 +745,8 @@ impl Node {
         {
             eyre::bail!("segment store failed (probe)");
         }
-        self.disk()
-            .put_segment(&hex::encode(segment.hash), &segment.bytes)?;
+        self.segment_store()
+            .put(&hex::encode(segment.hash), &segment.bytes)?;
         Ok(segment.hash)
     }
 

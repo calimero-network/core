@@ -323,7 +323,8 @@ Code: `node/component/files.rs`.
 
 - A run's `files` provider (`NodeFiles`) is built per run from the app id, `backup::file_key` and the blob records; it touches keys, budgets and bytes only when the run touches a file.
 - A file's record is `BlobRecord::file`, a `FileSeal` in `rows::CBLOB`, so snapshots and `restore` carry it.
-- Each segment is stored in the `blobs` column under `seg.<hex hash>`, with an empty index row `seg/<hash>` in `meta` in the same batch (`Engine::put_segment`, `list_segments`); there is no whole-file row.
+- Every write, read, listing and delete of a segment goes through `SegmentStore` (`node/segment_store.rs`, `Node::segment_store`).
+- `LocalSegments`, the store a node uses, keeps each segment in the `blobs` column under `seg.<hex hash>`, with an empty index row `seg/<hash>` in `meta` in the same batch (`Engine::put_segment`, `list_segments`); there is no whole-file row.
 - Segments travel raw: `PUT /internal/segment/{hash}` (checked: the body's SHA-256, at most `SEGMENT_BYTES`) and `GET /internal/segment/{hash}`.
 - A fetch is served only to a node approved for an app hosted here whose files list the hash (`caller_may_hold`), else `404`.
 - A job transfer still sends the joined segments in one request.
