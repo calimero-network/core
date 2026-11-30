@@ -91,8 +91,8 @@ pub enum ClustersCmd {
         #[arg(long)]
         region: Option<String>,
     },
-    /// More nodes for a dedicated cluster, billed per hour as extra nodes. An
-    /// API key (`clusters:scale`) adds only within the organization's node quota.
+    /// More nodes for a dedicated cluster, billed per hour as extra nodes; only
+    /// within the nodes Calimero approved for it (the organization's node quota).
     AddNodes {
         /// The cluster's id or name.
         cluster: String,

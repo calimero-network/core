@@ -419,7 +419,7 @@ async fn add_nodes(
         return (
             StatusCode::CONFLICT,
             Json(
-                json!({ "detail": "This API key may add nodes only within the quota: up to 5 per cluster" }),
+                json!({ "detail": "acme is approved for up to 5 nodes per cluster and this one has 5; more nodes need Calimero's approval" }),
             ),
         );
     }
@@ -508,7 +508,7 @@ async fn cloud_adds_and_removes_a_clusters_nodes() {
         .await
         .unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("only within the quota"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("more nodes need Calimero's approval"));
     // A role the Cloud does not take is refused here, before any request.
     let out = run(&["cloud", "clusters", "add-nodes", "12", "--role", "worker"])
         .await
