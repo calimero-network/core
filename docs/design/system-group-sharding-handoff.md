@@ -4,34 +4,58 @@ This is an implementer's handoff for the work that remains after PR #5559 (the
 `Orgs`-area flip, gated off). Read it with the design note
 ([`system-group-sharding.md`](./system-group-sharding.md)) — that note is the
 *why*; this is the *what next, in what order, and the traps*. Everything here is
-grounded in the code as it stands on the PR branch.
+grounded in the code as it stood on that PR branch; §1 says what the code
+is now.
 
 ## 1. Where things stand (read this first)
 
-- **`shard::ACTIVE = false`** (`crates/node/src/system/shard.rs`). The cutover
-  switch is **off**: every command stays on the single system group
-  (`SYSTEM_GROUP` = 1), so the committed behaviour is unchanged. Nothing below
-  takes effect at runtime until `ACTIVE` flips (S8).
-- **Only the `Orgs` area is flipped**: `shard::flipped(area)` returns true for
-  `Area::Orgs` alone. Org membership, teams and invites route to and apply on
-  the org's tenant group; everything else still applies on root.
-- **The machinery is all built and behaviour-preserving**: the routing/ownership
-  layer (`shard.rs`), tenant-group lifecycle (every system voter forms and hosts
-  each org's tenant Raft group), role-aware `apply` (`shard::owns`), the
-  `SeedTenant` identity keystone, resolve-at-propose baking, and the cross-shard
-  read helpers. The `Orgs` flip exercises all of it end to end.
+The work this handoff planned has landed for 1.0.0-rc.40, a hard
+cutover; §2 onward keep the plan as it was written, so they still speak of
+`shard::ACTIVE`, `shard::owns` and `flipped()` holding `Orgs` alone. What the
+code is now:
 
-- **Read this before trusting the earlier measurements.** Re-running with the
-  cutover on at the branch head, an organization could not gain a member
-  (`SetOrgRole` refused `unknown account` on the tenant; invite redemption raced
-  the root `invite_org` directory; prejudge judged `Orgs` commands on root), and
-  every governance command judged its actor against root's stale copy of the
-  organization. Those are fixed in the slice that follows this handoff (design
-  note, "The governance areas stay on root: the split organization record"),
-  with what remains open listed there. Re-validate any area at `ACTIVE = true`
-  yourself (§6) rather than relying on a past green run.
+- **No switch.** `shard::ACTIVE` and the single-group path are gone: every
+  cluster runs root (`SYSTEM_GROUP` = 1), a tenant group per organization and
+  `shard::SESSION_SHARDS` (4) session groups. `shard::flipped` returns true for
+  `Orgs`, `Apps` and `Updates`; the organization-scoped `Approvals` and
+  `Recovery` commands route to the tenant by command (`SystemCmd::on_tenant`).
+  `apply` checks its machine's role against the shard the command routes to
+  (`SystemCmd::shard_in`).
+- **The order of slices, as landed:** (1) the `Orgs` flip with the routing
+  layer, tenant-group lifecycle and `SeedTenant`, gated off; (2) the governance
+  standings for root-applied commands (design note, "The governance areas stay
+  on root"); (3) `SyncTenantMarks`, the tenant app-group blocks, root's mirror
+  of each tenant (`MirrorTenant`) and each tenant's replica of root's
+  registries (`SyncTenantRoot`); (4) the flip of `Apps`, `Updates` and the
+  organization-scoped `Approvals`/`Recovery` commands, then the two-phase
+  `MoveApp`; (5) `Accounts` as session groups keyed by session id, not by
+  organization context (design note, "Session groups by session id"); (6) S8:
+  the gate and the single-group path removed, the hard cutover declared
+  (`.github/upgrade-from`); (7) S7: each tenant and session group backed up
+  beside root, a cluster founded again keeping its sessions, invites and used
+  proofs; (8) store format 3 (`calimero_log::STORE_FORMAT`), so a node refuses
+  an earlier release's data directory, and a refound refuses an unsharded
+  system backup (`node::restore::refuse_unsharded`).
+- **Founding.** A tenant or session group is founded with the voters root's
+  first `FoundGroup` for it records, preferably by the voter at
+  `group % voters`, by any of them once it waited `founding_grace` unformed;
+  root records it formed (`MarkGroupsFormed`) and it is never founded again.
+- **Mirroring.** After a tenant write the node writes `MirrorTenant` to root
+  only when root's view differs (`tenant_sync::mirror_diff`); an
+  organization's metadata is mirrored as a same-size placeholder
+  (`tenant_sync::root_view`), so a metadata write costs root nothing.
+- **Sessions and invites.** Root keeps no copy of a session it hands to its
+  group (`PutSession`); an account-wide revocation writes `RevokeShardSessions`
+  to every session group and answers `503` until every group took it. A
+  sign-up through an organization invite spends a use on the tenant first, and
+  root admits the account only once its mirror holds the member
+  (`accounts::reserved_org`, `Node::await_mirrored_member`).
+- **Open** (design note, status and "Open questions"): a multi-node validation
+  on separate machines, and placing tenant and session groups beyond the
+  system voters.
 
-**The remaining flips are not mechanical.** `shard::area_placement` marks
+**The remaining flips were not mechanical** (as written before them).
+`shard::area_placement` marks
 `Apps`/`Accounts`/`Recovery` as `Tenant`, but the S2 field partition (design
 note, "Field classification") keeps the **account identity directory**
 (`accounts`, `credentials`, `recovery_keys`, `account_recoveries`, `backup_keys`,

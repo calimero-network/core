@@ -302,6 +302,15 @@ pub enum Feature {
     /// ([Runs an app starts](https://calimero-network.github.io/core/protocol/compute-actions/#runs-an-app-starts)).
     /// An app's entry, not a system one: the node reads the logged version before the start.
     PipelineAppCaller,
+    /// An app group's leader serves strong reads from a read lease
+    /// (`calimero_log::Group::set_read_lease`) while every node reports a clock its host cannot
+    /// slow: an earlier release does not answer `internal/clock`, so `auto` would never find
+    /// every node trusted. No entry names it: each node reads the logged version ([Strong views use a lease](https://calimero-network.github.io/core/protocol/reads/#strong-views-use-a-lease)).
+    AppReadLease,
+    /// `CreateApiKey` whose record has `pipelines`: a key that runs only the pipelines it
+    /// names. An earlier release drops the field, so it would take the key for one that calls
+    /// every method of its apps.
+    PipelineKeyScope,
     /// `at` on `DeleteOrg`: the deleted organization still counts against its owner's
     /// `maxOrgsPerAccount` while every node drops its tenant group
     /// (`SystemState::held_deleted_orgs`). An earlier release drops the field and would
@@ -310,7 +319,7 @@ pub enum Feature {
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 66] = [
+pub const FEATURES: [Feature; 68] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -376,6 +385,8 @@ pub const FEATURES: [Feature; 66] = [
     Feature::XcallKeepsQueue,
     Feature::PipelinedCalls,
     Feature::PipelineAppCaller,
+    Feature::AppReadLease,
+    Feature::PipelineKeyScope,
     Feature::HeldDeletedOrgs,
 ];
 
@@ -449,6 +460,8 @@ impl Feature {
             Self::XcallKeepsQueue => "xcallKeepsQueue",
             Self::PipelinedCalls => "pipelinedCalls",
             Self::PipelineAppCaller => "pipelineAppCaller",
+            Self::AppReadLease => "appReadLease",
+            Self::PipelineKeyScope => "pipelineKeyScope",
             Self::HeldDeletedOrgs => "heldDeletedOrgs",
         }
     }
@@ -471,6 +484,7 @@ impl Feature {
                 | Self::XcallKeepsQueue
                 | Self::PipelinedCalls
                 | Self::PipelineAppCaller
+                | Self::AppReadLease
         )
     }
 
@@ -541,7 +555,11 @@ impl Feature {
             | Self::PinnedLineage
             | Self::AppOrigins
             | Self::XcallKeepsQueue => "1.0.0-rc.39",
-            Self::PipelinedCalls | Self::PipelineAppCaller | Self::HeldDeletedOrgs => "1.0.0-rc.40",
+            Self::PipelinedCalls
+            | Self::PipelineAppCaller
+            | Self::AppReadLease
+            | Self::PipelineKeyScope => "1.0.0-rc.40",
+            Self::HeldDeletedOrgs => "1.0.0-rc.41",
         }
     }
 }
@@ -878,16 +896,20 @@ impl SystemCmd {
                 f
             }
             Self::CreateApiKey {
+                record,
                 owner_approves,
                 then,
                 ..
-            } if *owner_approves || !then.is_empty() => {
+            } if *owner_approves || !then.is_empty() || record.pipelines.is_some() => {
                 let mut f = Vec::new();
                 if *owner_approves {
                     f.push(Feature::OwnerApprovedUpgrades);
                 }
                 if !then.is_empty() {
                     f.push(Feature::KeyFollowUps);
+                }
+                if record.pipelines.is_some() {
+                    f.push(Feature::PipelineKeyScope);
                 }
                 f
             }
@@ -1237,6 +1259,7 @@ mod tests {
     const RC38: &str = "1.0.0-rc.38";
     const RC39: &str = "1.0.0-rc.39";
     const RC40: &str = "1.0.0-rc.40";
+    const RC41: &str = "1.0.0-rc.41";
 
     /// An `ImportHolder` of a slice whose app record, or whose package's release, carries a
     /// lineage: an earlier release drops both.
@@ -1564,6 +1587,9 @@ mod tests {
             Feature::KeyFollowUps => entry(json!({ "op": "createApiKey", "hash": "h",
                 "record": { "keyId": "k", "account": "a", "label": "", "expiresAt": 1 },
                 "then": [{ "app": "app", "method": "setAccess", "argsHash": "h" }] })),
+            Feature::PipelineKeyScope => entry(json!({ "op": "createApiKey", "hash": "h",
+                "record": { "keyId": "k", "account": "a", "label": "", "expiresAt": 1,
+                    "apps": ["app"], "pipelines": ["p1"] } })),
             Feature::DeploymentNeedsRecovery => entry(json!({ "op": "createDeployment",
                 "id": "d", "name": "acme", "owner": { "org": "org" }, "actor": "alice", "at": 1,
                 "deployment_needs_recovery": true })),
@@ -1599,7 +1625,8 @@ mod tests {
             | Feature::XcallBudget
             | Feature::XcallKeepsQueue
             | Feature::PipelinedCalls
-            | Feature::PipelineAppCaller => unreachable!("no system entry names {feature:?}"),
+            | Feature::PipelineAppCaller
+            | Feature::AppReadLease => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big",
@@ -1904,7 +1931,7 @@ mod tests {
             .partition(|f| {
                 ![
                     RC19, RC20, RC22, RC24, RC29, RC31, RC32, RC33, RC34, RC35, RC36, RC38, RC39,
-                    RC40,
+                    RC40, RC41,
                 ]
                 .contains(&f.since())
             });
@@ -2000,8 +2027,10 @@ mod tests {
             later.into_iter().partition(|f| f.since() == RC36);
         let (rc38, later): (Vec<Feature>, Vec<Feature>) =
             later.into_iter().partition(|f| f.since() == RC38);
-        let (rc39, rc40): (Vec<Feature>, Vec<Feature>) =
+        let (rc39, later): (Vec<Feature>, Vec<Feature>) =
             later.into_iter().partition(|f| f.since() == RC39);
+        let (rc40, rc41): (Vec<Feature>, Vec<Feature>) =
+            later.into_iter().partition(|f| f.since() == RC40);
         for &feature in &rc22 {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
@@ -2290,9 +2319,9 @@ mod tests {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
         propose(&mut nodes, &pinned_import(true)).unwrap();
-        // rc.40's (a deleted organization held against its owner's quota) waits past
-        // rc.39, which drops `DeleteOrg`'s time.
-        assert_eq!(rc40, [Feature::HeldDeletedOrgs]);
+        // rc.40's (a pipeline key) waits past rc.39: an rc.39 node drops `pipelines` and
+        // would take the key for one that calls every method.
+        assert_eq!(rc40, [Feature::PipelineKeyScope]);
         for &feature in &rc40 {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
             assert_eq!(
@@ -2309,6 +2338,27 @@ mod tests {
         };
         propose(&mut nodes, &raise).unwrap();
         for &feature in &rc40 {
+            propose(&mut nodes, &uses(feature)).unwrap();
+        }
+        // rc.41's (a deleted organization held against its owner's quota) waits past
+        // rc.40, which drops `DeleteOrg`'s time.
+        assert_eq!(rc41, [Feature::HeldDeletedOrgs]);
+        for &feature in &rc41 {
+            let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
+            assert_eq!(
+                (refused.feature, refused.active.as_deref()),
+                (feature, Some(RC40))
+            );
+        }
+        for n in &mut nodes {
+            n.release = RC41;
+        }
+        let raise = SystemCmd::SetClusterVersion {
+            version: RC41.into(),
+            nodes: (1..=3).map(|id| (id, RC41.to_owned())).collect(),
+        };
+        propose(&mut nodes, &raise).unwrap();
+        for &feature in &rc41 {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
         assert!(same_state(&nodes));

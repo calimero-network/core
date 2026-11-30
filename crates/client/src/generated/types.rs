@@ -6256,6 +6256,8 @@ pub struct ApiKey {
     pub label: String,
     pub apps: Option<Vec<String>>,
     pub methods: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipelines: Option<Vec<String>>,
     #[serde(rename = "readOnly")]
     pub read_only: bool,
     #[serde(rename = "allowConfirm")]
@@ -7558,6 +7560,8 @@ pub struct ApikeyCreateRequest {
     pub apps: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub methods: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipelines: Option<Vec<String>>,
     #[serde(rename = "readOnly")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only: Option<bool>,

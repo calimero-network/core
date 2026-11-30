@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use eyre::Result as EyreResult;
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 use super::Node;
 use crate::recovery_disk::{self as disk, Kind, NodeSigner, Subject};
@@ -232,7 +233,10 @@ impl Node {
             subject.index = index;
             let meta = disk::AppMeta {
                 record: serde_json::to_value(&app)?,
-                file_key: hex::encode(crate::backup::file_key(&self.cluster_key, &app_id)),
+                file_key: hex::encode(Zeroizing::new(crate::backup::file_key(
+                    &self.cluster_key,
+                    &app_id,
+                ))),
             };
             let cluster_key = self.cluster_key;
             let group = g.id();
