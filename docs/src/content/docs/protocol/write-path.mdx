@@ -218,8 +218,8 @@ address in `x-calimero-leader` (`api::LEADER_HEADER`, from `Node::app_leader_hin
 the rest of the answer. A client may send that app's next calls and strong views there, saving the
 forward (or the read-index round) this node made; it attests that node before it sends anything,
 as it would any node, so the header only picks where to go. A node that leads, holds no replica,
-or knows no leader adds nothing. `calimero-client` follows it once asked
-(`Client::follow_leaders`), and goes back to the node it connected to when the leader cannot be
+or knows no leader adds nothing. `calimero-client` (`Client::follow_leaders`) and mero-js
+(`followLeaders`) follow it once asked, and go back to the node they connected to when the leader cannot be
 reached or refuses (`421`). Test: `leader_hints::a_client_following_leaders_sends_calls_and_strong_views_to_the_leader`.
 One kv app on 3 nodes in one process (`request_latency`, p50): through a follower a strong view took
 2.35 ms and a call 4.78 ms; following the leader, 1.78 ms and 4.00 ms, as through the leader itself

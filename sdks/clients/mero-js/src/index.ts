@@ -20,11 +20,15 @@ export * from './routes/index.js';
 // attested, sealed channel, with the session, step-up and error mapping.
 export {
   DEFAULT_RETRY,
+  LEADER_HEADER,
+  MAX_LEADER_HINTS,
   NodeTransport,
   directoryTransport,
+  leaderApp,
   newIdempotencyKey,
   queryString,
   refusal,
+  resendable,
   retryDelayMs,
   routePath,
   sseFrames,

@@ -16,7 +16,10 @@ import {
   NodeTransport,
   NotFound,
   UnavailableError,
+  LEADER_HEADER,
+  leaderApp,
   queryString,
+  resendable,
   routePath,
   type PasskeyProvider,
   type Transport,
@@ -650,5 +653,103 @@ describe('a dropped channel never writes the node state', () => {
     expect(calls()).toBeGreaterThan(2);
     expect(t.verification()).toMatchObject({ status: 'verified', url: node.url });
     expect(internals.keys.get(node.url)).toEqual(keyOf(2));
+  });
+});
+
+describe('following the leader a node names', () => {
+  const leader = new StandInNode();
+  beforeAll(() => leader.start());
+  afterAll(() => leader.stop());
+  beforeEach(() => {
+    leader.requests.length = 0;
+    leader.answer = () => ({ status: 200, json: { result: 'from the leader' } });
+    node.answer = () => ({ status: 200, json: { result: 'forwarded' }, headers: [[LEADER_HEADER, `${leader.url}/`]] });
+  });
+  const following = () =>
+    new NodeTransport({ baseUrl: node.url, policy: { allowMock: true }, retry: { baseDelayMs: 1 }, followLeaders: true });
+  const call = { method: 'set', idempotencyKey: 'k-1' };
+
+  it('sends the next calls and strong views of that app to the leader, and nothing else', async () => {
+    const t = following();
+    expect(await t.json('POST', 'apps/a1/intents', { body: call })).toEqual({ result: 'forwarded' });
+    expect(t.leaderOf('a1')).toBe(leader.url);
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    await t.json('POST', 'apps/a1/views', { body: { method: 'get' } });
+    await t.json('POST', 'apps/a1/methods/get', { body: {} });
+    await t.json('POST', 'apps/a1/views', { body: { method: 'get', consistency: 'stale' } });
+    await t.json('GET', 'apps/a1');
+    await t.json('POST', 'apps/a2/intents', { body: call });
+    expect(leader.requests.map((r) => r.head.path)).toEqual(['/apps/a1/intents', '/apps/a1/views', '/apps/a1/methods/get']);
+    expect(node.requests.map((r) => r.head.path)).toEqual([
+      '/apps/a1/intents',
+      '/apps/a1/views',
+      '/apps/a1',
+      '/apps/a2/intents',
+    ]);
+  });
+
+  it('carries the credential to the leader', async () => {
+    const t = following();
+    t.useApiKey('key-1');
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    expect(leader.requests[0].head.headers.find(([n]) => n.toLowerCase() === 'authorization')?.[1]).toBe('Bearer key-1');
+  });
+
+  it('is off by default', async () => {
+    const t = transport();
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    expect(leader.requests).toHaveLength(0);
+    expect(t.leaderOf('a1')).toBeUndefined();
+  });
+
+  it('goes back to the node in use when the leader refuses with 421, sending a keyed call again', async () => {
+    const t = following();
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    leader.answer = () => refused(421, 'NOT_LEADER');
+    node.answer = () => ({ status: 200, json: { result: 'forwarded' } });
+    expect(await t.json('POST', 'apps/a1/intents', { body: call })).toEqual({ result: 'forwarded' });
+    expect(t.leaderOf('a1')).toBeUndefined();
+    expect(leader.requests).toHaveLength(1);
+  });
+
+  it('does not send a call without its key twice', async () => {
+    const t = following();
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    leader.answer = () => ({ status: 0, drop: true });
+    const before = node.requests.length;
+    expect(await failure(t.json('POST', 'apps/a1/intents', { body: { method: 'set' } }))).toBeInstanceOf(Error);
+    expect(node.requests.length).toBe(before);
+    expect(t.leaderOf('a1')).toBeUndefined();
+  });
+
+  it('forgets the leader when the node in use names itself', async () => {
+    const t = following();
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    leader.answer = () => refused(421, 'NOT_LEADER');
+    node.answer = () => ({ status: 200, json: {}, headers: [[LEADER_HEADER, node.url]] });
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    expect(t.leaderOf('a1')).toBeUndefined();
+  });
+});
+
+describe('which requests follow the leader', () => {
+  it('names the app of a call or strong view, and nothing for the rest', () => {
+    expect(leaderApp('POST', 'apps/a1/intents', {})).toBe('a1');
+    expect(leaderApp('POST', 'apps/a1/views', {})).toBe('a1');
+    expect(leaderApp('POST', 'apps/a1/methods/get', {})).toBe('a1');
+    expect(leaderApp('POST', 'apps/a1/views', { consistency: 'stale' })).toBeUndefined();
+    expect(leaderApp('POST', 'apps/a1/intents', { consistency: 'stale' })).toBe('a1');
+    expect(leaderApp('GET', 'apps/a1/views', {})).toBeUndefined();
+    expect(leaderApp('POST', 'apps/a1/files', {})).toBeUndefined();
+    expect(leaderApp('POST', 'apps/a1/methods/a/b', {})).toBeUndefined();
+  });
+
+  it('sends twice only a view or a keyed call, never one carrying confirm', () => {
+    expect(resendable('apps/a1/views', {})).toBe(true);
+    expect(resendable('apps/a1/intents', { idempotencyKey: 'k' })).toBe(true);
+    expect(resendable('apps/a1/intents', {})).toBe(false);
+    expect(resendable('apps/a1/intents', { idempotencyKey: 'k', confirm: {} })).toBe(false);
   });
 });

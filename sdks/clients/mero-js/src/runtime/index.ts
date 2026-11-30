@@ -14,11 +14,15 @@
 
 export {
   DEFAULT_RETRY,
+  LEADER_HEADER,
+  MAX_LEADER_HINTS,
   NodeTransport,
   directoryTransport,
+  leaderApp,
   newIdempotencyKey,
   queryString,
   refusal,
+  resendable,
   retryDelayMs,
   routePath,
   sseFrames,

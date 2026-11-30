@@ -152,6 +152,47 @@ export interface NodeTransportOptions {
    * In a browser, {@link browserSessionHolder}.
    */
   holder?: SessionHolder;
+  /**
+   * Send each app's calls and strong views to its leader once a node named it
+   * ({@link LEADER_HEADER}), sparing the forward a node that does not lead makes. The
+   * leader is attested under `policy` first, as any node is; one that cannot be reached
+   * or answers `421` is forgotten. Default `false`: every request goes to the node in use.
+   */
+  followLeaders?: boolean;
+}
+
+/**
+ * The response header in which a replica that does not lead an app names the node that
+ * does, on a call or strong view it answered
+ * ([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
+ */
+export const LEADER_HEADER = 'x-calimero-leader';
+
+/** Most apps whose leader a transport remembers; past it, it forgets them all and learns them again. */
+export const MAX_LEADER_HINTS = 256;
+
+/**
+ * The app whose leader a request is best sent to: a call or a strong view
+ * (`POST apps/{app}/intents`, `apps/{app}/views`, `apps/{app}/methods/{method}`, the last two
+ * unless the body asks for `consistency: 'stale'`). `undefined` for any other.
+ */
+export function leaderApp(method: string, path: string, body: unknown): string | undefined {
+  if (method !== 'POST') return undefined;
+  const match = /^apps\/([^/?]+)\/(intents|views|methods\/[^/?]+)$/.exec(path);
+  if (!match) return undefined;
+  const stale = (body as { consistency?: unknown } | undefined)?.consistency === 'stale';
+  return match[2] === 'intents' || !stale ? match[1] : undefined;
+}
+
+/**
+ * Whether a request may be sent again to another node after one failed to answer it: a
+ * view, or a call that carries its idempotency key (the node answers a second send from the
+ * first one's record), never one carrying a passkey's approval (`confirm`).
+ */
+export function resendable(path: string, body: unknown): boolean {
+  const b = body as { confirm?: unknown; idempotencyKey?: unknown } | undefined;
+  if (b?.confirm !== undefined) return false;
+  return typeof b?.idempotencyKey === 'string' || path.endsWith('/views');
 }
 
 /** Where a transport whose nodes came from the directory re-reads its node list. */
@@ -318,6 +359,10 @@ export class NodeTransport implements Transport {
   private readonly networkFailures = new WeakSet<object>();
   /** The directory the node list came from, if it came from one. */
   private source: DirectorySource | undefined;
+  /** Whether calls and strong views go to the leader a node named ({@link NodeTransportOptions.followLeaders}). */
+  private followLeaders: boolean;
+  /** Each app's leader, as the last answer that named one said. */
+  private readonly leaders = new Map<string, string>();
 
   constructor(options: NodeTransportOptions) {
     const trim = (url: string) => url.replace(/\/+$/, '');
@@ -325,6 +370,7 @@ export class NodeTransport implements Transport {
     this.policy = options.policy;
     this.retry = { ...DEFAULT_RETRY, ...options.retry };
     this.holderKey = options.holder;
+    this.followLeaders = options.followLeaders ?? false;
     const given = options.fetch ?? ((input, init) => fetch(input, init));
     // `fetch` rejects with a `TypeError` when it gets no answer: the connection
     // was refused, reset or dropped before the response. The sealed fetch passes
@@ -359,6 +405,37 @@ export class NodeTransport implements Transport {
   /** Every node this transport may use, in the order it moves through them. */
   get nodes(): string[] {
     return [...this.nodeUrls];
+  }
+
+  /** Send calls and strong views to the leader a node names, or stop ({@link NodeTransportOptions.followLeaders}). */
+  useLeaders(follow: boolean): void {
+    this.followLeaders = follow;
+    if (!follow) this.leaders.clear();
+  }
+
+  /** The leader this transport sends `app`'s calls and strong views to, if a node named one. */
+  leaderOf(app: string): string | undefined {
+    return this.leaders.get(app);
+  }
+
+  /** Remember the leader `response` names for `app`; one naming the node in use forgets it. */
+  private learnLeader(app: string, response: Response): void {
+    const named = response.headers.get(LEADER_HEADER);
+    if (!named) return;
+    let url: string;
+    try {
+      const parsed = new URL(named);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+      url = parsed.toString().replace(/\/+$/, '');
+    } catch {
+      return;
+    }
+    if (url === this.nodeUrl) {
+      this.leaders.delete(app);
+      return;
+    }
+    if (this.leaders.size >= MAX_LEADER_HINTS && !this.leaders.has(app)) this.leaders.clear();
+    this.leaders.set(app, url);
   }
 
   /** Authenticate every request with an API key. */
@@ -579,17 +656,40 @@ export class NodeTransport implements Transport {
       payload = JSON.stringify(options.body);
     }
     if (this.source && Date.now() >= this.source.due) this.reread();
-    const url = this.nodeUrl;
-    try {
-      return await this.channel(url)(`${url}/${path}${queryString(options.query)}`, {
-        method,
-        headers,
-        body: payload,
-        signal: options.signal,
-      });
-    } catch (error) {
-      throw sealedError(error);
+    const sendTo = async (url: string) => {
+      try {
+        return await this.channel(url)(`${url}/${path}${queryString(options.query)}`, {
+          method,
+          headers,
+          body: payload,
+          signal: options.signal,
+        });
+      } catch (error) {
+        throw sealedError(error);
+      }
+    };
+    const app = this.followLeaders ? leaderApp(method, path, options.body) : undefined;
+    if (app === undefined) return sendTo(this.nodeUrl);
+    const leader = this.leaders.get(app);
+    if (leader !== undefined) {
+      // A leader that cannot be reached or refuses (`421`) is forgotten, and the request goes
+      // to the node in use when sending it twice is safe.
+      try {
+        const response = await sendTo(leader);
+        if (response.status !== 421) {
+          this.learnLeader(app, response);
+          return response;
+        }
+        this.leaders.delete(app);
+        if (!resendable(path, options.body)) return response;
+      } catch (error) {
+        this.leaders.delete(app);
+        if (!resendable(path, options.body) || options.signal?.aborted) throw error;
+      }
     }
+    const response = await sendTo(this.nodeUrl);
+    this.learnLeader(app, response);
+    return response;
   }
 
   /**
@@ -859,12 +959,20 @@ export async function directoryTransport(options: {
   fetch?: typeof fetch;
   retry?: RetryOptions;
   random?: () => number;
+  followLeaders?: boolean;
 }): Promise<NodeTransport> {
   const random = options.random ?? Math.random;
   const fetcher = options.fetch ?? ((input, init) => fetch(input, init));
   const listing = await readDirectory(options.directory, options.cluster, fetcher);
   const [baseUrl, ...nodes] = orderNodes(listing.nodes, options.zone, random);
-  const transport = new NodeTransport({ baseUrl, nodes, policy: options.policy, fetch: options.fetch, retry: options.retry });
+  const transport = new NodeTransport({
+    baseUrl,
+    nodes,
+    policy: options.policy,
+    fetch: options.fetch,
+    retry: options.retry,
+    followLeaders: options.followLeaders,
+  });
   transport.useDirectory({
     directory: options.directory,
     cluster: options.cluster,
