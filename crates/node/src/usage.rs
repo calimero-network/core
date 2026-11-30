@@ -24,11 +24,18 @@
 //! Labels are opaque ids only: `app`, its payer `org` ([`payer`]), the
 //! `developer` billed for it ([`developer`]), and `kind`. `org` and
 //! `developer` are functions of `app` (one value each per app at a time), so
-//! they add no series: a node exports at most 12 series per app it hosts (4
-//! call kinds, CPU, memory, 3 compute, outbound, state, blobs), and an app that changes
+//! they add no series: a node exports at most 13 series per app it hosts (4
+//! call kinds, CPU, memory, 4 compute, outbound, state, blobs), and an app that changes
 //! payer or developer starts over under the new values (`Usage::entry`).
 //! An app's series go once it leaves this node (deleted, or its replica moved).
 //! Counters start at zero when the process starts.
+//!
+//! A compute run's usage is what its job nodes signed they used, for every
+//! attempt that left a signed report however the run ended, counted by the one
+//! node that built the entry leaving that attempt behind (the leader of its
+//! term), once that entry is applied there. An attempt left behind with no
+//! signed report (a job node that went silent) has no known usage: it adds to
+//! `calimero_app_compute_unaccounted_attempts_total` instead of to nothing.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -55,7 +62,7 @@ pub enum Kind {
     /// A run the node made for the app: an event handler, a timer, an xcall
     /// (counted on the app it called).
     FollowUp,
-    /// A compute run on a job node that ended with its signed report.
+    /// A compute run on a job node whose last attempt left its signed report.
     Compute,
 }
 
@@ -171,6 +178,8 @@ struct AppUsage {
     stored: Option<(u64, u64)>,
     /// What the compute runs this node ended for the app measured.
     compute: ReportUsage,
+    /// Compute attempts this node left behind with no signed report.
+    unaccounted: u64,
 }
 
 /// Every app's usage on this node, in memory.
@@ -235,8 +244,8 @@ impl Usage {
         *n = n.saturating_add(1);
     }
 
-    /// Add what a compute run this node ended measured; a run that ended with a job's signed
-    /// report also counts as a compute call.
+    /// Add what compute attempts this node left behind signed they used; `reported`: a run's last
+    /// attempt among them, which counts as a compute call.
     pub fn computed(&self, meter: &Meter, usage: &ReportUsage, reported: bool) {
         let mut apps = lock(&self.apps);
         let app = Self::entry(&mut apps, &meter.app, &meter.billed);
@@ -247,6 +256,13 @@ impl Usage {
             let n = &mut app.calls[Kind::Compute as usize];
             *n = n.saturating_add(1);
         }
+    }
+
+    /// Count compute attempts this node left behind with no signed report: their usage is unknown.
+    pub fn unaccounted(&self, meter: &Meter, attempts: u64) {
+        let mut apps = lock(&self.apps);
+        let app = Self::entry(&mut apps, &meter.app, &meter.billed);
+        app.unaccounted = app.unaccounted.saturating_add(attempts);
     }
 
     /// The counter of `app`'s outbound requests, for its run's client.
@@ -359,6 +375,15 @@ impl Usage {
             rows.iter()
                 .filter(|(_, u)| u.compute.fuel > 0)
                 .map(|(app, u)| (labels(app, u), u.compute.fuel.to_string()))
+                .collect(),
+        );
+        family(
+            "calimero_app_compute_unaccounted_attempts_total",
+            "counter",
+            "Compute attempts this node ended for an app with no signed report from their job node (silent, lost or stopped unanswered): their usage is unknown and in no compute total.",
+            rows.iter()
+                .filter(|(_, u)| u.unaccounted > 0)
+                .map(|(app, u)| (labels(app, u), u.unaccounted.to_string()))
                 .collect(),
         );
         family(
@@ -516,8 +541,14 @@ mod tests {
         };
         u.computed(&m, &usage, true);
         u.computed(&m, &ReportUsage::default(), false);
+        assert!(
+            !rendered(&u).contains("calimero_app_compute_unaccounted_attempts_total{"),
+            "none yet"
+        );
+        u.unaccounted(&m, 2);
         let text = rendered(&u);
         for line in [
+            "calimero_app_compute_unaccounted_attempts_total{app=\"app1\",org=\"org1\",developer=\"org1\"} 2",
             "calimero_app_calls_total{app=\"app1\",org=\"org1\",developer=\"org1\",kind=\"compute\"} 1",
             "calimero_app_compute_cpu_seconds_total{app=\"app1\",org=\"org1\",developer=\"org1\"} 1.5",
             "calimero_app_compute_gib_seconds_total{app=\"app1\",org=\"org1\",developer=\"org1\"} 2",

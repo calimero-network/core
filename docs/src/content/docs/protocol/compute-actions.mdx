@@ -410,7 +410,10 @@ An account may export 30 times a minute per node (`429 TOO_MANY_EXPORTS`).
 ## Usage and billing
 
 The job node measures CPU seconds, peak memory times wall time (GiB-seconds) and fuel used, and signs them in its report.
-The node that commits the final entry adds `calimero_app_compute_cpu_seconds_total`, `calimero_app_compute_gib_seconds_total` and `calimero_app_compute_fuel_total` (labels `app`, `org`, `developer`) and counts the call in `calimero_app_calls_total{kind="compute"}`, only for runs that ended with a job node's signed report.
+Every attempt that left a signed report is charged what it signed, cut to the run's caps, however the run ended: a report that did not hold up (its attempt is lost and retried), a timeout or a cancel after the report came, outputs over the file quota, a final too large.
+It is added to `calimero_app_compute_cpu_seconds_total`, `calimero_app_compute_gib_seconds_total` and `calimero_app_compute_fuel_total` (labels `app`, `org`, `developer`) by the node that built the entry leaving the attempt behind (the next attempt, by its assignment digest, or the run's final, by its `idTerm`, which only one leader mints), once the run's record shows that entry applied, so exactly one node counts it and an answer lost to a retry or a leader change does not lose it.
+A run whose last attempt left a report counts one call in `calimero_app_calls_total{kind="compute"}`; an attempt left behind with no report counts in `calimero_app_compute_unaccounted_attempts_total`.
+The run's final keeps its own usage as before: a leader's outcome records none.
 See [Observability](/operate/observability/).
 A job node exposes no usage series.
 
@@ -750,8 +753,9 @@ The run token is `HMAC(file key, run | attempt)`.
 - A new term keeps outputs staged for the same attempt (`ComputeState::take`); a failed charge is refunded only if it may have landed (`charge_may_have_landed`).
 - Staged outputs are undone (refund, delete) on every exit but the commit of their final.
 - `delete_unmarked_outputs` deletes bytes only after a barrier and a strong read show no blob of that id, since another leader's final may register the same content.
-- `sweep_watches` undoes staged outputs of ended runs and counts a final whose proposal answer was lost.
-- After a final commits the leader releases the slot, deletes the job run and adds the usage to `calimero_app_compute_*` and `calimero_app_calls_total{kind="compute"}`.
+- `sweep_watches` undoes staged outputs of ended runs.
+- After a final commits the leader releases the slot and deletes the job run, noting a report the job answers with.
+- Every node settles its ledgers (`node/component/compute/ledger.rs`) each round against the run records, and adds what they owe to `calimero_app_compute_*`, `calimero_app_calls_total{kind="compute"}` and `calimero_app_compute_unaccounted_attempts_total`.
 
 #### Cancel
 

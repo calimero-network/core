@@ -2754,3 +2754,293 @@ async fn a_stranger_cannot_list_a_run_s_logs() {
     let shown = serde_json::to_value(bob.apps().run(&rig.app, &run).await.unwrap()).unwrap();
     assert!(shown.get("logs").is_none(), "{shown}");
 }
+
+/// What the compute meters of every live node show for the app, summed as a scraper sums them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Billed {
+    usage: ReportUsage,
+    calls: u64,
+    unaccounted: u64,
+}
+
+impl Billed {
+    fn of(usage: ReportUsage, calls: u64, unaccounted: u64) -> Self {
+        Self {
+            usage,
+            calls,
+            unaccounted,
+        }
+    }
+}
+
+/// The value of `name`'s series in `metrics` with `extra` among its labels, as an integer.
+fn counter(metrics: &str, name: &str, extra: &str, scale: f64) -> u64 {
+    metrics
+        .lines()
+        .find(|l| l.starts_with(&format!("{name}{{")) && l.contains(extra))
+        .and_then(|l| l.rsplit(' ').next())
+        .and_then(|v| v.parse::<f64>().ok())
+        .map_or(0, |v| (v * scale).round() as u64)
+}
+
+impl Rig {
+    /// The compute usage, compute calls and unaccounted attempts every live node bills.
+    async fn billed(&self) -> Billed {
+        let mut billed = Billed::default();
+        for i in (0..self.c.nodes.len()).filter(|i| self.c.nodes[*i].is_some()) {
+            let ops = self.c.client(i);
+            ops.use_api_key("ops-secret").await;
+            let m = ops.ops().metrics().await.unwrap();
+            let usage = &mut billed.usage;
+            usage.cpu_micros += counter(&m, "calimero_app_compute_cpu_seconds_total", "", 1e6);
+            usage.gib_micros += counter(&m, "calimero_app_compute_gib_seconds_total", "", 1e6);
+            usage.fuel += counter(&m, "calimero_app_compute_fuel_total", "", 1.0);
+            billed.calls += counter(&m, "calimero_app_calls_total", "kind=\"compute\"", 1.0);
+            billed.unaccounted += counter(
+                &m,
+                "calimero_app_compute_unaccounted_attempts_total",
+                "",
+                1.0,
+            );
+        }
+        billed
+    }
+
+    /// Waits until the nodes bill `expected`, then checks that nothing more is billed after.
+    async fn billed_exactly(&self, expected: Billed) {
+        crate::harness::poll::eventually(WAIT, &format!("billed {expected:?}"), || async {
+            let billed = self.billed().await;
+            if billed == expected {
+                Ok(())
+            } else {
+                Err(billed)
+            }
+        })
+        .await;
+        // No signal says every node's settling is done, so a bounded window shows no later count.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(self.billed().await, expected, "billed once");
+    }
+
+    /// What the job nodes signed they used for `run`, every attempt summed, and how many reports.
+    fn signed(&self, run: &str) -> (ReportUsage, usize) {
+        let mut sum = ReportUsage::default();
+        let mut reports = 0;
+        for (_, usage) in self.jobs.iter().flat_map(|j| j.running.signed_usage(run)) {
+            sum.cpu_micros += usage.cpu_micros;
+            sum.gib_micros += usage.gib_micros;
+            sum.fuel += usage.fuel;
+            reports += 1;
+        }
+        (sum, reports)
+    }
+
+    async fn set_file_quota(&self, bytes: u64) {
+        let ops = self.c.client(0);
+        ops.use_api_key("ops-secret").await;
+        let _ok = ops
+            .ops()
+            .quotas_set(
+                typed(json!({ "maxFileBytesPerOrg": bytes })),
+                Some(&common::operator_sign),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_done_run_is_billed_once_what_its_job_node_signed() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&input()).await;
+    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
+    let outcome = rig.outcome(&run).await;
+    assert_eq!(outcome["status"], "done", "{outcome}");
+    let (signed, reports) = rig.signed(&run);
+    assert_eq!(reports, 1);
+    assert_ne!(signed.fuel, 0);
+    assert_eq!(rig.record(&run).final_.unwrap().usage, signed);
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_that_breaks_a_cap_is_billed_what_its_job_node_signed() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let run = rig.begin("startRun", json!({ "method": "burn" })).await;
+    let outcome = rig.outcome(&run).await;
+    assert_eq!(outcome["reason"], "fuel", "{outcome}");
+    let (signed, _) = rig.signed(&run);
+    assert_ne!(signed.fuel, 0);
+    assert_eq!(rig.record(&run).final_.unwrap().usage, signed);
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_cancelled_run_is_billed_what_its_job_node_signed_when_it_stopped() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let run = rig.begin("startRun", json!({ "method": "spin" })).await;
+    rig.until("the run runs", || !rig.record(&run).attempts.is_empty())
+        .await;
+    let _ok = rig
+        .alice
+        .apps()
+        .call(&rig.app, "cancel", Some(json!({ "run": run })), None, None)
+        .await
+        .unwrap();
+    let outcome = rig.outcome(&run).await;
+    assert_eq!(outcome["status"], "cancelled", "{outcome}");
+    let (signed, _) = rig.signed(&run);
+    assert_ne!(signed.fuel, 0);
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}
+
+/// A force-cancel has no report to bill: the attempt is counted as unaccounted, not as nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_cancel_with_no_report_bills_nothing_and_counts_its_attempt_unaccounted() {
+    let rig = Rig::start(&[JOB_A]).await;
+    rig.limits(ComputeLimits {
+        cancel_deadline: Duration::from_secs(3),
+        ..test_limits()
+    });
+    let run = rig.begin("startRun", json!({ "method": "spin" })).await;
+    rig.until("the run runs", || !rig.record(&run).attempts.is_empty())
+        .await;
+    rig.jobs[0].running.answer_running_always();
+    let _ok = rig
+        .alice
+        .apps()
+        .call(&rig.app, "cancel", Some(json!({ "run": run })), None, None)
+        .await
+        .unwrap();
+    let rec = until_ended(&rig, &run, 60).await;
+    assert_eq!(rec.final_.unwrap().outcome, FinalOutcome::Cancelled);
+    rig.billed_exactly(Billed::of(ReportUsage::default(), 0, 1))
+        .await;
+}
+
+/// The job node reported, but its outputs could never reach the replicas: the run ends by
+/// timeout with a final of no usage, and the report the leader held is what is billed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_timed_out_run_is_billed_the_report_its_leader_held() {
+    let rig = Rig::start(&[JOB_A]).await;
+    rig.limits(ComputeLimits {
+        deadline_grace: Duration::from_secs(1),
+        outage_credit: Duration::from_secs(3),
+        ..test_limits()
+    });
+    let file = rig.upload(&input()).await;
+    let leader = rig.c.app_leader(&rig.app).unwrap();
+    for i in (0..3).filter(|i| *i != leader) {
+        let node = &rig.c.nodes[i].as_ref().unwrap().node;
+        node.set_peer_blobs(PeerBlobs::Refuse);
+    }
+    let run = rig
+        .begin("startDigestBrief", json!({ "inputs": [file] }))
+        .await;
+    let rec = until_ended(&rig, &run, 60).await;
+    let end = rec.final_.unwrap();
+    assert_eq!(end.outcome, failed(FailedReason::Timeout));
+    assert_eq!(end.usage, ReportUsage::default(), "a leader's final");
+    let (signed, reports) = rig.signed(&run);
+    assert_eq!(reports, 1);
+    assert_ne!(signed.fuel, 0);
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lost_job_nodes_attempt_is_counted_unaccounted_and_the_next_is_billed() {
+    let mut rig = Rig::start(&[JOB_A, JOB_B]).await;
+    rig.limits(ComputeLimits {
+        lost_after: Duration::from_secs(3),
+        ..test_limits()
+    });
+    let file = rig.upload(&input()).await;
+    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
+    rig.until("an attempt is assigned", || {
+        !rig.record(&run).attempts.is_empty()
+    })
+    .await;
+    let first = rig.record(&run).attempts[0].node;
+    let at = rig.jobs.iter().position(|j| j.id == first).unwrap();
+    rig.jobs.remove(at).running.stop().await;
+    let outcome = rig.outcome(&run).await;
+    assert_eq!(outcome["status"], "done", "{outcome}");
+    assert_eq!(rig.record(&run).attempts.len(), 2);
+    let (signed, _) = rig.signed(&run);
+    assert_eq!(rig.record(&run).final_.unwrap().usage, signed);
+    rig.billed_exactly(Billed::of(signed, 1, 1)).await;
+}
+
+/// A report that does not hold up loses its attempt, but its job node's signature still stands
+/// for what it used: every attempt is billed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn reports_that_do_not_hold_up_are_billed_what_their_job_node_signed() {
+    let rig = Rig::start(&[JOB_A]).await;
+    rig.jobs[0].running.name_logs();
+    let run = rig.begin("startRun", json!({ "method": "chatter" })).await;
+    let outcome = rig.outcome_within(&run, 120).await;
+    assert_eq!(outcome["reason"], "lost", "{outcome}");
+    assert_eq!(
+        rig.record(&run).final_.unwrap().usage,
+        ReportUsage::default()
+    );
+    let (signed, reports) = rig.signed(&run);
+    assert_eq!(reports, 3, "one report per attempt");
+    assert_ne!(signed.fuel, 0);
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_over_the_file_quota_is_billed_what_its_job_node_signed() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&input()).await;
+    let charged = rig.charged().await;
+    rig.set_file_quota(charged + INPUT_LEN as u64 / 2).await;
+    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
+    let outcome = rig.outcome(&run).await;
+    assert_eq!(outcome["reason"], "quota", "{outcome}");
+    assert_eq!(
+        rig.record(&run).final_.unwrap().usage,
+        ReportUsage::default()
+    );
+    let (signed, reports) = rig.signed(&run);
+    assert_eq!(reports, 1);
+    assert_ne!(signed.fuel, 0);
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}
+
+/// The leader's finals conflict while it holds the report, then it goes away: the next leader
+/// ends the run, and the nodes together bill the report once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_whose_leader_changed_before_its_final_landed_is_billed_once() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&input()).await;
+    for n in rig.c.nodes.iter().flatten() {
+        n.node.conflict_finals(true);
+    }
+    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
+    let old = rig.c.app_leader(&rig.app).unwrap();
+    let leader = rig.leader();
+    rig.until("the final conflicted after its report was held", || {
+        leader.conflicts.load(std::sync::atomic::Ordering::Relaxed) > 0
+    })
+    .await;
+    rig.c.stop(old).await;
+    for n in rig.c.nodes.iter().flatten() {
+        n.node.conflict_finals(false);
+    }
+    let ended = |rig: &Rig| {
+        rig.c.nodes.iter().flatten().find_map(|n| {
+            n.node
+                .hosted(&rig.app)?
+                .read_local(|m, _| m.run_record(&run))
+                .filter(|r| !r.state.is_active())
+        })
+    };
+    let rec = crate::harness::poll::found(WAIT, "a new leader ends the run", || ended(&rig)).await;
+    assert_eq!(rec.final_.as_ref().unwrap().outcome, FinalOutcome::Done);
+    let (signed, reports) = rig.signed(&run);
+    assert_eq!(reports, 1);
+    assert_eq!(rec.final_.unwrap().usage, signed);
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}

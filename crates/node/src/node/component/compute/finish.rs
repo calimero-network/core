@@ -92,8 +92,15 @@ impl Drive<'_> {
     ) -> bool {
         watch.leader_wait = false;
         let started = Instant::now();
-        // A report that names a log does not hold up (`report_is_valid`): the leader asks for none.
-        let acceptable = self.report_is_valid(attempt, &report, &signature)
+        // What the attempt's job node signed it used is owed however the run ends, even when
+        // the report does not hold up: up to the caps, as no more can have run.
+        let signed = self.report_is_signed(attempt, &report, &signature);
+        if signed {
+            self.note_signed(attempt.attempt, &report);
+        }
+        // A report that names a log does not hold up: the leader asks for none.
+        let acceptable = signed
+            && report.log.is_none()
             && AppMachine::check_usage(&self.rec.caps, &report.usage).is_ok()
             && (report.reason != Some(FailReason::Cancelled) || self.rec.cancel_requested);
         if !acceptable {

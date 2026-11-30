@@ -3,10 +3,12 @@
 //! elsewhere, and ends the run with the job's signed report (or its own outcome) and the result
 //! method's effects in one entry. All of it is judged from the replicated record and the system
 //! state, so a new leader picks every run up where the last one left it; what it keeps in memory
-//! is only when each job node last answered and what it staged of a final.
+//! is only when each job node last answered, what it staged of a final, and what it owes the
+//! meter for the attempts it left behind ([`ledger`]).
 
 mod finish;
 mod job_io;
+mod ledger;
 mod pipelines;
 pub(crate) use pipelines::{secret_params_key, shown_params};
 
@@ -42,8 +44,6 @@ pub const JOB_LOST_AFTER: Duration = Duration::from_secs(20);
 pub const CANCEL_DEADLINE: Duration = Duration::from_secs(20);
 /// How many times a final that conflicted is rebuilt and proposed again within one round.
 const FINAL_CONFLICT_TRIES: usize = 5;
-/// Unconfirmed finals remembered per run.
-const MAX_PROPOSED_KEPT: usize = 8;
 /// How long a granted run may wait for a job node that can take it before it ends refused.
 const QUEUED_RUN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How long a run may wait for a pool with no job node before the leader warns about it.
@@ -117,9 +117,6 @@ pub(super) struct Watch {
     fetched: HashMap<usize, usize>,
     /// The run ended: nothing is kept of it.
     finished: bool,
-    /// The finals this leader proposed whose answer is unknown, by entry ids, and whether a job
-    /// reported: counted when the run is seen ended with one of those entries.
-    proposed: Vec<((u64, u64), bool)>,
     /// A final the state refused for good, with the cancel flag it was built under: not
     /// proposed again until the record changes.
     refused: Option<(u32, FinalOutcome, bool)>,
@@ -152,7 +149,6 @@ impl Watch {
             staged: None,
             fetched: HashMap::new(),
             finished: false,
-            proposed: Vec::new(),
             refused: None,
             unplaced_since: None,
             waiting_since: None,
@@ -286,6 +282,9 @@ pub(in crate::node) struct ComputeState {
     reserved: Mutex<HashMap<NodeId, usize>>,
     /// What the pipeline loop is driving and has looked up.
     pipelines: pipelines::PipelineCaches,
+    /// What the meter may owe for each run this node drove, by app and run id; outlives a
+    /// watch, a term and a leadership.
+    ledgers: Mutex<HashMap<(String, String), ledger::Ledger>>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -361,6 +360,31 @@ impl ComputeState {
 
     fn reserved(&self) -> HashMap<NodeId, usize> {
         locked(&self.reserved).clone()
+    }
+
+    /// Notes in the run's ledger what `note` does to it.
+    fn ledger(&self, app: &str, run: &str, note: impl FnOnce(&mut ledger::Ledger)) {
+        let mut ledgers = locked(&self.ledgers);
+        note(ledgers.entry((app.to_owned(), run.to_owned())).or_default());
+    }
+
+    fn ledger_keys(&self) -> Vec<(String, String)> {
+        locked(&self.ledgers).keys().cloned().collect()
+    }
+
+    /// Settles the run's ledger against `rec` (none: the record is gone), dropping it once
+    /// nothing is left to settle.
+    fn settle(&self, key: &(String, String), rec: Option<&RunRecord>) -> ledger::Charge {
+        let mut ledgers = locked(&self.ledgers);
+        let mut charge = ledger::Charge::default();
+        let done = match (ledgers.get_mut(key), rec) {
+            (Some(ledger), Some(rec)) => ledger.settle(rec, &mut charge),
+            _ => true,
+        };
+        if done {
+            let _gone = ledgers.remove(key);
+        }
+        charge
     }
 
     fn progress(&self, app: &str, run: &str, term: u64) -> Option<(u8, String)> {
@@ -629,6 +653,7 @@ impl Node {
     /// previous round for that app is still running. Each run is stepped in a task of its own.
     pub fn drive_runs(self: &Arc<Self>) {
         self.sweep_watches();
+        self.settle_ledgers();
         for (group, g) in self.led_component_groups() {
             if !locked(&self.compute.driving).insert(group) {
                 continue;
@@ -654,7 +679,7 @@ impl Node {
     }
 
     /// For ended runs: undoes outputs staged for a final that did not commit (unless the app holds
-    /// them as blobs) and counts a final this node proposed that did. Active runs are left alone.
+    /// them as blobs). Active runs are left alone.
     fn sweep_watches(&self) {
         for (key, watch) in self.compute.candidates() {
             let (app_id, run) = &key;
@@ -673,14 +698,30 @@ impl Node {
             if let Some(marks) = &watch.staged {
                 self.discard_unowned(&g, app_id, marks);
             }
-            if let Some((usage, reported)) = ended_with_a_proposed(record.as_ref(), &watch.proposed)
-            {
-                let bundle = record
-                    .as_ref()
-                    .map(|r| r.bundle.clone())
-                    .unwrap_or_default();
-                let meter = self.meter(app_id, &bundle);
-                self.usage.computed(&meter, &usage, reported);
+        }
+    }
+
+    /// Counts what each run's record shows this node owes the meter for ([`ledger`]): on every
+    /// node, leader or not, so an entry whose answer its builder lost is counted when it applies.
+    fn settle_ledgers(&self) {
+        for key in self.compute.ledger_keys() {
+            let (app_id, run) = &key;
+            // The step under way may still note a report it gets as the run ends.
+            if self.compute.is_stepping(app_id, run) {
+                continue;
+            }
+            let record = self
+                .hosted(app_id)
+                .and_then(|g| g.read_local(|m, _| m.run_record(run)));
+            let charge = self.compute.settle(&key, record.as_ref());
+            let Some(rec) = record.filter(|_| !charge.is_empty()) else {
+                continue;
+            };
+            let meter = self.meter(app_id, &rec.bundle);
+            self.usage.computed(&meter, &charge.usage, charge.reported);
+            if charge.unaccounted > 0 {
+                warn!(app = %app_id, run, attempts = charge.unaccounted, "compute attempts ended with no signed report: their usage is unknown");
+                self.usage.unaccounted(&meter, charge.unaccounted);
             }
         }
     }
@@ -1108,6 +1149,9 @@ impl Drive<'_> {
             _ => None,
         };
         let job_key = hex::encode(peer.job_key);
+        // Noted first: an attempt that commits while its answer is lost is still this node's.
+        node.compute
+            .ledger(&self.app.app_id, run, |l| l.assigned(attempt, digest));
         let proposed = self
             .g
             .propose_led(|m, _, _| {
@@ -1313,8 +1357,24 @@ impl Drive<'_> {
             {
                 let _job_side = self.finish(attempt, *report, signature, watch).await;
             }
-            job_io::Deleted::Ended(..) | job_io::Deleted::Gone => self.end_cancelled(watch).await,
+            job_io::Deleted::Ended(report, _) => {
+                // It ended on its own first: its signed usage is owed, though the run ends cancelled.
+                self.note_signed(attempt.attempt, &report);
+                self.end_cancelled(watch).await;
+            }
+            job_io::Deleted::Gone => self.end_cancelled(watch).await,
         }
+    }
+
+    /// The job node of `attempt` signed `report` (checked against the attempt): its usage, up to
+    /// the run's caps, is owed once an entry this node builds leaves the attempt behind.
+    fn note_signed(&self, attempt: u32, report: &Report) {
+        let usage = AppMachine::capped_usage(&self.rec.caps, &report.usage);
+        self.node
+            .compute
+            .ledger(&self.app.app_id, &self.rec.run, |l| {
+                l.signed(attempt, usage)
+            });
     }
 
     /// The job node does not say it stopped: the run ends as the report held for the attempt
@@ -1337,26 +1397,20 @@ impl Drive<'_> {
         self.end_cancelled(watch).await;
     }
 
-    /// Ends the run as cancelled by the leader, with no usage.
+    /// Ends the run as cancelled by the leader, with no usage in its final.
     async fn end_cancelled(&self, watch: &mut Watch) {
         let plan = FinalPlan::leader(self.rec, FinalOutcome::Cancelled);
         self.end(&plan, watch).await;
     }
 
-    /// Commits `plan` and, once it stands, frees the run's slot and counts its usage. Whether
-    /// the attempt of a reported final the state refused for good must be given up as lost.
+    /// Commits `plan` and, once it stands, frees the run's slot; its usage is counted from the
+    /// record ([`Node::settle_ledgers`]). Whether the attempt of a reported final the state
+    /// refused for good must be given up as lost.
     async fn end(&self, plan: &FinalPlan, watch: &mut Watch) -> bool {
         if watch.already_refused(plan, self.rec.cancel_requested) {
             return false;
         }
-        let mut built = None;
-        let landed = self.commit_final(plan, &mut built).await;
-        if let Some(id) = built {
-            watch.proposed.push((id, plan.report.is_some()));
-            if watch.proposed.len() > MAX_PROPOSED_KEPT {
-                let _oldest = watch.proposed.remove(0);
-            }
-        }
+        let landed = self.commit_final(plan).await;
         match landed {
             Landed::Committed => self.after_final(plan, watch).await,
             Landed::Retry | Landed::Conflict if plan.report.is_some() => {
@@ -1369,19 +1423,14 @@ impl Drive<'_> {
             }
             Landed::Refused => {
                 warn!(app = %self.app.app_id, run = %self.rec.run, "a final was refused");
-                watch.proposed.clear();
                 watch.refused = Some((plan.attempt, plan.outcome, self.rec.cancel_requested));
                 self.discard_staged(watch);
                 return plan.report.is_some();
             }
             Landed::TooLarge => {
-                watch.proposed.clear();
                 self.discard_staged(watch);
                 let too_large = FinalPlan::failed(self.rec, FailedReason::TooLarge);
-                if matches!(
-                    self.commit_final(&too_large, &mut None).await,
-                    Landed::Committed
-                ) {
+                if matches!(self.commit_final(&too_large).await, Landed::Committed) {
                     self.after_final(&too_large, watch).await;
                 }
             }
@@ -1400,7 +1449,6 @@ impl Drive<'_> {
 
     async fn after_final(&self, plan: &FinalPlan, watch: &mut Watch) {
         watch.finished = true;
-        watch.proposed.clear();
         if watch.staged.as_ref().is_some_and(|s| *s != plan.outputs) {
             self.discard_staged(watch);
         }
@@ -1409,19 +1457,18 @@ impl Drive<'_> {
             self.node.release_slot(app_id, run).await;
         }
         if let Some(attempt) = self.rec.attempts.last() {
-            let _answer = self.delete_job_run(attempt).await;
+            // A job that ended after a leader's final (a timeout, a cancel) still signs its usage.
+            if let job_io::Deleted::Ended(report, _) = self.delete_job_run(attempt).await {
+                self.note_signed(attempt.attempt, &report);
+            }
         }
-        let meter = self.node.meter(app_id, &self.rec.bundle);
-        self.node
-            .usage
-            .computed(&meter, &plan.usage, plan.report.is_some());
     }
 
     /// Proposes the end of the run: the result method runs inside the entry, on the state it is
     /// built on, and its effects apply with the final or not at all.
-    async fn commit_final(&self, plan: &FinalPlan, built: &mut Option<(u64, u64)>) -> Landed {
+    async fn commit_final(&self, plan: &FinalPlan) -> Landed {
         for _ in 0..FINAL_CONFLICT_TRIES {
-            match self.propose_final(plan, built).await {
+            match self.propose_final(plan).await {
                 Landed::Conflict => {}
                 landed => return landed,
             }
@@ -1429,7 +1476,7 @@ impl Drive<'_> {
         Landed::Retry
     }
 
-    async fn propose_final(&self, plan: &FinalPlan, built: &mut Option<(u64, u64)>) -> Landed {
+    async fn propose_final(&self, plan: &FinalPlan) -> Landed {
         let (node, rec) = (self.node, self.rec);
         let app_id = &self.app.app_id;
         let Some(bundle) = self.g.read_local(|m, _| m.component_bundle()) else {
@@ -1564,7 +1611,6 @@ impl Drive<'_> {
                 };
                 (superseded, unfit) = (false, false);
                 persisted = Stored::default();
-                *built = None;
                 if m.state.bundle.as_deref() != Some(bundle.as_str()) {
                     return Staged::Done(Proposal::Reply(Vec::new()));
                 }
@@ -1578,7 +1624,9 @@ impl Drive<'_> {
                 let ts_ms = node.stamp(m);
                 let (id_term, id_seq) =
                     node.next_id(self.g.id(), leadership.term, &m.state.component.head);
-                *built = Some((id_term, id_seq));
+                // Noted before it is proposed: a final of this term is this node's alone.
+                node.compute
+                    .ledger(app_id, &rec.run, |l| l.final_built(id_term));
                 Staged::Run((
                     LoggedRun {
                         state: (m.view(), m.blob_view_with_outputs(&plan.outputs, ts_ms)),
@@ -1632,19 +1680,6 @@ impl Drive<'_> {
         }
         Landed::Committed
     }
-}
-
-/// The usage of the run's final and whether a job reported it, if that final is one this node
-/// proposed: matched by entry ids, never by content, which another leader's final may share.
-fn ended_with_a_proposed(
-    record: Option<&RunRecord>,
-    proposed: &[((u64, u64), bool)],
-) -> Option<(ReportUsage, bool)> {
-    let end = record?.final_.as_ref()?;
-    proposed
-        .iter()
-        .find(|(id, _)| *id == (end.id_term, end.id_seq))
-        .map(|(_, reported)| (end.usage, *reported))
 }
 
 /// How many attempts `rec` has started.
@@ -1795,13 +1830,24 @@ mod tests {
     }
 
     #[test]
-    fn only_a_final_this_node_proposed_is_counted() {
-        let mine = [((3, 7), true)];
-        let counted = ended_with_a_proposed(Some(&ended((3, 7))), &mine).unwrap();
-        assert_eq!((counted.0.fuel, counted.1), (5, true));
+    fn only_a_final_this_node_built_is_counted_and_only_once() {
+        let key = ("app".to_owned(), "r".to_owned());
+        let built_in = |term: u64| {
+            let state = ComputeState::default();
+            state.ledger("app", "r", |l| l.final_built(term));
+            state
+        };
+        let mine = built_in(3);
+        let charge = mine.settle(&key, Some(&ended((3, 7))));
+        assert_eq!((charge.usage.fuel, charge.reported), (5, true));
+        assert!(mine.ledger_keys().is_empty(), "settled, then forgotten");
+        assert!(mine.settle(&key, Some(&ended((3, 7)))).is_empty());
         // The same attempt and usage, ended by another leader's entry.
-        assert!(ended_with_a_proposed(Some(&ended((4, 1))), &mine).is_none());
-        assert!(ended_with_a_proposed(None, &mine).is_none());
+        assert!(built_in(3).settle(&key, Some(&ended((4, 1)))).is_empty());
+        // A record that is gone owes nothing and forgets the ledger.
+        let gone = built_in(3);
+        assert!(gone.settle(&key, None).is_empty());
+        assert!(gone.ledger_keys().is_empty());
     }
 
     #[test]

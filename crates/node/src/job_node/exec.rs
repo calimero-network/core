@@ -426,6 +426,8 @@ fn ending(
         });
     }
     let signature = sign_report(&job.job_key, &run.digest(), &report)?;
+    #[cfg(feature = "testing")]
+    let _prev = locked(&job.signed_usage).insert((a.run.clone(), a.attempt), report.usage);
     let bytes = kept.iter().map(|p| sealed_len(p.size)).sum();
     let outputs = kept
         .into_iter()

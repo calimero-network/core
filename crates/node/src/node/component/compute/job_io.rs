@@ -414,14 +414,24 @@ impl Drive<'_> {
         report: &Report,
         signature: &str,
     ) -> bool {
+        report.log.is_none() && self.report_is_signed(attempt, report, signature)
+    }
+
+    /// Whether `attempt`'s job node signed `report` for this run and assignment: its word, the
+    /// usage in it included, whether or not the report holds up otherwise.
+    pub(super) fn report_is_signed(
+        &self,
+        attempt: &Attempt,
+        report: &Report,
+        signature: &str,
+    ) -> bool {
         let (Ok(key), Ok(digest)) = (
             hash_bytes(&attempt.job_key),
             hash_bytes(&attempt.assignment_digest),
         ) else {
             return false;
         };
-        report.log.is_none()
-            && report.app == self.app.app_id
+        report.app == self.app.app_id
             && report.run == self.rec.run
             && report.attempt == attempt.attempt
             && verify_report(&key, &digest, report, signature)

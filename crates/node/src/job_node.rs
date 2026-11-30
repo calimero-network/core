@@ -117,6 +117,9 @@ struct JobNode {
     /// The output segments answered, as (output, segment), and the longest answer (feature `testing`).
     #[cfg(feature = "testing")]
     output_log: Mutex<(Vec<(usize, usize)>, usize)>,
+    /// The usage of each run's report this node signed, by run and attempt (feature `testing`).
+    #[cfg(feature = "testing")]
+    signed_usage: Mutex<std::collections::BTreeMap<(String, u32), crate::job_wire::ReportUsage>>,
 }
 
 impl JobNode {
@@ -217,6 +220,17 @@ impl RunningJob {
         locked(&self.job.output_log).1
     }
 
+    /// The usage this node signed in the report of each attempt of `run` it ran. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn signed_usage(&self, run: &str) -> Vec<(u32, crate::job_wire::ReportUsage)> {
+        locked(&self.job.signed_usage)
+            .iter()
+            .filter(|((r, _), _)| r == run)
+            .map(|((_, attempt), usage)| (*attempt, *usage))
+            .collect()
+    }
+
     /// The hashes of the components this node holds. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -296,6 +310,8 @@ pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
         finish_input_fails: AtomicBool::new(false),
         #[cfg(feature = "testing")]
         output_log: Mutex::default(),
+        #[cfg(feature = "testing")]
+        signed_usage: Mutex::default(),
     });
     let router = Router::new()
         .route("/health", get(health))
