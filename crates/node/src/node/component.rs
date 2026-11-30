@@ -62,7 +62,7 @@ use crate::component::xcall::{
 };
 use crate::component::{
     utc_day, Applied, CallEntry, ComponentCmd, DayUsage, Outcome, SysDirectory, TickEntry,
-    UsageBook,
+    UsageBook, SWEEP_EVERY_MS,
 };
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
@@ -350,6 +350,7 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::SecretSet { .. }
         | ComponentCmd::SecretClear { .. }
         | ComponentCmd::BlobsCollected { .. }
+        | ComponentCmd::Sweep { .. }
         | ComponentCmd::File { .. }
         | ComponentCmd::Barrier
         | ComponentCmd::Restored { .. }
@@ -592,6 +593,13 @@ impl Node {
     #[must_use]
     pub fn blob_puts_seen(&self) -> u64 {
         self.probes.blob_puts_seen.load(Ordering::Relaxed)
+    }
+
+    /// How many times this node asked an app it leads whether a sweep is due. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn sweep_scans(&self) -> u64 {
+        self.probes.sweep_scans.load(Ordering::Relaxed)
     }
 
     /// Makes the next call or run final this node logs conflict with the state it was built on. Tests only.
@@ -1480,11 +1488,8 @@ impl Node {
     /// (one catch-up tick for a gap). Nothing runs before the app is initialized; forgotten blobs are
     /// collected for every app, a compute-only one included.
     async fn tick_app(&self, g: &Arc<Group<AppMachine>>) {
+        self.sweep_files(g).await;
         let id = g.read_local(|m, _| m.app_id.clone());
-        let collect = g.read_local(|m, _| m.state.component.head.collect.clone());
-        if !collect.is_empty() {
-            self.collect_component_blobs(g, collect).await;
-        }
         if self.sys(|s| s.apps.get(&id).is_none_or(|a| !a.components.is_app())) {
             return;
         }
@@ -1519,6 +1524,47 @@ impl Node {
             if let Err(e) = self.tick(g, &app_id, &prepared, timer, slot).await {
                 debug!(app = %app_id, timer, slot, error = %e, "tick not proposed");
             }
+        }
+    }
+
+    /// Whether `group` was last checked at least [`SWEEP_EVERY_MS`] ago, and notes this check.
+    fn sweep_check_due(&self, group: GroupId) -> bool {
+        let now = self.clock.now_ms();
+        let Ok(mut checked) = self.swept.lock() else {
+            return false;
+        };
+        let due = checked
+            .get(&group)
+            .is_none_or(|last| last.saturating_add(SWEEP_EVERY_MS) <= now);
+        if due {
+            let _prev = checked.insert(group, now);
+        }
+        due
+    }
+
+    /// Collects the bytes of the files the app forgot, which gives their quota back, and logs a
+    /// sweep when files are due for release: for every component app, a compute-only one too.
+    async fn sweep_files(&self, g: &Group<AppMachine>) {
+        let collect = g.read_local(|m, _| m.state.component.head.collect.clone());
+        if !collect.is_empty() {
+            self.collect_component_blobs(g, collect).await;
+        }
+        if !self.retains_files() || !self.sweep_check_due(g.id()) {
+            return;
+        }
+        let logged = g
+            .propose_led(|m, _, _| {
+                let ts_ms = self.stamp(m);
+                #[cfg(feature = "testing")]
+                let _scan = self.probes.sweep_scans.fetch_add(1, Ordering::Relaxed);
+                if !m.state.initialized || !m.sweep_due(ts_ms) {
+                    return Proposal::Reply(Vec::new());
+                }
+                Proposal::Append(crate::component::entry_json(&ComponentCmd::Sweep { ts_ms }))
+            })
+            .await;
+        if let Err(e) = logged {
+            debug!(error = %e, "sweep not logged; tried again next round");
         }
     }
 
@@ -3329,6 +3375,18 @@ impl Node {
             crate::system::cluster_version::check(
                 s.cluster_version.as_deref(),
                 &[crate::system::cluster_version::Feature::XcallBudget],
+            )
+            .is_ok()
+        })
+    }
+
+    /// Whether the leader logs `componentSweep` and a pipeline run follows the file retention
+    /// rules: from the logged cluster version that brings `Feature::FileRetention` on.
+    pub(super) fn retains_files(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::FileRetention],
             )
             .is_ok()
         })

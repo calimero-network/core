@@ -1203,6 +1203,7 @@ impl Node {
         g: &Group<AppMachine>,
         req: &crate::node::CallRequest,
     ) -> Result<crate::app::Applied, WriteError> {
+        let retains = self.retains_files();
         let p = g
             .propose_led(|m, _, _| {
                 let ts_ms = self.stamp(m);
@@ -1211,9 +1212,11 @@ impl Node {
                         serde_json::from_value::<PipelineStartEntry>(req.args.clone()).map(|e| {
                             let final_steps =
                                 e.final_steps.clone().filter(|_| self.holds_run_files());
+                            let retention = e.retention.filter(|_| retains);
                             ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
                                 ts_ms,
                                 final_steps,
+                                retention,
                                 ..e
                             }))
                         })
@@ -1322,6 +1325,7 @@ steps:
             secret_params: BTreeSet::new(),
             final_steps: None,
             final_files: BTreeMap::new(),
+            retention: None,
         }
     }
 

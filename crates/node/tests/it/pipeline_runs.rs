@@ -16,7 +16,8 @@ use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::component::blobs::BLOB_IDLE_MS;
 use calimero_node::component::{
-    FailedReason, FinalOutcome, RunRecord, FINISHED_PIPELINE_RUNS_KEPT, MAX_ACTIVE_PIPELINE_RUNS,
+    FailedReason, FinalOutcome, RunRecord, FINISHED_PIPELINE_RUNS_KEPT, INPUT_RETRY_WINDOW_MS,
+    MAX_ACTIVE_PIPELINE_RUNS, SWEEP_EVERY_MS,
 };
 use calimero_node::node::ComputeLimits;
 use calimero_node::Node;
@@ -2045,6 +2046,7 @@ async fn a_pipeline_whose_definition_is_gone_fails() {
         key: None,
         secret_params: Default::default(),
         final_steps: None,
+        retention: None,
         ts_ms: 0,
     };
     let req = CallRequest::host(
@@ -2753,6 +2755,109 @@ async fn a_forgotten_file_releases_its_quota_in_a_compute_only_app() {
         charged() == 100
     })
     .await;
+}
+
+/// An app nothing else writes to still forgets a run's input and intermediate output once the
+/// retry window passed, and its file quota comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_idle_compute_only_app_releases_a_runs_files_and_their_quota() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&vec![7u8; 4096]).await;
+    let run = rig
+        .start_run("fresh", json!({ "docs": [file.clone()] }), json!({}))
+        .await;
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let counted = || {
+        rig.c.nodes[0]
+            .as_ref()
+            .unwrap()
+            .node
+            .sys(|s| s.app_file_bytes.get(&rig.app).copied().unwrap_or(0))
+    };
+    assert!(counted() >= 4096, "the input is charged");
+    let step = i64::try_from(SWEEP_EVERY_MS).unwrap() + 1000;
+    rig.c
+        .advance_all(i64::try_from(INPUT_RETRY_WINDOW_MS).unwrap() + 1000);
+    // No write of any kind from here: only the leader's sweep can release anything.
+    crate::harness::poll::eventually(WAIT, "the idle app released its files", || async {
+        rig.c.advance_all(step);
+        let held = counted();
+        if held == 0 {
+            Ok(())
+        } else {
+            Err(held)
+        }
+    })
+    .await;
+    let refused = rig
+        .alice
+        .start_pipeline_run(&rig.app, "fresh", json!({ "docs": [file] }), json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Some("INPUT_EXPIRED"), "{refused}");
+}
+
+/// An idle app is asked whether a sweep is due once per interval, not on every timer poll.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_idle_app_is_checked_for_a_due_sweep_once_per_interval() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&vec![7u8; 1024]).await;
+    let run = rig
+        .start_run("fresh", json!({ "docs": [file] }), json!({}))
+        .await;
+    let _done = rig.ended(&run).await;
+    let scans = || -> u64 {
+        rig.c
+            .nodes
+            .iter()
+            .flatten()
+            .map(|n| n.node.sweep_scans())
+            .sum()
+    };
+    // The first poll after the run may check; every poll after it within the interval must not.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let before = scans();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(scans(), before, "a poll within the interval asked again");
+}
+
+/// Below the cluster version that brings `fileRetention` a run starts without it and the leader
+/// logs no sweep, whatever the clock says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn below_the_file_retention_version_nothing_is_swept() {
+    let rig = Rig::start_with(&[JOB_A], |cfg| {
+        if cfg.node_id == 3 {
+            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0-rc.39"));
+        }
+    })
+    .await;
+    let file = rig.upload(&vec![7u8; 1024]).await;
+    // Nothing refers to it, so a sweep would be due once the clock moves on.
+    let _idle = rig.upload(b"nothing refers to this").await;
+    let run = rig
+        .start_run("fresh", json!({ "docs": [file] }), json!({}))
+        .await;
+    let _done = rig.ended(&run).await;
+    let (retention, final_steps) = rig
+        .leader()
+        .hosted(&rig.app)
+        .unwrap()
+        .read_local(|m, _| m.pipeline_head(&run))
+        .map(|r| (r.retention, r.final_steps))
+        .unwrap();
+    assert!(
+        (retention.is_none()) && final_steps.is_none(),
+        "the run carries no retention"
+    );
+    rig.c.advance_all(30 * 24 * 60 * 60 * 1000);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let swept = rig
+        .leader()
+        .hosted(&rig.app)
+        .unwrap()
+        .read_local(|m, _| m.state.component.head.last_sweep_ms);
+    assert_eq!(swept, 0, "a sweep was logged");
 }
 
 /// The operator's prices, signed as mdma does: `check` then costs 2020 per run at worst.

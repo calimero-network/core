@@ -197,6 +197,14 @@ impl BlobTable {
         self.segments.contains_key(hash)
     }
 
+    /// Whether a blob has been idle for [`BLOB_IDLE_MS`] at `now_ms`.
+    #[must_use]
+    pub fn idle_due(&self, now_ms: u64) -> bool {
+        self.idle
+            .first()
+            .is_some_and(|(since, _)| since.saturating_add(BLOB_IDLE_MS) <= now_ms)
+    }
+
     fn index_segments(&mut self, id: &[u8; 32], record: &BlobRecord) {
         for hash in record.file.iter().flat_map(|f| &f.segments) {
             let _prev = self.segments.insert(hash.clone(), *id);

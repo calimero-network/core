@@ -65,7 +65,14 @@ class Pipelines(DeepCase):
                 "refused starting a run, the receipt and the events; the run left in flight is still running "
                 "mid-roll, then ends succeeded on the new release with each item run once, its outputs byte for "
                 "byte and its receipt verifying; on the new release a run over a new file completes and a re-run "
-                "is still answered from the cache")
+                "is still answered from the cache; a retry of the run seeded on the old release, whose inputs the old "
+                "release holds until its record is dropped, and of the run made on the new one, whose inputs it holds for "
+                "24 hours, both succeed")
+
+    def _retry(self, p, s, run):
+        started = p.cli("cloud", "compute", "pipeline", "retry", s["app"], run["id"])["run"]
+        view = until("the retried run ends", lambda: _ended(p.cli("cloud", "compute", "pipeline", "get", s["app"], started)), 180)
+        eq(view["state"], "succeeded", f"the retry {started} of {run['id']}")
 
     def _begin(self, p, s, files):
         return p.cli("cloud", "compute", "pipeline", "run", s["app"], PIPELINE, "--input", "docs=" + ",".join(s["files"][i]["id"] for i in files))["run"]
@@ -192,6 +199,8 @@ class Pipelines(DeepCase):
         eq(sorted(p.name for p in out.iterdir()), [], "the files of a run started on the new release")
         listed = {f["id"] for f in pax.raw("get", f"apps/{s['app']}/files")["files"]}
         check(s["files"][6]["id"] not in listed, "the input of a run started on the new release is listed")
+        self._retry(pax, s, s["runs"][0])
+        self._retry(pax, s, s["runs"][3])
 
 
 def _calling_kv(w, since):
