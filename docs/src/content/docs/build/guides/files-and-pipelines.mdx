@@ -383,6 +383,7 @@ What happens to the run:
 - `maxCost` caps what the run may owe under the operator's price table: no step
   run starts that could take it past the cap, and the step that hits it fails
   with `COST_CAP`.
+  Starts by an API key or another app must give it.
 - A start or retry with an `idempotencyKey` is the same run each time it is
   sent by the same caller: a repeat answers the first one's `{ run }`, ended
   or not, while the app keeps the run (its last 64 finished).
@@ -396,6 +397,18 @@ The step and run rules (fan-out waves, `allowFailures`, `failFast`, pools,
 cache lifetime, cost) are in [Pipeline runs](/protocol/compute-actions/#pipeline-runs);
 receipts, events and exports are also covered in
 [Compute actions](/build/guides/compute-actions/#pipeline-run-receipts).
+
+## Start a run from a backend
+
+Give the backend a [pipeline key](/protocol/identities/#pipeline-keys), which starts, reads and cancels runs of the pipelines it names and nothing else:
+
+```bash
+meroctl account api-key create --label ingest --instance docs --pipelines wordcount \
+  --methods __blob --dev-passkey ./dev-passkey.json   # __blob: the key also uploads inputs
+```
+
+Every start and retry with a key takes a `maxCost`.
+`meroctl` resolves no alias for a pipeline key, so name the instance by its id.
 
 ## Start a run from another app
 
@@ -461,6 +474,7 @@ These calls are not typed by the pipeline: no client is generated from a pipelin
 
 - The files are the pipeline app's own (`meroctl file upload ... -i <pipeline app>`), named by id. An app cannot pass a file of its own to a pipeline.
 - The app reads and cancels only the runs it started, and sees their results.
+- Every start gives a `max_cost`: without one it is refused `MAX_COST_REQUIRED`.
 - Your code decides which of the app's users may start, read or cancel a run: check the caller before each call. Each run is paid by the pipeline app's payer.
 - A re-run of the calling method answers the run it already started. Set `idempotency_key` to make separate calls share one run.
 - Nothing tells the app that a run ended: read it again, from a timer or when a user asks.
@@ -478,11 +492,12 @@ In the test harness, `mock_app` plays the pipeline app: it is called with the me
 | `410 INPUT_EXPIRED` | an input (or, on a retry, an original input) is not a file the app holds |
 | `400 BAD_PARAMS` | a param of the wrong type, outside `min`/`max`/`enum`, or undeclared |
 | `409 NO_PRICE_TABLE`, `400 BAD_MAX_COST` | `maxCost` given and the operator set no prices, or it is not a whole number of micro-units |
+| `400 MAX_COST_REQUIRED` | a start or retry by an API key or an app without `maxCost` |
 | `409 IDEMPOTENCY_KEY_REUSED` | an `idempotencyKey` that already started a run with another pipeline, inputs, params, limits or cost cap |
 | `400 BAD_IDEMPOTENCY_KEY` | an `idempotencyKey` that is empty or longer than 256 bytes |
 | `429 TOO_MANY_PIPELINE_RUNS` | 8 runs already going in this app |
 | `403 FORBIDDEN` | the caller is not the app's owner or a member of its organization (start, cancel, retry, receipt), even where an `anyone` grant admits others; or a calling app is not linked to the pipeline app |
-| `409 FEATURE_NOT_ACTIVE` | a calling app's start before every node runs a release that has it (`pipelineAppCaller`) |
+| `409 FEATURE_NOT_ACTIVE` | a calling app's start (`pipelineAppCaller`), or making a pipeline key (`pipelineKeyScope`), before every node runs a release that has it |
 | `409 STILL_RUNNING`, `400 LIMIT_EXCEEDS_CAP`, `400 BAD_LIMITS` | a retry of a running run, or with limits above the method's caps or for a step the pipeline lacks |
 | `409 RUN_NOT_ENDED` | a receipt asked for before the run ended |
 | `429 TOO_MANY_EXPORTS` | more than 30 exports a minute by one account on one node |

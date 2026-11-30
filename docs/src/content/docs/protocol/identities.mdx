@@ -206,13 +206,14 @@ passkey, or the API key.
 
 ## API keys
 
-`POST /auth/apikeys { label, apps?, methods?, readOnly?, allowConfirm?, ttlSecs? }`
+`POST /auth/apikeys { label, apps?, methods?, pipelines?, readOnly?, allowConfirm?, ttlSecs? }`
 creates a key `cal_…` for the signed-in account, approved with a passkey (`412`
 first; the consent binds the key's hash and record); only its hash is stored and
 the key is shown once. A key may be scoped:
 
 - `apps`: only these app instances (default: every app the account reaches);
 - `methods`: only these methods (`*` for any);
+- `pipelines`: only these pipelines of the key's `apps`: a [pipeline key](#pipeline-keys);
 - `readOnly`: views, events and reads only;
 - `allowConfirm`: may carry the account holder's passkey assertion for a confirm
   method (it can never produce one);
@@ -243,6 +244,23 @@ The account's activity (`GET /auth/activity`) lists the key's approval and one e
 The hosted consent page does not show `__create_api_key`: a client shows the `412`'s `then` itself.
 A node logs a key with follow-ups only from cluster version 1.0.0-rc.38 (`Feature::KeyFollowUps`; rc.37 was cut without it).
 A node before that release ignores `then` and makes a plain key, so a client checks that the `412` lists `then` and that the answer's `then` is as long as the one it sent.
+
+## Pipeline keys
+
+A backend that only starts pipeline runs gets a **pipeline key**: `POST /auth/apikeys { label, apps: [app], pipelines: [name] }`.
+`pipelines` needs `apps` and names 1 to 64 of them, each at most 64 bytes (`400 BAD_PIPELINE_SCOPE`); every name applies to every app in `apps`, so apps that need different pipelines take a key each.
+
+- **What it does**: on those apps' [pipeline routes](/protocol/compute-actions/#pipeline-runs), it estimates, starts, retries, reads, lists, watches, reads the receipt of and cancels runs of the pipelines it names, as its account may.
+  Any run of a named pipeline, whoever started it.
+  A start or retry [needs a `maxCost`](/protocol/compute-actions/#cost-cap).
+- **What it does not**: another pipeline is refused `403 FORBIDDEN` where the request names it, and a run of one is `404`, as an unknown run; the list leaves it out.
+  A method of the app is refused `403 FORBIDDEN`, and every route that is neither a pipeline route nor gated on a method (the account, app records, packages, aliases and so on) `403 PIPELINE_KEY_ONLY`.
+- **Files**: a run's inputs are files the app holds.
+  Name `methods: ["__blob"]` too for a key that uploads them; it then also reads every file of the app.
+  `methods` on a pipeline key grants exactly those methods, and none when absent.
+- `readOnly` leaves it the reads.
+
+A node logs a pipeline key only from the cluster version that brings `pipelineKeyScope`: an earlier release ignores `pipelines` and would take the key for one that calls every method.
 
 ## Upgrade keys
 
