@@ -358,7 +358,10 @@ impl RaftNetwork<TypeConfig> for Connection {
                     .await,
             )?
         } else {
-            self.call(RpcRequest::Append(rpc)).await?
+            let (t, n) = (std::time::Instant::now(), rpc.entries.len() as u64);
+            let answer = self.call(RpcRequest::Append(rpc)).await?;
+            crate::stagestats::record("n1.leader_append_rpc", t, n);
+            answer
         };
         match answer {
             RpcResponse::Append(r) => Ok(r),

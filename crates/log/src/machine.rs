@@ -1042,8 +1042,15 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         // the commit may take long; neither may hold an async worker.
         let entries: Vec<Entry> = entries.into_iter().collect();
         let sm = self.clone();
+        let _guard = crate::store::scopeguard_record(
+            "m1.sm_apply_batch",
+            std::time::Instant::now(),
+            entries.len() as u64,
+        );
         let (out, last) = off_workers(move || {
+            let t = std::time::Instant::now();
             let mut st = sm.shared.write().map_err(io)?;
+            crate::stagestats::record("m2.sm_write_lock_wait", t, 0);
             sm.apply_batch(&mut st, entries).inspect_err(|e| {
                 // The core stops on this error ([`crate::Group`] restarts
                 // it); until then nothing may read what never committed.
