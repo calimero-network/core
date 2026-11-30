@@ -80,7 +80,7 @@ use crate::node::Node;
 use crate::system::{compare_versions, Deployment, SystemState};
 
 /// v1's content security policy; [`page_csp`] completes its `connect-src`.
-const CSP_HEAD: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; connect-src 'self'";
+const CSP_HEAD: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; connect-src 'self'";
 /// Where a page's client gets what it verifies a node's quote against: the
 /// release's signed measurements (`/api/tee/node-releases/{version}`) and
 /// Intel's collateral (`/api/tee/pcs`), mero-js's `DEFAULT_RELEASE_MIRROR`
@@ -112,10 +112,17 @@ fn attestation_mirror(host: &str) -> &'static str {
     }
 }
 
+/// Where a page downloads the open AI models it runs in the browser
+/// (transformers.js: speech to text, emotions, notes): Hugging Face, and the
+/// file servers its downloads redirect to. Read only: the model files are
+/// public, and a page sends them nothing of its own.
+const MODEL_HUBS: &str = "https://huggingface.co https://*.huggingface.co https://*.hf.co";
+
 /// A served page's content security policy: it talks to its own origin, its
-/// attestation `mirror` and the cluster's nodes (`api_origins`), and nothing else.
+/// attestation `mirror`, the cluster's nodes (`api_origins`) and the model
+/// hubs ([`MODEL_HUBS`]), and nothing else.
 fn page_csp(mirror: &str, api_origins: &[String]) -> String {
-    format!("{CSP_HEAD} {mirror} {}", api_origins.join(" "))
+    format!("{CSP_HEAD} {mirror} {} {MODEL_HUBS}", api_origins.join(" "))
 }
 const IMMUTABLE: &str = "public, max-age=31536000, immutable"; // a file's URL names its release
 const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
@@ -894,11 +901,29 @@ mod tests {
                 "'self'",
                 ATTESTATION_MIRROR,
                 "https://n1.example.com",
-                "https://n2.example.com"
+                "https://n2.example.com",
+                "https://huggingface.co",
+                "https://*.huggingface.co",
+                "https://*.hf.co"
             ],
             "{csp}"
         );
         assert!(csp.starts_with("default-src 'self';"), "{csp}");
+    }
+
+    /// A page plays audio and video it holds in memory (a recording fetched
+    /// from the node's blobs, a file the person picked) through a `blob:` URL.
+    /// Without `media-src` the browser falls back to `default-src 'self'` and
+    /// refuses it.
+    #[test]
+    fn a_served_page_may_play_media_it_holds() {
+        let csp = page_csp(ATTESTATION_MIRROR, &[]);
+        let media = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("media-src "))
+            .expect("a media-src directive");
+        assert_eq!(media, "media-src 'self' blob:", "{csp}");
     }
 
     /// mero-js on a page under staging's apps domain fetches staging's mirror
