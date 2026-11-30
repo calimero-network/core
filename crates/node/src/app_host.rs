@@ -112,10 +112,19 @@ fn attestation_mirror(host: &str) -> &'static str {
     }
 }
 
+/// Where a page downloads the open AI models it runs in the browser
+/// (transformers.js: speech to text, emotions, notes): Hugging Face, and the
+/// file servers its downloads redirect to. A CSP cannot make an origin read
+/// only: a page's own code could also send to Hugging Face's API, so this
+/// widens what a page may reach for every app. The runtime's wasm and workers
+/// still ship in the app's bundle (`script-src 'self'`).
+const MODEL_HUBS: &str = "https://huggingface.co https://*.huggingface.co https://*.hf.co";
+
 /// A served page's content security policy: it talks to its own origin, its
-/// attestation `mirror` and the cluster's nodes (`api_origins`), and nothing else.
+/// attestation `mirror`, the cluster's nodes (`api_origins`) and the model
+/// hubs ([`MODEL_HUBS`]), and nothing else.
 fn page_csp(mirror: &str, api_origins: &[String]) -> String {
-    format!("{CSP_HEAD} {mirror} {}", api_origins.join(" "))
+    format!("{CSP_HEAD} {mirror} {} {MODEL_HUBS}", api_origins.join(" "))
 }
 const IMMUTABLE: &str = "public, max-age=31536000, immutable"; // a file's URL names its release
 const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
@@ -894,7 +903,10 @@ mod tests {
                 "'self'",
                 ATTESTATION_MIRROR,
                 "https://n1.example.com",
-                "https://n2.example.com"
+                "https://n2.example.com",
+                "https://huggingface.co",
+                "https://*.huggingface.co",
+                "https://*.hf.co"
             ],
             "{csp}"
         );
