@@ -500,10 +500,14 @@ fn run_json(
     progress: Option<(u8, String)>,
     queue: Option<Value>,
     files: bool,
+    shown: bool,
 ) -> RunView {
+    let (progress, queue) = (progress.filter(|_| shown), queue.filter(|_| shown));
+    let files = files && shown;
     let marks = |outputs: &[FileMark]| -> Vec<RunFileView> {
         outputs
             .iter()
+            .filter(|_| shown)
             .map(|o| RunFileView {
                 id: o.id.clone(),
                 size: files.then_some(o.size),
@@ -517,10 +521,11 @@ fn run_json(
         state: rec.state,
         cancel_requested: rec.cancel_requested,
         start_ts_ms: rec.start_ts_ms,
-        caps: rec.caps,
+        caps: if shown { rec.caps } else { RunCaps::default() },
         inputs: rec
             .inputs
             .iter()
+            .filter(|_| shown)
             .map(|i| RunFileView {
                 id: i.id.clone(),
                 size: files.then_some(i.size),
@@ -530,6 +535,7 @@ fn run_json(
         attempts: rec
             .attempts
             .iter()
+            .filter(|_| shown)
             .map(|a| AttemptView {
                 attempt: a.attempt,
                 node: a.node,
@@ -540,7 +546,11 @@ fn run_json(
             attempt: f.attempt,
             outcome: f.outcome,
             outputs: marks(&f.outputs),
-            usage: f.usage,
+            usage: if shown {
+                f.usage
+            } else {
+                ReportUsage::default()
+            },
             ts_ms: f.ts_ms,
             message: (files && !f.message.is_empty()).then(|| f.message.clone()),
         }),
@@ -787,7 +797,14 @@ impl Node {
         let run = req.args["run"]
             .as_str()
             .ok_or_else(|| ApiError::bad_request("BAD_RUN", "name the run"))?;
-        let (record, applied) = g.read_local(|m, applied| (m.run_record(run), applied));
+        let owner = req.args["owner"].as_bool().unwrap_or(false);
+        let (record, shown, applied) = g.read_local(|m, applied| {
+            let record = m.run_record(run);
+            let shown = record
+                .as_ref()
+                .is_none_or(|r| m.reads_run_record(r, &req.caller, owner));
+            (record, shown, applied)
+        });
         let status = g.status();
         let progress = record
             .as_ref()
@@ -798,7 +815,7 @@ impl Node {
             status: Status::Ok,
             result: record.map_or(Value::Null, |r| {
                 let queue = self.queue_json(&req.app_id, &r, files);
-                json!(run_json(&r, progress, queue, files))
+                json!(run_json(&r, progress, queue, files, shown))
             }),
             error: Value::Null,
             timeout: false,
@@ -861,19 +878,27 @@ impl Node {
                     })?,
             ),
         };
+        let owner = req.args["owner"].as_bool().unwrap_or(false);
         let (page, next, applied) = g.read_local(|m, applied| {
             let (page, next) = m.runs_page(limit, before.as_ref());
+            let page: Vec<(RunRecord, bool)> = page
+                .into_iter()
+                .map(|r| {
+                    let shown = m.reads_run_record(&r, &req.caller, owner);
+                    (r, shown)
+                })
+                .collect();
             (page, next, applied)
         });
         let status = g.status();
         let runs: Vec<RunView> = page
             .iter()
-            .map(|r| {
+            .map(|(r, shown)| {
                 let progress = (status.is_leader && r.state.is_active())
                     .then(|| self.compute.progress(&req.app_id, &r.run, status.term))
                     .flatten();
                 let queue = self.queue_json(&req.app_id, r, files);
-                run_json(r, progress, queue, files)
+                run_json(r, progress, queue, files, *shown)
             })
             .collect();
         Ok(ViewAnswer {
@@ -1943,7 +1968,7 @@ mod tests {
         let progress = Some((40, "hashing".to_owned()));
         for rec in [&queued, &done] {
             for files in [true, false] {
-                let typed = run_json(rec, progress.clone(), queue.clone(), files);
+                let typed = run_json(rec, progress.clone(), queue.clone(), files, true);
                 let before = run_json_before(rec, progress.clone(), queue.clone(), files);
                 assert_eq!(
                     serde_json::to_string(&typed).unwrap(),
@@ -1960,15 +1985,46 @@ mod tests {
             f.message = "Denied: no".into();
         }
         let progress = Some((40, "hashing".to_owned()));
-        let seen = json!(run_json(&rec, progress.clone(), None, true));
+        let seen = json!(run_json(&rec, progress.clone(), None, true, true));
         assert_eq!(
             seen["progress"],
             json!({ "percent": 40, "step": "hashing" })
         );
         assert_eq!(seen["final"]["message"], json!("Denied: no"));
-        let hidden = json!(run_json(&rec, progress, None, false));
+        let hidden = json!(run_json(&rec, progress, None, false, true));
         assert!(hidden["progress"].is_null(), "{hidden}");
         assert!(hidden["final"]["message"].is_null(), "{hidden}");
+    }
+
+    #[test]
+    fn a_pipeline_steps_run_a_caller_may_not_read_shows_its_state_and_nothing_it_read_or_made() {
+        let mut rec = ended((1, 1));
+        if let Some(f) = rec.final_.as_mut() {
+            f.message = "Denied: no".into();
+            f.usage.fuel = 9;
+            f.outputs = vec![serde_json::from_value(json!({
+                "id": "e".repeat(64), "size": 3, "sha256": "AAAA",
+                "wrappedKey": "AAAA", "segments": ["f".repeat(64)]
+            }))
+            .unwrap()];
+        }
+        rec.caps.fuel = 7;
+        let progress = Some((40, "hashing".to_owned()));
+        let queue = Some(json!({ "state": "waiting", "capacity": 2, "pool": "default" }));
+        let seen = json!(run_json(&rec, progress.clone(), queue.clone(), true, true));
+        assert_eq!(seen["final"]["usage"]["fuel"], 9, "{seen}");
+        let hidden = json!(run_json(&rec, progress, queue, true, false));
+        assert_eq!(hidden["state"], seen["state"]);
+        assert_eq!(hidden["caps"]["fuel"], 0, "{hidden}");
+        assert_eq!(hidden["inputs"], json!([]), "{hidden}");
+        assert_eq!(hidden["attempts"], json!([]), "{hidden}");
+        assert_eq!(hidden["final"]["outputs"], json!([]), "{hidden}");
+        assert_eq!(hidden["final"]["usage"]["fuel"], 0, "{hidden}");
+        assert!(hidden["final"]["message"].is_null(), "{hidden}");
+        assert!(
+            hidden["progress"].is_null() && hidden["queue"].is_null(),
+            "{hidden}"
+        );
     }
 
     #[test]

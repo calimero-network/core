@@ -453,6 +453,7 @@ mod segment_tests {
                 log: false,
                 held: false,
                 final_refs: 0,
+                private: false,
                 uploader: None,
                 scope: scope.map(str::to_owned),
             }),

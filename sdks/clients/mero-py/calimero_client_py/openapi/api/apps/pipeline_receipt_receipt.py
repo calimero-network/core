@@ -103,10 +103,10 @@ def sync_detailed(
 ) -> Response[Union[Error, SignedPipelineReceipt]]:
     """A pipeline run's receipt
 
-     The owner and the organization's members. For an ended run: the receipt, the answering node and its
-    signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its
-    proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them
-    out.
+     The run's starter, its organization's owners and the accounts granted it (`403 FORBIDDEN`
+    otherwise). For an ended run: the receipt, the answering node and its signature over it, by the
+    node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job
+    node's attestation (`jobAttestations`); the default, `1`, leaves them out.
 
     **Who:** signed in (a session or an API key).
 
@@ -145,10 +145,10 @@ def sync(
 ) -> Optional[Union[Error, SignedPipelineReceipt]]:
     """A pipeline run's receipt
 
-     The owner and the organization's members. For an ended run: the receipt, the answering node and its
-    signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its
-    proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them
-    out.
+     The run's starter, its organization's owners and the accounts granted it (`403 FORBIDDEN`
+    otherwise). For an ended run: the receipt, the answering node and its signature over it, by the
+    node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job
+    node's attestation (`jobAttestations`); the default, `1`, leaves them out.
 
     **Who:** signed in (a session or an API key).
 
@@ -182,10 +182,10 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, SignedPipelineReceipt]]:
     """A pipeline run's receipt
 
-     The owner and the organization's members. For an ended run: the receipt, the answering node and its
-    signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its
-    proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them
-    out.
+     The run's starter, its organization's owners and the accounts granted it (`403 FORBIDDEN`
+    otherwise). For an ended run: the receipt, the answering node and its signature over it, by the
+    node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job
+    node's attestation (`jobAttestations`); the default, `1`, leaves them out.
 
     **Who:** signed in (a session or an API key).
 
@@ -222,10 +222,10 @@ async def asyncio(
 ) -> Optional[Union[Error, SignedPipelineReceipt]]:
     """A pipeline run's receipt
 
-     The owner and the organization's members. For an ended run: the receipt, the answering node and its
-    signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its
-    proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them
-    out.
+     The run's starter, its organization's owners and the accounts granted it (`403 FORBIDDEN`
+    otherwise). For an ended run: the receipt, the answering node and its signature over it, by the
+    node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job
+    node's attestation (`jobAttestations`); the default, `1`, leaves them out.
 
     **Who:** signed in (a session or an API key).
 

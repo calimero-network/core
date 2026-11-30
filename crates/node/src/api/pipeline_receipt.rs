@@ -15,7 +15,8 @@ use calimero_client::receipt::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{may_handle_files, pipeline_gate, ApiResult, Principal};
+use super::pipeline_access::{clean, reader, reads};
+use super::{pipeline_gate, ApiResult, Principal};
 use crate::attest::AttestationDoc;
 use crate::component::{PipelineRun, PipelineState, RunInputRef, StepState};
 use crate::error::ApiError;
@@ -128,7 +129,7 @@ pub fn build_receipt(
                     name.clone(),
                     StepReceipt {
                         status: name_of(&step.status),
-                        reason: step.reason.clone(),
+                        reason: step.reason.as_deref().map(clean),
                         runs: step_runs(step, proofs),
                     },
                 )
@@ -144,14 +145,14 @@ pub fn build_receipt(
 /// it is running.
 pub(super) async fn ended_run(
     node: &Node,
-    app_id: &str,
+    app: &crate::types::AppRecord,
     run: &str,
     p: &Principal,
     evidence: bool,
 ) -> Result<ReceiptSource, ApiError> {
     let answer = node
         .view(&crate::node::ViewRequest {
-            app_id: app_id.to_owned(),
+            app_id: app.app_id.clone(),
             method: PIPELINE_VIEW.to_owned(),
             args: json!({ "run": run, "files": true, "receipt": true, "evidence": evidence }),
             caller: p.caller.clone(),
@@ -179,8 +180,8 @@ pub(super) async fn ended_run(
     Ok(source)
 }
 
-/// The signed receipt of a pipeline run that has ended. Only those who may handle the app's files
-/// read it: it names every file's size and hash.
+/// The signed receipt of a pipeline run that has ended. Only those who read the run in full read
+/// it: it names every file's size and hash.
 pub(super) async fn receipt(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -200,13 +201,14 @@ pub(super) async fn receipt(
     let app_id = node.canonical_app_id(&app_id);
     let app = super::pipelines::component_app(&node, &app_id).await?;
     let p = pipeline_gate(&node, &headers, &app, false).await?;
-    if !node.sys(|s| may_handle_files(s, &app, p.caller.account())) {
+    let evidence = version == RECEIPT_VERSION_JOBS;
+    let source = ended_run(&node, &app, &run, &p, evidence).await?;
+    let (started_by, readers) = (&source.run.caller, &source.run.readers);
+    if !reads(&node, &app, &reader(&p), started_by, readers) {
         return Err(ApiError::forbidden(
-            "only those who handle the app's files read a receipt",
+            "only a run's starter, its organization's owners and those granted it read its receipt",
         ));
     }
-    let evidence = version == RECEIPT_VERSION_JOBS;
-    let source = ended_run(&node, &app_id, &run, &p, evidence).await?;
     let receipt = build_receipt(
         version,
         &hex::encode(node.cluster_identity()),
