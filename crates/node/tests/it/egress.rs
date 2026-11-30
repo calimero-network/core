@@ -205,7 +205,7 @@ async fn one_sign_in_prompt_approves_the_outbound_host() {
         "{o}"
     );
 
-    let s = sign_in_approving(&c, 2, &mut pk, approve(json!({ "newOrg": "Inference" }))).await;
+    let s = sign_in_approving(&c, 2, &mut pk, approve(json!({ "newOrg": "acme-tools" }))).await;
     let made = s["then"][0]["org"].as_str().unwrap().to_owned();
     assert_eq!(
         s["then"][0]["result"]["approval"]["prefixes"],
@@ -213,7 +213,7 @@ async fn one_sign_in_prompt_approves_the_outbound_host() {
         "{s}"
     );
     let o = get(&alice, &format!("orgs/{made}")).await;
-    assert_eq!(o["name"], "Inference", "{o}");
+    assert_eq!(o["name"], "acme-tools", "{o}");
     assert!(
         !o["outboundApprovals"].as_object().unwrap().is_empty(),
         "{o}"
