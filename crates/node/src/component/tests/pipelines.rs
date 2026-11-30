@@ -2395,3 +2395,55 @@ fn a_pipeline_key_names_its_own_held_upload_again() {
     };
     assert_eq!(why(&begin_as(&mut w, "p2", &[7], other)), INPUT_NOT_HELD);
 }
+
+/// A retaining run whose step `a` (fan-out of one run, keyed when `key` is set) was failed while
+/// its run was still going: the run ended, and the run's own final arrives later with output 1.
+fn late_final_after_the_run_ended(w: &mut World, key: Option<&str>) {
+    let _a = begin_retaining(w, PIPE, &["a"], &["a"]);
+    let run = match key {
+        Some(k) => keyed(PIPE, "a", 0, k),
+        None => step_run(PIPE, "a", 0),
+    };
+    let start = StepVerdict::Start {
+        runs: vec![run],
+        fan: FanOut {
+            total: 2,
+            items: 2,
+            batch: 1,
+            allowed: 0,
+        },
+        cached: Vec::new(),
+    };
+    let _s = decide(w, PIPE, "a", start);
+    let k = job_key(1);
+    let _assigned = w.assign("p1.a.0", &k);
+    let fail = StepVerdict::Failed {
+        reason: "PIPELINE_UNAVAILABLE".into(),
+    };
+    let _f = decide(w, PIPE, "a", fail);
+    assert_eq!(pipeline(w, PIPE).state, PipelineState::Failed);
+    let late = done_with(w, "p1.a.0", &k, 1);
+    let r = w.finish(late);
+    assert!(r.status == Status::Ok && !r.conflict, "{r:?}");
+}
+
+#[test]
+fn a_step_run_finishing_after_its_run_ended_leaves_no_hold_and_its_output_expires() {
+    let mut w = World::new();
+    late_final_after_the_run_ended(&mut w, None);
+    assert_eq!(refs(&w, 1), 0, "nothing holds the late output");
+    let end = end_ms(&w, PIPE);
+    let _w = sweep(&mut w, end + 7 * DAY);
+    assert!(!has_file(&w, 1), "the late output expired");
+}
+
+#[test]
+fn a_cached_step_run_finishing_after_its_run_ended_is_held_by_the_cache_alone() {
+    let mut w = World::new();
+    late_final_after_the_run_ended(&mut w, Some("k1"));
+    assert_eq!(refs(&w, 1), 1, "the cache entry alone");
+    let end = end_ms(&w, PIPE);
+    let _w = sweep(&mut w, end + 7 * DAY);
+    let _w = sweep(&mut w, end + 7 * DAY + HOUR + 1);
+    assert!(!has_file(&w, 1), "gone once the cache let it go");
+}
