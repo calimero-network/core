@@ -1286,6 +1286,14 @@ async fn each_deployment_serves_its_frontend_on_its_own_host() {
         )
         .await
         .unwrap();
+    // Its passkey is the deployment's: another deployment's host of the same package, or the
+    // package's own host, refuses it.
+    for host in [&beta_host, &package_host] {
+        let mut there =
+            SoftAuthenticator::with_key(&dave_pk, "localhost", &format!("http://{host}:{port}"));
+        let e = c.client(0).sign_in(&mut there).await.unwrap_err();
+        assert_eq!(crate::package_origins::status(&e), 401, "{host}: {e}");
+    }
     // CORS admits the deployment's host as an origin.
     let pre = reqwest::Client::new()
         .request(reqwest::Method::OPTIONS, format!("{}/health", c.urls[0]))
