@@ -9,7 +9,7 @@ import tarfile
 
 from rv2 import CliError
 from upgrade_deep import (DeepCase, Failed, check, decision, eq, kv_wasm, new_org, ops, pack, person, refused, release_key,
-                          scratch, until)
+                          scratch, signed_ops, until)
 from upgrade_deep import not_covered
 from upgrade_path import OLD_JOB, case
 
@@ -20,7 +20,7 @@ SIZES = (300_000, 120_000, 70_000)
 LIVE_SIZES = (50_000, 40_000, 30_000)  # new content, so the step cache cannot answer the in-flight run
 REFUSED = ("FORBIDDEN", "NOT_FOUND")
 AMPLE_COST = "1000000000"  # a cap no run here reaches: an app and an API key must give one
-PRICES = {"fuelPerVcpuSecond": 1_000_000_000, "vcpuSecond": 100, "gibSecond": 10, "connectorGib": 0,
+PRICES = {"version": 1, "fuelPerVcpuSecond": 1_000_000_000, "vcpuSecond": 100, "gibSecond": 10, "connectorGib": 0,
           "storageGibMonth": 0, "egressGib": 0}
 # The first release that logs each job's evidence (its report) with a run (#5077): a run seeded on an older
 # release has none, and this tree's meroctl will not call its receipt verified.
@@ -39,7 +39,8 @@ def _ended(view):
 
 def _price(w):
     """The operator's price table, which a capped start needs."""
-    ops(w, "POST", "ops/prices", PRICES)
+    if "version" not in ops(w, "GET", "ops/prices"):
+        signed_ops(w, "POST", "ops/prices", {"table": PRICES})
 
 
 def _summary(view):
