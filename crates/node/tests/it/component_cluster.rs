@@ -6233,7 +6233,8 @@ pub(crate) async fn eventually(
 /// through its app's `allow(action)` view, calls out over `wasi:http` only to a prefix the signed manifest
 /// declares and the owner approved (with a secret its manifest binds to a header, which
 /// the node attaches and redacts), and
-/// writes through a keyed call to an `allow(action)` method no client can call. One that
+/// writes through a keyed call to an `allow(action)` method no client can call. Its request
+/// waits as long as the action's declared wall clock (10 s by default). One that
 /// fails (a refused request, an app error) fails for good and `onActionFailed` hears
 /// ([Actions](https://calimero-network.github.io/core/protocol/execution/#actions-component-apps)).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -6353,6 +6354,28 @@ async fn actions_run_on_the_leader_and_reach_only_declared_approved_hosts() {
     assert!(!got.contains("s3cret-value"), "{got}");
     assert!(
         got.contains(r#""authorization":"Bearer [redacted]""#),
+        "{got}"
+    );
+    assert!(got.contains(r#""timeoutMs":10000"#), "{got}");
+
+    // `#[app::action(wall_secs = 120)]`: its request gets the 120 s too.
+    let _r = alice
+        .apps()
+        .call(
+            &app,
+            "longEnrich",
+            Some(json!({ "key": "long" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let got = eventually(&alice, &app, "enrichment", json!({ "key": "long" }), |v| {
+        v.is_string()
+    })
+    .await;
+    assert!(
+        got.as_str().unwrap().contains(r#""timeoutMs":120000"#),
         "{got}"
     );
 

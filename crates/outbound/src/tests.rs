@@ -340,6 +340,11 @@ fn headers_and_bodies_are_bounded() {
 
     let r = post(VERIFY, &"x".repeat(MAX_REQUEST_BODY + 1));
     assert!(refusal(&s, r).contains("longer than"));
+    // A model prompt with its tools and a long history fits.
+    let prompt = post(VERIFY, &"x".repeat(256 * 1024));
+    assert!(s
+        .prepare(&forms(), &declared(), Some(&approving(&declared())), prompt)
+        .is_ok());
 
     let mut r = post(VERIFY, "body");
     r.method = OutboundMethod::Get;

@@ -34,6 +34,7 @@ pub const MAX_ATTEMPTS: u32 = 5;
 pub const MAX_ACTION_WORKERS: usize = 8;
 /// Actions one app runs at once on a node, so long ones leave the others workers.
 pub const MAX_RUNNING_PER_APP: usize = 4;
+const _: () = assert!(MAX_RUNNING_PER_APP < MAX_ACTION_WORKERS); // one app never fills the pool
 /// The first retry's wait; each later one doubles.
 pub const RETRY_BASE_MS: u64 = 1_000;
 /// Bytes of a failed action's reason.
@@ -218,6 +219,5 @@ mod tests {
         assert!(admit(&mut running, key("other", 0)));
         let _was = running.remove(&key("busy", 0));
         assert!(admit(&mut running, key("busy", MAX_RUNNING_PER_APP)));
-        assert!(MAX_RUNNING_PER_APP < MAX_ACTION_WORKERS);
     }
 }

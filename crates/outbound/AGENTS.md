@@ -48,7 +48,8 @@ none. Why: a placeholder the app placed could go where an honest upstream reads 
 as content and answers it back transformed (the reflection trick,
 `an_app_cannot_read_a_secret_back_through_a_reflecting_upstream`), which no
 redaction follows. The echo answers each attached value's length (`secretBytes`),
-never a value.
+never a value, and the run's timeout (`timeoutMs`), which `for_run_counted` sets on each
+`Prepared` and `HttpsTransport` waits.
 
 What it logs (every line reaches the operator): a refusal as `refusal_kind`
 (`NotApproved`, `AwaitingApproval`, `Invalid`) with the URL's host, a sent request

@@ -31,7 +31,7 @@
     "blobOf": { "kind": "view", "params": [["key", "string"]], "returns": "option<bytes>", "confirm": false, "public": false, "allowSystem": false },
     "fromPeer": { "kind": "call", "params": [["note", "string"]], "returns": null, "confirm": false, "public": false, "allowSystem": true, "allowApps": ["*"] },
     "tick": { "kind": "timer", "params": [], "returns": null, "every": "1m", "confirm": false, "public": false, "allowSystem": true },
-    "fetchPrice": { "kind": "action", "params": [["symbol", "string"]], "returns": null, "confirm": false, "public": false, "allowSystem": false },
+    "fetchPrice": { "kind": "action", "action": { "wallSecs": 120 }, "params": [["symbol", "string"]], "returns": null, "confirm": false, "public": false, "allowSystem": false },
     "storePrice": { "kind": "call", "params": [["price", "u64"]], "returns": null, "confirm": false, "public": false, "allowSystem": false, "allowAction": true },
     "digest": { "kind": "compute", "params": [["x", "u32"]], "returns": null, "compute": { "fuel": 100, "result": "onDigest" }, "confirm": false, "public": false, "allowSystem": false },
     "onDigest": { "kind": "call", "params": [], "returns": null, "computeResult": true, "confirm": false, "public": false, "allowSystem": true },

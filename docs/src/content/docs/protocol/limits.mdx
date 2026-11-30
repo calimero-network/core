@@ -20,7 +20,7 @@ error the guest's host call returns.
 | --- | --- | --- |
 | Fuel per call or view | 200 000 000 | `DEFAULT_FUEL` |
 | Memory | 1024 pages = 64 MiB, one memory | `DEFAULT_MEMORY_PAGES`, `MAX_MEMORIES` |
-| Wall clock | 2 s for a call, view, timer or delivery; 10 s for an action | `CALL_WALL_CLOCK`, `ACTION_WALL_CLOCK` |
+| Wall clock | 2 s for a call, view, timer or delivery; 10 s for an action, or what it declares up to 300 s | `CALL_WALL_CLOCK`, `DEFAULT_ACTION_WALL_SECS`, `MAX_ACTION_WALL_SECS` |
 | Stack | 200 KiB | `MAX_WASM_STACK` |
 | Table elements, instances, tables, resources | 100 000, 20, 2, 4096 | `MAX_TABLE_ELEMENTS`, `MAX_INSTANCES`, `MAX_TABLES`, `MAX_RESOURCES` |
 | Storage key | 1 KiB | `MAX_KEY_BYTES` |
@@ -32,7 +32,7 @@ error the guest's host call returns.
 | Xcalls (outbox) | 100 per run; app id or method 128 bytes | `MAX_XCALLS`, `MAX_XCALL_NAME_BYTES` |
 | Xcall chains | 128 deliveries from one message a run no xcall delivered sent, its fanout included ([Chain budget](/protocol/xcall/#chain-budget)) | `MAX_XCALL_CHAIN` |
 | Synchronous xcalls | 16 per run; arguments 512 KiB; result 1 MiB | `MAX_SYNC_XCALLS`, `MAX_SYNC_XCALL_ARGS_BYTES`, `MAX_SYNC_XCALL_RESULT_BYTES` |
-| Actions | 100 started per call or timer; 1000 `ctx.view` and `ctx.call` per action run | `MAX_STARTED_ACTIONS`, `MAX_ACTION_SUBCALLS` |
+| Actions | 100 started per call or timer; 1000 `ctx.view` and `ctx.call` per action run; 8 running on a node, at most 4 of one app's | `MAX_STARTED_ACTIONS`, `MAX_ACTION_SUBCALLS`, `MAX_ACTION_WORKERS`, `MAX_RUNNING_PER_APP` |
 | Outbound HTTP | 8 requests per run (an action, call, timer or delivery); bodies 1 MiB; 64 KiB of each body recorded in a logged run's entry; 100 headers; 1.5 s wait for a logged run's response (`CALL_FETCH_TIMEOUT`) | `MAX_HTTP_REQUESTS`, `MAX_HTTP_BODY_BYTES`, `MAX_RECORDED_BODY_BYTES`, `MAX_HEADERS` |
 | Outbound secrets and their redaction | 32 distinct secret values per request (more is refused); each redacted from the response as sent and in 19 common encodings (hex, base64, percent, JSON), 20 patterns a secret, 640 a request; encodings only for a secret of 8 to 4096 bytes, as sent otherwise | `MAX_SECRETS_PER_REQUEST`, `PATTERNS_PER_SECRET`, `MAX_REDACTION_PATTERNS`, `MIN_ENCODED_SECRET_BYTES`, `MAX_ENCODED_SECRET_BYTES` |
 | Declared secrets (credential bindings) | 16 per release; name 64 bytes; description 256 bytes; one host, 1 to 8 path prefixes of 256 bytes each, and one place each (a header, or a body field); header name or body field 64 bytes; header `format` 64 bytes with `{}` once; no two on one host's same place on a shared path | `MAX_SECRETS`, `MAX_SECRET_NAME_BYTES`, `MAX_SECRET_DESCRIPTION_BYTES`, `MAX_SECRET_PATHS`, `MAX_SECRET_PATH_BYTES`, `MAX_SECRET_FIELD_BYTES`, `MAX_SECRET_FORMAT_BYTES` |
