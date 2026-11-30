@@ -6,7 +6,16 @@
 )]
 use super::*;
 use crate::system::cluster_version::Feature::MeteredBlobs;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const REACH_TTL: Duration = Duration::from_secs(60); // a key's reach of a file, held across an export's segments
+const MAX_REACHED: usize = 4096; // reaches held at once; the table starts over past it
+
+/// The files a pipeline key reached lately, by app, key and file.
+type Reached = HashMap<(String, String, [u8; 32]), Instant>;
+static REACHED: Mutex<Option<Reached>> = Mutex::new(None);
 
 fn blob_json(id: &[u8; 32], size: u64) -> BlobView {
     BlobView {
@@ -389,6 +398,8 @@ pub(super) async fn key_files(
     let Some(names) = p.api_key.as_ref().and_then(|k| k.pipelines.clone()) else {
         return Ok(None);
     };
+    #[cfg(feature = "testing")]
+    crate::testing::count_key_scan();
     let answer = node
         .view(&crate::node::ViewRequest {
             app_id: app.app_id.clone(),
@@ -401,9 +412,14 @@ pub(super) async fn key_files(
             action: None,
         })
         .await?;
-    let ids = answer.result["files"].as_array().into_iter().flatten();
+    let Some(ids) = answer.result["files"].as_array() else {
+        return Err(ApiError::unavailable(
+            "the app's leader did not list the files",
+        ));
+    };
     Ok(Some(
-        ids.filter_map(|id| parse_blob_id(id.as_str()?).ok())
+        ids.iter()
+            .filter_map(|id| parse_blob_id(id.as_str()?).ok())
             .collect(),
     ))
 }
@@ -417,8 +433,49 @@ pub(super) async fn reach_file(
 ) -> Result<(), ApiError> {
     match key_files(node, app, p).await? {
         Some(held) if !held.contains(raw) => Err(ApiError::not_found("no such file in this app")),
-        _ => Ok(()),
+        Some(_) => {
+            note_reach(app, p, raw);
+            Ok(())
+        }
+        None => Ok(()),
     }
+}
+
+/// [`reach_file`] for a segment: a file the key reached within [`REACH_TTL`], by its export,
+/// is not looked up again for each of its segments.
+pub(super) async fn reach_segment(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    p: &Principal,
+    raw: &[u8; 32],
+) -> Result<(), ApiError> {
+    if let Some(k) = p.api_key.as_ref().filter(|k| k.pipelines.is_some()) {
+        let mut reached = REACHED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = reached
+            .get_or_insert_default()
+            .get(&(app.app_id.clone(), k.key_id.clone(), *raw));
+        if at.is_some_and(|at| at.elapsed() < REACH_TTL) {
+            return Ok(());
+        }
+    }
+    reach_file(node, app, p, raw).await
+}
+
+/// Records that the pipeline key of `p` reached file `raw` of `app` just now.
+fn note_reach(app: &crate::types::AppRecord, p: &Principal, raw: &[u8; 32]) {
+    let Some(k) = p.api_key.as_ref().filter(|k| k.pipelines.is_some()) else {
+        return;
+    };
+    let mut reached = REACHED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let table = reached.get_or_insert_default();
+    if table.len() >= MAX_REACHED {
+        table.clear();
+    }
+    let _prev = table.insert((app.app_id.clone(), k.key_id.clone(), *raw), Instant::now());
 }
 
 /// `403` for a pipeline key: it deletes and revokes nothing, and uploads no plain blob.

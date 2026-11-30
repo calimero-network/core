@@ -881,7 +881,10 @@ impl Node {
                     let of_named = |r: &&PipelineRun| {
                         named.is_none_or(|n| n.iter().any(|p| *p == r.pipeline.as_str()))
                     };
-                    if req.args["fileIds"].as_bool() == Some(true) {
+                    let ids = req.args["fileIds"].as_bool() == Some(true);
+                    #[cfg(feature = "testing")]
+                    let ids = ids && !crate::testing::ignores_file_ids(&self.config.public_url);
+                    if ids {
                         let files: BTreeSet<String> = m
                             .pipeline_runs_page(usize::MAX)
                             .iter()

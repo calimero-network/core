@@ -14,7 +14,7 @@ use calimero_sealed::server::LowOrder;
 use calimero_sealed::wrap::{wrap_export, ExportWrap};
 use serde::{Deserialize, Serialize};
 
-use super::files::{files_gate_p, reach_file};
+use super::files::{files_gate_p, reach_file, reach_segment};
 use super::{parse_blob_id, ApiResult};
 use crate::error::ApiError;
 use crate::files::unwrap_key;
@@ -147,7 +147,7 @@ pub async fn segment(
 ) -> Result<Response, ApiError> {
     let (app, _account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
     let raw = parse_blob_id(&id)?;
-    reach_file(&node, &app, &p, &raw).await?;
+    reach_segment(&node, &app, &p, &raw).await?;
     let (_, seal) = sealed_file(&node, &app, &raw).await?;
     let hash = k
         .parse::<usize>()

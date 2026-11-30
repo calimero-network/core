@@ -1084,6 +1084,75 @@ async fn a_pipeline_key_reaches_no_segment_or_log_it_may_not() {
     );
 }
 
+/// Begins from one key, all at once, never hold more than its cap: the check and the session
+/// are one step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn concurrent_begins_of_one_key_stay_within_its_cap() {
+    let mut rig = Rig::start(&[]).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let size = 400u64 << 20;
+    let begins = (0..4).map(|_| key.apps().upload_begin(&rig.app, size));
+    let results = futures_util::future::join_all(begins).await;
+    let admitted = results.iter().filter(|r| r.is_ok()).count();
+    assert!(
+        admitted <= 2,
+        "{admitted} begins of 400 MiB passed a 1 GiB cap"
+    );
+    assert!(admitted >= 1, "the cap still admits what fits");
+}
+
+/// A file read by a key checks its reach with the leader once per export, not per segment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_segment_of_an_authorised_export_does_not_rescan() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
+    let mine = mine["id"].as_str().unwrap().to_owned();
+    let body = json!({ "inputs": { "docs": [mine] }, "maxCost": AMPLE_COST.to_string() });
+    let run = key
+        .start_pipeline_run_with(&rig.app, "chain", body)
+        .await
+        .unwrap();
+    let _done = rig.ended(run["run"].as_str().unwrap()).await;
+
+    let before = calimero_node::testing::key_scans();
+    let _bytes = key.export_file(&rig.app, &mine).await.unwrap();
+    for _ in 0..5 {
+        let path = format!("apps/{}/files/{mine}/segments/0", rig.app);
+        assert_eq!(status_of(&key, path).await, 200);
+    }
+    let scans = calimero_node::testing::key_scans() - before;
+    assert_eq!(
+        scans, 1,
+        "one scan for the export and none for its segments"
+    );
+}
+
+/// A leader that does not list the files (an older one) leaves a key no file: the read fails,
+/// it never opens every file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_leader_that_lists_no_files_opens_none() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
+    let mine = mine["id"].as_str().unwrap().to_owned();
+    for url in &rig.c.urls {
+        calimero_node::testing::ignore_file_ids(url, true);
+    }
+    let e = key.apps().file_info(&rig.app, &mine).await;
+    assert_eq!(refused(e).0, 503, "no list: no file");
+    let e = key.apps().files_list(&rig.app).await;
+    assert_eq!(refused(e).0, 503, "no list: no listing");
+    for url in &rig.c.urls {
+        calimero_node::testing::ignore_file_ids(url, false);
+    }
+}
+
 /// The list the API answers keeps only the runs the key reaches, whatever the leader sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_run_list_is_filtered_again_by_the_api() {

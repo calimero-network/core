@@ -487,8 +487,12 @@ impl Node {
         let done: Result<Value, ApiError> = async {
             match op {
                 UploadOp::Begin { size } => {
-                    self.admit_key_upload(g, app_id, account, *size)?;
-                    self.begin_upload(app, account, *size, now)
+                    let held = if is_key_uploader(account) {
+                        g.read_local(|m, _| m.uploaded_by(account))
+                    } else {
+                        (0, 0)
+                    };
+                    self.begin_upload(app, account, *size, now, held)
                 }
                 UploadOp::Complete { upload } => {
                     self.complete_upload(g, app, account, upload, now).await
@@ -518,31 +522,6 @@ impl Node {
         done.map_err(Upload::Refused)
     }
 
-    /// A pipeline key's upload within [`MAX_KEY_UPLOADS`] and [`MAX_KEY_UPLOAD_BYTES`], counting
-    /// what it holds and has open; any other uploader is not held to them.
-    fn admit_key_upload(
-        &self,
-        g: &Group<AppMachine>,
-        app_id: &str,
-        uploader: &str,
-        size: u64,
-    ) -> Result<(), ApiError> {
-        if !is_key_uploader(uploader) {
-            return Ok(());
-        }
-        let (held, held_bytes) = g.read_local(|m, _| m.uploaded_by(uploader));
-        let open = self
-            .uploads
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mine = open
-            .values()
-            .filter(|s| s.app_id == app_id && s.account == uploader);
-        let (open_files, open_bytes) = mine.fold((0, 0u64), |(n, b), s| (n + 1, b + s.size));
-        key_room(held + open_files, held_bytes + open_bytes, size)
-    }
-
     /// The session `id` of `account` on `app_id`, unless it ran out (then it ends).
     fn session(
         &self,
@@ -564,12 +543,16 @@ impl Node {
         Ok(found)
     }
 
+    /// A session for a file of `size` bytes; `held` is the files and bytes `account` already
+    /// uploaded, which a pipeline key's open sessions add to under [`MAX_KEY_UPLOADS`] and
+    /// [`MAX_KEY_UPLOAD_BYTES`], judged where the session is inserted.
     fn begin_upload(
         &self,
         app: &AppRecord,
         account: &str,
         size: u64,
         now: u64,
+        held: (usize, u64),
     ) -> Result<Value, ApiError> {
         if size > MAX_FILE_BYTES {
             return Err(crate::node::file_too_large());
@@ -590,6 +573,13 @@ impl Node {
             };
             ApiError::new(429, "TOO_MANY_UPLOADS", what)
         })?;
+        if is_key_uploader(account) {
+            let mine = open
+                .values()
+                .filter(|s| s.app_id == app.app_id && s.account == account);
+            let (files, bytes) = mine.fold(held, |(n, b), s| (n + 1, b.saturating_add(s.size)));
+            key_room(files, bytes, size)?;
+        }
         let declared: u64 = (open.values())
             .filter(|s| s.payer == payer)
             .map(|s| s.size)
