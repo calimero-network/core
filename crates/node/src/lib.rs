@@ -15,6 +15,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+pub mod action_streams;
 pub mod api;
 pub mod app;
 pub mod app_host;

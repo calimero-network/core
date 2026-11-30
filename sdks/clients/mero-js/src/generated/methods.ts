@@ -6,7 +6,7 @@
 // collide) and answers the route's success payload; a refusal is thrown as the
 // typed `CalimeroError`. Event streams are not here: read them with
 // `transport.events`.
-// Streams left out: GET /apps/{app}/events, GET /apps/{app}/pipeline-runs/{run}/events, GET /apps/{app}/presence/stream.
+// Streams left out: GET /apps/{app}/actions/{id}/stream, GET /apps/{app}/events, GET /apps/{app}/pipeline-runs/{run}/events, GET /apps/{app}/presence/stream.
 
 import type { operations } from './api.js';
 import type { RouteClient } from '../routes/route-client.js';

@@ -147,6 +147,82 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
+     * GET /apps/{app}/actions/{id}/stream
+     * An action&#39;s live answer as server-sent events
+     * The redacted text of each chat completion the action streams (an outbound request with &#x60;calimero-stream: chat-completions&#x60;), as the node reads it: for the account that started the action only, from any node; anyone else gets the &#x60;404&#x60; of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, &#x60;end&#x60; with &#x60;failed: \&quot;stream too large\&quot;&#x60;; the app&#39;s answer stays whole), and 60 s after the end.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * @param app 
+     * @param id 
+     * @return kotlin.String
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun actionsStream(app: kotlin.String, id: kotlin.String) : kotlin.String = withContext(Dispatchers.IO) {
+        val localVarResponse = actionsStreamWithHttpInfo(app = app, id = id)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlin.String
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /apps/{app}/actions/{id}/stream
+     * An action&#39;s live answer as server-sent events
+     * The redacted text of each chat completion the action streams (an outbound request with &#x60;calimero-stream: chat-completions&#x60;), as the node reads it: for the account that started the action only, from any node; anyone else gets the &#x60;404&#x60; of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, &#x60;end&#x60; with &#x60;failed: \&quot;stream too large\&quot;&#x60;; the app&#39;s answer stays whole), and 60 s after the end.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * @param app 
+     * @param id 
+     * @return ApiResponse<kotlin.String?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun actionsStreamWithHttpInfo(app: kotlin.String, id: kotlin.String) : ApiResponse<kotlin.String?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = actionsStreamRequestConfig(app = app, id = id)
+
+        return@withContext request<Unit, kotlin.String>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation actionsStream
+     *
+     * @param app 
+     * @param id 
+     * @return RequestConfig
+     */
+    fun actionsStreamRequestConfig(app: kotlin.String, id: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/apps/{app}/actions/{id}/stream".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"id"+"}", encodeURIComponent(id.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
      * GET /apps/{app}/abi
      * An app&#39;s ABI
      * The ABI its bundle embeds: methods, events, errors and state. &#x60;abi&#x60; is the bundle&#39;s own document, free-form here: its format is the ABI&#39;s, not this API&#39;s.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).

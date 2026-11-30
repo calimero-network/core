@@ -85,7 +85,10 @@ under `MAX_RESPONSE_BODY`) into the non-streamed completion the guest would have
 its content goes through `StreamRedactor`, which holds back the last `longest pattern - 1`
 bytes so a secret split across deltas is still caught, and `[DONE]` releases the rest. A
 mid-stream `{"error"}` answers its status; any other answer passes through as it came; a
-stream cut short or malformed fails as `FailureKind::Stream`.
+stream cut short or malformed fails as `FailureKind::Stream`. A run made with a `DeltaSink`
+(`for_run_counted`'s `deltas`) also gets the released content (`delta`) and
+`delta.reasoning_content` (`reasoning`, through its own `StreamRedactor`, flushed when content
+begins and never answered) as they are read.
 
 - `OutboundService::from_settings` → `for_run(app, declared, approval, context)`;
   `for_run_counted(.., sent, audit)` also counts each request handed to the transport

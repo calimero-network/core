@@ -732,6 +732,8 @@ pub struct Node {
     pub runs_kick: Arc<tokio::sync::Notify>,
     /// Event and presence streams this node is serving, in total, by account and by app.
     pub event_streams: std::sync::Arc<crate::event_streams::EventStreams>,
+    /// The live text of the actions this node runs, for their starters to watch.
+    pub action_streams: Arc<crate::action_streams::ActionStreams>,
     /// Pipeline run event streams open on this node, by app.
     pub pipeline_subscribers: Mutex<HashMap<String, usize>>,
     /// Every app's ephemeral presence, in memory only.
@@ -1290,6 +1292,7 @@ impl Node {
             http,
             challenges: Mutex::new(crate::api::Ceremonies::default()),
             event_streams: std::sync::Arc::default(),
+            action_streams: Arc::default(),
             pipeline_subscribers: Mutex::new(HashMap::new()),
             presence: crate::presence::Presence::default(),
             frontends: crate::app_host::FrontendCache::default(),
@@ -1727,7 +1730,7 @@ impl Node {
     }
 
     /// The address of a replica of `app` other than this node.
-    fn other_replica(&self, app: &AppRecord) -> Option<String> {
+    pub(crate) fn other_replica(&self, app: &AppRecord) -> Option<String> {
         self.sys(|s| {
             app.replicas
                 .iter()
@@ -2829,6 +2832,7 @@ impl Node {
         bundle: &str,
         sent: Arc<std::sync::atomic::AtomicU64>,
         own: &crate::component::InstanceSecrets,
+        deltas: Option<Arc<dyn calimero_outbound::DeltaSink>>,
     ) -> Option<Arc<dyn calimero_outbound::OutboundHost>> {
         let service = self.config.outbound.as_ref()?;
         // The release the app runs, when its record names one for this bundle: releases may
@@ -2875,6 +2879,7 @@ impl Node {
             app_id.to_owned(),
             sent,
             Arc::clone(&self.outbound_audit),
+            deltas,
         )?;
         // The egress switch, asked before each request on this node's system state, so one
         // turned off refuses the next request of a run already going, over every approval.

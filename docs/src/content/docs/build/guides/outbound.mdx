@@ -249,6 +249,7 @@ An error the API sends after the stream began comes back as its status (429 for 
 Content is redacted as it arrives, so a secret split across chunks is still replaced, and the assembled body is redacted again like any other.
 A stream cut short, malformed or with one event over 64 KiB fails as `bad stream`; the whole stream is bounded by the 1 MiB response limit.
 Only a POST with a JSON body may ask for one.
+In an action, the account that started it can watch the redacted reasoning and answer arrive on `GET /apps/{app}/actions/{id}/stream` ([Watching an action](/protocol/execution/#watching-an-action)).
 
 ## Approving the prefixes
 

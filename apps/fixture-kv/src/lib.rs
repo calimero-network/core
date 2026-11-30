@@ -103,6 +103,30 @@ struct SetArgs<'a> {
     value: &'a str,
 }
 
+/// `chat`'s arguments, as `startChat` passes them.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatArgs<'a> {
+    prompt: &'a str,
+    pace_ms: u32,
+}
+
+/// The part of a chat completion `chat` keeps.
+#[derive(serde::Deserialize)]
+struct Completion {
+    choices: Vec<CompletionChoice>,
+}
+
+#[derive(serde::Deserialize)]
+struct CompletionChoice {
+    message: CompletionMessage,
+}
+
+#[derive(serde::Deserialize)]
+struct CompletionMessage {
+    content: Option<String>,
+}
+
 /// A file as `file` lists it (the size as a decimal string).
 #[derive(serde::Serialize, AbiType)]
 pub struct FileOut {
@@ -616,6 +640,45 @@ impl Kv {
             &SetArgs {
                 key: &key,
                 value: &summary,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Starts the `chat` action for `prompt`, its words streamed `pace_ms` apart; returns its key.
+    pub fn start_chat(&mut self, prompt: String, pace_ms: u32) -> app::Result<String> {
+        env::start_action(
+            "chat",
+            &ChatArgs {
+                prompt: &prompt,
+                pace_ms,
+            },
+        )
+    }
+
+    /// An action: a chat completion the node streams from the echo host, which answers the
+    /// prompt back; the answer is written under the action's key through `applyEnrichment`.
+    #[app::action]
+    pub fn chat(ctx: &mut ActionCtx, prompt: String, pace_ms: u32) -> app::Result<()> {
+        let body = serde_json::json!({ "messages": [{ "role": "user", "content": prompt }] });
+        let request = Request::post(
+            format!("https://echo.outbound.test/v1/chat/completions?pace_ms={pace_ms}"),
+            body.to_string(),
+        )
+        .header("content-type", "application/json")
+        .header("calimero-stream", "chat-completions");
+        let completion: Completion = ctx.fetch(&request)?.json()?;
+        let answer = completion
+            .choices
+            .into_iter()
+            .next()
+            .and_then(|c| c.message.content)
+            .unwrap_or_default();
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &ctx.key(),
+                value: &answer,
             },
         )?;
         Ok(())

@@ -258,6 +258,23 @@ method that runs outside the log, on the app's leader. A call can also make reco
   event to the starter and runs the app's `onActionFailed` as the starter. A
   new leader resumes every action that has not ended, with the same key.
 
+### Watching an action
+
+An action that asks the node to stream a chat completion (the request header `calimero-stream: chat-completions`, as `calimero-connector-nearai` sends it) can be watched as the answer arrives.
+`GET /apps/{app}/actions/{id}/stream` sends server-sent events:
+
+| Event | Data | When |
+| --- | --- | --- |
+| `reasoning` | `{ text }` | The model's reasoning, as it is released. The app's answer never carries it. |
+| `delta` | `{ text }` | The answer's content, as it is released. |
+| `reset` | `{}` | A retry began: what came before is void. |
+| `end` | `{ failed }` | The action ended: `null`, or why it failed. |
+
+- **Who.** Only the account that started the action, on any credential of that account. Anyone else, a member of the app's organization or another account's API key, gets the `404` of an action that does not exist. The credential is judged again while the stream runs, so a revoked key or an ended session stops it within a second.
+- **What.** Only redacted text: each secret the request carried is replaced before the text is released, holding back the last bytes that could still begin one. Reasoning is held back apart from the answer and released once the answer begins, so a secret split across that boundary is a partial echo, which redaction never covers ([Secrets](/protocol/secrets/)). Several requests in one attempt (a tool round-trip) add to the same stream.
+- **Where.** On the node running the action, in memory only: nothing is logged, stored or replicated. Another node forwards the subscription to the app's leader. A subscriber first gets what was sent so far.
+- **Bounds.** 1 MiB of text per action, 64 MiB and 256 streams per node. Past a byte cap the stream ends with `end { failed: "stream too large" }`; the app's answer stays whole. An ended stream stays 60 s for late subscribers. When the action moves to another leader its streams close without an `end`, and the subscriber opens them again.
+
 ## Outbound HTTP from component calls
 
 A component's call, timer or xcall delivery may send requests itself (up to 8 per run)
@@ -471,6 +488,7 @@ Code: `component/action.rs`.
 - The end is `componentActionEnd`; a timeout retries (`action_retry`, `retry_after_ms`) until `MAX_ATTEMPTS`.
 - `ActionFailed` is an event with an `Accounts` audience.
 - An end another leader logged first changes nothing.
+- `ActionStreams` (`action_streams.rs`) keeps each action's stream by `(app, id)`: `attempt_action` opens it with `begin` and hands its sink to the outbound gate (`DeltaSink`), `run_action` ends it (`end`), waits for a retry (`pause`) or, when another leader logged the end or this node no longer leads, drops it (`forget`); `api/actions.rs` serves it, forwarding through `/internal/action-stream`.
 
 ### Outbound HTTP from calls
 

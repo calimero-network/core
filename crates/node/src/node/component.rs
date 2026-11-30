@@ -957,6 +957,7 @@ impl Node {
                     &prepared.hash,
                     self.usage.outbound(&meter.app, &meter.billed),
                     &extras.secrets,
+                    None,
                 ))),
                 timeout: CALL_FETCH_TIMEOUT,
                 deadline,
@@ -2670,6 +2671,12 @@ impl Node {
                 }))
             })
             .await;
+        match &ended {
+            Ok(p) if p.appended && retry => self.action_streams.pause(&app_id, &id),
+            Ok(p) if p.appended => self.action_streams.end(&app_id, &id, failed.clone()),
+            // Ended by another leader, or this node no longer leads: its watchers go there.
+            _ => self.action_streams.forget(&app_id, &id),
+        }
         let key = (app_id.clone(), id.clone());
         if let Ok(mut r) = self.action_retry.lock() {
             if retry {
@@ -2730,12 +2737,16 @@ impl Node {
             .hosted(app_id)
             .map(|g| g.read_local(|m, _| m.instance_secrets()))
             .unwrap_or_default();
+        let deltas = self
+            .action_streams
+            .begin(app_id, &record.id, record.caller.account());
         let http = Arc::new(TimedHttp {
             inner: Arc::new(NodeHttp(self.outbound_for(
                 app_id,
                 &prepared.hash,
                 self.usage.outbound(&meter.app, &meter.billed),
                 &own_secrets,
+                deltas,
             ))),
             timeout: budget.wall_clock,
             deadline,

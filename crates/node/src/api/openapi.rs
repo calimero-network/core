@@ -2653,6 +2653,10 @@ fn operations() -> Vec<Op> {
             .query::<super::EventsQuery>("{ from?: uint }")
             .events("each committed event the caller is in the audience of")
             .errors(&[(429, "RATE_LIMITED"), (503, "UNAVAILABLE")]),
+        get("/apps/{app}/actions/{id}/stream", "actions::stream", AppAccess, "An action's live answer as server-sent events")
+            .about("The redacted text of each chat completion the action streams (an outbound request with `calimero-stream: chat-completions`), as the node reads it: for the account that started the action only, from any node; anyone else gets the `404` of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, `end` with `failed: \"stream too large\"`; the app's answer stays whole), and 60 s after the end.")
+            .events("`reasoning { text }` and `delta { text }` as the model releases them, `reset {}` when a retry starts over, then `end { failed: string | null }`")
+            .errors(&[(404, "NOT_FOUND"), (429, "RATE_LIMITED"), (503, "UNAVAILABLE")]),
         post("/apps/{app}/upgrade", "app_upgrade", AccountHolder, "Upgrade an app instance")
             .about("To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up; on a cluster still below 1.0.0-rc.32, as before: whoever the manifest names), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.35, before the step-up. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.")
             .json::<super::UpgradeBody>("{ bundle?: string, package?: string, version?: string, service?: string, confirm?: #Confirm, migrate?: string }")
@@ -3923,6 +3927,7 @@ mod tests {
         ("", include_str!("../api.rs")),
         ("origins::", include_str!("origins.rs")),
         ("account_proof::", include_str!("account_proof.rs")),
+        ("actions::", include_str!("actions.rs")),
         ("crate::consent_page::", include_str!("../consent_page.rs")),
         ("restore::", include_str!("restore.rs")),
         ("exports::", include_str!("exports.rs")),

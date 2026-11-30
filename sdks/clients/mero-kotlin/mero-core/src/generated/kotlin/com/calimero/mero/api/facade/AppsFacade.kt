@@ -18,6 +18,23 @@ class AppsFacade internal constructor(
     private val api: (PasskeyProvider?, DeviceSigner?, Set<String>) -> MeroApi,
 ) {
     /**
+     * An action's live answer as server-sent events
+     *
+     * The redacted text of each chat completion the action streams (an outbound request with `calimero-stream: chat-completions`), as the node reads it: for the account that started the action only, from any node; anyone else gets the `404` of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, `end` with `failed: "stream too large"`; the app's answer stays whole), and 60 s after the end.
+     *
+     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+     *
+     * `GET /apps/{app}/actions/{id}/stream` (`actions_stream`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun actionsStream(
+        app: kotlin.String,
+        id: kotlin.String,
+    ): kotlin.String =
+        api(null, null, emptySet()).apps.actionsStream(app = app, id = id)
+
+    /**
      * An app's ABI
      *
      * The ABI its bundle embeds: methods, events, errors and state. `abi` is the bundle's own document, free-form here: its format is the ABI's, not this API's.

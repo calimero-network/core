@@ -675,6 +675,11 @@ class AppOrigins(DeepCase):
         self.check(w, s)
 
 
+not_covered("Apps", "Watching an action's live answer (`GET /apps/{app}/actions/{id}/stream`)",
+            "it is held in memory on the node running the action and never logged, stored or replicated, so a roll "
+            "has nothing to carry: the restart closes the streams and the subscriber opens them again. "
+            "`action_streams::tests` and the `it` tests `action_streams::` cover it on one build")
+
 not_covered("Apps", "Only an owner or admin of an app's organization approves its upgrades, runs and upgrade keys "
             "(`SystemState::approves_upgrades`, `owner_approves` on `UpgradeApp`, `StartUpgradeRun` and `CreateApiKey`)",
             "it changes who may, not a stored shape: an entry without `owner_approves` reads and replays as it applied "

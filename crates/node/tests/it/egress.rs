@@ -22,7 +22,7 @@ const PACKAGE: &str = "com.calimero.v2-kv";
 
 /// A cluster whose operator allows the echo host, and Alice's instance of a release that
 /// declares it, its key set, with the prefix approved by her organization.
-async fn approved_app() -> (Cluster, Client, SoftAuthenticator, String, String) {
+pub(crate) async fn approved_app() -> (Cluster, Client, SoftAuthenticator, String, String) {
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
     let signer = calimero_bundle::derive_signer_id_did_key(publisher.verifying_key().as_bytes());
     let settings = calimero_outbound::OutboundSettings {

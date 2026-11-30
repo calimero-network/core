@@ -7,6 +7,7 @@ pub fn chat(ctx: &mut ActionCtx, request: &Prompt) -> Result<Answer, Error>
 ```
 
 `chat` posts the prompt to `https://cloud-api.near.ai/v1/chat/completions` with `content-type: application/json` and an `idempotency-key` hashed from the app, the action and the request body: the same on every retry of the action, different across apps and prompts.
+It also sends `calimero-stream: chat-completions`, so the node streams the answer and whoever started the action can watch it arrive ([Watching an action](https://calimero-network.github.io/core/protocol/execution/#watching-an-action)); `chat` still returns the whole `Answer`.
 It never sends a key: the node attaches the instance's `NEAR_AI_API_KEY` through the manifest's credential binding, and the app never sees it.
 What an app keeps, who may ask and how much stay the app's own.
 
