@@ -119,6 +119,9 @@ struct JobNode {
     /// The output segments answered, as (output, segment), and the longest answer (feature `testing`).
     #[cfg(feature = "testing")]
     output_log: Mutex<(Vec<(usize, usize)>, usize)>,
+    /// The load signature each load request carried, `None` for none (feature `testing`).
+    #[cfg(feature = "testing")]
+    load_signatures: Mutex<Vec<Option<String>>>,
 }
 
 impl JobNode {
@@ -212,6 +215,13 @@ impl RunningJob {
         locked(&self.job.output_log).0.clone()
     }
 
+    /// The load signature each load request carried so far. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn load_signatures_seen(&self) -> Vec<Option<String>> {
+        locked(&self.job.load_signatures).clone()
+    }
+
     /// The most bytes one output answer held. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -298,6 +308,8 @@ pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
         finish_input_fails: AtomicBool::new(false),
         #[cfg(feature = "testing")]
         output_log: Mutex::default(),
+        #[cfg(feature = "testing")]
+        load_signatures: Mutex::default(),
     });
     let router = Router::new()
         .route("/health", get(health))
@@ -451,6 +463,8 @@ async fn load(
     let signature = headers
         .get(LOAD_SIGNATURE_HEADER)
         .map(|v| v.to_str().unwrap_or_default());
+    #[cfg(feature = "testing")]
+    locked(&job.load_signatures).push(signature.map(str::to_owned));
     admission::admit_load(&job.config, signature)?;
     #[cfg(feature = "testing")]
     if job.frozen.load(Ordering::Relaxed) {

@@ -178,8 +178,6 @@ pub struct JobPeer {
     pub doc: AttestationDoc,
     /// The sealed channel pinned to `transport_key`.
     pub channel: Arc<SealedTransport>,
-    /// The cluster identity's signature that lets this node ask the job node for its load.
-    pub load_signature: String,
 }
 
 #[derive(Deserialize)]
@@ -319,7 +317,6 @@ impl Node {
                 crate::peer_tls::peer_client(&self.config.tls_extra_roots).build()?,
                 transport_key,
             )),
-            load_signature: self.sign_load(id),
         })
     }
 
@@ -375,7 +372,7 @@ impl Node {
                 peer,
                 Method::GET,
                 "job/load",
-                &[(job_wire::LOAD_SIGNATURE_HEADER, &peer.load_signature)],
+                &[],
                 Vec::new(),
                 MAX_JOB_RESPONSE_BYTES,
             )

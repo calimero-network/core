@@ -42,9 +42,9 @@ pub(super) fn admit_bundle(
 
 /// Accepts a load request that carries no signature, which a leader of the release before this
 /// one sends, or one the cluster identity signed for this node.
-/// A later release refuses the unsigned request, once no such leader remains.
 pub(super) fn admit_load(config: &JobConfig, signature: Option<&str>) -> Result<(), ApiError> {
     let Some(signature) = signature else {
+        // shortcut: an unsigned request is answered for N-1 leaders; refuse it once no leader of the previous release remains.
         return Ok(());
     };
     forbid_unless(
