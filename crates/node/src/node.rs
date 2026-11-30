@@ -870,6 +870,34 @@ impl ReadRounds {
     }
 }
 
+/// A system-family group's read index as its leader answers a peer
+/// (`internal/system/index`, `internal/session/index`, `internal/tenant/index`): its applied
+/// index once it confirmed it leads, from a round of `rounds` begun after the request arrived,
+/// so the peers asking at the same moment and this node's own access checks share one
+/// confirmation instead of each running one. As fresh as a round of its own: any round begun
+/// after the request arrived names an index at or past every write committed before it
+/// ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)).
+///
+/// A node whose metrics say it does not lead answers from a round of its own (`NotLeader` at
+/// once, naming the leader) before it joins the rounds: its own callers' round may be forwarding
+/// to the peer asking here, which would wait on this one in turn, as `internal/app/index` does.
+/// A shared round no leader answered is tried once on its own, for the reason it gives.
+async fn led_read_index(g: &Group<SystemMachine>, rounds: &ReadRounds) -> Result<u64, WriteError> {
+    if !g.status().is_leader {
+        return g.read_strong(|_, applied| applied).await;
+    }
+    let shared = rounds
+        .round(
+            Duration::ZERO,
+            Box::pin(async { g.read_strong(|_, applied| applied).await.ok() }),
+        )
+        .await;
+    match shared {
+        Some(index) => Ok(index),
+        None => g.read_strong(|_, applied| applied).await,
+    }
+}
+
 /// What a tenant group's backup holds that root's mirror does not: its pending
 /// invites (by key) and the proofs it used.
 pub(crate) type TenantRestore = (Vec<(String, crate::types::Invite)>, Vec<String>);
@@ -1995,12 +2023,42 @@ impl Node {
     }
 
     /// This node's applied index of organization `org`'s tenant group, once it confirmed it
-    /// leads that group: what `internal/tenant/index` answers a peer.
+    /// leads that group: what `internal/tenant/index` answers a peer, from a round shared
+    /// with the others asking at the same moment ([`led_read_index`]).
     pub(crate) async fn tenant_read_index(&self, org: &str) -> Result<u64, WriteError> {
         let g = self
             .hosted_tenant(org)
             .ok_or_else(|| WriteError::Unavailable("no such tenant group here".into()))?;
-        g.read_strong(|_, applied| applied).await
+        led_read_index(&g, &self.tenant_round(org)).await
+    }
+
+    /// This node's applied index of session group `k`, once it confirmed it leads that
+    /// group: what `internal/session/index` answers a peer, from a round shared with the
+    /// others asking at the same moment ([`led_read_index`]).
+    pub(crate) async fn session_read_index(&self, k: u32) -> Result<u64, WriteError> {
+        let (Some(g), Some(rounds)) = (self.hosted_session(k), self.session_reads.get(k as usize))
+        else {
+            return Err(WriteError::Unavailable("no such session group here".into()));
+        };
+        led_read_index(&g, rounds).await
+    }
+
+    /// This node's applied index of the root system group, once it confirmed it leads it:
+    /// what `internal/system/index` answers a peer, from a round shared with this node's
+    /// own access checks and the other peers asking at the same moment ([`led_read_index`]).
+    pub(crate) async fn system_read_index(&self) -> Result<u64, WriteError> {
+        led_read_index(&self.system, &self.sys_reads).await
+    }
+
+    /// The read-index rounds of organization `org`'s tenant group on this node.
+    fn tenant_round(&self, org: &str) -> Arc<ReadRounds> {
+        Arc::clone(
+            self.tenant_reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(org.to_owned())
+                .or_default(),
+        )
     }
 
     /// A read-index round on organization `org`'s tenant group: its leader's applied index once
@@ -2048,13 +2106,7 @@ impl Node {
         let Some(g) = self.hosted_tenant(org) else {
             return false;
         };
-        let rounds = Arc::clone(
-            self.tenant_reads
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .entry(org.to_owned())
-                .or_default(),
-        );
+        let rounds = self.tenant_round(org);
         let deadline = tokio::time::Instant::now() + self.config.read_wait;
         loop {
             let read = async {

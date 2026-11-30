@@ -927,7 +927,8 @@ async fn internal_blob_pin(
     Ok(Json(json!({ "token": token })))
 }
 
-/// The system leader's applied index, once it confirmed it leads.
+/// The system leader's applied index, once it confirmed it leads (`Node::system_read_index`:
+/// peers asking at the same moment share one confirmation).
 async fn internal_system_index(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -935,8 +936,7 @@ async fn internal_system_index(
 ) -> ApiResult {
     let _caller = peer(&node, &headers, key).await?;
     let index = node
-        .system
-        .read_strong(|_, applied| applied)
+        .system_read_index()
         .await
         .map_err(|e| ApiError::unavailable(&e.to_string()))?;
     Ok(Json(json!({ "index": index })))
@@ -956,11 +956,11 @@ async fn internal_session_index(
     Json(body): Json<SessionIndexBody>,
 ) -> ApiResult {
     let _caller = peer(&node, &headers, key).await?;
-    let g = node
-        .hosted_session(body.shard)
-        .ok_or_else(|| ApiError::not_found("no such session group here"))?;
-    let index = g
-        .read_strong(|_, applied| applied)
+    if node.hosted_session(body.shard).is_none() {
+        return Err(ApiError::not_found("no such session group here"));
+    }
+    let index = node
+        .session_read_index(body.shard)
         .await
         .map_err(|e| ApiError::unavailable(&e.to_string()))?;
     Ok(Json(json!({ "index": index })))
