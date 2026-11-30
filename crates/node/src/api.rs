@@ -1917,7 +1917,10 @@ async fn gate(
     method: &str,
     write: bool,
 ) -> Result<Principal, ApiError> {
-    let p = credential(node, headers).await?;
+    // The organization's own state (members, roles, teams) lives in its tenant group, which
+    // root's round in `credential` does not cover: both rounds run together.
+    let (p, _org_fresh) = tokio::join!(credential(node, headers), node.org_fresh(&app.org));
+    let p = p?;
     if p.as_ref().is_some_and(Principal::upgrade_key) {
         return Err(upgrade_key_only());
     }

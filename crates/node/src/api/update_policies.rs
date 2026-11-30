@@ -119,7 +119,7 @@ pub(crate) async fn set_upgrade_policy(
     node.require_features(&[Feature::UpgradePolicies]).await?;
     let args = crate::system::upgrade_policy_args(app, policy.as_ref());
     let consent = org_consent(node, p, org, "__set_upgrade_policy", &args, confirm).await?;
-    let standing = node.standing(org, &[&actor]);
+    let standing = node.standing(org, &[&actor]).await;
     Ok(Json(
         node.sys_write(&SystemCmd::SetUpgradePolicy {
             org: org.to_owned(),
@@ -256,13 +256,15 @@ pub(crate) async fn approve_upgrade(
             .and_then(|o| o.pending_upgrades.get(&app.app_id))
             .map(|p| p.by.clone())
     });
-    let standing = node.standing(
-        &app.org,
-        &[actor.as_str()]
-            .into_iter()
-            .chain(first_by.as_deref())
-            .collect::<Vec<_>>(),
-    );
+    let standing = node
+        .standing(
+            &app.org,
+            &[actor.as_str()]
+                .into_iter()
+                .chain(first_by.as_deref())
+                .collect::<Vec<_>>(),
+        )
+        .await;
     let pending = node.sys_with_org(&app.org, |s, o| {
         s.orgs
             .get(&app.org)

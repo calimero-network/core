@@ -1063,6 +1063,8 @@ async fn app_delete(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     let app = node.app(&app_id).await?;
+    // The organization's own state is judged below: as of a round of its tenant group.
+    let _org_fresh = node.org_fresh(&app.org).await;
     p.within(&node, &app)?;
     let (instance, unit, logged) = node.sys(|s| {
         (
@@ -1118,6 +1120,8 @@ async fn app_get(
         node.sys_fresh().await;
     }
     let app = node.app(&app_id).await?;
+    // The organization's own state is judged below: as of a round of its tenant group.
+    let _org_fresh = node.org_fresh(&app.org).await;
     if let Some(p) = &p {
         p.within(&node, &app)?;
     }
@@ -1196,6 +1200,8 @@ async fn app_invite_create(
     let actor = p.account()?;
     node.sys_fresh_from(p.sys_index).await;
     let app = node.app(&app_id).await?;
+    // The organization's own state is judged below: as of a round of its tenant group.
+    let _org_fresh = node.org_fresh(&app.org).await;
     refuse_app_invite(&node, &app, &actor)?;
     let ttl = body.ttl_secs.unwrap_or(7 * 24 * 3600);
     let uses = body.uses.unwrap_or(1);
@@ -1291,6 +1297,8 @@ async fn app_invite_list(
     let actor = p.account()?;
     node.sys_fresh_from(p.sys_index).await;
     let app = node.app(&app_id).await?;
+    // The organization's own state is judged below: as of a round of its tenant group.
+    let _org_fresh = node.org_fresh(&app.org).await;
     p.within(&node, &app)?;
     let now = now_secs();
     let org = node.org_of(&app.org);
@@ -1331,6 +1339,8 @@ async fn app_invite_revoke(
     let actor = p.account()?;
     node.sys_fresh_from(p.sys_index).await;
     let app = node.app(&app_id).await?;
+    // The organization's own state is judged below: as of a round of its tenant group.
+    let _org_fresh = node.org_fresh(&app.org).await;
     let org = node.org_of(&app.org);
     let visible = node.sys(|s| {
         s.app_invites.get(&key).is_some_and(|i| {
@@ -1393,6 +1403,8 @@ async fn app_access(
     let p = person(&node, &headers).await?;
     let account = p.account()?;
     let app = node.app(&app_id).await?;
+    // The organization's own state is judged below: as of a round of its tenant group.
+    let _org_fresh = node.org_fresh(&app.org).await;
     p.within(&node, &app)?;
     // A package-bound session moves its package's app between its package's
     // teams only (a channel made private, or back to the app team).
@@ -1460,6 +1472,8 @@ async fn app_transfer(
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     let app = node.app(&app_id).await?;
+    // The organization's own state is judged below: as of a round of its tenant group.
+    let _org_fresh = node.org_fresh(&app.org).await;
     if !{
         let org = node.org_of(&app.org);
         node.sys(|s| {
@@ -1543,6 +1557,8 @@ async fn app_move(
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     let app = node.app(&app_id).await?;
+    // The organization's own state is judged below: as of a round of its tenant group.
+    let _org_fresh = node.org_fresh(&app.org).await;
     if !{
         let org = node.org_of(&app.org);
         node.sys(|s| {
@@ -1655,6 +1671,8 @@ async fn app_metadata(
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
     let app = node.app(&app_id).await?;
+    // The organization's own state is judged below: as of a round of its tenant group.
+    let _org_fresh = node.org_fresh(&app.org).await;
     p.within(&node, &app)?;
     p.settings_write()?;
     let org = node.org_of(&app.org).map(Box::new);
@@ -2056,6 +2074,8 @@ async fn secrets_gate(
         signed_in(node, headers).await?
     };
     let app = node.app(&app_id).await?;
+    // The organization's own state is judged below: as of a round of its tenant group.
+    let _org_fresh = node.org_fresh(&app.org).await;
     p.within(node, &app)?;
     if !manages_app(node, &app, p.caller.account()) {
         let refused = ApiError::forbidden(
@@ -2353,6 +2373,8 @@ async fn app_link(
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     let app = node.app(&app_id).await?;
+    // The organization's own state is judged below: as of a round of its tenant group.
+    let _org_fresh = node.org_fresh(&app.org).await;
     let target = node.app(&target_id).await?;
     let aorg = node.org_of(&app.org);
     let torg = node.org_of(&target.org);
@@ -2427,6 +2449,8 @@ async fn app_unlink(
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     let app = node.app(&app_id).await?;
+    // The organization's own state is judged below: as of a round of its tenant group.
+    let _org_fresh = node.org_fresh(&app.org).await;
     if !{
         let org = node.org_of(&app.org);
         node.sys(|s| {

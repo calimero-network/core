@@ -42,7 +42,7 @@ async fn org_members(
             "the member listing is `?detail=security`",
         ));
     }
-    node.sys_fresh_from(p.sys_index).await;
+    node.org_fresh_from(p.sys_index, &org).await;
     let now = now_secs();
     let org_rec = node.org_of(&org);
     let used = session_use(&node, now);
@@ -283,7 +283,7 @@ async fn org_get(
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    node.org_fresh_from(p.sys_index, &org).await;
     let o = node
         .org_of(&org)
         .ok_or_else(|| ApiError::not_found("no such organization"))?;
@@ -475,7 +475,7 @@ pub(crate) async fn rename_org(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    node.org_fresh_from(p.sys_index, &org).await;
     let role = node.sys_org(&org, |s| s.orgs.get(&org).and_then(|o| o.role(&actor)));
     let Some(role) = role else {
         return Err(ApiError::not_found("no such organization"));
@@ -540,7 +540,7 @@ pub(crate) async fn set_all_apps(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    node.org_fresh_from(p.sys_index, &org).await;
     let role = node.sys_org(&org, |s| s.orgs.get(&org).and_then(|o| o.role(&actor)));
     let Some(role) = role else {
         return Err(ApiError::not_found("no such organization"));
@@ -980,7 +980,7 @@ async fn team_get(
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    node.org_fresh_from(p.sys_index, &org).await;
     let v = node
         .sys_with_org(&org, |s, o| {
             let o = o?;
@@ -1028,7 +1028,7 @@ async fn team_update(
         && body.parent.is_none()
         && body.metadata.is_none()
     {
-        node.sys_fresh_from(p.sys_index).await;
+        node.org_fresh_from(p.sys_index, &org).await;
         let sees = node.sys(|s| {
             s.orgs
                 .get(&org)
@@ -1405,7 +1405,7 @@ async fn org_settings(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    node.org_fresh_from(p.sys_index, &org).await;
     let org_rec = node.org_of(&org);
     let (member, admin) = node.sys(|s| {
         (
@@ -1545,7 +1545,7 @@ async fn invite_list(
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    node.org_fresh_from(p.sys_index, &org).await;
     let now = now_secs();
     let org_rec = node.org_of(&org);
     // The invite records live in the organization's tenant group (written there
@@ -1589,7 +1589,7 @@ pub(crate) async fn revoke_invite(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    node.org_fresh_from(p.sys_index, &org).await;
     let org_rec = node.org_of(&org);
     let visible = node.sys_org(&org, |s| {
         s.invites
@@ -1625,7 +1625,7 @@ async fn app_team_list(
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    node.org_fresh_from(p.sys_index, &org).await;
     let v = node
         .sys(|s| {
             let o = s.orgs.get(&org)?;
@@ -1704,7 +1704,7 @@ async fn app_teams_scope(
     features.push(Feature::ScopeByRelease);
     node.require_features(&features).await?;
     // Before the passkey, as apply answers it: a package the actor may not use is missing.
-    node.sys_fresh_from(p.sys_index).await;
+    node.org_fresh_from(p.sys_index, &org).await;
     let unusable = node.sys(|s| {
         body.apps
             .iter()
@@ -1746,7 +1746,7 @@ async fn org_usage(
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh().await;
+    node.org_fresh_from(None, &org).await;
     let (role, apps, quotas) = node.sys_with_org(&org, |s, o| {
         (
             o.and_then(|o| o.role(&account)),

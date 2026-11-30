@@ -129,6 +129,16 @@ pub(crate) enum ShardId {
     Session(u32),
 }
 
+impl ShardId {
+    /// The organization whose tenant group this is; `None` for root and a session group.
+    pub(crate) fn tenant_org(&self) -> Option<OrgId> {
+        match self {
+            Self::Tenant(org) => Some(org.clone()),
+            Self::Root | Self::Session(_) => None,
+        }
+    }
+}
+
 /// The scope a system command acts on, read from the command itself. Some
 /// commands name their organization directly ([`Scope::Org`]); others name an
 /// app or an app invite whose **owning organization is the tenant**, read from

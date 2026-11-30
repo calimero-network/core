@@ -17894,3 +17894,38 @@ fn a_tenant_takes_roots_marks_from_the_entry_that_syncs_them() {
     assert!(e.to_string().contains("tenant group"), "{e}");
     assert!(lagging.state.cluster_version.is_none());
 }
+
+/// On an organization's own tenant group a governance command is judged by the
+/// organization's record there, never by the standing it carries: that standing was read
+/// at propose, and the tenant's record is at least as new (an admin demoted meanwhile
+/// is a member). Root, which holds no authoritative record, judges by the standing.
+#[test]
+fn a_carried_standing_is_ignored_on_the_organizations_own_tenant() {
+    let org = |role: &str| -> crate::types::Org {
+        serde_json::from_value(json!({
+            "orgId": "acme",
+            "name": "Acme",
+            "members": { "alice": role },
+            "teams": {},
+        }))
+        .unwrap()
+    };
+    let carried = org("admin");
+    let mut tenant = SystemMachine::new(
+        String::new(),
+        super::shard::ShardId::Tenant("acme".to_owned()),
+    );
+    let _prev = tenant.state.orgs.insert("acme".into(), org("member"));
+    let judged = tenant.state.org_judged("acme", Some(&carried)).unwrap();
+    assert_eq!(judged.role("alice"), Some(OrgRole::Member));
+    // Restored from a checkpoint, it still knows whose tenant it is.
+    let data = calimero_log::Machine::snapshot(&tenant).unwrap();
+    calimero_log::Machine::restore(&mut tenant, &data).unwrap();
+    let judged = tenant.state.org_judged("acme", Some(&carried)).unwrap();
+    assert_eq!(judged.role("alice"), Some(OrgRole::Member));
+
+    let mut root = SystemMachine::root(String::new());
+    let _prev = root.state.orgs.insert("acme".into(), org("member"));
+    let judged = root.state.org_judged("acme", Some(&carried)).unwrap();
+    assert_eq!(judged.role("alice"), Some(OrgRole::Admin));
+}

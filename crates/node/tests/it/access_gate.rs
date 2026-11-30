@@ -504,6 +504,83 @@ async fn a_revocation_holds_on_a_follower_that_has_not_applied_it_yet() {
     assert_eq!(err.code(), Some("NOT_FOUND"), "{err}");
 }
 
+/// A member removed from an organization through the leader no longer reaches the
+/// organization's apps through a follower whose tenant group has not applied the removal: the
+/// organization's membership lives in its tenant group, so the gate's fresh read must
+/// cover that group, not only root.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_removed_from_the_org_does_not_reach_its_app_on_a_follower_behind() {
+    let c = ProxiedCluster::start().await;
+    let leader = c.system_leader();
+    let (alice, mut a) = signed_up(&c, leader, "alice").await;
+    let (bob, mut b) = signed_up(&c, leader, "bob").await;
+    let bob_id = bob.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let org = shared_org(&alice, &mut a, &bob).await;
+    let follower = c.follower_of(&org).await;
+    let bob = c.client(follower);
+    let _s = bob.sign_in(&mut b).await.unwrap();
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let created = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": bundle, "org": org })))
+        .await
+        .map(wire)
+        .unwrap();
+    let app = created["appId"].as_str().unwrap().to_owned();
+    let _ok = alice
+        .apps()
+        .access(&app, vec![typed(json!({ "kind": "org" }))])
+        .await
+        .unwrap();
+    let follower_node = &c.nodes[follower].node;
+    let member = |n: &calimero_node::Node| {
+        n.org_of(&org)
+            .is_some_and(|o| o.members.contains_key(bob_id.as_str()))
+    };
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the follower holds Bob as a member",
+        || member(follower_node),
+    )
+    .await;
+    let read = read_k(&bob, &app).await;
+    assert!(read.is_ok(), "a member reaches it: {read:?}");
+
+    // Hold the follower's applies of the tenant group only (root goes on), remove Bob
+    // through the leader, read through the follower.
+    let dir = follower_node.config.data_dir.clone();
+    let tenant = follower_node.sys(|s| s.tenant_groups[&org]);
+    calimero_log::testing::hold_apply(&dir, tenant);
+    let _ok = alice
+        .orgs()
+        .remove_member(&org, &bob_id, Some(&mut a))
+        .await
+        .unwrap();
+    assert!(
+        member(follower_node),
+        "the follower must still hold Bob as a member"
+    );
+    let call = tokio::spawn({
+        let app = app.clone();
+        async move { read_k(&bob, &app).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    calimero_log::testing::release_apply(&dir, tenant);
+    let read = call.await.unwrap();
+    assert!(
+        read.is_err(),
+        "a removal committed before the request must hold: {read:?}"
+    );
+}
+
 /// The owner and admin checks a route makes after `gate` (`manages_app`,
 /// `may_handle_files`, `read_only_in`) judge the app record as of `gate`'s read-index
 /// round, not a copy the handler read before it, so a follower behind never judges by the

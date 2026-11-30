@@ -328,7 +328,7 @@ async fn app_undo(
         body.confirm,
     )
     .await?;
-    let standing = node.standing(&app.org, &[&actor]);
+    let standing = node.standing(&app.org, &[&actor]).await;
     let out = node
         .sys_write(&SystemCmd::UndoUpgrade {
             app_id: app.app_id.clone(),

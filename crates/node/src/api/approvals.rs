@@ -84,7 +84,7 @@ pub(crate) async fn set_release_approval(
         json!({ "version": body.version })
     };
     let consent = consent(node, p, &subject, method, &args, body.confirm).await?;
-    let standing = scope_standing(node, &scope, &account);
+    let standing = scope_standing(node, &scope, &account).await;
     Ok(Json(
         node.sys_write(&SystemCmd::SetReleaseApproval {
             scope,
@@ -187,9 +187,12 @@ pub(crate) async fn set_outbound_approval(
     if let crate::system::ReleaseScope::Org { org } = &scope {
         let _new = orgs.insert(org.clone());
     }
-    let standings = orgs
-        .iter()
-        .filter_map(|o| node.standing(o, &[&account]).map(|b| *b))
+    let me = [account.as_str()];
+    let standings = futures_util::future::join_all(orgs.iter().map(|o| node.standing(o, &me)))
+        .await
+        .into_iter()
+        .flatten()
+        .map(|b| *b)
         .collect();
     let reads_version = outbound_release_fresh(node, &body.package, &account).map(|v| v.version);
     Ok(Json(
@@ -222,13 +225,13 @@ async fn org_outbound_approval(
 /// again (`SetOutboundApproval`).
 /// The actor's standing in the organization an org-scoped approval names
 /// (`Node::standing`), for the command to carry to root; none for the cluster's.
-fn scope_standing(
+async fn scope_standing(
     node: &Node,
     scope: &crate::system::ReleaseScope,
     account: &str,
 ) -> Option<Box<crate::types::Org>> {
     match scope {
-        crate::system::ReleaseScope::Org { org } => node.standing(org, &[account]),
+        crate::system::ReleaseScope::Org { org } => node.standing(org, &[account]).await,
         crate::system::ReleaseScope::Cluster => None,
     }
 }
@@ -308,7 +311,7 @@ pub(crate) async fn set_egress(
         body.confirm,
     )
     .await?;
-    let standing = node.standing(&org, &[&account]);
+    let standing = node.standing(&org, &[&account]).await;
     Ok(Json(
         node.sys_write(&SystemCmd::SetEgress {
             org,

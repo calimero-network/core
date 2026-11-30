@@ -937,6 +937,13 @@ pub struct SystemState {
     pub refresh: BTreeMap<String, RefreshRecord>,
     pub revoked_sessions: BTreeSet<String>,
     pub orgs: BTreeMap<OrgId, Org>,
+    /// The organization whose tenant group holds this state; `None` on root and on a
+    /// session group. Not replicated: each machine knows its own shard
+    /// (`SystemMachine::role`), and sets it at start and on every restore. On its own
+    /// tenant an organization's record is the authority, so a governance command is
+    /// judged by it, never by the standing it carries ([`Self::org_judged`]).
+    #[serde(skip)]
+    pub(crate) own_org: Option<OrgId>,
     /// Root-owned: the system shard that carries each organization's own state.
     /// An org's tenant group is allocated from `next_group` when the org is
     /// created and dropped when it is deleted, so a tenant's control plane lives
@@ -4647,10 +4654,14 @@ impl SystemState {
     /// ([`crate::types::Org::standing_of`], read from the organization's tenant
     /// group at propose) when it is this organization's, else this state's own
     /// copy, when no standing is carried. A standing of another
-    /// organization is never used.
+    /// organization is never used, nor any standing on the organization's own tenant
+    /// group, whose record is newer than one read at propose.
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>)
     #[must_use]
     pub fn org_judged<'a>(&'a self, org: &str, standing: Option<&'a Org>) -> Option<&'a Org> {
+        if self.own_org.as_deref() == Some(org) {
+            return self.orgs.get(org);
+        }
         standing
             .filter(|o| o.org_id == org)
             .or_else(|| self.orgs.get(org))
@@ -9405,8 +9416,11 @@ impl SystemMachine {
     /// The system machine of the cluster named `cluster`, serving `role`.
     #[must_use]
     pub(crate) fn new(cluster: String, role: shard::ShardId) -> Self {
+        let mut state = SystemState::default();
+        state.own_org = role.tenant_org();
         Self {
             cluster,
+            state,
             role,
             #[cfg(test)]
             every_shard: EveryShard(false),
@@ -9733,6 +9747,7 @@ impl Machine for SystemMachine {
         } else {
             serde_json::from_slice(data)?
         };
+        self.state.own_org = self.role.tenant_org();
         crate::metrics::system_state_bytes(data.len());
         self.routing.forget();
         Ok(())

@@ -616,6 +616,9 @@ pub struct Node {
     /// Each session group's read-index rounds, shared by the callers that
     /// arrive together and leased as root's are (`ReadRounds`), by shard.
     session_reads: Vec<ReadRounds>,
+    /// Each organization's tenant read-index rounds, shared by the callers that arrive
+    /// together and leased as root's are (`ReadRounds`), by organization.
+    tenant_reads: Mutex<HashMap<crate::types::OrgId, Arc<ReadRounds>>>,
     /// On the founder of a cluster founded again from its backups: each
     /// organization's pending invites and used proofs from its tenant group's
     /// backup, written back (`RestoreTenant`) once its tenant group is seeded.
@@ -1273,6 +1276,7 @@ impl Node {
             session_reads: (0..crate::system::shard::SESSION_SHARDS)
                 .map(|_| ReadRounds::default())
                 .collect(),
+            tenant_reads: Mutex::default(),
             inflight,
             apps: RwLock::new(HashMap::new()),
             wasm,
@@ -1671,7 +1675,14 @@ impl Node {
     /// (`SystemState::org_judged`;
     /// <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     #[must_use]
-    pub(crate) fn standing(&self, org: &str, accounts: &[&str]) -> Option<Box<crate::types::Org>> {
+    pub(crate) async fn standing(
+        &self,
+        org: &str,
+        accounts: &[&str],
+    ) -> Option<Box<crate::types::Org>> {
+        // As of a round of the organization's tenant group: a demotion committed there
+        // before the request is in the standing the command carries.
+        let _fresh = self.org_fresh(org).await;
         self.sys_org(org, |s| {
             s.orgs
                 .get(org)
@@ -1705,7 +1716,7 @@ impl Node {
     /// (`SystemState::judged_orgs`;
     /// <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     #[must_use]
-    pub(crate) fn deployment_standings(
+    pub(crate) async fn deployment_standings(
         &self,
         accounts: &[&str],
         deployment: Option<&str>,
@@ -1734,9 +1745,9 @@ impl Node {
             (orgs, offerer)
         });
         let judged: Vec<&str> = accounts.iter().copied().chain(offerer.as_deref()).collect();
-        orgs.iter()
-            .filter_map(|o| self.standing(o, &judged).map(|b| *b))
-            .collect()
+        let standings =
+            futures_util::future::join_all(orgs.iter().map(|o| self.standing(o, &judged))).await;
+        standings.into_iter().flatten().map(|b| *b).collect()
     }
 
     /// The organizations a release serves, each read from its own shard (its
@@ -1961,22 +1972,63 @@ impl Node {
     /// it confirmed it leads (asked of the leader when this node is not it), applied here.
     /// `false` when this node holds no such group or could not catch up within `read_wait`.
     pub(crate) async fn tenant_group_fresh(&self, org: &str) -> bool {
+        self.tenant_fresh_with(org, Duration::ZERO).await
+    }
+
+    /// Organization `org`'s own state, fresh for an access check or a standing a command
+    /// carries: once this node applied a read index of the org's tenant group, taken in a
+    /// round begun after the call (shared with the callers that arrive together, and
+    /// reused within `Config::sys_read_lease` as root's are), so a removal or demotion
+    /// committed there before the request holds. Root's round (`Node::sys_fresh`) does not
+    /// cover it: the organization's members, roles and teams live in its tenant group
+    /// ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)).
+    /// True at once for an organization root names no tenant group for (root holds it).
+    /// Regression: `a_member_removed_from_the_org_does_not_reach_its_app_on_a_follower_behind`.
+    pub(crate) async fn org_fresh(&self, org: &str) -> bool {
+        if !self.sys(|s| s.tenant_groups.contains_key(org)) {
+            return true;
+        }
+        self.tenant_fresh_with(org, self.config.sys_read_lease)
+            .await
+    }
+
+    /// [`Node::sys_fresh_from`] and [`Node::org_fresh`] together: a request about
+    /// organization `org` judged on root and on the organization's tenant group, both as of
+    /// rounds begun after it arrived.
+    pub(crate) async fn org_fresh_from(&self, index: Option<u64>, org: &str) -> bool {
+        let (root, tenant) = tokio::join!(self.sys_fresh_from(index), self.org_fresh(org));
+        root && tenant
+    }
+
+    /// [`Node::tenant_group_fresh`] with a read-index lease of `lease` (zero: a round begun
+    /// after the call).
+    async fn tenant_fresh_with(&self, org: &str, lease: Duration) -> bool {
         let Some(g) = self.hosted_tenant(org) else {
             return false;
         };
+        let rounds = Arc::clone(
+            self.tenant_reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(org.to_owned())
+                .or_default(),
+        );
         let deadline = tokio::time::Instant::now() + self.config.read_wait;
         loop {
-            let index = match g.read_strong(|_, applied| applied).await {
-                Ok(i) => Some(i),
-                Err(WriteError::NotLeader {
-                    leader: Some((id, addr)),
-                }) if id != self.config.node_id && !addr.is_empty() => self
-                    .peer_forward(&addr, "internal/tenant/index", &json!({ "org": org }))
-                    .await
-                    .ok()
-                    .and_then(|v| v["index"].as_u64()),
-                Err(_) => None,
+            let read = async {
+                match g.read_strong(|_, applied| applied).await {
+                    Ok(i) => Some(i),
+                    Err(WriteError::NotLeader {
+                        leader: Some((id, addr)),
+                    }) if id != self.config.node_id && !addr.is_empty() => self
+                        .peer_forward(&addr, "internal/tenant/index", &json!({ "org": org }))
+                        .await
+                        .ok()
+                        .and_then(|v| v["index"].as_u64()),
+                    Err(_) => None,
+                }
             };
+            let index = rounds.round(lease, Box::pin(read)).await;
             if let Some(i) = index {
                 return g.wait_applied(i, self.config.read_wait).await;
             }
