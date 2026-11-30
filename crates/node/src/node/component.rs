@@ -1477,9 +1477,14 @@ impl Node {
     }
 
     /// Propose the latest due slot of each of the app's timers not yet applied
-    /// (one catch-up tick for a gap). Nothing runs before the app is initialized.
+    /// (one catch-up tick for a gap). Nothing runs before the app is initialized; forgotten blobs are
+    /// collected for every app, a compute-only one included.
     async fn tick_app(&self, g: &Arc<Group<AppMachine>>) {
         let id = g.read_local(|m, _| m.app_id.clone());
+        let collect = g.read_local(|m, _| m.state.component.head.collect.clone());
+        if !collect.is_empty() {
+            self.collect_component_blobs(g, collect).await;
+        }
         if self.sys(|s| s.apps.get(&id).is_none_or(|a| !a.components.is_app())) {
             return;
         }
@@ -1494,10 +1499,6 @@ impl Node {
         }) else {
             return;
         };
-        let collect = g.read_local(|m, _| m.state.component.head.collect.clone());
-        if !collect.is_empty() {
-            self.collect_component_blobs(g, collect).await;
-        }
         let Ok(prepared) = self.prepared_for(&bundle).await else {
             return;
         };
