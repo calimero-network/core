@@ -210,6 +210,14 @@ pub struct Config {
     /// Accounts this node creates per minute, a minute's worth at once
     /// (`api::SIGN_UPS_PER_MINUTE` by default; merod's `--sign-ups-per-minute`).
     pub sign_ups_per_minute: u32,
+    /// Anonymous sealed handshakes this node answers per second (`None`:
+    /// `calimero_sealed::server::HANDSHAKES_PER_SECOND`; merod's
+    /// `--sealed-handshakes-per-second`).
+    pub sealed_handshakes_per_second: Option<u32>,
+    /// Client requests this node serves at once; past it a request is answered
+    /// `503` at once rather than queued (0: no bound; merod's
+    /// `--max-inflight-requests`, default `api::MAX_INFLIGHT_REQUESTS`).
+    pub max_inflight_requests: usize,
     /// The mero-tee release and image profile this node runs (TDX only); its
     /// attestation names them so clients can fetch the signed measurements.
     /// On TDX, `run` refuses to start unless the TD's own registers match
@@ -596,6 +604,9 @@ pub struct Node {
     pub config: Config,
     pub engine: Arc<Engine>,
     pub system: Arc<Group<SystemMachine>>,
+    /// The client requests this node serves at once (`Config::max_inflight_requests`;
+    /// `None`: no bound), taken by `api::admit`.
+    pub(crate) inflight: Option<Arc<tokio::sync::Semaphore>>,
     apps: RwLock<HashMap<GroupId, Arc<Group<AppMachine>>>>,
     /// Runs the apps whose bundle is a `calimero:app` component (one wasmtime
     /// engine for all of them); compiled artifacts cached under
@@ -764,9 +775,15 @@ pub struct Node {
     pub checkpoints: Option<Arc<crate::rollback::Checkpoints>>,
     /// The system group's read-index rounds, shared by concurrent `sys_fresh`.
     sys_reads: ReadRounds,
+    /// Each app group's read-index rounds: strong views that arrive together share one
+    /// leadership confirmation (`Node::app_round`).
+    app_reads: Mutex<HashMap<GroupId, Arc<ReadRounds>>>,
     /// Read-index rounds this node began on the system group
     /// (`calimero_system_read_rounds_total`).
     pub sys_rounds: std::sync::atomic::AtomicU64,
+    /// Read-index rounds this node began for the strong views of its apps (`Node::app_round`):
+    /// strong views of one app that arrive together share one.
+    pub app_read_rounds: std::sync::atomic::AtomicU64,
     /// Strong views this replica answered itself, after a read index from
     /// the app's leader (`calimero_replica_strong_views_total`).
     pub replica_strong_views: std::sync::atomic::AtomicU64,
@@ -794,6 +811,39 @@ struct ReadRounds {
     finished: Mutex<(u64, Option<u64>, Option<tokio::time::Instant>)>,
     /// Held for the length of a round.
     turn: tokio::sync::Mutex<()>,
+}
+
+impl ReadRounds {
+    /// The index of a read-index round begun after this caller arrived, shared with the
+    /// callers waiting at the same moment: `read` runs only when no such round finished
+    /// meanwhile. A confirmed index still within `lease` (zero: none) is reused too; a failed
+    /// round (`None`) never is.
+    async fn round(
+        &self,
+        lease: Duration,
+        read: impl std::future::Future<Output = Option<u64>>,
+    ) -> Option<u64> {
+        use std::sync::atomic::Ordering;
+
+        let arrived = self.begun.load(Ordering::SeqCst);
+        let _turn = self.turn.lock().await;
+        let (round, index, at) = *self
+            .finished
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let leased = index.is_some() && !lease.is_zero() && at.is_some_and(|t| t.elapsed() < lease);
+        if round > arrived || leased {
+            return index;
+        }
+        let round = self.begun.fetch_add(1, Ordering::SeqCst) + 1;
+        let index = read.await;
+        *self
+            .finished
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            (round, index, Some(tokio::time::Instant::now()));
+        index
+    }
 }
 
 /// Work that runs to the end in a task of its own, whoever still waits on it.
@@ -1159,10 +1209,13 @@ impl Node {
         let system = engine
             .start_group(SYSTEM_GROUP, SystemMachine::new(config.cluster.clone()))
             .await?;
+        let inflight = (config.max_inflight_requests > 0)
+            .then(|| Arc::new(tokio::sync::Semaphore::new(config.max_inflight_requests)));
         let sealed = Arc::new(calimero_sealed::SealedTransport::generate(
             &calimero_sealed::SealedOptions {
                 required: config.sealed_required,
                 unsealed_paths: vec!["/attestation".into(), "/health".into()],
+                handshakes_per_second: config.sealed_handshakes_per_second,
             },
         ));
         // Compiled components live in the node's data directory, which the host can
@@ -1197,6 +1250,7 @@ impl Node {
             config,
             engine: Arc::clone(&engine),
             system,
+            inflight,
             apps: RwLock::new(HashMap::new()),
             wasm,
             compute_wasm,
@@ -1269,7 +1323,9 @@ impl Node {
             compute: component::ComputeState::default(),
             runs_kick: Arc::new(tokio::sync::Notify::new()),
             sys_reads: ReadRounds::default(),
+            app_reads: Mutex::default(),
             sys_rounds: std::sync::atomic::AtomicU64::new(0),
+            app_read_rounds: std::sync::atomic::AtomicU64::new(0),
             replica_strong_views: std::sync::atomic::AtomicU64::new(0),
             conflicts: std::sync::atomic::AtomicU64::new(0),
             usage: Usage::default(),
@@ -1754,38 +1810,22 @@ impl Node {
     /// The index of a read-index round begun after this caller arrived,
     /// shared with the callers waiting at the same moment (`ReadRounds`).
     async fn sys_round(&self) -> Option<u64> {
-        use std::sync::atomic::Ordering;
-
         #[cfg(feature = "testing")]
-        if self.probes.system_outage.load(Ordering::Relaxed) {
+        if self
+            .probes
+            .system_outage
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             return None;
         }
 
-        let rounds = &self.sys_reads;
-        let arrived = rounds.begun.load(Ordering::SeqCst);
-        let _turn = rounds.turn.lock().await;
-        let (round, index, at) = *rounds
-            .finished
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Reuse the last round's index when a round finished after this caller
         // arrived (callers waiting at the same moment share one round), or when
         // a confirmed index is still within the read-index lease: a check then
-        // serves access from it rather than running a round of its own. A
-        // failed round (no leader, `None`) is never leased; it is tried again.
-        let lease = self.config.sys_read_lease;
-        let leased = index.is_some() && !lease.is_zero() && at.is_some_and(|t| t.elapsed() < lease);
-        if round > arrived || leased {
-            return index;
-        }
-        let round = rounds.begun.fetch_add(1, Ordering::SeqCst) + 1;
-        let index = self.sys_read_index().await;
-        *rounds
-            .finished
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            (round, index, Some(tokio::time::Instant::now()));
-        index
+        // serves access from it rather than running a round of its own.
+        self.sys_reads
+            .round(self.config.sys_read_lease, Box::pin(self.sys_read_index()))
+            .await
     }
 
     /// One read-index round: the system leader's applied index, once it has
@@ -3906,6 +3946,45 @@ impl Node {
             .and_then(|v| v["index"].as_u64())
     }
 
+    /// App group `group`'s read-index rounds, shared by the strong views of its app on this
+    /// node (`ReadRounds`).
+    fn app_round(&self, group: GroupId) -> Arc<ReadRounds> {
+        let mut rounds = self
+            .app_reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(rounds.entry(group).or_default())
+    }
+
+    /// A read index of `g`, the group of `app_id`, begun after this caller arrived and shared
+    /// with the strong views of the app arriving at the same moment: its leader's applied
+    /// index once it confirmed it leads, asked of the leader through `internal/app/index`
+    /// when this node does not lead. `None` when no leader answered; the caller then takes
+    /// the path of one view alone, which reports why.
+    /// ([Strong views](https://calimero-network.github.io/core/protocol/reads/))
+    async fn app_read_round(&self, g: &Group<AppMachine>, app_id: &str) -> Option<u64> {
+        let rounds = self.app_round(g.id());
+        rounds
+            .round(
+                Duration::ZERO,
+                Box::pin(async {
+                    let _prev = self
+                        .app_read_rounds
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    match g.read_strong(|_, applied| applied).await {
+                        Ok(i) => Some(i),
+                        Err(WriteError::NotLeader {
+                            leader: Some((id, addr)),
+                        }) if id != self.config.node_id && !addr.is_empty() => {
+                            self.app_read_index(&addr, app_id).await
+                        }
+                        Err(_) => None,
+                    }
+                }),
+            )
+            .await
+    }
+
     /// This node's applied index of `app_id`'s group, once it confirmed it
     /// leads it: what `internal/app/index` answers.
     pub async fn app_read_index_here(&self, app_id: &str) -> Result<u64, ApiError> {
@@ -3913,6 +3992,17 @@ impl Node {
         let g = self.replica_group(&app).ok_or_else(|| {
             ApiError::new(421, "NOT_LEADER", "this node holds no replica of the app")
         })?;
+        // Followers asking at the same moment share one confirmation.
+        let shared = self
+            .app_round(g.id())
+            .round(
+                Duration::ZERO,
+                Box::pin(async { g.read_strong(|_, applied| applied).await.ok() }),
+            )
+            .await;
+        if let Some(index) = shared {
+            return Ok(index);
+        }
         g.read_strong(|_, applied| applied)
             .await
             .map_err(|e| match e {
@@ -3999,6 +4089,17 @@ impl Node {
         let app = self.app(&req.app_id).await?;
         if let Some(g) = self.replica_group(&app) {
             if req.strong {
+                // Strong views arriving together share one read index (`Node::app_read_round`).
+                if let Some(index) = Box::pin(self.app_read_round(&g, &req.app_id)).await {
+                    if g.wait_applied(index, self.config.read_wait).await {
+                        if !g.status().is_leader {
+                            let _prev = self
+                                .replica_strong_views
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        return self.view_local(&g, req, searches).await;
+                    }
+                }
                 match g.read_strong(|_, applied| applied).await {
                     Ok(_) => return self.view_local(&g, req, searches).await,
                     Err(WriteError::NotLeader {

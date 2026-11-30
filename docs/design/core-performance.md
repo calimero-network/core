@@ -1,0 +1,135 @@
+# Core performance: the merged list
+
+Two products built on core measured it on 1.0.0-rc.38: Confidential SQL and Confidential Docs (their
+briefs: "Core optimizations from Confidential SQL" and "Core optimizations found while building
+Confidential Docs", 29 November 2026). The system-group sharding work
+([calimero-network/core#5583](https://github.com/calimero-network/core/pull/5583)) measured the cluster's control plane and its behaviour at many organizations and people. This
+note merges the three into one list. Each item is re-measured on current code before it is built,
+and the measurement is recorded here.
+
+## How to measure
+
+- `cargo bench -p calimero-node --bench request_latency -- [--nodes 3] [--clients 1,4,16,64]`:
+  one client, one request at a time, for each kind of request (`me`, a stale and a strong view, a
+  call) on the app's leader and a follower; then writes per second at 1, 4, 16 and 64 writers. With
+  `--urls` it measures a real cluster (`merod local`, or separate machines).
+- `cargo bench -p calimero-node --bench cluster_throughput`: calls per second for one and two apps,
+  and session refreshes, with the system log's entries per second.
+- `cargo bench -p calimero-node --bench scale_load`: many organizations and people, a sign-up rush,
+  then think-time load; `--urls` for a real cluster.
+
+Every figure below is from one 4-core machine with every node in one process (or `merod local`),
+mock attestation and no network. A real cluster adds network latency to each round and TDX to each
+node.
+
+## The list, in order
+
+| # | Item | Source | Status |
+|---|---|---|---|
+| 1 | The ~7 ms every request paid on 3 nodes | Docs 1, SQL 3 | **Fixed on master** (#5511); measured below |
+| 2 | Pipeline writes per app group | Docs 2, SQL 2 | Profiled below; design open |
+| 3 | The per-call cost on one node | Docs 3, SQL 5 | Profiled below (together with 2) |
+| 4 | Pre-initialized component instances | SQL 1 | Not started |
+| 5 | Share leadership rounds for strong app views | SQL 3 | Not started; `ReadRounds::round` is generic now |
+| 6 | A host function for HMAC-SHA256 | Docs 4 | Not started |
+| 7 | A binary log entry format (`ENTRY_FORMAT` 2), then a larger argument cap | SQL 4, SQL 6 | Not started |
+| 8 | Clients send to the leader the `421` names | SQL 6 | Not started |
+| 9 | The test harness copies an app's state per call | Docs 5 | Not started |
+| 10 | Fix the read lease's exchanged-refresh errors before any lease is turned on | scale test | **Fixed** with the sharding ([calimero-network/core#5583](https://github.com/calimero-network/core/pull/5583), `refresh::a_lease_never_hides_the_token_the_last_refresh_issued`) |
+| 11 | Admission control: refuse early (`503`) rather than collapse past saturation | scale test | **Built**: `--max-inflight-requests` (512), jittered client retries |
+| 12 | The sealed handshake cap (100/s per node) and the client's retry of `busy` | scale test | **Built**: `--sealed-handshakes-per-second`, five retries |
+| 13 | The sign-up rate default (30 per node per minute) | scale test | Decision |
+| 14 | Size-aware snapshots (`snapshot_scale_bytes`) are off by default | this note | Measure, then decide |
+| 15 | The system state is one JSON document (~100 MB per 100,000 people) | scale test | Not started |
+
+Decisions rather than tasks (Docs): a JSON type in the app interface; parallel logs within one
+dataset (only on measured need).
+
+## 1. The ~7 ms on 3 nodes: fixed on master
+
+On rc.38 an empty view took 7.5 ms (stale) and 14.2 ms (strong) on 3 nodes against 0.7 ms on one,
+and a single write 8.3 ms. The cause: every Raft heartbeat, including the empty append openraft
+sends to confirm leadership for a fresh read, waited `HEARTBEAT_BATCH_WINDOW` (5 ms) to be batched
+with others before it went out. A stale view still paid one such round (the access check's system
+read index, `Node::sys_fresh`, with the lease at 0); a strong view paid two (that and the app's own).
+
+#5511 (`perf(log): take the read-index confirm off the idle-heartbeat batch window`, merged the
+day rc.38 was tagged, after it) sends a heartbeat at once unless it falls within
+`TICK_COALESCE_GRACE` (10 ms) of the ticker's firing, so idle heartbeats still batch and a read's
+confirm does not wait.
+
+Proof, `request_latency`, 1 client, p50, in process:
+
+| Request | 1 node | 3 nodes, rc.38's window restored | 3 nodes, master | 3 nodes, master, `merod local` |
+|---|---|---|---|---|
+| `me` | 0.28 ms | 7.04 ms | 0.56 ms | 0.61 ms |
+| view, stale | 0.52 ms | 7.48 ms | 0.83 ms | 0.90 ms |
+| view, strong | 0.56 ms | 14.13 ms | 1.07 ms | 1.09 ms |
+| call | 1.24 ms | 8.31 ms | 2.25 ms | 2.23 ms |
+
+Restoring the old window on master (every heartbeat waits 5 ms) reproduces the products' rc.38
+figures to within 0.1 ms. With a 1 s system read lease the 3-node `me` falls from 0.56 to 0.25 ms:
+the access check's round is ~0.3 ms now, not 7.
+
+What remains for the products: move off rc.38. Their write ceiling should rise from ~146/s to
+~500/s on 3 nodes (below).
+
+## 2 and 3. Writes per app group: where each write's time goes
+
+Writes per second on master, one app, `request_latency --clients 1,4,16,64`:
+
+| Writers | 1 node | 3 nodes |
+|---|---|---|
+| 1 | 746 | 333 |
+| 4 | 860 | 422 |
+| 16 | 802 | 511 |
+| 64 | 769 | 435 |
+
+The 3-node ceiling is ~500/s, up from rc.38's 146/s by item 1's fix alone, but it is still flat as
+writers are added: proposals on one group run one at a time (`Group::propose_led_staged` holds the
+proposal lock from the read step through the commit). Timed under that lock (temporary counters,
+removed after measuring), per write:
+
+| Stage, under the proposal lock | 1 node | 3 nodes |
+|---|---|---|
+| Build: read the state, run the guest | 0.23 ms | 0.24 ms |
+| Leader's synced log append (`put_entries`, off the workers) | 0.37 ms | 0.41 ms |
+| Replication round: send, follower's synced append, answer | — | ~0.97 ms |
+| Save the commit index (unsynced) | 0.07 ms | 0.09 ms |
+| Apply on the leader (`apply_batch`, digest, commit) | 0.20 ms | 0.23 ms |
+| Total held | ~1.0 ms | ~1.95 ms |
+
+A synced RocksDB write alone takes ~0.15 ms on this disk; the log append's extra ~0.2 ms is the hop
+to the blocking pool and RocksDB's write path. No single stage dominates: the time is a chain of
+serial steps, half of it the replication round on 3 nodes. So shaving one stage buys little; what
+buys a multiple is overlapping writes, which also lets RocksDB share one sync between them and one
+replication round carry several entries.
+
+### Pipelining: what it takes
+
+openraft 0.9 can submit an entry without waiting for its commit (`Raft::client_write_ff` returns
+the receiver), and it appends entries in the order they are submitted. The proposal lock could
+then be released once entry n is submitted, and entry n+1 built at once. The rules stay:
+
+- Entry n+1 names entry n's log index as its `base_index`. That index is predicted (the last
+  submitted index plus one); a wrong prediction, or entry n committing as `conflict`, makes n+1
+  commit as `conflict` too, and `Node::call` runs it again, as it already does for a deposed leader.
+  Apply's check is unchanged, so no entry-format change and no Feature gate.
+- The hard part is the speculative state: entry n+1 must be built on the state after entry n.
+  The build reads more than rows: the guest's state view (`AppMachine::view`, rows in RocksDB) and
+  blob view, the compute runs (`runs_provider`), the unique-id sequence (`next_id` from the
+  component head), the entry's timestamp (`stamp`) and the idempotency records (a retried call
+  whose first try is still in flight must not run twice). Each needs an overlay of the in-flight
+  entries' effects, in all three logged call paths (`node/component.rs`).
+- A reply is sent only once its own entry commits; idempotency records are written at apply, so
+  they follow commit order.
+- Validation: the seeded fault simulator (`calimero-log`'s `tests/sim.rs`) with pipelining on, the
+  linearizability suite (`rooms_fault.py`), and `request_latency` at 16 and 64 writers.
+
+Expected: the ceiling then set by the build (~0.25–0.35 ms of guest per write, ~3,000/s per app on
+this machine) and by the machine's CPU rather than by the round trip.
+
+## Items not yet measured on master
+
+Items 4 to 15 keep their briefs' evidence (rc.38). Each gets a `request_latency`, `cluster_throughput`
+or `scale_load` run on master before it is built, recorded under its own heading here.

@@ -76,5 +76,6 @@ mod slow_backup;
 mod slow_compile;
 mod slow_disk;
 mod state_caps;
+mod strong_reads;
 mod upgrade_keys;
 mod upgrade_replay;

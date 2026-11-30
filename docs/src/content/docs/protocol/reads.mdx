@@ -186,6 +186,26 @@ A credential that cannot be valid costs no round (`api::credential`, D4): an API
 token its issuer did not sign; a missing key waits (`sys_until`) only when the round did not catch
 up.
 
+### Strong views share their rounds
+
+(`Node::app_read_round`, `Node::app_round`, `ReadRounds::round`.)
+
+A strong view needs a read index of its app's group: the leader confirms it leads and names its
+applied index (asked through `internal/app/index` from a replica that does not lead), and the view
+runs once this replica applied that far.
+Strong views of one app that arrive together share one such round, as `sys_fresh` callers share
+the system group's: a view takes the answer of a round begun after it arrived, never of one already
+under way (that round could predate a write the view must see), so it stays linearizable.
+A leader answering `internal/app/index` shares its rounds the same way, across the replicas
+asking.
+No lease: every view waits for a round of its own or one it joined.
+`Node::app_read_rounds` counts the rounds; with 32 strong views sent together, through the leader
+or through a follower, they are fewer than 32 (`strong_reads::strong_views_sent_together_share_read_index_rounds`;
+32 without the sharing).
+Strong views of one kv app on 3 nodes (one 4-core machine, `request_latency --readers`): 3,425–3,468
+views/s through the leader at 64 readers before, 5,507–5,527 after; 2,915–3,008 through a follower
+before, 5,043–5,148 after; one reader unchanged.
+
 ### Access is judged fresh
 
 Every request carrying a credential, every gated request, an anonymous `GET /apps/{app}` (#4723) and

@@ -153,8 +153,8 @@ const MAX_HEAD_LEN: usize = MAX_FRAME_DATA; // an inner request's head, as large
 /// node-wide because the node cannot tell clients apart: behind a proxy every
 /// connection comes from the proxy. Per-client limits belong where client
 /// addresses are known. It covers anonymous (NK) handshakes only.
-const HANDSHAKES_PER_SECOND: f64 = 100.0;
-const HANDSHAKE_BURST: f64 = 200.0;
+pub const HANDSHAKES_PER_SECOND: f64 = 100.0;
+pub const HANDSHAKE_BURST: f64 = 200.0;
 /// The same for identified (IK) handshakes, the ones peers open, in a bucket of
 /// their own: a flood of anonymous handshakes never keeps a peer from opening
 /// its session.
@@ -184,6 +184,11 @@ pub struct SealedOptions {
     /// Exact paths still served in the clear when sealing is required: what a
     /// client needs before it can seal (the attestation) and health probes.
     pub unsealed_paths: Vec<String>,
+    /// Anonymous handshakes answered per second, node-wide, once the burst is
+    /// spent (`None`: [`HANDSHAKES_PER_SECOND`]); the burst is twice the rate
+    /// (`None`: [`HANDSHAKE_BURST`]). A cluster expecting many people to arrive
+    /// at once (a sign-in rush) raises it.
+    pub handshakes_per_second: Option<u32>,
 }
 
 /// The peer's X25519 public key is a low-order point: every secret with it is known.
@@ -270,8 +275,12 @@ impl SealedTransport {
             public,
             sessions: Mutex::default(),
             handshakes: Mutex::new(HandshakeLimit::full(
-                HANDSHAKES_PER_SECOND,
-                HANDSHAKE_BURST,
+                options
+                    .handshakes_per_second
+                    .map_or(HANDSHAKES_PER_SECOND, f64::from),
+                options
+                    .handshakes_per_second
+                    .map_or(HANDSHAKE_BURST, |r| 2.0 * f64::from(r)),
                 Instant::now(),
             )),
             identified_handshakes: Mutex::new(HandshakeLimit::full(

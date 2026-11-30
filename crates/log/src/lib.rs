@@ -168,6 +168,67 @@ fn at_once<M>(
     }
 }
 
+/// What a pipelined build reads besides the machine ([`Group::propose_pipelined`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Basis {
+    /// The term this node leads in, as [`Group::propose_led`] hands it.
+    pub leadership: Leadership,
+    /// The digest of the state the build reads ([`StateTx::digest`]): the group's applied
+    /// state, or that state with the entries in flight applied ahead of the log.
+    pub digest: [u8; 32],
+}
+
+/// The machine as the entries in flight leave it ([`Group::propose_pipelined`]).
+struct Spec<M> {
+    machine: M,
+    /// Each one's writes, by the index it was predicted to take, oldest first: those of an
+    /// entry the group has applied are dropped, since the database holds them.
+    writes: std::collections::VecDeque<(u64, store::Overlay)>,
+    /// The state's digest after them.
+    digest: StateDigest,
+    /// The index the last of them was predicted to take.
+    last: u64,
+    /// The term they were proposed in.
+    term: u64,
+}
+
+/// What the entries in flight share with the tasks awaiting them.
+struct Pipeline {
+    /// How many are in flight.
+    inflight: watch::Sender<usize>,
+    /// One of them took another index than predicted, failed, or applied otherwise than ahead
+    /// of the log: the machine they leave is wrong, so nothing more is built on it.
+    broken: AtomicBool,
+}
+
+impl Pipeline {
+    fn inflight(&self) -> usize {
+        *self.inflight.borrow()
+    }
+
+    /// Wait until no entry is in flight.
+    async fn drained(&self) {
+        let mut rx = self.inflight.subscribe();
+        let _done = rx.wait_for(|n| *n == 0).await;
+    }
+}
+
+/// The proposal a staged build's read step answered, running its run step if it asked for one.
+fn finish<M, P>(
+    staged: Staged<P>,
+    mut run: impl FnMut(Stage<'_, M, P>) -> Staged<P>,
+) -> Result<Proposal, WriteError> {
+    match staged {
+        Staged::Done(proposal) => Ok(proposal),
+        Staged::Run(handed) => match run(Stage::Run(handed)) {
+            Staged::Done(proposal) => Ok(proposal),
+            Staged::Run(_) => Err(WriteError::Unavailable(
+                "a staged build asked to run twice".into(),
+            )),
+        },
+    }
+}
+
 /// What a step of a staged build answers.
 pub enum Staged<P> {
     /// The proposal.
@@ -262,6 +323,10 @@ pub struct Group<M: Machine> {
     state: GroupState,
     applied_rx: watch::Receiver<u64>,
     propose_lock: Mutex<()>,
+    /// Entries proposed ahead of the log ([`Group::propose_pipelined`]): the machine as they
+    /// leave it, while any is in flight.
+    spec: std::sync::Mutex<Option<Spec<M>>>,
+    pipeline: Arc<Pipeline>,
     /// The term this node last caught up in ([`Group::propose_led`]): it applied
     /// its whole log once after taking the lead in that term. 0: never.
     caught_up: std::sync::atomic::AtomicU64,
@@ -490,21 +555,26 @@ impl<M: Machine> Group<M> {
     where
         F: FnMut(Stage<'_, M, P>) -> Staged<P>,
     {
-        let (staged, applied) = {
+        self.build_with_digest(&mut |stage, _digest| build(stage))
+    }
+
+    /// [`Self::build`], handing each step the digest of the applied state it reads.
+    fn build_with_digest<P, F>(&self, build: &mut F) -> Result<(Proposal, u64), WriteError>
+    where
+        F: FnMut(Stage<'_, M, P>, [u8; 32]) -> Staged<P>,
+    {
+        let (staged, applied, digest) = {
             let st = machine::read_applied(&self.shared)
                 .map_err(|e| WriteError::Unavailable(e.to_string()))?;
             let applied = st.applied_index();
-            (build(Stage::Read(&st.machine, applied)), applied)
+            let digest = st.digest.to_bytes();
+            (
+                build(Stage::Read(&st.machine, applied), digest),
+                applied,
+                digest,
+            )
         };
-        match staged {
-            Staged::Done(proposal) => Ok((proposal, applied)),
-            Staged::Run(handed) => match build(Stage::Run(handed)) {
-                Staged::Done(proposal) => Ok((proposal, applied)),
-                Staged::Run(_) => Err(WriteError::Unavailable(
-                    "a staged build asked to run twice".into(),
-                )),
-            },
-        }
+        Ok((finish(staged, |stage| build(stage, digest))?, applied))
     }
 
     async fn append(&self, cmd: Vec<u8>) -> Result<Proposed, WriteError> {
@@ -540,6 +610,7 @@ impl<M: Machine> Group<M> {
         F: FnMut(&M, u64) -> Proposal,
     {
         let _guard = self.propose_lock.lock().await;
+        self.pipeline.drained().await;
         self.leads_here().await?;
         self.propose_held(|stage| at_once(stage, &mut build)).await
     }
@@ -581,9 +652,230 @@ impl<M: Machine> Group<M> {
         F: FnMut(Stage<'_, M, P>, Leadership) -> Staged<P>,
     {
         let _guard = self.propose_lock.lock().await;
+        self.pipeline.drained().await;
         let leadership = self.led_term().await?;
         self.catch_up(leadership).await?;
         self.propose_held(|stage| build(stage, leadership)).await
+    }
+
+    /// [`Self::propose_led_staged`] without waiting for the commit before the next proposal
+    /// builds: the proposal lock is released once the entry is handed to Raft, and the next
+    /// one builds on a copy of the machine ([`Machine::fork`]) with the entries still in
+    /// flight applied to it ahead of the log. Several entries are then replicated and synced
+    /// together, and a build overlaps the commits before it.
+    /// ([Write path](https://calimero-network.github.io/core/protocol/write-path/))
+    ///
+    /// **The contract.** The builder gets [`Basis::digest`], the digest of the state it reads,
+    /// and must put it in the entry; the machine must apply the entry only on a state of that
+    /// digest ([`StateTx::digest`]) and refuse it otherwise, as it refuses a stale
+    /// `base_index`. Whatever went otherwise than predicted (an entry took another index,
+    /// failed, or was refused, or a leader changed), the state the next entry applies on is
+    /// not the one it was built on, so it is refused too, and every one after it: nothing
+    /// is applied on a state it was not built on. The predicted index is the machine's
+    /// business only through what it writes (an entry that records its own index).
+    ///
+    /// A `Reply` built ahead of the log may rest on entries not committed yet: it waits for
+    /// them, then builds again on the applied state as [`Self::propose_led_staged`] does.
+    /// A machine without [`Machine::fork`] proposes one at a time.
+    pub async fn propose_pipelined<P, F>(&self, mut build: F) -> Result<Proposed, WriteError>
+    where
+        F: FnMut(Stage<'_, M, P>, Basis) -> Staged<P>,
+    {
+        let guard = self.propose_lock.lock().await;
+        let leadership = self.led_term().await?;
+        self.catch_up(leadership).await?;
+        let mut spec = self
+            .spec
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if self.pipeline.inflight() == 0 {
+            // Every entry built ahead has its answer: the applied state holds them.
+            spec = None;
+            self.pipeline.broken.store(false, Ordering::Release);
+        }
+        let stale = spec.as_ref().is_some_and(|s| s.term != leadership.term)
+            || self.pipeline.broken.load(Ordering::Acquire);
+        if stale || spec.is_none() {
+            // Build on the applied state, which must then hold every entry proposed.
+            spec = None;
+            self.pipeline.drained().await;
+            self.pipeline.broken.store(false, Ordering::Release);
+        }
+        let (mut proposal, mut built_at) = match &spec {
+            Some(s) => {
+                let basis = Basis {
+                    leadership,
+                    digest: s.digest.to_bytes(),
+                };
+                let staged = build(Stage::Read(&s.machine, s.last), basis);
+                (finish(staged, |stage| build(stage, basis))?, s.last)
+            }
+            None => self.build_with_digest(&mut |stage, digest| {
+                build(stage, Basis { leadership, digest })
+            })?,
+        };
+        if spec.is_some() && matches!(proposal, Proposal::Reply(_)) {
+            // A reply may rest on entries in flight: once they commit, build again on the
+            // applied state.
+            spec = None;
+            self.pipeline.drained().await;
+            self.pipeline.broken.store(false, Ordering::Release);
+            (proposal, built_at) = self.build_with_digest(&mut |stage, digest| {
+                build(stage, Basis { leadership, digest })
+            })?;
+        }
+        let cmd = match proposal {
+            Proposal::Append(cmd) => cmd,
+            Proposal::Reply(output) => {
+                // A read: confirmed as `propose_held` confirms one.
+                let read = self.confirm_leader().await?;
+                if built_at >= read {
+                    return Ok(Proposed {
+                        index: built_at,
+                        output,
+                        appended: false,
+                    });
+                }
+                match self.build_with_digest(&mut |stage, digest| {
+                    build(stage, Basis { leadership, digest })
+                })? {
+                    (Proposal::Append(cmd), _) => cmd,
+                    (Proposal::Reply(output), applied) => {
+                        return Ok(Proposed {
+                            index: applied,
+                            output,
+                            appended: false,
+                        })
+                    }
+                }
+            }
+        };
+        if cmd.len() > MAX_ENTRY_BYTES {
+            *self
+                .spec
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = spec;
+            return Err(WriteError::TooLarge {
+                size: cmd.len(),
+                max: MAX_ENTRY_BYTES,
+            });
+        }
+        // The index Raft gives it: after the last entry in flight, or after the log.
+        let predicted = match &spec {
+            Some(s) => s.last + 1,
+            None => self.raft().metrics().borrow().last_log_index.unwrap_or(0) + 1,
+        };
+        // Apply it ahead of the log, to a copy of the machine.
+        let (next, ahead_out) = match self.apply_ahead(spec, predicted, &cmd) {
+            Some((next, out)) => (
+                Some(Spec {
+                    term: leadership.term,
+                    ..next
+                }),
+                Some(out),
+            ),
+            None => (None, None),
+        };
+        let rx = match self.raft().client_write_ff(Bytes(cmd)).await {
+            Ok(rx) => rx,
+            Err(e) => return Err(WriteError::Unavailable(e.to_string())),
+        };
+        let pipeline = Arc::clone(&self.pipeline);
+        pipeline.inflight.send_modify(|n| *n += 1);
+        if next.is_none() {
+            // Nothing to build on but the applied state: the next proposal waits for this one.
+            pipeline.broken.store(true, Ordering::Release);
+        }
+        *self
+            .spec
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
+        drop(guard);
+        // Awaited in its own task, so a caller that goes away still settles the count.
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        drop(tokio::spawn(async move {
+            let result = rx.await;
+            let settled = match &result {
+                Ok(Ok(r)) => {
+                    r.log_id.index == predicted && ahead_out.as_deref() == Some(&r.data.0[..])
+                }
+                _ => false,
+            };
+            if !settled {
+                pipeline.broken.store(true, Ordering::Release);
+            }
+            pipeline.inflight.send_modify(|n| *n = n.saturating_sub(1));
+            let _gone = done_tx.send(result);
+        }));
+        match done_rx.await {
+            Ok(Ok(Ok(r))) => Ok(Proposed {
+                index: r.log_id.index,
+                output: r.data.0,
+                appended: true,
+            }),
+            Ok(Ok(Err(ClientWriteError::ForwardToLeader(f)))) => {
+                forward(f.leader_id, f.leader_node)
+            }
+            Ok(Ok(Err(e))) => Err(WriteError::Unavailable(e.to_string())),
+            Ok(Err(_)) | Err(_) => Err(WriteError::Unavailable(
+                "the group's Raft core stopped before the entry committed".into(),
+            )),
+        }
+    }
+
+    /// Apply `cmd` at `index` to a copy of the machine as `on` leaves it (the applied state
+    /// when `None`), ahead of the log: the copy as it leaves it, and the entry's output.
+    /// `None` when the machine does not fork or the copy could not apply it.
+    fn apply_ahead(
+        &self,
+        on: Option<Spec<M>>,
+        index: u64,
+        cmd: &[u8],
+    ) -> Option<(Spec<M>, Vec<u8>)> {
+        let (machine, mut writes, base) = match on {
+            Some(s) => (s.machine, s.writes, s.digest),
+            None => {
+                let st = machine::read_applied(&self.shared).ok()?;
+                let copy = st.machine.fork(self.state.with_overlay(Arc::default()))?;
+                (copy, std::collections::VecDeque::new(), st.digest)
+            }
+        };
+        // The database holds what the group applied already.
+        let applied = self.applied();
+        while writes.front().is_some_and(|(i, _)| *i <= applied) {
+            let _gone = writes.pop_front();
+        }
+        let mut overlay = store::Overlay::new();
+        for (_, w) in &writes {
+            overlay.extend(w.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        let view = self.state.with_overlay(Arc::new(overlay.clone()));
+        let mut machine = machine.fork(view.clone())?;
+        let mut tx = StateTx::at(&view, base);
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            machine.apply(index, cmd, &mut tx)
+        }))
+        .ok()?;
+        let (staged, digest, failed) = tx.into_staged();
+        if failed {
+            return None;
+        }
+        overlay.extend(staged.iter().map(|(k, v)| (k.clone(), v.clone())));
+        writes.push_back((index, staged));
+        let overlay = Arc::new(overlay);
+        // The copy reads its own writes from now on.
+        let machine = machine.fork(self.state.with_overlay(Arc::clone(&overlay)))?;
+        Some((
+            Spec {
+                machine,
+                writes,
+                digest,
+                last: index,
+                term: 0,
+            },
+            out,
+        ))
     }
 
     /// The body of a proposal, with the proposal lock held and leadership checked.
@@ -1363,6 +1655,11 @@ impl Engine {
             state,
             applied_rx,
             propose_lock: Mutex::new(()),
+            spec: std::sync::Mutex::new(None),
+            pipeline: Arc::new(Pipeline {
+                inflight: watch::channel(0).0,
+                broken: AtomicBool::new(false),
+            }),
             caught_up: std::sync::atomic::AtomicU64::new(0),
         });
         // Checked under the lock a removal takes the group out under: a

@@ -297,10 +297,16 @@ pub enum Feature {
     /// ([Compute actions](https://calimero-network.github.io/core/protocol/compute-actions/)).
     /// An earlier release drops the flag and would record them as compute components.
     SandboxRuns,
+    /// `baseDigest` in an app's call entry: the leader builds a call before the calls ahead
+    /// of it commit (`calimero_log::Group::propose_pipelined`), and apply refuses it on a state
+    /// of another digest. An earlier release ignores the field and would apply such a call on
+    /// a state it did not run on. An app's entry, not a system one: the leader pipelines from
+    /// the logged version.
+    PipelinedCalls,
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 64] = [
+pub const FEATURES: [Feature; 65] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -365,6 +371,7 @@ pub const FEATURES: [Feature; 64] = [
     Feature::AppOrigins,
     Feature::XcallKeepsQueue,
     Feature::SandboxRuns,
+    Feature::PipelinedCalls,
 ];
 
 impl Feature {
@@ -436,6 +443,7 @@ impl Feature {
             Self::AppOrigins => "appOrigins",
             Self::XcallKeepsQueue => "xcallKeepsQueue",
             Self::SandboxRuns => "sandboxRuns",
+            Self::PipelinedCalls => "pipelinedCalls",
         }
     }
 
@@ -455,6 +463,7 @@ impl Feature {
                 | Self::MeteredBlobs
                 | Self::XcallBudget
                 | Self::XcallKeepsQueue
+                | Self::PipelinedCalls
         )
     }
 
@@ -526,6 +535,7 @@ impl Feature {
             | Self::AppOrigins
             | Self::XcallKeepsQueue => "1.0.0-rc.39",
             Self::SandboxRuns => "1.0.0-rc.40",
+            Self::PipelinedCalls => "1.0.0-rc.40",
         }
     }
 }
@@ -1569,7 +1579,8 @@ mod tests {
             | Feature::StateCaps
             | Feature::MeteredBlobs
             | Feature::XcallBudget
-            | Feature::XcallKeepsQueue => unreachable!("no system entry names {feature:?}"),
+            | Feature::XcallKeepsQueue
+            | Feature::PipelinedCalls => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big",

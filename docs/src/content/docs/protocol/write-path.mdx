@@ -234,3 +234,36 @@ An entry that commits while a run runs (a barrier, a membership change) now appl
 app's reads go on, where they waited for the whole run before (a reader queued behind the waiting
 apply); the run's entry then fails its `base_index` check and `Node::call` runs it again, its
 synchronous xcalls replayed under their keys.
+
+### Calls overlap their commits
+
+(`calimero_log::Group::propose_pipelined`, `Machine::fork`, `CallEntry::base_digest`,
+`Feature::PipelinedCalls`.)
+
+Taking turns from the read step through the commit held one app to about one call per commit round
+(~2 ms on 3 nodes): the run, the leader's synced append, the round to a follower and the apply ran one
+after another, each a fraction of the time.
+Once the logged cluster version brings `pipelinedCalls`, a call's proposal lock is released when its
+entry is handed to Raft, not when it commits.
+The next call builds on a copy of the app's machine (`AppMachine::fork`: its storage and blobs are
+persistent maps, so the copy shares them until written) with the calls in flight applied to it ahead of
+the log, over the group's rows (`GroupState` with an overlay of the rows those calls wrote, dropped as
+the group applies them).
+So a call's run overlaps the commits before it, and their entries reach the followers and the disk
+together.
+
+The rule that keeps this safe: a call built ahead of the log carries the digest of the state it ran on
+(`baseDigest`, the state digest every replica keeps), and `apply` refuses it (`conflict`) on a state
+of any other digest.
+Whatever goes otherwise than the leader predicted (an entry from elsewhere lands between, an entry
+takes another index than predicted, one is refused, the leader changes), the state the next call
+applies on is not the one it ran on, so that call is refused, and so is every one after it; `Node::call`
+runs each again.
+No call is applied on a state it did not run on.
+A reply built ahead of the log (an idempotent replay, a refusal) may rest on calls not committed yet:
+it waits for them, then builds again on the applied state.
+Timers, actions, uploads and every other entry still build on the applied state, after the calls in
+flight commit.
+Regressions (`crates/log/tests/pipeline.rs`): `pipelined_increments_lose_none`,
+`an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment` (without the digest check, 26 of
+300 increments were lost).

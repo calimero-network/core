@@ -48,6 +48,8 @@ that implements it. A module's own detail is in its `//!` doc. Read
   member of the group. Outbound bytes go only to peers `Node::may_send` allows.
 - **Raft addressee.** Every Raft message names its `target`; any other node refuses it
   `421 NOT_ADDRESSEE`, so a message that reaches a reused address moves no term or log.
+- **Strong views share their rounds.** Strong views of one app that arrive together share one
+  read-index round (`Node::app_read_round`, `ReadRounds::round`), never one begun before they arrived.
 - **Access is judged fresh.** A credentialed or gated request reads the system state at a read
   index (`Node::sys_fresh`), so a removal committed on another node holds at once.
 - **Entry format** (`component::ENTRY_FORMAT`). An entry starting `{"v":N,` is format `N`; no
@@ -70,6 +72,10 @@ that implements it. A module's own detail is in its `//!` doc. Read
   `node::off_workers` (`block_in_place`), so Raft heartbeats and HTTP keep their workers.
 - **Logged runs hold no read lock.** `Group::propose_led_staged` reads the applied state, drops
   the lock, then runs the guest; an entry that commits meanwhile makes the run a `conflict`.
+- **Calls overlap their commits.** Once the logged cluster version brings `PipelinedCalls`, a call
+  builds through `Group::propose_pipelined` on a fork of the app's machine (`AppMachine::fork`)
+  with the calls in flight applied ahead; its entry carries `CallEntry::base_digest`, and apply
+  answers `conflict` on any other state digest, so `Node::call` runs it again.
 - **Disk work leaves the async workers.** Every store write goes through `node::disk::Disk`
   (`Node::disk()`); `crates/node/clippy.toml` disallows the direct `Engine` writes elsewhere.
 - **Bundles are blobs, not log entries.** WASM and `.mpk` bytes sit in the sealed blob store on
@@ -183,6 +189,8 @@ cargo test -p calimero-node --test scenarios [-- FILTER]   # every scenario file
 python3 -I crates/node/tests/fault/suite.py [--only NAME,..]  # the process suite
 python3 -I crates/node/tests/fault/compute_e2e.py        # compute end to end, as processes
 cargo bench -p calimero-node --bench cluster_throughput -- --secs 15 --out cluster.json
+cargo bench -p calimero-node --bench request_latency -- --nodes 3      # each request's latency, then writes/s at 1,4,16 writers
+cargo bench -p calimero-node --bench scale_load -- --orgs 100 --users 1000   # many orgs and people; --urls for a real cluster
 cargo run -p merod -- local                          # dev cluster: 3 nodes on :2501-2503
 cargo run -p merod -- --node n1 inspect              # a stopped node's store
 ```
