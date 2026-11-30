@@ -407,6 +407,7 @@ origin's rpId, as the new passkey belongs to it, and the confirmation is taken
 from that origin only.
 
 The account records the rpId each such passkey was registered under (`passkeyRpIds`, cluster version `passkeyScopes`; below it a sign-up there is refused `409`), and every assertion is checked against it: the passkey answers on its own site alone, and one without a record, the cluster's own, on the cluster's origins alone.
+A holder slice carries the records; one written before them restores its passkeys as the cluster's where no origin is registered, and otherwise with an unknown relying party, which never signs in.
 
 **Removal** ends it: from the next request every session opened on the
 origin, and its refresh token, is refused `401`, judged on fresh system

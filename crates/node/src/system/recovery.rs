@@ -976,10 +976,13 @@ fn check_imported_apps(
 }
 
 /// The relying party each of `imported`'s passkeys was registered under, as its slice carries
-/// it; a slice from before it was kept names none, so each is unknown and never signs in.
-/// Judged from the version that brings it, so an earlier entry replays as it did.
+/// it. A slice from before it was kept names none: where no origin is registered here its
+/// passkeys are the cluster's, else each is unknown and never signs in, as nothing in the
+/// slice tells a site's account apart. Judged from the version that brings it.
 fn imported_rp_ids(state: &SystemState, imported: &SliceAccount) -> BTreeMap<String, String> {
-    if !state.cluster_brings(cluster_version::Feature::PasskeyScopes) {
+    if !state.cluster_brings(cluster_version::Feature::PasskeyScopes)
+        || (imported.passkey_rp_ids.is_none() && state.package_origins.is_empty())
+    {
         return BTreeMap::new();
     }
     imported

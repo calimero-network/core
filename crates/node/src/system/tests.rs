@@ -18286,8 +18286,9 @@ fn a_removed_passkey_forgets_its_relying_party() {
     assert_eq!(left, [&creds[1].id]);
 }
 
-/// An import keeps each passkey's relying party as its slice carries it; a slice written
-/// before they were kept brings its passkeys with an unknown one, which never signs in.
+/// An import keeps each passkey's relying party as its slice carries it. A slice written
+/// before they were kept brings cluster passkeys where no origin is registered, and
+/// passkeys of an unknown relying party, which never sign in, where one is.
 #[test]
 fn an_import_carries_its_passkeys_relying_parties() {
     use super::{BackupHolder, ImportedApp};
@@ -18334,7 +18335,20 @@ fn an_import_carries_its_passkeys_relying_parties() {
         at: 7,
         proof: Value::Null,
     };
-    for (slice, want) in [(&slice, "notes.example.com"), (&legacy, UNKNOWN_RP_ID)] {
+    let site = crate::origins::PackageOrigin {
+        package: "q".into(),
+        rp_id: "notes.example.com".into(),
+        added_by: "alice".into(),
+        added_at: 1,
+        served: false,
+        app: None,
+        registration: "r".into(),
+    };
+    for (slice, origins, want) in [
+        (&slice, false, Some("notes.example.com")),
+        (&legacy, false, None),
+        (&legacy, true, Some(UNKNOWN_RP_ID)),
+    ] {
         let mut m = SystemMachine::default();
         let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
         register(&mut m, 1, "replica");
@@ -18343,8 +18357,11 @@ fn an_import_carries_its_passkeys_relying_parties() {
                 .since()
                 .to_owned(),
         );
+        if origins {
+            let _prev = m.state.package_origins.insert(NOTES.into(), site.clone());
+        }
         let _ok = m.run_unproven(import(slice)).unwrap();
         let kept = m.state.accounts[&id].passkey_rp_ids.get(&cred.id);
-        assert_eq!(kept.map(String::as_str), Some(want));
+        assert_eq!(kept.map(String::as_str), want, "origins: {origins}");
     }
 }
