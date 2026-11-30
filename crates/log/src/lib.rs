@@ -243,9 +243,14 @@ struct Reopen {
 /// Until when a Raft core that starts now, under `config`, refuses to vote: [`vote_hold`] from
 /// now if its stored term is past 0 (it may have acknowledged a leader's lease before it
 /// stopped), else never.
-fn votes_held_until(raft: &Raft, config: &openraft::Config) -> Option<std::time::Instant> {
-    (raft.metrics().borrow().current_term > 0)
-        .then(|| std::time::Instant::now() + vote_hold(config))
+/// The term is read from the core's own state, not its metrics, which still say 0 until the core
+/// publishes the vote it loaded; a core that cannot answer holds its votes.
+async fn votes_held_until(raft: &Raft, config: &openraft::Config) -> Option<std::time::Instant> {
+    let term = raft
+        .with_raft_state(|st| st.vote_ref().leader_id().get_term())
+        .await
+        .unwrap_or(u64::MAX);
+    (term > 0).then(|| std::time::Instant::now() + vote_hold(config))
 }
 
 /// A leader's read lease ([`Group::read_strong`]): until `until`, no other leader can have
@@ -424,7 +429,7 @@ impl<M: Machine> Group<M> {
             .votes_held_until
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            votes_held_until(&self.raft(), &self.reopen.config);
+            votes_held_until(&self.raft(), &self.reopen.config).await;
         *self
             .lease
             .lock()
@@ -1534,7 +1539,7 @@ impl Engine {
                 )));
             }
         }
-        let held = votes_held_until(&raft, &config);
+        let held = votes_held_until(&raft, &config).await;
         let group = Arc::new(Group {
             id,
             node: self.node,
