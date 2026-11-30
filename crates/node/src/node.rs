@@ -4980,6 +4980,7 @@ impl Node {
                 sent,
                 Arc::clone(&self.outbound_audit),
                 timeout,
+                None,
             )
             .ok_or(NoOutbound::NoPrefix)?;
         // The egress switch, asked before each request on this node's system state, so one

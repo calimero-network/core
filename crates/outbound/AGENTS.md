@@ -94,10 +94,13 @@ the string there goes through one `StreamRedactor` across events, which holds ba
 whole as any other (`stream_text`, test
 `a_secret_split_across_events_is_redacted_from_the_streamed_answer`). Any other answer passes
 through as it came; an event too long or not UTF-8 fails as `FailureKind::Stream`.
+A run made with a `TextSink` (`for_run_counted`'s `texts`) also gets each piece of text that
+`StreamRedactor` releases, so a secret split across events never reaches it (test
+`a_runs_sink_gets_the_streamed_text_redacted_with_the_secret_split_at_every_offset`).
 `read_event_stream` answers a recorded stream as the node would, for a connector's tests.
 
 - `OutboundService::from_settings` → `for_run(app, declared, approval, context)`;
-  `for_run_counted(.., sent, audit)` also counts each request handed to the transport
+  `for_run_counted(.., sent, audit, texts)` also counts each request handed to the transport
   (the node's `calimero_app_outbound_requests_total`).
 - `merge_approval` computes the approval an owner's selection leaves.
 - `OutboundAudit` (`audit.rs`): each request a `for_run_counted` client is handed,
