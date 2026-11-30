@@ -10,6 +10,10 @@ pub const FRONTEND_ROOT: &str = "frontend/"; // every frontend file's archive pa
 pub const MAX_FRONTEND_BYTES: u64 = 32 * 1024 * 1024; // sum of every frontend file's declared size
 const HTML_MIME: &str = "text/html; charset=utf-8"; // the one type an entry may have
 const PATH_PUNCTUATION: &str = "._~@+-"; // the only non-alphanumerics a path component may hold
+/// The most origins a release's page may name under `connect`.
+pub const MAX_FRONTEND_CONNECT: usize = 16;
+/// The longest `connect` origin, in bytes: `https://`, an optional `*.` and a DNS name.
+pub const MAX_CONNECT_ORIGIN_BYTES: usize = 8 + 2 + 253;
 
 /// The only file types a node serves, by lowercase extension. Anything else is
 /// refused at bundling and install, so nothing is ever served by sniffing.
@@ -43,6 +47,13 @@ const MIME_TYPES: &[(&str, &str)] = &[
 pub struct BundleFrontend {
     pub entry: String,
     pub files: Vec<BundleArtifact>,
+    /// Origins the served page may also connect to (`fetch`, workers' requests,
+    /// WebSockets), added to its `connect-src` for this release only: `https://`
+    /// and a DNS name, its leftmost label optionally `*`, no port or path
+    /// ([`is_connect_origin`]). Signed with the rest and shown before install, as
+    /// `outbound` is; an older node ignores it and serves the page without them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connect: Vec<String>,
 }
 
 /// Why a bundled frontend is refused. `code()` is stable: a bundling tool and the
@@ -85,6 +96,10 @@ pub enum FrontendError {
     EntryNotHtml(String),
     #[error("[FRONTEND_MISSING_FILE] frontend file '{0}' is listed in the manifest but is not in the archive or build output")]
     MissingFile(String),
+    #[error("[FRONTEND_BAD_CONNECT] frontend connect origin '{0}' is not https:// and a DNS name (its leftmost label may be *), without a port, path or uppercase, or it is listed twice")]
+    BadConnect(String),
+    #[error("[FRONTEND_TOO_MANY_CONNECT] frontend connect lists more than {MAX_FRONTEND_CONNECT} origins")]
+    TooManyConnect,
 }
 
 impl FrontendError {
@@ -103,6 +118,8 @@ impl FrontendError {
             Self::InlineScript { .. } => "FRONTEND_INLINE_SCRIPT",
             Self::EntryNotHtml(_) => "FRONTEND_ENTRY_NOT_HTML",
             Self::MissingFile(_) => "FRONTEND_MISSING_FILE",
+            Self::BadConnect(_) => "FRONTEND_BAD_CONNECT",
+            Self::TooManyConnect => "FRONTEND_TOO_MANY_CONNECT",
         }
     }
 }
@@ -133,8 +150,44 @@ impl BundleFrontend {
         if mime_type(&self.entry) != Some(HTML_MIME) {
             return Err(FrontendError::EntryNotHtml(self.entry.clone()));
         }
+        if self.connect.len() > MAX_FRONTEND_CONNECT {
+            return Err(FrontendError::TooManyConnect);
+        }
+        let mut origins = BTreeSet::new();
+        for origin in &self.connect {
+            if !is_connect_origin(origin) || !origins.insert(origin.as_str()) {
+                return Err(FrontendError::BadConnect(origin.clone()));
+            }
+        }
         Ok(())
     }
+}
+
+/// Whether `origin` may be listed under a frontend's `connect`: `https://` and a
+/// lowercase DNS name of at least two labels, each of letters, digits and inner
+/// hyphens, the leftmost optionally `*` (every subdomain, as CSP reads it), and
+/// nothing else: no port, path, query, credentials or space. The node writes each
+/// one into the page's `Content-Security-Policy` as is, so nothing that could end
+/// the directive (`;`, `,`, a quote, whitespace) ever reaches the header.
+#[must_use]
+pub fn is_connect_origin(origin: &str) -> bool {
+    let Some(host) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    if origin.len() > MAX_CONNECT_ORIGIN_BYTES {
+        return false;
+    }
+    let host = host.strip_prefix("*.").unwrap_or(host);
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
 }
 
 /// Check one file's bytes against its signed manifest entry, size first; the node calls this at install.
@@ -194,6 +247,7 @@ mod tests {
 
     fn frontend(paths: &[&str]) -> BundleFrontend {
         BundleFrontend {
+            connect: Vec::new(),
             entry: "frontend/index.html".to_owned(),
             files: std::iter::once("frontend/index.html")
                 .chain(paths.iter().copied())
@@ -277,6 +331,8 @@ mod tests {
             },
             FrontendError::EntryNotHtml(s()),
             FrontendError::MissingFile(s()),
+            FrontendError::BadConnect(s()),
+            FrontendError::TooManyConnect,
         ] {
             assert!(
                 err.to_string().starts_with(&format!("[{}]", err.code())),
@@ -366,5 +422,72 @@ mod tests {
         verify_frontend_file(&declared("frontend/index.html", html), html).unwrap();
         let err = crate::check_frontend_html("frontend/index.html", html).unwrap_err();
         assert_eq!(err.code(), "FRONTEND_REMOTE_RESOURCE");
+    }
+
+    #[test]
+    fn connect_takes_https_dns_names_and_a_leading_wildcard_only() {
+        for ok in [
+            "https://models.example.com",
+            "https://*.cdn.example.net",
+            "https://cdn.us-1.example.net",
+            "https://a1.example.com",
+        ] {
+            assert!(is_connect_origin(ok), "{ok}");
+        }
+        for bad in [
+            "http://models.example.com",
+            "https://models.example.com/",
+            "https://models.example.com/api",
+            "https://models.example.com:443",
+            "https://Models.Example.com",
+            "https://co",
+            "https://*",
+            "https://*.co",
+            "https://a.*.co",
+            "https://user@host.co",
+            "https://-a.co",
+            "https://a.co; script-src *",
+            "https://a.co 'unsafe-eval'",
+            "https://a.co,b.co",
+            "'self'",
+            "*",
+            "",
+        ] {
+            assert!(!is_connect_origin(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn connect_is_bounded_and_refuses_a_bad_or_repeated_origin() {
+        let mut fe = frontend(&[]);
+        fe.connect = vec![
+            "https://models.example.com".into(),
+            "https://*.cdn.example.net".into(),
+        ];
+        fe.validate().unwrap();
+
+        fe.connect = vec!["https://a.co; script-src *".into()];
+        assert_eq!(fe.validate().unwrap_err().code(), "FRONTEND_BAD_CONNECT");
+
+        fe.connect = vec!["https://a.co".into(), "https://a.co".into()];
+        assert_eq!(fe.validate().unwrap_err().code(), "FRONTEND_BAD_CONNECT");
+
+        fe.connect = (0..=MAX_FRONTEND_CONNECT)
+            .map(|i| format!("https://h{i}.example.com"))
+            .collect();
+        assert_eq!(
+            fe.validate().unwrap_err().code(),
+            "FRONTEND_TOO_MANY_CONNECT"
+        );
+    }
+
+    #[test]
+    fn a_manifest_without_connect_reads_and_writes_as_before() {
+        let fe: BundleFrontend = serde_json::from_str(
+            r#"{"entry":"frontend/index.html","files":[{"path":"frontend/index.html","hash":"00","size":1}]}"#,
+        )
+        .unwrap();
+        assert!(fe.connect.is_empty());
+        assert!(!serde_json::to_string(&fe).unwrap().contains("connect"));
     }
 }

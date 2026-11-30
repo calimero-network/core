@@ -1016,6 +1016,7 @@ fn mpk_full(
         frontend: (!frontend.is_empty()).then(|| calimero_bundle::BundleFrontend {
             entry: frontend[0].0.to_owned(),
             files: frontend.iter().map(|(p, b)| artifact(p, b)).collect(),
+            connect: Vec::new(),
         }),
         frontend_aliases: Vec::new(),
         upgrades,

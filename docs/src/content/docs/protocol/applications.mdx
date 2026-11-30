@@ -274,8 +274,11 @@ uses `localhost`.
   `https://staging.cloud.calimero.network` for a page under staging's apps
   domain, as mero-js picks it; where the page's client gets the release's
   signed measurements and Intel's collateral; both are signed, so the mirror is
-  trusted with nothing) added to `connect-src`. `media-src 'self' data: blob:`
-  lets a page play audio and video it holds in memory.
+  trusted with nothing) added to `connect-src`, and the origins the release's
+  signed manifest lists under `frontend.connect` (each `https://` and a DNS name,
+  its leftmost label optionally `*`, at most `MAX_FRONTEND_CONNECT`). They count
+  as the release's egress, so one added by an update makes it red.
+  `media-src 'self' data: blob:` lets a page play audio and video it holds in memory.
 
 `GET /packages/{package}/{version}/frontend` (anyone, over the sealed channel
 like every route) answers the release's entry and every file with its SHA-256

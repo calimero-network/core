@@ -808,6 +808,21 @@ fn artifact(path: &str, data: &[u8]) -> BundleArtifact {
     }
 }
 
+/// `[package.metadata.calimero] frontend-connect`, the origins the served page may
+/// connect to; refused unless it is a list of strings. The node's rules for each
+/// origin (`BundleFrontend::validate`) are applied once it is on the frontend.
+fn frontend_connect(meta: &CrateMeta) -> eyre::Result<Vec<String>> {
+    let Some(value) = meta.table.get("frontend-connect") else {
+        return Ok(Vec::new());
+    };
+    value
+        .as_array()
+        .and_then(|v| v.iter().map(|x| x.as_str().map(str::to_owned)).collect())
+        .ok_or_else(|| {
+            eyre!("frontend-connect is a list of origins, e.g. [\"https://api.example.com\"]")
+        })
+}
+
 /// Every file under `root` as `frontend/<path>`, sorted, refused as the node
 /// would refuse the manifest (`BundleFrontend::validate`).
 fn frontend_files(root: &Path, entry: &str) -> eyre::Result<(BundleFrontend, Vec<ArchiveFile>)> {
@@ -841,6 +856,7 @@ fn frontend_files(root: &Path, entry: &str) -> eyre::Result<(BundleFrontend, Vec
     let frontend = BundleFrontend {
         entry: format!("{FRONTEND_ROOT}{entry}"),
         files: files.iter().map(|(p, d)| artifact(p, d)).collect(),
+        connect: Vec::new(),
     };
     frontend.validate().map_err(|e| eyre!("--frontend: {e}"))?;
     // The node only checks paths, sizes and types; the HTML rules (no remote or
@@ -1087,9 +1103,22 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         }
         _ => None,
     };
-    let frontend = frontend_dir
+    let mut frontend = frontend_dir
         .map(|d| frontend_files(&d, &a.frontend_entry))
         .transpose()?;
+    // `frontend-connect = ["https://api.example.com", ...]`: origins the served page may
+    // also connect to, signed with the frontend and shown before install.
+    let connect = frontend_connect(&meta)?;
+    if !connect.is_empty() {
+        let Some((f, _)) = frontend.as_mut() else {
+            bail!("frontend-connect lists origins, but no frontend is packed: they only apply to a served page");
+        };
+        f.connect = connect;
+        f.validate().map_err(|e| eyre!("frontend-connect: {e}"))?;
+        for origin in &f.connect {
+            eprintln!("frontend connect: {origin}");
+        }
+    }
 
     for url in &a.outbound {
         if !is_outbound_url(url) {
