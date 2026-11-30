@@ -187,15 +187,56 @@ pub struct Basis {
 /// The machine as the entries in flight leave it ([`Group::propose_pipelined`]).
 struct Spec<M> {
     machine: M,
-    /// Each one's writes, by the index it was predicted to take, oldest first: those of an
-    /// entry the group has applied are dropped, since the database holds them.
-    writes: std::collections::VecDeque<(u64, store::Overlay)>,
+    /// The rows the entries in flight wrote.
+    ahead: Ahead,
     /// The state's digest after them.
     digest: StateDigest,
     /// The index the last of them was predicted to take.
     last: u64,
     /// The term they were proposed in.
     term: u64,
+}
+
+/// The rows the entries in flight wrote, over the group's rows ([`Group::propose_pipelined`]).
+/// One persistent map that each entry built ahead adds its rows to and each entry the group
+/// applied takes its rows from, so a build reads it with no copy of the rest
+/// (https://github.com/calimero-network/core/issues/5630).
+#[derive(Default)]
+struct Ahead {
+    /// Every row an entry in flight wrote, the latest write of each key.
+    rows: store::Overlay,
+    /// Which entry (by the index it was predicted to take) wrote each key in `rows` last.
+    writer: HashMap<Vec<u8>, u64>,
+    /// Each entry's keys, by that index, oldest first.
+    entries: std::collections::VecDeque<(u64, Vec<Vec<u8>>)>,
+}
+
+impl Ahead {
+    /// Take out the rows of the entries the group applied (at or below `applied`): the
+    /// database holds them. A key a later entry in flight wrote again keeps that entry's row.
+    fn applied(&mut self, applied: u64) {
+        while self.entries.front().is_some_and(|(i, _)| *i <= applied) {
+            let Some((index, keys)) = self.entries.pop_front() else {
+                break;
+            };
+            for key in keys {
+                if self.writer.get(&key) == Some(&index) {
+                    let _gone = self.writer.remove(&key);
+                    let _row = self.rows.remove(&key);
+                }
+            }
+        }
+    }
+
+    /// Add the rows the entry predicted to take `index` wrote.
+    fn add(&mut self, index: u64, rows: std::collections::BTreeMap<Vec<u8>, Option<Vec<u8>>>) {
+        let keys = rows.keys().cloned().collect();
+        for (key, row) in rows {
+            let _was = self.writer.insert(key.clone(), index);
+            let _was = self.rows.insert(key, row);
+        }
+        self.entries.push_back((index, keys));
+    }
 }
 
 /// What the entries in flight share with the tasks awaiting them.
@@ -874,24 +915,17 @@ impl<M: Machine> Group<M> {
         index: u64,
         cmd: &[u8],
     ) -> Option<(Spec<M>, Vec<u8>)> {
-        let (machine, mut writes, base) = match on {
-            Some(s) => (s.machine, s.writes, s.digest),
+        let (machine, mut ahead, base) = match on {
+            Some(s) => (s.machine, s.ahead, s.digest),
             None => {
                 let st = machine::read_applied(&self.shared).ok()?;
                 let copy = st.machine.fork(self.state.with_overlay(Arc::default()))?;
-                (copy, std::collections::VecDeque::new(), st.digest)
+                (copy, Ahead::default(), st.digest)
             }
         };
         // The database holds what the group applied already.
-        let applied = self.applied();
-        while writes.front().is_some_and(|(i, _)| *i <= applied) {
-            let _gone = writes.pop_front();
-        }
-        let mut overlay = store::Overlay::new();
-        for (_, w) in &writes {
-            overlay.extend(w.iter().map(|(k, v)| (k.clone(), v.clone())));
-        }
-        let view = self.state.with_overlay(Arc::new(overlay.clone()));
+        ahead.applied(self.applied());
+        let view = self.state.with_overlay(Arc::new(ahead.rows.clone()));
         let mut machine = machine.fork(view.clone())?;
         let mut tx = StateTx::at(&view, base);
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -902,15 +936,13 @@ impl<M: Machine> Group<M> {
         if failed {
             return None;
         }
-        overlay.extend(staged.iter().map(|(k, v)| (k.clone(), v.clone())));
-        writes.push_back((index, staged));
-        let overlay = Arc::new(overlay);
+        ahead.add(index, staged);
         // The copy reads its own writes from now on.
-        let machine = machine.fork(self.state.with_overlay(Arc::clone(&overlay)))?;
+        let machine = machine.fork(self.state.with_overlay(Arc::new(ahead.rows.clone())))?;
         Some((
             Spec {
                 machine,
-                writes,
+                ahead,
                 digest,
                 last: index,
                 term: 0,
@@ -1993,5 +2025,53 @@ mod snapshot_cadence {
     fn a_zero_scale_does_not_panic() {
         assert!(!snapshot_due(20, 0, 999, 20, 0));
         assert!(snapshot_due(20 * MAX_SNAPSHOT_SCALE, 0, 999, 20, 0));
+    }
+}
+
+#[cfg(test)]
+mod ahead_rows {
+    use std::collections::BTreeMap;
+
+    use super::Ahead;
+
+    fn rows(pairs: &[(&str, Option<&str>)]) -> BTreeMap<Vec<u8>, Option<Vec<u8>>> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.as_bytes().to_vec(), v.map(|v| v.as_bytes().to_vec())))
+            .collect()
+    }
+
+    fn row(ahead: &Ahead, key: &str) -> Option<Option<String>> {
+        ahead
+            .rows
+            .get(key.as_bytes())
+            .map(|v| v.as_ref().map(|v| String::from_utf8(v.clone()).unwrap()))
+    }
+
+    /// An applied entry's rows leave the overlay, but a key a later entry in flight wrote
+    /// again keeps that entry's row: the database does not hold it yet.
+    #[test]
+    fn a_key_a_later_entry_in_flight_rewrote_outlives_the_earlier_ones_apply() {
+        let mut ahead = Ahead::default();
+        ahead.add(1, rows(&[("a", Some("1")), ("b", Some("1"))]));
+        ahead.add(2, rows(&[("a", Some("2")), ("c", None)]));
+        ahead.applied(1);
+        assert_eq!(row(&ahead, "a"), Some(Some("2".into())));
+        assert_eq!(row(&ahead, "b"), None, "applied: read from the database");
+        assert_eq!(row(&ahead, "c"), Some(None), "a delete in flight stays a delete");
+        ahead.applied(2);
+        assert!(ahead.rows.is_empty() && ahead.writer.is_empty() && ahead.entries.is_empty());
+    }
+
+    /// A view taken before an entry is added or applied keeps reading what it read.
+    #[test]
+    fn a_view_taken_earlier_is_unchanged_by_later_adds_and_applies() {
+        let mut ahead = Ahead::default();
+        ahead.add(1, rows(&[("a", Some("1"))]));
+        let view = ahead.rows.clone();
+        ahead.add(2, rows(&[("a", Some("2"))]));
+        ahead.applied(2);
+        assert_eq!(view.get(b"a".as_slice()), Some(&Some(b"1".to_vec())));
+        assert!(ahead.rows.is_empty());
     }
 }

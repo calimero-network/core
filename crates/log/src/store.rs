@@ -1081,8 +1081,9 @@ pub struct GroupState {
     overlay: Option<Arc<Overlay>>,
 }
 
-/// Rows written ahead of the log, by key: `None` deletes.
-pub type Overlay = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
+/// Rows written ahead of the log, by key: `None` deletes. A persistent map, so a copy that
+/// reads it, or one that adds an entry's rows, costs O(1) and shares the rest.
+pub type Overlay = imbl::OrdMap<Vec<u8>, Option<Vec<u8>>>;
 
 impl GroupState {
     pub(crate) fn new(db: Arc<Db>, group: GroupId, generation: u32) -> Self {
@@ -1173,7 +1174,7 @@ impl GroupState {
         };
         // The database's rows and the overlay's, merged in key order; the overlay's win.
         let mut ahead = overlay
-            .range::<[u8], _>((std::ops::Bound::Included(from), std::ops::Bound::Unbounded))
+            .range::<_, [u8]>((std::ops::Bound::Included(from), std::ops::Bound::Unbounded))
             .peekable();
         let mut stopped = false;
         self.db
@@ -1280,7 +1281,13 @@ impl<'a> StateTx<'a> {
     }
 
     /// The writes so far, and the state's digest as they leave it.
-    pub(crate) fn into_staged(self) -> (Overlay, crate::digest::StateDigest, bool) {
+    pub(crate) fn into_staged(
+        self,
+    ) -> (
+        BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+        crate::digest::StateDigest,
+        bool,
+    ) {
         let failed = self.failed();
         (self.staged, self.base.plus(self.delta), failed)
     }
