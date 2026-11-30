@@ -533,7 +533,7 @@ A node registered as a replica becomes a learner only after it attests its trans
 #### The job node process
 
 `merod run --job-node` calls `run_job(JobConfig)`: no store, K_c, KMS, Raft or system group.
-It serves `/health`, `/attestation` and `GET /job/load` (`{ running, capacity }`; capacity is `--job-slots`, default `RUNS_PER_JOB_NODE`).
+It serves `/health`, `/attestation` and `GET /job/load` (`{ running, capacity }`; capacity is `--job-slots`, default `RUNS_PER_JOB_NODE`; answered only to a request the cluster identity signed, `403 BAD_SIGNATURE` otherwise).
 `/attestation` answers only `purpose=jobs`; any other purpose, or none, is `404`.
 Its Ed25519 job key is made in memory at start.
 

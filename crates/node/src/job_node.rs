@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::http::HeaderMap;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD;
@@ -29,6 +30,7 @@ use tracing::{info, warn};
 
 use crate::attest::{job_key_binding, AttestationDoc, Mode, Quoter, Release};
 use crate::error::ApiError;
+use crate::job_wire::LOAD_SIGNATURE_HEADER;
 use crate::node::attested_release;
 
 pub const RUNS_PER_JOB_NODE: usize = 2; // How many compute runs one job node takes at once
@@ -440,16 +442,25 @@ async fn attestation(
     Ok(Json(to_value(doc).unwrap_or_default()))
 }
 
-/// `GET /job/load`: how many runs this node has and how many it takes.
-async fn load(State(job): State<Arc<JobNode>>) -> Json<Value> {
+/// `GET /job/load`: how many runs this node has and how many it takes, to a request the
+/// cluster identity signed.
+async fn load(
+    State(job): State<Arc<JobNode>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let signature = headers
+        .get(LOAD_SIGNATURE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    admission::admit_load(&job.config, signature)?;
     #[cfg(feature = "testing")]
     if job.frozen.load(Ordering::Relaxed) {
         std::future::pending::<()>().await;
     }
-    Json(json!({
+    Ok(Json(json!({
         "running": job.runs.active(),
         "capacity": job.config.slots,
-    }))
+    })))
 }
 
 #[cfg(test)]

@@ -12,8 +12,10 @@ use crate::types::Caller;
 
 const ASSIGNMENT_LABEL: &[u8] = b"calimero.compute.assignment.v1\0"; // prefix of the signed assignment
 const BUNDLE_LABEL: &[u8] = b"calimero.compute.bundle.v1\0"; // prefix of the signed component hash
+const LOAD_LABEL: &[u8] = b"calimero.compute.load.v1\0"; // the signed message of a load request
 pub(crate) const SHA256_LEN: usize = 32; // bytes of a SHA-256
 pub const BUNDLE_SIGNATURE_HEADER: &str = "x-bundle-signature"; // the header carrying the cluster identity's signature over a component's hash
+pub const LOAD_SIGNATURE_HEADER: &str = "x-load-signature"; // the header carrying the cluster identity's signature that lets a node ask a job node's load
 pub const MAX_REPORT_MESSAGE_BYTES: usize = 512; // the failure text a signed report carries
 pub const MAX_RUN_LOG_BYTES: usize = 1 << 20; // the most a run log an earlier release kept may weigh when its final applies
 const MICROS_PER_SECOND: u128 = 1_000_000; // to turn GiB-microseconds into GiB-seconds
@@ -239,6 +241,17 @@ pub fn sign_bundle(key: &SigningKey, hash: &str) -> EyreResult<String> {
 #[must_use]
 pub fn verify_bundle(identity: &[u8; 32], hash: &str, signature: &str) -> bool {
     verify(identity, &bundle_message(hash), signature)
+}
+
+/// The signature (hex) that lets a leader ask a job node for its load.
+pub fn sign_load(key: &SigningKey) -> String {
+    hex::encode(key.sign(LOAD_LABEL).to_bytes())
+}
+
+/// Whether `signature` (hex) is the cluster identity's load signature.
+#[must_use]
+pub fn verify_load(identity: &[u8; 32], signature: &str) -> bool {
+    verify(identity, LOAD_LABEL, signature)
 }
 
 fn verify(key: &[u8; 32], message: &[u8], signature_hex: &str) -> bool {

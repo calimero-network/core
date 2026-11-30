@@ -15,8 +15,9 @@ use calimero_node::files::{
 };
 use calimero_node::job_node::{MAX_PIPELINE_RUN_INPUTS, TOKEN_HEADER};
 use calimero_node::job_wire::{
-    assignment_digest, sign_assignment, sign_bundle, verify_report, Assignment, FailReason, Report,
-    ReportStatus, RunBudget, RunInput, BUNDLE_SIGNATURE_HEADER,
+    assignment_digest, sign_assignment, sign_bundle, sign_load, verify_report, Assignment,
+    FailReason, Report, ReportStatus, RunBudget, RunInput, BUNDLE_SIGNATURE_HEADER,
+    LOAD_SIGNATURE_HEADER,
 };
 use calimero_node::types::Caller;
 use calimero_node::{run_job, JobConfig, Node};
@@ -68,6 +69,7 @@ struct JobClient {
     base: Url,
     transport_key: [u8; 32],
     job_key: [u8; 32],
+    load_signature: String,
 }
 
 impl JobClient {
@@ -177,8 +179,20 @@ impl JobClient {
             .await
     }
 
+    async fn load_with(&self, signature: Option<&str>) -> (u16, Value) {
+        let (status, body) = self
+            .request_with(
+                Method::GET,
+                "job/load",
+                &[(LOAD_SIGNATURE_HEADER, signature)],
+                Vec::new(),
+            )
+            .await;
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
     async fn load(&self) -> Value {
-        self.json(Method::GET, "job/load", None, Vec::new()).await.1
+        self.load_with(Some(&self.load_signature)).await.1
     }
 
     /// Polls until the run is done or lost.
@@ -333,6 +347,7 @@ impl Rig {
             base,
             transport_key: key("transportKey"),
             job_key: key("jobKey"),
+            load_signature: sign_load(&cluster_identity_key(&[9; 32])),
         }
     }
 
@@ -349,6 +364,7 @@ impl Rig {
             base,
             transport_key: peer.transport_key,
             job_key: peer.job_key,
+            load_signature: self.leader().sign_load(),
         }
     }
 
@@ -1183,6 +1199,30 @@ async fn a_restarted_job_node_knows_no_runs_and_holds_no_old_files() {
     assert_eq!((status, e["error"].as_str()), (404, Some("UNKNOWN_RUN")));
     assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
     assert_eq!(client.load().await["running"], 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_job_node_tells_its_load_only_to_a_request_the_cluster_signed() {
+    let rig = Rig::start().await;
+    let (_a, job) = rig.job(JOB_A).await;
+    let foreign = sign_load(&cluster_identity_key(&[9; 32]));
+    let a_bundle_signature = rig.leader().sign_bundle(&"00".repeat(32)).unwrap();
+    for bad in [
+        None,
+        Some(""),
+        Some("zz"),
+        Some(foreign.as_str()),
+        Some(a_bundle_signature.as_str()),
+    ] {
+        let (status, body) = job.load_with(bad).await;
+        assert_eq!(
+            (status, body["error"].as_str()),
+            (403, Some("BAD_SIGNATURE")),
+            "{bad:?}"
+        );
+    }
+    let signed = rig.leader().sign_load();
+    assert_eq!(job.load_with(Some(&signed)).await.0, 200);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

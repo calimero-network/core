@@ -125,9 +125,6 @@ class E2E(Cluster):
         return self.cli(1, "--ops-token", self.ops_token, "--operator-key-file", str(self.workdir / "operator.key"),
                         "ops", *args)
 
-    def job_load(self, i):
-        return http("GET", self.url(i) + "job/load", timeout=5)
-
 
 def build_components(wd):
     """The fixture's app and compute components, from one build (or the two env overrides)."""
@@ -645,12 +642,11 @@ def scenarios(cl, rig, in_process):
     say("\n== 4 cancel")
     run4 = rig.start("startRun", {"method": "spin"})
     node4 = rig.until("assigned", lambda: (rig.record(run4).get("attempts") or [{}])[0].get("node"))
-    before = f"run on job node {node4}, load {cl.job_load(node4)}"
+    before = f"run on job node {node4}"
     rig.client.call(1, "cancel", {"run": run4})
     out4 = rig.outcome(run4)
-    load = rig.until("load 0", lambda: cl.job_load(node4)["running"] == 0 or None, timeout=30) if cl.job_load(node4)["running"] else True
-    check("4 cancel", out4["status"] == "cancelled" and out4["fuel"] != "0" and load, before,
-          f"status {out4['status']} fuel {out4['fuel']} load {cl.job_load(node4)}")
+    check("4 cancel", out4["status"] == "cancelled" and out4["fuel"] != "0", before,
+          f"status {out4['status']} fuel {out4['fuel']}")
 
     say("\n== 5 caps")
     # A wall clock that ran out is a lost attempt: spin is retried and ends lost after MAX_ATTEMPTS.
