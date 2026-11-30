@@ -372,7 +372,7 @@ impl Node {
                 peer,
                 Method::GET,
                 "job/load",
-                &[],
+                &[(job_wire::LOAD_SIGNATURE_HEADER, &self.sign_load(peer.id))],
                 Vec::new(),
                 MAX_JOB_RESPONSE_BYTES,
             )
