@@ -62,7 +62,7 @@ jobs:
       - name: Install the pinned Rust toolchain
         uses: ./.github/actions/rust-toolchain
 
-      # src/generated, src/products/kv and the receipt vectors are those of this
+      # src/generated, src/products/{kv,ai} and the receipt vectors are those of this
       # tree's docs/public/openapi.json, sdks/abi and crates/client/tests/fixtures.
       - name: Generated code matches this tree
         run: pnpm check:api

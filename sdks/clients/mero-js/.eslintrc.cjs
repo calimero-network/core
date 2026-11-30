@@ -19,6 +19,10 @@ module.exports = {
     '**/*.spec.ts',
     'tests/**',
   ],
+  overrides: [
+    // meroctl app codegen's clients take type names from the app's ABI: Private Inference's `Function`.
+    { files: ['src/products/*/client.ts'], rules: { '@typescript-eslint/ban-types': 'off' } },
+  ],
   rules: {
     '@typescript-eslint/no-non-null-assertion': 'error',
     '@typescript-eslint/no-unused-vars': [

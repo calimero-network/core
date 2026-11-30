@@ -20,6 +20,7 @@
     "docs/public/openapi.json",
     "crates/client/tests/fixtures/receipt-vectors.json",
     "sdks/abi/kv.abi.json",
+    "sdks/abi/inference.abi.json",
     "scripts/app-codegen.sh",
     "crates/app-abi/src",
     "crates/app-build/src/codegen.rs",
@@ -30,6 +31,7 @@
   "generated": [
     "src/generated",
     "src/products/kv",
+    "src/products/ai",
     "src/client/fixtures/receipt-vectors.json"
   ],
   "workflow": ".github/workflows/sdk-mero-js.yml"

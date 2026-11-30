@@ -1,3 +1,4 @@
 # Apps' released ABIs the SDKs generate clients from (python3 scripts/sdks.py generate),
 # vendored unchanged. A newer release replaces the file and its lines here.
 kv.abi.json: calimero-network/mdma 775cebcb products/confidential-kv/kv/res/released/0.1.0.json (Confidential KV 0.1.0)
+inference.abi.json: calimero-network/mdma 8a0aa2d3 products/private-inference/inference/res/abi.json (Private Inference)

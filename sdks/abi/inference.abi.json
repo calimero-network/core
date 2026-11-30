@@ -1,0 +1,812 @@
+{
+  "abiVersion": 1,
+  "errors": {
+    "BadMessage": {
+      "reason": "string"
+    },
+    "BadPrincipal": {
+      "principal": "string"
+    },
+    "ModelNotAllowed": {
+      "model": "string"
+    },
+    "NoAccess": {},
+    "NoSuchRequest": {
+      "requestId": "string"
+    },
+    "NotOwner": {},
+    "NotUnitAdmin": {},
+    "OverMonthlyLimit": {
+      "limit": "u64",
+      "reserved": "u64",
+      "used": "u64"
+    },
+    "RequestOverLimit": {
+      "limit": "u64",
+      "needed": "u64"
+    },
+    "TooLarge": {
+      "max": "u64",
+      "what": "string"
+    }
+  },
+  "events": {},
+  "methods": {
+    "access": {
+      "allowApps": [
+        "*"
+      ],
+      "allowSystem": false,
+      "confirm": false,
+      "doc": "The access list: who may call `complete` besides the owner and the creating instance,\nwho need no entry. Read by those two.",
+      "kind": "view",
+      "params": [],
+      "public": false,
+      "returns": "list<AccessEntry>"
+    },
+    "complete": {
+      "allowApps": [
+        "*"
+      ],
+      "allowSystem": false,
+      "confirm": false,
+      "doc": "Asks for a completion; its request id. The answer arrives through an action:\nread it with `result`, or name one of the calling app's methods as `callback` to be\ntold when it lands.",
+      "kind": "call",
+      "params": [
+        [
+          "request",
+          "ChatRequest"
+        ]
+      ],
+      "public": false,
+      "returns": "string"
+    },
+    "dispatch": {
+      "allowSystem": true,
+      "confirm": false,
+      "doc": "Starts the actions of queued requests from apps, up to 100 a tick (core's limit of\nactions one run starts).",
+      "every": "5s",
+      "kind": "timer",
+      "params": [],
+      "public": false,
+      "returns": null
+    },
+    "finish": {
+      "allowAction": true,
+      "allowSystem": true,
+      "confirm": false,
+      "doc": "Settles the request with what the action got, and deletes a few answers over a day\nold, so the sweep keeps up with any rate of answers.",
+      "kind": "call",
+      "params": [
+        [
+          "requestId",
+          "string"
+        ],
+        [
+          "answer",
+          "option<Answer>"
+        ],
+        [
+          "usage",
+          "option<Usage>"
+        ],
+        [
+          "error",
+          "option<string>"
+        ]
+      ],
+      "public": false,
+      "returns": null
+    },
+    "forget": {
+      "allowApps": [
+        "*"
+      ],
+      "allowSystem": false,
+      "confirm": false,
+      "doc": "Deletes the caller's answer, and its prompt if it was never sent.",
+      "kind": "call",
+      "params": [
+        [
+          "requestId",
+          "string"
+        ]
+      ],
+      "public": false,
+      "returns": null
+    },
+    "init": {
+      "allowSystem": false,
+      "confirm": false,
+      "doc": "Allows `models` (NEAR AI model ids) from the start.",
+      "kind": "init",
+      "params": [
+        [
+          "models",
+          "option<list<string>>"
+        ]
+      ],
+      "public": false,
+      "returns": null
+    },
+    "models": {
+      "allowApps": [
+        "*"
+      ],
+      "allowSystem": false,
+      "confirm": false,
+      "doc": "The models callers may ask for.",
+      "kind": "view",
+      "params": [],
+      "public": false,
+      "returns": "list<string>"
+    },
+    "myUsage": {
+      "allowApps": [
+        "*"
+      ],
+      "allowSystem": false,
+      "confirm": false,
+      "doc": "The caller's own tokens this month (UTC), and whether and how much it may ask.",
+      "kind": "view",
+      "params": [],
+      "public": false,
+      "returns": "MyUsage"
+    },
+    "pendingFor": {
+      "allowAction": true,
+      "allowSystem": true,
+      "confirm": false,
+      "doc": "The prompt the action sends; only this app's actions read it (as the system when the\ndispatch timer started them: no client runs as the system).",
+      "kind": "view",
+      "params": [
+        [
+          "requestId",
+          "string"
+        ]
+      ],
+      "public": false,
+      "returns": "option<Pending>"
+    },
+    "result": {
+      "allowApps": [
+        "*"
+      ],
+      "allowSystem": false,
+      "confirm": false,
+      "doc": "The caller's request: `pending`, `done` with its `answer`, or `failed` with why.\nSomeone else's request answers `NoSuchRequest`, like a missing one.",
+      "kind": "view",
+      "params": [
+        [
+          "requestId",
+          "string"
+        ]
+      ],
+      "public": false,
+      "returns": "Completion"
+    },
+    "send": {
+      "allowSystem": true,
+      "confirm": false,
+      "doc": "Sends one request to NEAR AI with the connector's `chat` and writes back what came\n(an action: 10 s, retried on a timeout).",
+      "kind": "action",
+      "params": [
+        [
+          "requestId",
+          "string"
+        ]
+      ],
+      "public": false,
+      "returns": null
+    },
+    "setAccess": {
+      "allowSystem": false,
+      "confirm": true,
+      "doc": "Lists `principal` (`account:<id>`, `key:<id>`, `app:<id>` or `role:member`) as\nallowed to call `complete`, up to `monthlyTokens` a month, or takes it off the list;\nan account `role:member` admits is kept listed as blocked. The owner, with a passkey.",
+      "kind": "call",
+      "params": [
+        [
+          "principal",
+          "string"
+        ],
+        [
+          "allowed",
+          "bool"
+        ],
+        [
+          "monthlyTokens",
+          "option<u64>"
+        ]
+      ],
+      "public": false,
+      "returns": null
+    },
+    "setAccessFromUnit": {
+      "allowApps": [
+        "*"
+      ],
+      "allowSystem": false,
+      "confirm": false,
+      "doc": "`setAccess` for the instance that created this one (`env::unit_of()`), its admin.",
+      "kind": "call",
+      "params": [
+        [
+          "principal",
+          "string"
+        ],
+        [
+          "allowed",
+          "bool"
+        ],
+        [
+          "monthlyTokens",
+          "option<u64>"
+        ]
+      ],
+      "public": false,
+      "returns": null
+    },
+    "setModels": {
+      "allowSystem": false,
+      "confirm": true,
+      "doc": "Replaces the models callers may ask for. The owner, with a passkey.",
+      "kind": "call",
+      "params": [
+        [
+          "models",
+          "list<string>"
+        ]
+      ],
+      "public": false,
+      "returns": null
+    },
+    "setModelsFromUnit": {
+      "allowApps": [
+        "*"
+      ],
+      "allowSystem": false,
+      "confirm": false,
+      "doc": "Replaces the models callers may ask for, as `setModels` does: the instance that\ncreated this one (`env::unit_of()`), its admin, which reaches no passkey method.",
+      "kind": "call",
+      "params": [
+        [
+          "models",
+          "list<string>"
+        ]
+      ],
+      "public": false,
+      "returns": null
+    },
+    "sweep": {
+      "allowSystem": true,
+      "confirm": false,
+      "doc": "Settles requests unanswered a day after they were made as failed, deletes answers that\nfinished over a day ago and old usage counters. A view runs at the time of the last log\nentry, so an answer may outlive its day by up to a minute.",
+      "every": "1m",
+      "kind": "timer",
+      "params": [],
+      "public": false,
+      "returns": null
+    },
+    "usage": {
+      "allowApps": [
+        "*"
+      ],
+      "allowSystem": false,
+      "confirm": false,
+      "doc": "Tokens per caller, model and day (UTC) from `from` to `to` (`YYYY-MM-DD`, both\nincluded, at most 31 days, kept 13 months), `limit` rows a page (at most and by default\n1,000). The owner and the creating instance.",
+      "kind": "view",
+      "params": [
+        [
+          "from",
+          "string"
+        ],
+        [
+          "to",
+          "string"
+        ],
+        [
+          "cursor",
+          "option<string>"
+        ],
+        [
+          "limit",
+          "option<u32>"
+        ]
+      ],
+      "public": false,
+      "returns": "UsagePage"
+    }
+  },
+  "state": {
+    "fields": {
+      "access": "unorderedMap",
+      "answers": "unorderedMap",
+      "finished": "unorderedMap",
+      "models": "unorderedMap",
+      "monthly": "unorderedMap",
+      "opened": "unorderedMap",
+      "pending": "unorderedMap",
+      "queued": "unorderedMap",
+      "reserved": "unorderedMap",
+      "usage": "unorderedMap"
+    },
+    "search": {
+      "access": [],
+      "answers": [],
+      "finished": [],
+      "models": [],
+      "monthly": [],
+      "opened": [],
+      "pending": [],
+      "queued": [],
+      "reserved": [],
+      "usage": []
+    },
+    "version": 1
+  },
+  "types": {
+    "AccessEntry": {
+      "fields": [
+        [
+          "principal",
+          "string"
+        ],
+        [
+          "allowed",
+          "bool"
+        ],
+        [
+          "monthlyTokens",
+          "option<u64>"
+        ]
+      ],
+      "kind": "record"
+    },
+    "Answer": {
+      "fields": [
+        [
+          "message",
+          "Message"
+        ],
+        [
+          "finish_reason",
+          "string"
+        ],
+        [
+          "usage",
+          "Usage"
+        ]
+      ],
+      "kind": "record"
+    },
+    "ChatRequest": {
+      "fields": [
+        [
+          "model",
+          "string"
+        ],
+        [
+          "messages",
+          "list<Message>"
+        ],
+        [
+          "max_tokens",
+          "option<u32>"
+        ],
+        [
+          "temperature",
+          "option<f64>"
+        ],
+        [
+          "tools",
+          "option<list<Tool>>"
+        ],
+        [
+          "tool_choice",
+          "option<ToolChoice>"
+        ],
+        [
+          "stream",
+          "option<bool>"
+        ],
+        [
+          "callback",
+          "option<string>"
+        ]
+      ],
+      "kind": "record"
+    },
+    "Completion": {
+      "fields": [
+        [
+          "requestId",
+          "string"
+        ],
+        [
+          "model",
+          "string"
+        ],
+        [
+          "status",
+          "string"
+        ],
+        [
+          "answer",
+          "option<Answer>"
+        ],
+        [
+          "error",
+          "option<string>"
+        ],
+        [
+          "createdAt",
+          "u64"
+        ]
+      ],
+      "kind": "record"
+    },
+    "Function": {
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "function"
+        }
+      ]
+    },
+    "FunctionCall": {
+      "fields": [
+        [
+          "name",
+          "string"
+        ],
+        [
+          "arguments",
+          "string"
+        ]
+      ],
+      "kind": "record"
+    },
+    "FunctionDef": {
+      "fields": [
+        [
+          "name",
+          "string"
+        ],
+        [
+          "description",
+          "option<string>",
+          {
+            "optional": true
+          }
+        ],
+        [
+          "parameters",
+          "option<BTreeMap<String,Json>>",
+          {
+            "optional": true
+          }
+        ]
+      ],
+      "kind": "record"
+    },
+    "Json": {
+      "kind": "enum",
+      "untagged": true,
+      "variants": [
+        {
+          "name": "Null"
+        },
+        {
+          "name": "Bool",
+          "type": "bool"
+        },
+        {
+          "name": "Int",
+          "type": "i64_number"
+        },
+        {
+          "name": "Float",
+          "type": "f64"
+        },
+        {
+          "name": "String",
+          "type": "string"
+        },
+        {
+          "name": "List",
+          "type": "list<Json>"
+        },
+        {
+          "name": "Object",
+          "type": "BTreeMap<string,Json>"
+        }
+      ]
+    },
+    "Message": {
+      "kind": "enum",
+      "tag": "role",
+      "variants": [
+        {
+          "fields": [
+            [
+              "content",
+              "string"
+            ]
+          ],
+          "name": "system"
+        },
+        {
+          "fields": [
+            [
+              "content",
+              "string"
+            ]
+          ],
+          "name": "user"
+        },
+        {
+          "fields": [
+            [
+              "content",
+              "option<string>"
+            ],
+            [
+              "tool_calls",
+              "option<list<ToolCall>>",
+              {
+                "optional": true
+              }
+            ]
+          ],
+          "name": "assistant"
+        },
+        {
+          "fields": [
+            [
+              "tool_call_id",
+              "string"
+            ],
+            [
+              "content",
+              "string"
+            ]
+          ],
+          "name": "tool"
+        }
+      ]
+    },
+    "MyUsage": {
+      "fields": [
+        [
+          "month",
+          "string"
+        ],
+        [
+          "allowed",
+          "bool"
+        ],
+        [
+          "monthlyTokens",
+          "option<u64>"
+        ],
+        [
+          "tokens",
+          "Tokens"
+        ]
+      ],
+      "kind": "record"
+    },
+    "Named": {
+      "fields": [
+        [
+          "name",
+          "string"
+        ]
+      ],
+      "kind": "record"
+    },
+    "Pending": {
+      "fields": [
+        [
+          "requester",
+          "string"
+        ],
+        [
+          "model",
+          "string"
+        ],
+        [
+          "prompt",
+          "option<Prompt>"
+        ],
+        [
+          "callback",
+          "option<string>"
+        ],
+        [
+          "reserved",
+          "u32"
+        ],
+        [
+          "created_at",
+          "u64"
+        ]
+      ],
+      "kind": "record"
+    },
+    "Prompt": {
+      "fields": [
+        [
+          "model",
+          "string"
+        ],
+        [
+          "messages",
+          "list<Message>"
+        ],
+        [
+          "max_tokens",
+          "u32"
+        ],
+        [
+          "temperature",
+          "option<f64>",
+          {
+            "optional": true
+          }
+        ],
+        [
+          "tools",
+          "list<Tool>",
+          {
+            "optional": true
+          }
+        ],
+        [
+          "tool_choice",
+          "option<ToolChoice>",
+          {
+            "optional": true
+          }
+        ]
+      ],
+      "kind": "record"
+    },
+    "Tokens": {
+      "fields": [
+        [
+          "promptTokens",
+          "u64"
+        ],
+        [
+          "completionTokens",
+          "u64"
+        ],
+        [
+          "totalTokens",
+          "u64"
+        ]
+      ],
+      "kind": "record"
+    },
+    "Tool": {
+      "fields": [
+        [
+          "type",
+          "Function"
+        ],
+        [
+          "function",
+          "FunctionDef"
+        ]
+      ],
+      "kind": "record"
+    },
+    "ToolCall": {
+      "fields": [
+        [
+          "id",
+          "string"
+        ],
+        [
+          "type",
+          "Function"
+        ],
+        [
+          "function",
+          "FunctionCall"
+        ]
+      ],
+      "kind": "record"
+    },
+    "ToolChoice": {
+      "kind": "enum",
+      "untagged": true,
+      "variants": [
+        {
+          "name": "Mode",
+          "type": "ToolMode"
+        },
+        {
+          "fields": [
+            [
+              "type",
+              "Function"
+            ],
+            [
+              "function",
+              "Named"
+            ]
+          ],
+          "name": "Named"
+        }
+      ]
+    },
+    "ToolMode": {
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "auto"
+        },
+        {
+          "name": "none"
+        },
+        {
+          "name": "required"
+        }
+      ]
+    },
+    "Usage": {
+      "fields": [
+        [
+          "prompt_tokens",
+          "u32"
+        ],
+        [
+          "completion_tokens",
+          "u32"
+        ],
+        [
+          "total_tokens",
+          "u32"
+        ]
+      ],
+      "kind": "record"
+    },
+    "UsagePage": {
+      "fields": [
+        [
+          "rows",
+          "list<UsageRow>"
+        ],
+        [
+          "next",
+          "option<string>"
+        ]
+      ],
+      "kind": "record"
+    },
+    "UsageRow": {
+      "fields": [
+        [
+          "day",
+          "string"
+        ],
+        [
+          "caller",
+          "string"
+        ],
+        [
+          "model",
+          "string"
+        ],
+        [
+          "tokens",
+          "Tokens"
+        ]
+      ],
+      "kind": "record"
+    }
+  },
+  "world": "calimero:app@0.5.7"
+}

@@ -23,6 +23,7 @@
     "crates/app-abi/tests/py",
     "crates/app-abi/tests/golden/*.py",
     "sdks/abi/kv.abi.json",
+    "sdks/abi/inference.abi.json",
     "scripts/app-codegen.sh",
     "crates/app-abi/src",
     "crates/app-build/src/codegen.rs",
@@ -34,6 +35,7 @@
     "calimero_client_py/openapi",
     "calimero_client_py/facade.py",
     "calimero_client_py/products/kv/client.py",
+    "calimero_client_py/products/ai/client.py",
     "../../../docs/src/content/docs/clients/mero-py/reference/methods.mdx",
     "abi-codegen/examples/generated_client"
   ],
