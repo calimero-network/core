@@ -311,6 +311,11 @@ pub enum Feature {
     /// names. An earlier release drops the field, so it would take the key for one that calls
     /// every method of its apps.
     PipelineKeyScope,
+    /// `pipelineStart` with `finalSteps` in an app's log: from such a run only the files its
+    /// `outputs` name ever leave the app, and every other file the run reads or makes is held
+    /// (`FileSeal::held`). An app's entry, not a system one: the node reads the logged version
+    /// before the start, and an earlier release ignores the field and would let them out.
+    FinalOutputsOnly,
     /// `at` on `DeleteOrg`: the deleted organization still counts against its owner's
     /// `maxOrgsPerAccount` while every node drops its tenant group
     /// (`SystemState::held_deleted_orgs`). An earlier release drops the field and would
@@ -319,7 +324,7 @@ pub enum Feature {
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 68] = [
+pub const FEATURES: [Feature; 69] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -387,6 +392,7 @@ pub const FEATURES: [Feature; 68] = [
     Feature::PipelineAppCaller,
     Feature::AppReadLease,
     Feature::PipelineKeyScope,
+    Feature::FinalOutputsOnly,
     Feature::HeldDeletedOrgs,
 ];
 
@@ -462,6 +468,7 @@ impl Feature {
             Self::PipelineAppCaller => "pipelineAppCaller",
             Self::AppReadLease => "appReadLease",
             Self::PipelineKeyScope => "pipelineKeyScope",
+            Self::FinalOutputsOnly => "finalOutputsOnly",
             Self::HeldDeletedOrgs => "heldDeletedOrgs",
         }
     }
@@ -469,7 +476,7 @@ impl Feature {
     /// Whether a system entry carries it ([`SystemCmd::features`] names it). `HeldTeamGrants`,
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
-    /// `PipelinedCalls` and `PipelineAppCaller` shape an app's entry, which the node writes by
+    /// `PipelinedCalls`, `PipelineAppCaller` and `FinalOutputsOnly` shape an app's entry, which the node writes by
     /// the logged version: no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
@@ -485,6 +492,7 @@ impl Feature {
                 | Self::PipelinedCalls
                 | Self::PipelineAppCaller
                 | Self::AppReadLease
+                | Self::FinalOutputsOnly
         )
     }
 
@@ -558,7 +566,8 @@ impl Feature {
             Self::PipelinedCalls
             | Self::PipelineAppCaller
             | Self::AppReadLease
-            | Self::PipelineKeyScope => "1.0.0-rc.40",
+            | Self::PipelineKeyScope
+            | Self::FinalOutputsOnly => "1.0.0-rc.40",
             Self::HeldDeletedOrgs => "1.0.0-rc.41",
         }
     }
@@ -1626,7 +1635,8 @@ mod tests {
             | Feature::XcallKeepsQueue
             | Feature::PipelinedCalls
             | Feature::PipelineAppCaller
-            | Feature::AppReadLease => unreachable!("no system entry names {feature:?}"),
+            | Feature::AppReadLease
+            | Feature::FinalOutputsOnly => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big",
@@ -2612,5 +2622,13 @@ mod tests {
         );
         let names: std::collections::BTreeSet<&str> = FEATURES.iter().map(|f| f.name()).collect();
         assert_eq!(names.len(), FEATURES.len());
+    }
+
+    #[test]
+    fn a_run_holds_its_files_only_from_the_version_that_brings_the_feature() {
+        let held = |v: Option<&str>| check(v, &[Feature::FinalOutputsOnly]).is_ok();
+        assert!(!held(None));
+        assert!(!held(Some("1.0.0-rc.39")));
+        assert!(held(Some("1.0.0-rc.40")));
     }
 }

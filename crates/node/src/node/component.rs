@@ -3362,6 +3362,19 @@ impl Node {
             })
     }
 
+    /// Whether a pipeline run starting now holds its inputs and intermediate files
+    /// (`PipelineStartEntry::final_steps`): from the logged cluster version that brings
+    /// `Feature::FinalOutputsOnly` on, so every replica applies the start alike.
+    pub(crate) fn holds_run_files(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::FinalOutputsOnly],
+            )
+            .is_ok()
+        })
+    }
+
     /// Whom `source`'s call of `method` on `target` runs as: `person` (and `via` = `source`)
     /// where they granted `source` that method of `target` (`SystemState::delegates`) and
     /// still reach `target`; else `source` itself, with no person named. A grant exists only
