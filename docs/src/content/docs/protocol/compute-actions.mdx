@@ -407,10 +407,13 @@ A node serves at most 64 subscribers per app (`429 TOO_MANY_SUBSCRIBERS`), and a
 Only those who may handle the app's files read it.
 
 Only a run's final outputs leave the cluster: the files of the steps the pipeline's `outputs` names.
-A run that starts once the logged cluster version brings `finalOutputsOnly` records those steps as `finalSteps`, and apply sets `FileSeal::held` on the run's input files, on the outputs of every other step (including a cache hit's) and on all outputs when `outputs` is absent.
-A held file is not in the files list, and its info, export and segments answer `404` as for an id the app does not hold, to every caller; `compute::publish` (and so a grant) refuses it as `NOT_A_RUN_OUTPUT`, in the leader's check and again in apply (`BlobsState::is_output_of`).
+The API names those steps on the start request, and the app's leader keeps them as `finalSteps` on the logged `pipelineStart` only when its logged cluster version brings `finalOutputsOnly`.
+Apply then sets `FileSeal::held` on the run's input files and on the outputs of every other step (a cache hit's included), and on all outputs when `outputs` is absent.
+A step's outputs it hands out count in `FileSeal::final_refs` while the run's record exists, and a file leaves when it is not held or some run record counts it final, so another run's use of it as an input or an intermediate does not hide it.
+A done final that arrives after its step settled, or after its run record is gone, is held.
+A held file that leaves no more is not in the files list, and its info, export and segments answer `404` as for an id the app does not hold, to every caller; the app's own code sees it as missing, and `compute::publish` (so a grant) refuses it as `NOT_A_RUN_OUTPUT`, in the leader's check and again in apply (`BlobsState::is_output_of`).
+Held files count toward the app's file cap.
 Steps still read held files as inputs inside the run.
-A held file stays held for good, including when a later run's cache hit or input names it again.
 An output leaves the cluster sealed to a key its requester holds: `POST /apps/{app}/files/{id}/export { recipient }` (an X25519 public key, 64 hex) answers `{ app, id, size, sha256, segments, ephemeral, wrapped }`, the file's data key wrapped to `recipient`, and the segments come from `GET /apps/{app}/files/{id}/segments/{k}`.
 The client checks every segment against the list and the plaintext's size and SHA-256 before it accepts the file (`meroctl cloud compute pipeline download` writes `<target>.part` and moves it into place only then).
 An account may export 30 times a minute per node (`429 TOO_MANY_EXPORTS`).
