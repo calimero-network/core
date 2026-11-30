@@ -292,6 +292,11 @@ pub enum Feature {
     /// release ignores the field and would skip every queued message. An app's entry, not a
     /// system one: the leader writes the field from the logged version.
     XcallKeepsQueue,
+    /// `release.sandbox` on `InstallPackage`: the release's job components are sandbox
+    /// components, which only sandbox job nodes run
+    /// ([Compute actions](https://calimero-network.github.io/core/protocol/compute-actions/)).
+    /// An earlier release drops the flag and would record them as compute components.
+    SandboxRuns,
     /// `baseDigest` in an app's call entry: the leader builds a call before the calls ahead
     /// of it commit (`calimero_log::Group::propose_pipelined`), and apply refuses it on a state
     /// of another digest. An earlier release ignores the field and would apply such a call on
@@ -301,7 +306,7 @@ pub enum Feature {
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 64] = [
+pub const FEATURES: [Feature; 65] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -365,6 +370,7 @@ pub const FEATURES: [Feature; 64] = [
     Feature::PinnedLineage,
     Feature::AppOrigins,
     Feature::XcallKeepsQueue,
+    Feature::SandboxRuns,
     Feature::PipelinedCalls,
 ];
 
@@ -436,6 +442,7 @@ impl Feature {
             Self::PinnedLineage => "pinnedLineage",
             Self::AppOrigins => "appOrigins",
             Self::XcallKeepsQueue => "xcallKeepsQueue",
+            Self::SandboxRuns => "sandboxRuns",
             Self::PipelinedCalls => "pipelinedCalls",
         }
     }
@@ -527,6 +534,7 @@ impl Feature {
             | Self::PinnedLineage
             | Self::AppOrigins
             | Self::XcallKeepsQueue => "1.0.0-rc.39",
+            Self::SandboxRuns => "1.0.0-rc.40",
             Self::PipelinedCalls => "1.0.0-rc.40",
         }
     }
@@ -918,7 +926,13 @@ impl SystemCmd {
             Self::SetDeploymentSecret { .. } | Self::ClearDeploymentSecret { .. } => {
                 vec![Feature::DeploymentSecrets]
             }
-            Self::SetPools { .. } => vec![Feature::ComputePools],
+            Self::SetPools { pools, .. } => {
+                let mut f = vec![Feature::ComputePools];
+                if pools.values().any(|p| p.sandbox) {
+                    f.push(Feature::SandboxRuns);
+                }
+                f
+            }
             Self::CreateDeployment {
                 deployment_needs_recovery: true,
                 ..
@@ -1017,6 +1031,9 @@ impl SystemCmd {
                 if !release.lineage.is_free() {
                     f.push(Feature::PinnedLineage);
                 }
+                if release.sandbox {
+                    f.push(Feature::SandboxRuns);
+                }
                 f
             }
             Self::CreateApp {
@@ -1045,7 +1062,18 @@ impl SystemCmd {
             Self::DeleteApp {
                 members: Some(_), ..
             } => vec![Feature::WholeUnits],
-            Self::AcquireRun { pool: Some(_), .. } => vec![Feature::NamedPool],
+            Self::AcquireRun {
+                pool: Some(_),
+                sandbox,
+                ..
+            } => {
+                let mut f = vec![Feature::NamedPool];
+                if *sandbox {
+                    f.push(Feature::SandboxRuns);
+                }
+                f
+            }
+            Self::AcquireRun { sandbox: true, .. } => vec![Feature::SandboxRuns],
             Self::CreateOrg {
                 app_team,
                 capabilities,
@@ -1204,6 +1232,7 @@ mod tests {
     const RC37: &str = "1.0.0-rc.37";
     const RC38: &str = "1.0.0-rc.38";
     const RC39: &str = "1.0.0-rc.39";
+    const RC40: &str = "1.0.0-rc.40";
 
     /// An `ImportHolder` of a slice whose app record, or whose package's release, carries a
     /// lineage: an earlier release drops both.
@@ -1461,6 +1490,7 @@ mod tests {
                 "connectorGib": 1, "storageGibMonth": 1, "egressGib": 1,
             } })),
             Feature::ComputeOnly => install(json!({ "components": "computeOnly" })),
+            Feature::SandboxRuns => install(json!({ "compute": { "": "h" }, "sandbox": true })),
             Feature::UnitUpgrade => entry(json!({ "op": "startUpgradeRun", "org": "org",
                 "run": { "runId": "r", "package": "p", "version": "2.0.0", "by": "a",
                     "startedAt": 1, "apps": [], "done": [], "failed": {}, "finished": false,
@@ -1855,6 +1885,7 @@ mod tests {
             .partition(|f| {
                 ![
                     RC19, RC20, RC22, RC24, RC29, RC31, RC32, RC33, RC34, RC35, RC36, RC38, RC39,
+                    RC40,
                 ]
                 .contains(&f.since())
             });
@@ -1948,8 +1979,10 @@ mod tests {
             later.into_iter().partition(|f| f.since() == RC35);
         let (rc36, later): (Vec<Feature>, Vec<Feature>) =
             later.into_iter().partition(|f| f.since() == RC36);
-        let (rc38, rc39): (Vec<Feature>, Vec<Feature>) =
+        let (rc38, later): (Vec<Feature>, Vec<Feature>) =
             later.into_iter().partition(|f| f.since() == RC38);
+        let (rc39, rc40): (Vec<Feature>, Vec<Feature>) =
+            later.into_iter().partition(|f| f.since() == RC39);
         for &feature in &rc22 {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
@@ -2238,6 +2271,26 @@ mod tests {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
         propose(&mut nodes, &pinned_import(true)).unwrap();
+        // rc.40's (sandbox releases and pools) wait past rc.39, which drops the sandbox flags.
+        assert_eq!(rc40, [Feature::SandboxRuns]);
+        for &feature in &rc40 {
+            let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
+            assert_eq!(
+                (refused.feature, refused.active.as_deref()),
+                (feature, Some(RC39))
+            );
+        }
+        for n in &mut nodes {
+            n.release = RC40;
+        }
+        let raise = SystemCmd::SetClusterVersion {
+            version: RC40.into(),
+            nodes: (1..=3).map(|id| (id, RC40.to_owned())).collect(),
+        };
+        propose(&mut nodes, &raise).unwrap();
+        for &feature in &rc40 {
+            propose(&mut nodes, &uses(feature)).unwrap();
+        }
         assert!(same_state(&nodes));
     }
 
