@@ -6193,7 +6193,7 @@ fn mpk_full(
 
 /// [`mpk_declaring`], also binding `secrets` and declaring `uses` (the manifest's JSON for
 /// it) in the signed manifest.
-fn mpk_bound(
+pub(crate) fn mpk_bound(
     package: &str,
     version: &str,
     wasm: &[u8],

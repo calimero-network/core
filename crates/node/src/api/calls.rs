@@ -323,7 +323,11 @@ pub(super) struct EventsQuery {
 
 /// A slot for one event or presence stream of `p` on `app_id`, released when the stream
 /// drops. A caller without an account counts toward the app's and the node's shares only.
-fn stream_slot(node: &Node, p: &Principal, app_id: &str) -> Result<StreamSlot, ApiError> {
+pub(super) fn stream_slot(
+    node: &Node,
+    p: &Principal,
+    app_id: &str,
+) -> Result<StreamSlot, ApiError> {
     node.event_streams
         .take(p.caller.account(), app_id)
         .map_err(|full| {
@@ -720,6 +724,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/apps/{app}/intents", post(intents))
         .route("/apps/{app}/views", post(views))
         .route("/apps/{app}/events", get(events))
+        .route("/apps/{app}/actions/{id}/stream", get(actions::stream))
 }
 
 /// An event a call emitted that the caller is in the audience of: its kind and data (the

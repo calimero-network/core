@@ -119,6 +119,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `component/` (`action`, `blobs`, `runs`, `pipelines`, `proofs`, `step_cache`, `search`,
   `xcall`), `idempotency.rs`.
 - **Running components**: `node/component.rs` (engine, calls, views, actions, xcalls),
+  `action_streams.rs` (an action's live answer, in memory),
   `node/component/{files,uploads,compute}.rs`, `node/component/compute/` (driving compute
   and pipeline runs), `compile.rs`.
 - **HTTP API**: `api.rs` (router, `principal`, `gate`, shared helpers), `api/<area>.rs` (one per
@@ -161,7 +162,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 | Packages, instances, deployments, units | [applications](../../docs/src/content/docs/protocol/applications.mdx) | `packages.rs`, `api/apps.rs` |
 | Upgrades, cluster version, policies, undo | [upgrades](../../docs/src/content/docs/protocol/upgrades.mdx) | `system/updates.rs`, `node/auto_updates.rs` |
 | The consent page | [consent page](../../docs/src/content/docs/protocol/consent-page.mdx) | `consent_page.rs` |
-| Component runs, actions, outbound | [execution](../../docs/src/content/docs/protocol/execution.mdx) | `node/component.rs`, `component/action.rs` |
+| Component runs, actions, outbound | [execution](../../docs/src/content/docs/protocol/execution.mdx) | `node/component.rs`, `component/action.rs`, `action_streams.rs` |
 | Xcalls and delegation | [xcall](../../docs/src/content/docs/protocol/xcall.mdx) | `component/xcall.rs` |
 | Blobs and sealed files | [blobs](../../docs/src/content/docs/protocol/blobs.mdx) | `component/blobs.rs`, `node/component/files.rs` |
 | Compute, job nodes, pipelines | [compute actions](../../docs/src/content/docs/protocol/compute-actions.mdx) | `component/runs.rs`, `job_node.rs` |
