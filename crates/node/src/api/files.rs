@@ -412,11 +412,10 @@ pub(super) async fn key_files(
             action: None,
         })
         .await?;
-    let Some(ids) = answer.result["files"].as_array() else {
-        return Err(ApiError::unavailable(
-            "the app's leader did not list the files",
-        ));
-    };
+    // `pipelineKeyScope` is active, so every leader answers the ask; a missing list reaches none.
+    let ids = answer.result["files"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
     Ok(Some(
         ids.iter()
             .filter_map(|id| parse_blob_id(id.as_str()?).ok())

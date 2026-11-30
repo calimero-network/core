@@ -1131,23 +1131,42 @@ async fn a_segment_of_an_authorised_export_does_not_rescan() {
     );
 }
 
-/// A leader that does not list the files (an older one) leaves a key no file: the read fails,
-/// it never opens every file.
+/// A key reaches nothing until a run of its pipelines takes a file in or makes it: whether it has
+/// no runs yet or a leader that does not list files (an older one) answers, a file is a 404, never
+/// a 503 to retry and never every file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_leader_that_lists_no_files_opens_none() {
+async fn a_key_with_no_files_listed_reaches_none() {
     let mut rig = Rig::start(&[JOB_A]).await;
     set_prices(&rig).await;
     let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
     let key = rig.key_client(body).await.unwrap();
     let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
     let mine = mine["id"].as_str().unwrap().to_owned();
+    let theirs = rig
+        .alice
+        .upload_bytes(&rig.app, b"theirs".to_vec())
+        .await
+        .unwrap();
+    let theirs = theirs["id"].as_str().unwrap().to_owned();
+    for (why, file) in [
+        ("its own upload, before any run", &mine),
+        ("another's", &theirs),
+    ] {
+        let e = key.apps().file_info(&rig.app, file).await;
+        assert_eq!(refused(e).0, 404, "no runs yet: {why}");
+    }
+    let listed: Value = wire(key.apps().files_list(&rig.app).await.unwrap());
+    assert!(listed["files"].as_array().unwrap().is_empty(), "{listed}");
+
     for url in &rig.c.urls {
         calimero_node::testing::ignore_file_ids(url, true);
     }
-    let e = key.apps().file_info(&rig.app, &mine).await;
-    assert_eq!(refused(e).0, 503, "no list: no file");
-    let e = key.apps().files_list(&rig.app).await;
-    assert_eq!(refused(e).0, 503, "no list: no listing");
+    for file in [&mine, &theirs] {
+        let e = key.apps().file_info(&rig.app, file).await;
+        assert_eq!(refused(e).0, 404, "a leader that lists no files");
+    }
+    let listed: Value = wire(key.apps().files_list(&rig.app).await.unwrap());
+    assert!(listed["files"].as_array().unwrap().is_empty(), "{listed}");
     for url in &rig.c.urls {
         calimero_node::testing::ignore_file_ids(url, false);
     }
