@@ -4735,12 +4735,14 @@ impl Node {
     /// still gets a client, whose refusal (`AWAITING_APPROVAL`, `NOT_APPROVED`)
     /// the app can show. Every client asks the egress switch before each request
     /// (`SystemState::egress_off`) and refuses with `EGRESS_OFF` while it is off.
+    /// Each request waits at most `timeout`.
     fn outbound_for(
         &self,
         app_id: &str,
         bundle: &str,
         sent: Arc<std::sync::atomic::AtomicU64>,
         own: &crate::component::InstanceSecrets,
+        timeout: Duration,
     ) -> Option<Arc<dyn calimero_outbound::OutboundHost>> {
         let service = self.config.outbound.as_ref()?;
         // The release the app runs, when its record names one for this bundle: releases may
@@ -4787,6 +4789,7 @@ impl Node {
             app_id.to_owned(),
             sent,
             Arc::clone(&self.outbound_audit),
+            timeout,
         )?;
         // The egress switch, asked before each request on this node's system state, so one
         // turned off refuses the next request of a run already going, over every approval.

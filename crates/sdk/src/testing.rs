@@ -23,7 +23,7 @@ use calimero_app_host::{
     TimerCtx, Usage,
 };
 use calimero_app_host::{entry_bytes, EntryIds, EntryOf, ENTRY_TOO_LARGE, MAX_ENTRY_BYTES};
-use calimero_app_host::{ActionHost, ActionStart, HttpHost};
+use calimero_app_host::{ActionHost, ActionStart, HttpHost, DEFAULT_ACTION_WALL_SECS};
 use calimero_primitives::search::{SearchMode as IndexMode, SearchOrder, SearchRequest};
 use calimero_search::records::{record_prefix, TableSearch, GENERATION_PREFIX};
 use serde_json::Value;
@@ -860,8 +860,8 @@ impl TestApp {
     }
 
     /// Runs `method` as an action for `caller`, with key `key`: no state access,
-    /// views and calls on this harness as `caller`, HTTP through `mock_http`. Retries and
-    /// the 10 s budget are the node's.
+    /// views and calls on this harness as `caller`, HTTP through `mock_http`, within the
+    /// wall clock it declares. Retries are the node's.
     fn action_as(
         &mut self,
         caller: HostCaller,
@@ -881,6 +881,10 @@ impl TestApp {
             timer: None,
             compute: None,
         };
+        let budget = match self.prepared.abi.methods.get(method).map(|m| &m.kind) {
+            Some(MethodKind::Action { wall_secs }) => Budget::action(*wall_secs),
+            _ => Budget::action(DEFAULT_ACTION_WALL_SECS),
+        };
         let (engine, prepared) = (self.engine, self.prepared.clone());
         let http = Arc::new(HarnessHttp(self.http.clone()));
         let apps = Arc::new(HarnessApps::new(self.apps.clone(), None));
@@ -899,7 +903,7 @@ impl TestApp {
                 host.with_action(runner)
                     .with_http(http)
                     .with_xcall_host(apps),
-                Budget::action(),
+                budget,
             ),
             Err(e) => {
                 *self = take_back(lent);
@@ -916,7 +920,7 @@ impl TestApp {
             .abi
             .methods
             .get(method)
-            .is_some_and(|m| m.kind == MethodKind::Action)
+            .is_some_and(|m| matches!(m.kind, MethodKind::Action { .. }))
     }
 
     /// Log the start of action `method` as a call would: its key, queued for
@@ -1271,7 +1275,7 @@ impl TestApp {
         else {
             return refuse("UnknownMethod");
         };
-        let starts_action = m.kind == MethodKind::Action && !view && !self.in_action;
+        let starts_action = matches!(m.kind, MethodKind::Action { .. }) && !view && !self.in_action;
         if (!matches!(m.kind, MethodKind::Call | MethodKind::View) && !starts_action)
             || m.compute_result
         {

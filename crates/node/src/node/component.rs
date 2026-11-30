@@ -277,7 +277,7 @@ fn abi_check(
     // A call of an action starts it (logged as started, run later by the leader's action
     // runner); an action never runs as a view, nor is it started by an action, an xcall
     // or the system.
-    let starts_action = m.kind == MethodKind::Action
+    let starts_action = matches!(m.kind, MethodKind::Action { .. })
         && !view
         && !from_action
         && matches!(caller, Caller::Account { .. } | Caller::ApiKey { .. });
@@ -981,6 +981,7 @@ impl Node {
                     &prepared.hash,
                     self.usage.outbound(&meter.app, &meter.billed),
                     &extras.secrets,
+                    Duration::from_millis(calimero_primitives::outbound::TIMEOUT_MS),
                 ))),
                 timeout: CALL_FETCH_TIMEOUT,
                 deadline,
@@ -1828,7 +1829,7 @@ impl Node {
                         .abi
                         .methods
                         .get(&req.method)
-                        .is_some_and(|m| m.kind == MethodKind::Action);
+                        .is_some_and(|m| matches!(m.kind, MethodKind::Action { .. }));
                     let ran = if starts_action {
                         // Started, not run here: logged as started, run by the action runner.
                         let id = format!("a.{id_term}.{id_seq}.0");
@@ -2719,10 +2720,9 @@ impl Node {
             if waiting.is_some_and(|at| now < at) {
                 continue;
             }
-            let started = self
-                .actions_running
-                .lock()
-                .is_ok_and(|mut running| running.insert(key.clone()));
+            let started = self.actions_running.lock().is_ok_and(|mut running| {
+                crate::component::action::admit(&mut running, key.clone())
+            });
             if !started {
                 continue;
             }
@@ -2744,7 +2744,7 @@ impl Node {
     }
 
     /// One attempt at an action, then its end logged: done; an attempt that
-    /// timed out (retried later, `MAX_ATTEMPTS` in all); or failed, which also runs the
+    /// timed out (retried later as `attempt_end` decides); or failed, which also runs the
     /// app's `onActionFailed`.
     async fn run_action(
         self: &Arc<Self>,
@@ -2752,23 +2752,24 @@ impl Node {
         prepared: &Prepared,
         record: crate::component::action::ActionRecord,
     ) {
-        use crate::component::action::{reason, retry_after_ms, MAX_ATTEMPTS};
+        use crate::component::action::{attempt_end, retry_after_ms};
         let app_id = g.read_local(|m, _| m.app_id.clone());
-        let is_action = prepared
+        let wall_secs = prepared
             .abi
             .methods
             .get(&record.method)
-            .is_some_and(|m| m.kind == MethodKind::Action);
-        let (failed, retry) = if is_action {
-            let out = self.attempt_action(&app_id, prepared, &record).await;
-            match out.status {
-                Status::Ok => (None, false),
-                _ if out.is_retryable() && record.attempts + 1 < MAX_ATTEMPTS => (None, true),
-                _ if out.is_retryable() => (Some(format!("timed out {MAX_ATTEMPTS} times")), false),
-                _ => (Some(reason(&out.error.to_string())), false),
+            .and_then(|m| match m.kind {
+                MethodKind::Action { wall_secs } => Some(wall_secs),
+                _ => None,
+            });
+        let (failed, retry) = match wall_secs {
+            Some(wall_secs) => {
+                let out = self
+                    .attempt_action(&app_id, prepared, &record, wall_secs)
+                    .await;
+                attempt_end(&out, record.attempts, wall_secs)
             }
-        } else {
-            (Some("method removed".to_owned()), false)
+            None => (Some("method removed".to_owned()), false),
         };
         let id = record.id.clone();
         let ended = g
@@ -2803,17 +2804,18 @@ impl Node {
 
     /// Run `record` once on the engine, off the async workers, as `kind = action` with
     /// the starter's caller, storage off, views and calls through this node and outbound
-    /// HTTP through the gate.
+    /// HTTP through the gate, all within the `wall_secs` the action declares.
     async fn attempt_action(
         self: &Arc<Self>,
         app_id: &str,
         prepared: &Prepared,
         record: &crate::component::action::ActionRecord,
+        wall_secs: u32,
     ) -> Outcome {
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
         let directory = Arc::new(SysDirectory::new(this, app_id.to_owned()));
         let budget = Budget {
-            wall_clock: Budget::action().wall_clock,
+            wall_clock: Budget::action(wall_secs).wall_clock,
             ..self.budget()
         };
         // The action's wall clock, which its host calls keep too (`HostCore::with_deadline`).
@@ -2852,6 +2854,7 @@ impl Node {
                 &prepared.hash,
                 self.usage.outbound(&meter.app, &meter.billed),
                 &own_secrets,
+                budget.wall_clock,
             ))),
             timeout: budget.wall_clock,
             deadline,
