@@ -1039,6 +1039,10 @@ pub const SYS_FRESH_RETRY: Duration = Duration::from_millis(100);
 /// connection at 30 s, so the caller saw a dropped request and not the reason.
 pub const SYSTEM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a session revocation a session group did not take is tried again in the
+/// background (`Node::revoke_sessions_everywhere`).
+pub const REVOKE_RETRY_FOR: Duration = Duration::from_secs(300);
+
 /// Ids pinned on an app's leader: held by this node, or leased from the leader by a peer.
 #[must_use]
 pub(crate) enum LeaderPin {
@@ -2063,12 +2067,18 @@ impl Node {
     /// with `passkey` (`RemovePasskey`): revoke those its session groups hold
     /// too, one entry each (`RevokeShardSessions`), all at once. How many were
     /// revoked there.
+    ///
+    /// # Errors
+    /// `503` when a session group did not take its entry within `SYSTEM_WRITE_TIMEOUT`:
+    /// the sessions it holds still live, so the caller is never told they ended. Those
+    /// groups are tried again in the background (`REVOKE_RETRY_FOR`); a revocation
+    /// asked again revokes what is left (each entry is idempotent).
     pub(crate) async fn revoke_sessions_everywhere(
         &self,
         actor: &str,
         now: u64,
         passkey: Option<&str>,
-    ) -> u64 {
+    ) -> Result<u64, ApiError> {
         // Every group at once: an account-wide revocation should not take
         // sixteen round trips in a row.
         let cmds: Vec<SystemCmd> = (0..crate::system::shard::SESSION_SHARDS)
@@ -2079,13 +2089,49 @@ impl Node {
                 passkey: passkey.map(str::to_owned),
             })
             .collect();
-        let writes = cmds.iter().map(|cmd| self.sys_write(cmd));
-        futures_util::future::join_all(writes)
-            .await
-            .into_iter()
-            .filter_map(Result::ok)
-            .map(|out| out["revoked"].as_u64().unwrap_or(0))
-            .sum()
+        let results =
+            futures_util::future::join_all(cmds.iter().map(|cmd| self.sys_write(cmd))).await;
+        let mut revoked = 0;
+        let mut left = Vec::new();
+        for (cmd, result) in cmds.into_iter().zip(results) {
+            match result {
+                Ok(out) => revoked += out["revoked"].as_u64().unwrap_or(0),
+                Err(_) => left.push(cmd),
+            }
+        }
+        if left.is_empty() {
+            return Ok(revoked);
+        }
+        let groups = left.len();
+        warn!(
+            groups,
+            "a session revocation did not reach every session group; retrying"
+        );
+        if let Some(me) = self.this.lock().ok().and_then(|w| w.upgrade()) {
+            drop(tokio::spawn(async move {
+                let until = tokio::time::Instant::now() + REVOKE_RETRY_FOR;
+                while !left.is_empty() && tokio::time::Instant::now() < until {
+                    tokio::time::sleep(SYS_FRESH_RETRY).await;
+                    let mut still = Vec::new();
+                    for cmd in left {
+                        if me.sys_write(&cmd).await.is_err() {
+                            still.push(cmd);
+                        }
+                    }
+                    left = still;
+                }
+                if !left.is_empty() {
+                    warn!(
+                        groups = left.len(),
+                        "a session revocation gave up on some session groups"
+                    );
+                }
+            }));
+        }
+        Err(ApiError::unavailable(&format!(
+            "{groups} of {} session groups did not revoke the sessions yet; they are retried, and asking again finishes it",
+            crate::system::shard::SESSION_SHARDS
+        )))
     }
 
     /// A tenant or session group whose voters are not yet the system voters
@@ -2153,6 +2199,15 @@ impl Node {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .map(|(k, g)| (*k, Arc::clone(g)))
+            .collect()
+    }
+
+    /// Test hook: the group ids of the session groups (`shard::SESSION_SHARDS` of them).
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn session_group_ids() -> Vec<GroupId> {
+        (0..crate::system::shard::SESSION_SHARDS)
+            .map(crate::system::shard::session_group)
             .collect()
     }
 

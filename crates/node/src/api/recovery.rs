@@ -410,7 +410,10 @@ async fn account_recovery_finish(
         .await?;
     // With sessions sharded: the account's earlier sessions, in the session
     // groups, end with the recovery; the one it opened goes into its group.
-    let _revoked = node.revoke_sessions_everywhere(&account, at, None).await;
+    // The old sessions end before the new one is put: a session group that does not take
+    // the revocation answers `503` (retried in the background), and the person signs in
+    // with the passkey the recovery registered.
+    let _revoked = node.revoke_sessions_everywhere(&account, at, None).await?;
     node.put_session(&session.hash(), record).await?;
     Ok(session_answer(&account, &token, &session))
 }

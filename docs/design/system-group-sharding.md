@@ -982,13 +982,18 @@ Building it surfaced one constraint that decides the key:
   `RefreshReused` route from the token or the access token's `session` claim
   alone. A session root opened (sign-up, account recovery) is put into its
   group by a node-written `PutSession`.
-- **Account-wide revocation stays on root.** One account's sessions spread over
-  the groups, so `RevokeAllSessions` writes root's cut-off (`revoked_at`) and the
-  gate checks it on root as today, plus the session's own `revoked_sessions` on
-  its group — two reads, each at a read index. Session groups therefore need a
-  read-index route of their own (the root one, `internal/system/index`,
-  generalised to a group id), and `UseRefresh` refuses a token issued before
-  root's cut-off (the cut-off carried at propose).
+- **Account-wide revocation reaches every session group.** One account's sessions
+  spread over the groups, so `RevokeAllSessions` (root), a finished account recovery
+  and a passkey's removal write one `RevokeShardSessions` per session group, all at
+  once (`Node::revoke_sessions_everywhere`). The request is answered as done only
+  once every group took it: a group that does not commit in time answers `503`, and
+  the groups left are tried again in the background (`REVOKE_RETRY_FOR`); an entry
+  revokes only sessions opened by its time, so a retry never ends a later sign-in.
+  (A per-account cut-off on root, checked by the gate and `UseRefresh`, was the first
+  plan; it would make the revocation one write, at the cost of a new account field
+  replicated to every session group.) Regression:
+  `refresh::sign_out_everywhere_is_not_answered_while_a_session_group_has_not_taken_it`
+  (`200` with the sessions of a held group still live before).
 - **Hosting and identity** reuse the tenant machinery: every system voter hosts
   every session group, which follows the system voters; a session group's
   replica carries the accounts its commands name (credentials for the sign-in

@@ -532,3 +532,26 @@ async fn a_lease_never_hides_the_token_the_last_refresh_issued() {
         failed.first()
     );
 }
+
+/// Signing out everywhere answers success only once every session group took the
+/// revocation: one that cannot commit it in time answers `503`, never a `200` over
+/// sessions that still live, and is tried again in the background, so once it can commit
+/// the sessions it holds end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn sign_out_everywhere_is_not_answered_while_a_session_group_has_not_taken_it() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let held = calimero_node::Node::session_group_ids()[0];
+    let dirs: Vec<_> = (0..3)
+        .map(|i| c.nodes[i].as_ref().unwrap().node.config.data_dir.clone())
+        .collect();
+    for d in &dirs {
+        calimero_log::testing::hold_apply(d, held);
+    }
+    let out = alice.auth().logout_all().await;
+    for d in &dirs {
+        calimero_log::testing::release_apply(d, held);
+    }
+    let err = out.expect_err("a session group that did not revoke must not be answered as done");
+    assert_eq!(err.code(), Some("UNAVAILABLE"), "{err}");
+}

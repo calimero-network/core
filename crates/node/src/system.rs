@@ -6029,10 +6029,13 @@ impl SystemState {
     /// Revoke every session `account` has, and forget what no token can
     /// outlive: answers how many it revoked.
     fn revoke_account_sessions(&mut self, account: &str, now: u64) -> usize {
+        // Only sessions opened by `now`: a revocation retried later (a session group that did
+        // not take it at once, `Node::revoke_sessions_everywhere`) never ends a session the
+        // account opened after it.
         let sessions: BTreeSet<String> = self
             .refresh
             .values()
-            .filter(|r| r.account == account)
+            .filter(|r| r.account == account && r.opened_at <= now)
             .map(|r| r.session.clone())
             .collect();
         let n = sessions.len();

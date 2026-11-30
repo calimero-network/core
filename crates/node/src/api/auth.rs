@@ -778,7 +778,7 @@ async fn passkey_remove(
     // groups: they end there too.
     let _revoked = node
         .revoke_sessions_everywhere(&account, now, Some(&cred))
-        .await;
+        .await?;
     Ok(Json(json!({})))
 }
 
@@ -1154,7 +1154,7 @@ async fn logout_all(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiRes
         })
         .await?;
     // With sessions sharded, the account's sessions live in the session groups.
-    let elsewhere = node.revoke_sessions_everywhere(&actor, now, None).await;
+    let elsewhere = node.revoke_sessions_everywhere(&actor, now, None).await?;
     if elsewhere > 0 {
         out["revoked"] = json!(out["revoked"].as_u64().unwrap_or(0) + elsewhere);
     }
