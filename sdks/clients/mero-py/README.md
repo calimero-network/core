@@ -208,6 +208,14 @@ kv.set("default", "flags/beta", json.dumps({"enabled": True}))
 `kv()` is a `KvClient` generated from the store's ABI. Every variable is in the
 [Confidential KV guide](https://calimero-network.github.io/core/clients/mero-py/guides/confidential-kv/).
 
+With `CALIMERO_INFERENCE_ENDPOINT` (the endpoint's app id), `ai()` asks Private
+Inference for a chat completion and waits for the answer
+([Private Inference guide](https://calimero-network.github.io/core/clients/mero-py/guides/private-inference/)):
+
+```python
+answer = Calimero.from_env().ai().complete(model, [{"role": "user", "content": "Hello"}])
+```
+
 ## Development
 
 Build from source with [maturin](https://www.maturin.rs/):

@@ -1,0 +1,29 @@
+---
+title: Private Inference
+description: Ask a Private Inference endpoint for a chat completion from a service with Calimero.from_env().ai(), configured entirely from environment variables.
+sidebar:
+  order: 4
+---
+
+A service asks a Private Inference endpoint for a chat completion with `Calimero.from_env().ai()`.
+It reads the same variables as [the Confidential KV](/clients/mero-py/guides/confidential-kv/), with `CALIMERO_INFERENCE_ENDPOINT` (the endpoint's app id) in place of `CALIMERO_KV_STORE`.
+
+```python
+from calimero_client_py import Calimero
+
+ai = Calimero.from_env().ai()
+model = ai.app.models()[0]  # the models the endpoint allows
+answer = ai.complete(model, [{"role": "user", "content": "Hello"}])
+print(answer["message"]["content"], answer["usage"])
+```
+
+`complete(model, messages, ...)` takes the messages of the OpenAI chat API (`system`, `user`, `assistant` and `tool`), and its `max_tokens`, `temperature`, `tools` and `tool_choice` as keywords.
+It asks the endpoint, then reads the request's result until the answer lands, waiting longer between reads up to 2 seconds.
+It returns the `Answer`: the assistant's `message`, its `finish_reason` and the `usage` in tokens.
+A failed request raises `RuntimeError` with why it failed; one still pending after `timeout` seconds (default 120) raises `TimeoutError` with its request id, which `ai.app.result(request_id)` reads later.
+
+## The client
+
+`ai(endpoint)` binds another endpoint.
+`ai().app` is the `InferenceClient` generated from the endpoint's ABI by core's `meroctl app codegen`, for every other method: `models()`, `my_usage()`, `usage(...)`, `access()`.
+The types are in `calimero_client_py.products.ai.client`, for example `Message`.

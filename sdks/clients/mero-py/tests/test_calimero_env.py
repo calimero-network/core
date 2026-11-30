@@ -1,5 +1,5 @@
 """
-`Calimero.from_env()` and its `kv()`: which environment connects how (the
+`Calimero.from_env()`, its `kv()` and `ai()`: which environment connects how (the
 policy handed to the native client), and what each mistake says. The native
 client is a stand-in recording how it was made (test_openapi_client.py's), so
 no node is needed; test_sealed_refusals.py's stand-in node shows a mock quote
@@ -10,6 +10,7 @@ import pytest
 
 import calimero_client_py.client as client_module
 from calimero_client_py import Calimero, Client, CloudError
+from calimero_client_py.products.ai import AiClient
 from calimero_client_py.products.kv.client import KvClient
 
 from test_openapi_client import Native, answer
@@ -20,6 +21,7 @@ DEV = {
     "CALIMERO_ALLOW_UNATTESTED": "1",
     "CALIMERO_API_KEY": "cal_test",
     "CALIMERO_KV_STORE": "kv-1",
+    "CALIMERO_INFERENCE_ENDPOINT": "inf-1",
 }
 CLUSTER = {
     "CALIMERO_CLUSTER": "eu-shared-1",
@@ -124,6 +126,43 @@ def test_kv_without_a_store_names_the_variable(made):
     calimero = Calimero.from_env({**DEV, "CALIMERO_KV_STORE": ""})
     with pytest.raises(ValueError, match="CALIMERO_KV_STORE"):
         calimero.kv()
+
+
+def test_ai_complete_asks_the_endpoint_and_reads_its_result(made):
+    reply = {
+        "message": {"role": "assistant", "content": "Hello."},
+        "finish_reason": "stop",
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+    }
+    ai = Calimero.from_env(DEV).ai()
+    assert isinstance(ai, AiClient)
+    native = made[0][3]
+    native.answers = [
+        answer(200, {"index": 3, "result": "req-1", "events": []}),
+        answer(
+            200,
+            {
+                "index": 3,
+                "result": {"requestId": "req-1", "status": "done", "answer": reply},
+            },
+        ),
+    ]
+    assert ai.complete("m", [{"role": "user", "content": "Hi"}]) == reply
+    assert [(r["path"], r["body"]["method"]) for r in native.sent] == [
+        ("/apps/inf-1/intents", "complete"),
+        ("/apps/inf-1/views", "result"),
+    ]
+
+
+def test_ai_binds_another_endpoint(made):
+    Calimero.from_env(DEV).ai("inf-2").app.models()
+    assert made[0][3].sent[0]["path"] == "/apps/inf-2/views"
+
+
+def test_ai_without_an_endpoint_names_the_variable(made):
+    calimero = Calimero.from_env({**DEV, "CALIMERO_INFERENCE_ENDPOINT": ""})
+    with pytest.raises(ValueError, match="CALIMERO_INFERENCE_ENDPOINT"):
+        calimero.ai()
 
 
 def test_reads_the_process_environment_by_default(made, monkeypatch):

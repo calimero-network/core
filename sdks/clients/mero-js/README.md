@@ -154,6 +154,14 @@ await kv.set({ bucket: 'default', key: 'flags/beta', value: JSON.stringify({ ena
 `kv()` is a `KvClient` generated from the store's ABI. Every variable is in the
 [Confidential KV guide](https://calimero-network.github.io/core/clients/mero-js/guides/confidential-kv/).
 
+With `CALIMERO_INFERENCE_ENDPOINT` (the endpoint's app id), `ai()` asks Private
+Inference for a chat completion and waits for the answer
+([Private Inference guide](https://calimero-network.github.io/core/clients/mero-js/guides/private-inference/)):
+
+```ts
+const { message, usage } = await (await Calimero.fromEnv()).ai().complete(model, [{ role: 'user', content: 'Hello' }]);
+```
+
 ## What the client checks
 
 Before it sends anything to a node, as core's Rust client does (`Measurements::Release`):

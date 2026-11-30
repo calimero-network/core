@@ -27,10 +27,12 @@ names, `[lib] name` or `module-name`: every user's `import` would break.
 src/                         # the Rust extension (PyO3): calimero_client_py._native
 calimero_client_py/          # the Python package
   client.py, sealed.py, _facade.py, recovery.py   # hand-written
-  products/calimero.py       # hand-written: Calimero.from_env() and its kv()
+  products/calimero.py       # hand-written: Calimero.from_env(), its kv() and ai()
+  products/ai/__init__.py    # hand-written: AiClient.complete() over the inference client
   openapi/                   # GENERATED: openapi-python-client's client of the node API
   facade.py                  # GENERATED: one Client method per operation
   products/kv/client.py      # GENERATED: the Confidential KV's client (meroctl app codegen)
+  products/ai/client.py      # GENERATED: the Private Inference client (meroctl app codegen)
 calimero/                    # the `calimero` package: re-exports calimero_client_py
 openapi/generator.yaml       # openapi-python-client's settings
 scripts/                     # generate.sh (sdk.json `generate`), the generators, build.sh
@@ -91,6 +93,7 @@ tree (`../../../docs/public/openapi.json`). Nothing is vendored or fetched.
 - `docs/src/content/docs/clients/mero-py/reference/methods.mdx` (core's docs site, three directories up): `scripts/generate_api_docs.py`.
 - `abi-codegen/examples/generated_client/`: `calimero-abi-codegen` on its example schema.
 - `calimero_client_py/products/kv/client.py`: core's `meroctl app codegen` (`../../../scripts/app-codegen.sh`, so generating needs cargo) on the Confidential KV's released ABI, vendored once for every SDK at `sdks/abi/kv.abi.json` (its origin in `sdks/abi/SOURCE`), committed unedited (Black skips it). A newer KV release replaces that file, then regenerates.
+- `calimero_client_py/products/ai/client.py`: the same, on the Private Inference ABI at `sdks/abi/inference.abi.json`.
 
 ```bash
 python3 scripts/sdks.py generate mero-py    # from core's root; or bash scripts/generate.sh here

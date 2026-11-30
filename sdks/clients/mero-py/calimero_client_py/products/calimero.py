@@ -1,5 +1,5 @@
-"""`Calimero.from_env()`: a client from a service's environment, and `kv()`: the
-generated Confidential KV client on it."""
+"""`Calimero.from_env()`: a client from a service's environment, `kv()`: the
+generated Confidential KV client on it, and `ai()`: Private Inference on it."""
 
 import os
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple
@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple
 from ..client import Client
 
 if TYPE_CHECKING:
+    from .ai import AiClient
     from .kv.client import KvClient
 
 __all__ = ["Calimero"]
@@ -20,11 +21,17 @@ class Calimero:
     """A client signed in with `CALIMERO_API_KEY` to `CALIMERO_CLUSTER` (or the
     dev node `CALIMERO_NODE_URL`), trusting the `CALIMERO_TEE_PROFILE` image
     (default `locked-read-only`) of releases from `CALIMERO_MIN_RELEASE`;
-    `client` is it, for every route `kv()` does not cover."""
+    `client` is it, for every route `kv()` and `ai()` do not cover."""
 
-    def __init__(self, client: Client, store: Optional[str] = None):
+    def __init__(
+        self,
+        client: Client,
+        store: Optional[str] = None,
+        endpoint: Optional[str] = None,
+    ):
         self.client = client
         self._store = store
+        self._endpoint = endpoint
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "Calimero":
@@ -37,7 +44,11 @@ class Calimero:
         else:
             client = Client(node_url, **policy)
         client.use_api_key(api_key)
-        return cls(client, env.get("CALIMERO_KV_STORE") or None)
+        return cls(
+            client,
+            env.get("CALIMERO_KV_STORE") or None,
+            env.get("CALIMERO_INFERENCE_ENDPOINT") or None,
+        )
 
     def kv(self, store: Optional[str] = None) -> "KvClient":
         """The Confidential KV `store` (its app id; default `CALIMERO_KV_STORE`)."""
@@ -51,6 +62,20 @@ class Calimero:
                 " or pass one to kv()"
             )
         return KvClient(self.client, store)
+
+    def ai(self, endpoint: Optional[str] = None) -> "AiClient":
+        """The Private Inference `endpoint` (its app id; default
+        `CALIMERO_INFERENCE_ENDPOINT`)."""
+        from .ai import AiClient
+        from .ai.client import InferenceClient
+
+        endpoint = endpoint or self._endpoint
+        if not endpoint:
+            raise ValueError(
+                "CALIMERO_INFERENCE_ENDPOINT is not set: set it to the endpoint's"
+                " app id, or pass one to ai()"
+            )
+        return AiClient(InferenceClient(self.client, endpoint))
 
 
 def _settings(env: Mapping[str, str]) -> Tuple[Any, Any, str, Dict[str, Any]]:
