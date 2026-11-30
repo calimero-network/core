@@ -204,8 +204,9 @@ pub struct Config {
     pub sys_read_lease: Duration,
     /// Whether an app's leader serves strong reads from a read lease, without a majority round
     /// per read (`calimero_log::Group::set_read_lease`): `Some(on)` as set, `None` (auto)
-    /// only where this node's clock source is the CPU's own counter (`tsc`, which a TDX
-    /// guest's host cannot slow), since the lease assumes the nodes' clocks run at one rate.
+    /// only while every registered node's clock source is the CPU's own counter (`tsc`, which
+    /// a TDX guest's host cannot slow), as each answers `internal/clock`: the lease assumes
+    /// the leader's clock and every follower's run at one rate.
     /// <https://calimero-network.github.io/core/protocol/reads/#strong-views-use-a-lease>
     pub app_read_lease: Option<bool>,
     /// How long a refresh token serves the refreshes that present it before
@@ -779,9 +780,13 @@ pub struct Node {
     pub checkpoints: Option<Arc<crate::rollback::Checkpoints>>,
     /// The system group's read-index rounds, shared by concurrent `sys_fresh`.
     sys_reads: ReadRounds,
-    /// Whether this node's app groups serve strong reads from a read lease
-    /// (`Config::app_read_lease`, resolved once at start).
-    app_read_lease: bool,
+    /// The operator's choice of the app groups' read lease (`Config::app_read_lease`):
+    /// `None` is `auto`, on only while every node's clock is one its host cannot slow
+    /// (`Node::clocks_trusted`).
+    app_read_lease: Option<bool>,
+    /// Each registered node's answer to `internal/clock` (its clock source is `tsc`), and
+    /// when it was asked: what `auto` decides the read lease by.
+    clock_sources: Mutex<HashMap<NodeId, (bool, tokio::time::Instant)>>,
     /// Each app group's read-index rounds: strong views that arrive together share one
     /// leadership confirmation (`Node::app_round`).
     app_reads: Mutex<HashMap<GroupId, Arc<ReadRounds>>>,
@@ -1022,6 +1027,9 @@ pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// leader answered one.
 pub const SYS_FRESH_RETRY: Duration = Duration::from_millis(100);
 
+/// How often a node asks each other node for its clock source (`Node::clocks_trusted`).
+pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
+
 /// How long a system write may take, election and forwarding included, before
 /// it answers `503 UNAVAILABLE`. A system group that cannot commit (too few
 /// voters answering, or a membership change waiting on members that do not)
@@ -1252,8 +1260,8 @@ impl Node {
         #[cfg(feature = "testing")]
         let compiler = compiler.for_node(&config.public_url);
         let sign_up_limit = crate::api::SignUpLimit::new(config.sign_ups_per_minute);
-        let app_read_lease = config.app_read_lease.unwrap_or_else(trusted_clock);
-        info!(lease = app_read_lease, "app groups' read lease");
+        let app_read_lease = config.app_read_lease;
+        info!(lease = ?app_read_lease, own_clock_tsc = trusted_clock(), "app groups' read lease (None: auto)");
         let node = Arc::new(Self {
             cluster_secret: cluster_secret(&cluster_key, &config.cluster),
             cluster_key,
@@ -1334,6 +1342,7 @@ impl Node {
             runs_kick: Arc::new(tokio::sync::Notify::new()),
             sys_reads: ReadRounds::default(),
             app_read_lease,
+            clock_sources: Mutex::default(),
             app_reads: Mutex::default(),
             sys_rounds: std::sync::atomic::AtomicU64::new(0),
             app_read_rounds: std::sync::atomic::AtomicU64::new(0),
@@ -2601,11 +2610,12 @@ impl Node {
     }
 
     /// Bring hosted groups in line with the system state.
-    /// Whether this node's app groups serve strong reads from a lease now: this node allows it
-    /// (`Config::app_read_lease`) and the logged cluster version brings
-    /// `Feature::AppReadLease`, so every replica holds its votes after a restart.
+    /// Whether this node's app groups serve strong reads from a lease now: the operator allows
+    /// it (`Config::app_read_lease`; `auto` while every node's clock is trusted,
+    /// `Node::clocks_trusted`) and the logged cluster version brings `Feature::AppReadLease`, so
+    /// every node answers `internal/clock`.
     fn app_read_lease_now(&self) -> bool {
-        self.app_read_lease
+        self.app_read_lease.unwrap_or_else(|| self.clocks_trusted())
             && self.sys(|s| {
                 crate::system::cluster_version::check(
                     s.cluster_version.as_deref(),
@@ -2615,9 +2625,77 @@ impl Node {
             })
     }
 
+    /// Whether every registered node, this one included, runs on a clock its host cannot slow
+    /// (`tsc`), as each last answered `internal/clock`. A lease rests on the rate of every
+    /// voter's clock: the leader's, which times the lease, and each follower's, which times its
+    /// refusal to vote; one node on a host-set clock (`kvm-clock`) keeps leases off.
+    fn clocks_trusted(&self) -> bool {
+        if !trusted_clock() {
+            return false;
+        }
+        let me = self.config.node_id;
+        let nodes: Vec<NodeId> = self.sys(|s| s.nodes.keys().copied().collect());
+        let known = self
+            .clock_sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        nodes
+            .iter()
+            .filter(|id| **id != me)
+            .all(|id| known.get(id).is_some_and(|(tsc, _)| *tsc))
+    }
+
+    /// Ask each registered node whose answer is older than `CLOCK_ASK_EVERY` for its clock
+    /// source (`internal/clock`), all at once; one that does not answer counts as untrusted.
+    async fn ask_clock_sources(&self) {
+        let me = self.config.node_id;
+        let now = tokio::time::Instant::now();
+        let due: Vec<(NodeId, String)> = {
+            let known = self
+                .clock_sources
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.sys(|s| {
+                s.nodes
+                    .iter()
+                    .filter(|(id, _)| **id != me)
+                    .filter(|(id, _)| {
+                        known
+                            .get(id)
+                            .is_none_or(|(_, at)| now.duration_since(*at) >= CLOCK_ASK_EVERY)
+                    })
+                    .map(|(id, n)| (*id, n.addr.clone()))
+                    .collect()
+            })
+        };
+        let answers =
+            futures_util::future::join_all(due.into_iter().map(|(id, addr)| async move {
+                let tsc = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    self.peer_post(&addr, "internal/clock", &json!({})),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .is_some_and(|v| v["tsc"].as_bool() == Some(true));
+                (id, tsc)
+            }))
+            .await;
+        let mut known = self
+            .clock_sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (id, tsc) in answers {
+            let _prev = known.insert(id, (tsc, now));
+        }
+    }
+
     pub async fn reconcile(&self) {
         // App groups take the read lease once the cluster version brings it (and drop it if
-        // this node no longer allows it).
+        // the operator, or a node's clock, no longer allows it).
+        if self.app_read_lease.is_none() {
+            self.ask_clock_sources().await;
+        }
         let lease = self.app_read_lease_now();
         let groups: Vec<Arc<Group<AppMachine>>> = self
             .apps
@@ -4606,7 +4684,7 @@ pub struct OutboundLog {
 /// Whether this node's clock source is the CPU's own time-stamp counter (`tsc`): under TDX the
 /// host cannot change its rate, while a paravirtual clock (`kvm-clock`) is the host's to set.
 /// The read lease (`Config::app_read_lease`) is on by default only then.
-fn trusted_clock() -> bool {
+pub(crate) fn trusted_clock() -> bool {
     std::fs::read_to_string("/sys/devices/system/clocksource/clocksource0/current_clocksource")
         .is_ok_and(|s| s.trim() == "tsc")
 }

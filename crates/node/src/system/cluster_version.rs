@@ -302,11 +302,10 @@ pub enum Feature {
     /// ([Runs an app starts](https://calimero-network.github.io/core/protocol/compute-actions/#runs-an-app-starts)).
     /// An app's entry, not a system one: the node reads the logged version before the start.
     PipelineAppCaller,
-    /// An app group's leader serves strong reads from a read lease, and its replicas refuse to
-    /// vote for the longest election timeout after their Raft core starts
-    /// (`calimero_log::Group::set_read_lease`): the lease is safe only once every replica holds
-    /// its votes so, which an earlier release does not. No entry names it: each node reads the
-    /// logged version ([Strong views use a lease](https://calimero-network.github.io/core/protocol/reads/#strong-views-use-a-lease)).
+    /// An app group's leader serves strong reads from a read lease
+    /// (`calimero_log::Group::set_read_lease`) while every node reports a clock its host cannot
+    /// slow: an earlier release does not answer `internal/clock`, so `auto` would never find
+    /// every node trusted. No entry names it: each node reads the logged version ([Strong views use a lease](https://calimero-network.github.io/core/protocol/reads/#strong-views-use-a-lease)).
     AppReadLease,
 }
 

@@ -1,6 +1,6 @@
 //! A leader's read lease (`Group::set_read_lease`, `Group::read_strong`): for a while after a
 //! majority round, a leader serves strong reads without one, and never after another leader
-//! could have been elected; a Raft core that just started refuses to vote meanwhile.
+//! could have been elected; a Raft core that just restarted still refuses to vote meanwhile.
 
 #![allow(
     clippy::unwrap_used,
@@ -209,35 +209,27 @@ async fn a_deposed_leader_never_answers_with_a_value_a_new_leader_overwrote() {
     assert_eq!(c.strong(new, "k").await.unwrap().as_deref(), Some("new"));
 }
 
-/// A Raft core that just started has forgotten when it last heard from a leader, so it refuses
-/// to vote for the longest election timeout (`vote_hold`): a candidate counts no vote from it.
+/// A read lease rests on this: a Raft core that just restarted still refuses to vote for a
+/// candidate while its leader's lease may run. openraft 0.9 reloads the stored vote with the
+/// time it loaded it (`storage::helper`), so a restarted follower that had acknowledged a
+/// leader holds its vote back as a running one does. Kept as a guard on that behaviour: an
+/// openraft that forgot it would let a new leader be elected while the old one still serves
+/// reads from its lease.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_core_that_just_started_refuses_to_vote() {
+async fn a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run() {
     let c = cluster(true).await;
     let l = c.leader(None).await;
+    c.put(l, "k=1").await;
     let other = (1..=3).find(|i| *i != l).unwrap();
-    // Long enough after start that the hold is over: a vote request is answered.
-    tokio::time::sleep(Duration::from_millis(ELECTION_MAX)).await;
-    let vote = || {
-        RpcRequest::Vote(openraft::raft::VoteRequest::new(
-            openraft::Vote::new(1_000, l),
-            None,
-        ))
-    };
-    assert!(
-        matches!(
-            c.engines[&other].handle_rpc(1, vote()).await,
-            RpcResponse::Vote(_)
-        ),
-        "a core running past its hold answers a vote request"
-    );
     let restarted = c.groups[&other].restart_for_test().await;
     assert!(restarted, "the core restarted");
-    assert!(
-        matches!(
-            c.engines[&other].handle_rpc(1, vote()).await,
-            RpcResponse::Error(_)
-        ),
-        "a core that just started refuses to vote"
-    );
+    let vote = RpcRequest::Vote(openraft::raft::VoteRequest::new(
+        openraft::Vote::new(1_000, l),
+        None,
+    ));
+    match c.engines[&other].handle_rpc(1, vote).await {
+        RpcResponse::Vote(v) => assert!(!v.vote_granted, "a restarted core granted a vote"),
+        RpcResponse::Error(_) => {}
+        other => panic!("{other:?}"),
+    }
 }

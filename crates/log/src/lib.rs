@@ -294,24 +294,6 @@ struct Reopen {
     /// Whether this group's leader serves strong reads from a lease
     /// ([`Group::set_read_lease`]).
     read_lease: AtomicBool,
-    /// Until when this group's current Raft core refuses to vote ([`Group::holds_votes`]):
-    /// [`vote_hold`] after it started, if it had taken part in a term before (`None` for a
-    /// core that never heard from any leader: it acknowledged no lease, so it holds nothing,
-    /// and a new group elects its first leader at once).
-    votes_held_until: std::sync::Mutex<Option<std::time::Instant>>,
-}
-
-/// Until when a Raft core that starts now, under `config`, refuses to vote: [`vote_hold`] from
-/// now if its stored term is past 0 (it may have acknowledged a leader's lease before it
-/// stopped), else never.
-/// The term is read from the core's own state, not its metrics, which still say 0 until the core
-/// publishes the vote it loaded; a core that cannot answer holds its votes.
-async fn votes_held_until(raft: &Raft, config: &openraft::Config) -> Option<std::time::Instant> {
-    let term = raft
-        .with_raft_state(|st| st.vote_ref().leader_id().get_term())
-        .await
-        .unwrap_or(u64::MAX);
-    (term > 0).then(|| std::time::Instant::now() + vote_hold(config))
 }
 
 /// A leader's read lease ([`Group::read_strong`]): until `until`, no other leader can have
@@ -333,14 +315,6 @@ struct Lease {
 fn lease_len(config: &openraft::Config) -> Duration {
     let min = Duration::from_millis(config.election_timeout_min);
     min.saturating_sub((min / 10).max(Duration::from_millis(50)))
-}
-
-/// How long a Raft core that just started refuses to vote: openraft keeps the time it last
-/// heard from a leader only in memory, so a restarted core would vote at once, and could elect
-/// a leader while the old one still serves reads from its lease. Held off for the longest
-/// election timeout, as a running follower is.
-fn vote_hold(config: &openraft::Config) -> Duration {
-    Duration::from_millis(config.election_timeout_max)
 }
 
 trait RpcTarget: Send + Sync {
@@ -487,14 +461,7 @@ impl<M: Machine> Group<M> {
             let _stopped = raft.shutdown().await;
             return Ok(());
         }
-        // A new core has forgotten when it last heard from a leader: it holds its votes off
-        // again, and holds no lease.
-        *self
-            .reopen
-            .votes_held_until
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            votes_held_until(&self.raft(), &self.reopen.config).await;
+        // A new core holds no lease.
         *self
             .lease
             .lock()
@@ -642,18 +609,6 @@ impl<M: Machine> Group<M> {
         }
         // Checked again after asking the core, which may have waited.
         (tokio::time::Instant::now() < lease.until).then_some(committed)
-    }
-
-    /// Whether this group refuses votes now: leases are on, and its Raft core, which had taken
-    /// part in a term before, started less than [`vote_hold`] ago.
-    fn holds_votes(&self) -> bool {
-        self.reopen.read_lease.load(Ordering::Acquire)
-            && self
-                .reopen
-                .votes_held_until
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_some_and(|until| std::time::Instant::now() < until)
     }
 
     /// Whether this node leads, without a majority round when its metrics
@@ -1387,14 +1342,8 @@ impl<M: Machine> Group<M> {
 impl<M: Machine> RpcTarget for Group<M> {
     fn handle(&self, request: RpcRequest) -> BoxFuture<RpcResponse> {
         let raft = self.raft();
-        let holds_votes = self.holds_votes();
         Box::pin(async move {
             match request {
-                // A core that just started does not vote yet (`vote_hold`): the candidate
-                // counts no vote from it.
-                RpcRequest::Vote(_) if holds_votes => {
-                    RpcResponse::Error("not voting yet: this group's Raft core just started".into())
-                }
                 RpcRequest::Append(r) => match raft.append_entries(r).await {
                     Ok(r) => RpcResponse::Append(r),
                     Err(e) => RpcResponse::Error(e.to_string()),
@@ -1831,7 +1780,6 @@ impl Engine {
                 )));
             }
         }
-        let held = votes_held_until(&raft, &config).await;
         let group = Arc::new(Group {
             id,
             node: self.node,
@@ -1844,7 +1792,6 @@ impl Engine {
                 closed: AtomicBool::new(false),
                 restarts: AtomicU64::new(0),
                 read_lease: AtomicBool::new(false),
-                votes_held_until: std::sync::Mutex::new(held),
             },
             shared,
             state,
