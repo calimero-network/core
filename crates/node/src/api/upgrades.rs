@@ -1058,13 +1058,30 @@ async fn start_run_with(
             // outcome on its own tenant's copy of the run: the run's tenant
             // learns it here.
             if app_org != org {
+                // That note may have committed through the other organization's leader on
+                // another node: read its group caught up, or the run would finish with the
+                // app in neither list.
+                let _caught_up = node.tenant_group_fresh(&app_org).await;
+                // The outcome as that tenant's copy of the run holds it; a tenant that had not
+                // synced the publisher's run yet noted nothing there, so then as the app's
+                // own last upgrade records it for this run (every attempt stamps it).
                 let outcome = node.sys_org(&app_org, |s| {
-                    let r = s.orgs.get(&org)?.upgrade_runs.get(&run_id)?;
-                    r.failed
-                        .get(&app_id)
-                        .cloned()
-                        .map(Some)
-                        .or_else(|| r.done.contains(&app_id).then_some(None))
+                    let noted = s
+                        .orgs
+                        .get(&org)
+                        .and_then(|o| o.upgrade_runs.get(&run_id))
+                        .and_then(|r| {
+                            r.failed
+                                .get(&app_id)
+                                .cloned()
+                                .map(Some)
+                                .or_else(|| r.done.contains(&app_id).then_some(None))
+                        });
+                    noted.or_else(|| {
+                        let last = s.apps.get(&app_id)?.last_upgrade.as_ref()?;
+                        (last.run.as_deref() == Some(run_id.as_str()))
+                            .then(|| (!last.ok).then(|| last.error.clone()))
+                    })
                 });
                 if let Some(error) = outcome {
                     let _noted = node
