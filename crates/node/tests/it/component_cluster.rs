@@ -5627,13 +5627,18 @@ async fn component_xcalls_are_delivered_in_order_or_dead_lettered() {
         json!(null),
         "another owner's app was reached"
     );
-    // The source's onXcallFailed heard of the dead letters.
+    // The source's onXcallFailed heard of the dead letters: it keeps the last failure per
+    // method, and both went to `setFromApp`, so wait for the second (Bob's app) rather than
+    // take whichever the view reads first.
     let failures = crate::harness::poll::eventually(
         crate::harness::poll::EVENTUALLY,
-        "onXcallFailed heard of the dead letters",
+        "onXcallFailed heard of both dead letters",
         || async {
             let failures = strong_view(&alice, &source, "xcallFailures", json!({})).await;
-            if failures.as_object().is_some_and(|f| !f.is_empty()) {
+            if failures["setFromApp"]
+                .as_str()
+                .is_some_and(|f| f.contains(&bobs))
+            {
                 Ok(failures)
             } else {
                 Err(failures)
