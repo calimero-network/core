@@ -2897,6 +2897,130 @@ async fn the_result_retention_is_set_by_the_apps_managers_within_its_range() {
     );
 }
 
+/// Joins the app's organization as `role` and returns the account's client, passkey and id.
+async fn joined_as(
+    rig: &mut Rig,
+    node: usize,
+    name: &str,
+    role: &str,
+) -> (Client, SoftAuthenticator, String, String) {
+    let org = wire(rig.alice.apps().get(&rig.app).await.unwrap())["org"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (client, pk) = signed_up(&rig.c, node, name).await;
+    let token = wire(
+        rig.alice
+            .orgs()
+            .invite_create(&org, typed(json!({ "role": role })), Some(&mut rig.pk))
+            .await
+            .unwrap(),
+    )["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _r = client.orgs().invite_redeem(&token).await.unwrap();
+    let id = wire(client.auth().me().await.unwrap())["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (client, pk, org, id)
+}
+
+/// An org admin sets the retention; once removed from the organization, or demoted to a member
+/// with the same session, the same request is refused and the value stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_manager_who_is_removed_or_demoted_can_no_longer_set_the_result_retention() {
+    let mut rig = Rig::start(&[]).await;
+    let (bob, mut bob_pk, org, bob_id) = joined_as(&mut rig, 1, "bob", "admin").await;
+    let set = bob
+        .apps()
+        .pipeline_settings_set(&rig.app, 15, Some(&mut bob_pk))
+        .await
+        .unwrap();
+    assert_eq!(set.result_days, 15, "an admin manages the app");
+    let _r = rig
+        .alice
+        .orgs()
+        .set_member(&org, &bob_id, typed(json!("member")), Some(&mut rig.pk))
+        .await
+        .unwrap();
+    let e = bob
+        .apps()
+        .pipeline_settings_set(&rig.app, 20, Some(&mut bob_pk))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e.code(), Some("FORBIDDEN" | "NOT_FOUND")),
+        "demoted: {e}"
+    );
+    let _r = rig
+        .alice
+        .orgs()
+        .remove_member(&org, &bob_id, Some(&mut rig.pk))
+        .await
+        .unwrap();
+    let e = bob
+        .apps()
+        .pipeline_settings_set(&rig.app, 25, Some(&mut bob_pk))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e.code(), Some("FORBIDDEN" | "NOT_FOUND")),
+        "removed: {e}"
+    );
+    let held = rig.alice.apps().pipeline_settings(&rig.app).await.unwrap();
+    assert_eq!(held.result_days, 15, "no refused request changed it");
+}
+
+/// The setting needs a passkey session of a manager: an API key of the owner, whatever it is
+/// limited to, and a revoked one, are refused and change nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_api_key_cannot_set_the_result_retention() {
+    let mut rig = Rig::start(&[]).await;
+    let mut keys = Vec::new();
+    for body in [
+        json!({ "label": "full" }),
+        json!({ "label": "read-only", "readOnly": true }),
+        json!({ "label": "one-app", "apps": [rig.app.clone()] }),
+    ] {
+        let made = rig
+            .alice
+            .auth()
+            .apikey_create(typed(body), Some(&mut rig.pk))
+            .await
+            .unwrap();
+        keys.push((made.key_id, made.key));
+    }
+    for (_id, key) in &keys {
+        let machine = rig.c.client(0);
+        machine.use_api_key(key).await;
+        let e = machine
+            .apps()
+            .pipeline_settings_set(&rig.app, 30, None)
+            .await
+            .unwrap_err();
+        assert!(e.code().is_some(), "an API key set it: {e}");
+    }
+    let (id, key) = &keys[0];
+    let _r = rig
+        .alice
+        .auth()
+        .apikey_revoke(id, Some(&mut rig.pk))
+        .await
+        .unwrap();
+    let machine = rig.c.client(0);
+    machine.use_api_key(key).await;
+    assert!(machine.apps().pipeline_settings(&rig.app).await.is_err());
+    assert!(machine
+        .apps()
+        .pipeline_settings_set(&rig.app, 30, None)
+        .await
+        .is_err());
+    let held = rig.alice.apps().pipeline_settings(&rig.app).await.unwrap();
+    assert_eq!(held.result_days, 7, "no refused request changed it");
+}
+
 /// The setting is a `fileRetention` entry: a cluster with a node below it refuses it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_result_retention_waits_for_the_cluster_version() {
