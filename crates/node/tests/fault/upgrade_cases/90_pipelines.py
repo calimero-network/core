@@ -8,8 +8,8 @@ import random
 import tarfile
 
 from rv2 import CliError
-from upgrade_deep import (DeepCase, Failed, check, decision, eq, kv_wasm, new_org, pack, person, refused, release_key, scratch,
-                          until)
+from upgrade_deep import (DeepCase, Failed, check, decision, eq, kv_wasm, new_org, ops, pack, person, refused, release_key,
+                          scratch, until)
 from upgrade_deep import not_covered
 from upgrade_path import OLD_JOB, case
 
@@ -19,6 +19,9 @@ CALLER = "com.calimero.upgrade.pipeline-caller"
 SIZES = (300_000, 120_000, 70_000)
 LIVE_SIZES = (50_000, 40_000, 30_000)  # new content, so the step cache cannot answer the in-flight run
 REFUSED = ("FORBIDDEN", "NOT_FOUND")
+AMPLE_COST = "1000000000"  # a cap no run here reaches: an app and an API key must give one
+PRICES = {"fuelPerVcpuSecond": 1_000_000_000, "vcpuSecond": 100, "gibSecond": 10, "connectorGib": 0,
+          "storageGibMonth": 0, "egressGib": 0}
 # The first release that logs each job's evidence (its report) with a run (#5077): a run seeded on an older
 # release has none, and this tree's meroctl will not call its receipt verified.
 JOB_EVIDENCE_SINCE = "1.0.0-rc.26"
@@ -32,6 +35,11 @@ def _ended(view):
     if view["state"] == "running":
         raise Failed("the run is still going")
     return view
+
+
+def _price(w):
+    """The operator's price table, which a capped start needs."""
+    ops(w, "POST", "ops/prices", PRICES)
 
 
 def _summary(view):
@@ -214,12 +222,14 @@ class AppPipelineRuns(DeepCase):
         s = {"pipes": create("caller-pipes", PACKAGE, version), "app": create("caller", CALLER, "1.0.0"),
              "unlinked": create("caller-unlinked", CALLER, "1.0.0"), "runs": []}
         calum.raw("put", f"apps/{s['app']}/links/jobs", {"app": s["pipes"]})
+        _price(w)
         s["files"] = [calum.a.upload_file(s["pipes"], _data(30 + i, size))["id"] for i, size in enumerate(SIZES)]
         self._start(calum, s, "upgrade-1")
         return s
 
     def _call(self, p, s, app, key):
-        args = {"app": s["pipes"], "pipeline": PIPELINE, "inputs": {"docs": s["files"]}, "key": key}
+        args = {"app": s["pipes"], "pipeline": PIPELINE, "inputs": {"docs": s["files"]}, "key": key,
+                "maxCost": AMPLE_COST}
         return p.call(app, "pipelineStart", args)["result"]
 
     def _start(self, p, s, key):
@@ -249,6 +259,58 @@ class AppPipelineRuns(DeepCase):
         calum = person(w, "calum")
         self._start(calum, s, "upgrade-3")
         check(s["runs"][-1]["id"] != s["runs"][0]["id"], "a new key started a new run")
+        self.check(w, s)
+
+
+@case
+class PipelineKeys(DeepCase):
+    name = "pipeline-keys"
+    area = "Keys"
+    since = "1.0.0-rc.40"
+    seeds = ("an API key scoped to the fan-out pipeline of one instance (and its file uploads), a second instance "
+             "of the package; a run the key starts over files it uploaded")
+    verifies = ("the key reads the run, whose caller it is; it is refused another instance, a start without a cost "
+                "cap and the account; on the new release it starts another run, which succeeds")
+
+    def populate(self, w):
+        w.this_tree()
+        kira = person(w, "kira")
+        package, version = w.registry.publish(w.fixtures["pipelines"])
+        kira.raw("post", "packages/install", {"package": package, "version": version})
+        pipes, other = (kira.raw("post", "apps", {"name": n, "package": package, "version": version})["appId"]
+                        for n in ("keyed-pipes", "unkeyed-pipes"))
+        made = kira.raw("post", "auth/apikeys", {"label": "ingest", "apps": [pipes], "pipelines": [PIPELINE],
+                                                 "methods": ["__blob"], "readOnly": False, "allowConfirm": False})
+        _price(w)
+        files = [kira.a.upload_file(pipes, _data(40 + i, size))["id"] for i, size in enumerate(SIZES)]
+        s = {"pipes": pipes, "other": other, "key": made["key"], "files": files, "runs": []}
+        self._start(kira, s)
+        return s
+
+    def _begin(self, p, s, app, **extra):
+        body = {"inputs": {"docs": s["files"]}, **extra}
+        return p.http("POST", f"apps/{app}/pipelines/{PIPELINE}/runs", body, key=s["key"])
+
+    def _start(self, p, s):
+        run = self._begin(p, s, s["pipes"], maxCost=AMPLE_COST)["run"]
+        view = until("the key's pipeline run ends", lambda: _ended(
+            p.http("GET", f"apps/{s['pipes']}/pipeline-runs/{run}", key=s["key"])), 180)
+        eq(view["state"], "succeeded", f"the key's pipeline run {run}")
+        s["runs"].append({"id": run, "summary": _summary(view)})
+
+    def check(self, w, s):
+        kira = person(w, "kira")
+        for r in s["runs"]:
+            view = kira.http("GET", f"apps/{s['pipes']}/pipeline-runs/{r['id']}", key=s["key"])
+            eq(_summary(view), r["summary"], f"pipeline run {r['id']}")
+            eq(view["caller"]["kind"], "apiKey", f"the caller of run {r['id']}")
+        refused("FORBIDDEN", lambda: self._begin(kira, s, s["other"], maxCost=AMPLE_COST), "another instance")
+        refused("PIPELINE_KEY_ONLY", lambda: kira.http("GET", "auth/me", key=s["key"]), "the account")
+        if w.phase != "mixed":  # a node still on the old release takes a start without a cap
+            refused("MAX_COST_REQUIRED", lambda: self._begin(kira, s, s["pipes"]), "a start without a cap")
+
+    def exercise(self, w, s):
+        self._start(person(w, "kira"), s)
         self.check(w, s)
 
 
