@@ -1290,7 +1290,7 @@ async fn each_deployment_serves_its_frontend_on_its_own_host() {
     // package's own host, refuses it.
     for host in [&beta_host, &package_host] {
         let mut there =
-            SoftAuthenticator::with_key(&dave_pk, "localhost", &format!("http://{host}:{port}"));
+            SoftAuthenticator::with_key(&again_pk, "localhost", &format!("http://{host}:{port}"));
         let e = c.client(0).sign_in(&mut there).await.unwrap_err();
         assert_eq!(crate::package_origins::status(&e), 401, "{host}: {e}");
     }
