@@ -2542,15 +2542,28 @@ impl Node {
                 Err(WriteError::NotLeader {
                     leader: Some((id, addr)),
                 }) if id != self.config.node_id && !addr.is_empty() => {
-                    match self
-                        .peer_post(
-                            &addr,
-                            "internal/system",
-                            &serde_json::to_value(cmd).unwrap_or_default(),
-                        )
-                        .await
-                    {
-                        Ok(v) => {
+                    // A leader that stopped answering holds the forward until the peer call
+                    // gives up, long after the group elected another: stop waiting once this
+                    // node sees one and send it there, within the write's deadline.
+                    let body = serde_json::to_value(cmd).unwrap_or_default();
+                    let forward = self.peer_post(&addr, "internal/system", &body);
+                    let moved = async {
+                        while self.system_shard(&shard).status().leader == Some(id) {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                    };
+                    let forwarded = tokio::select! {
+                        r = tokio::time::timeout_at(deadline, forward) => match r {
+                            Ok(r) => Some(r),
+                            Err(_) => return Err(self.system_stalled()),
+                        },
+                        () = moved => None,
+                    };
+                    match forwarded {
+                        None => {
+                            debug!(attempt, leader = id, "system leader moved during a forward")
+                        }
+                        Some(Ok(v)) => {
                             // The leader mirrored a tenant's change to root
                             // before answering: read it here too.
                             if matches!(shard, crate::system::shard::ShardId::Tenant(_))
@@ -2560,7 +2573,7 @@ impl Node {
                             }
                             return Ok(v);
                         }
-                        Err(e) => match e.downcast::<ApiError>() {
+                        Some(Err(e)) => match e.downcast::<ApiError>() {
                             Ok(api) if api.code != "UNAVAILABLE" => return Err(api),
                             _ => {}
                         },
