@@ -1087,9 +1087,12 @@ impl Node {
         invocation: Invocation,
         extras: RunExtras,
     ) -> Ran {
-        self.metered(meter, invocation.kind, || {
-            self.run_component(prepared, app_id, state, applied, invocation, extras)
-        })
+        self.metered(
+            meter,
+            invocation.kind,
+            || self.run_component(prepared, app_id, state, applied, invocation, extras),
+            |ran| ran.outcome.peak_memory,
+        )
     }
 
     /// The entry that logs `cmd`, once the files it marks are on a majority of the voters and
@@ -2508,7 +2511,7 @@ impl Node {
         })
         .await
         .map_err(|e| ApiError::internal(&e.to_string()))?;
-        self.usage.ran(&meter, run);
+        self.usage.ran(&meter, run, out.peak_memory);
         crate::metrics::wasm_run(InvocationKind::View, run.wall);
         if !out.is_retryable() {
             self.usage.called(&meter, RunKind::View);
@@ -2785,7 +2788,7 @@ impl Node {
         .await;
         match ran {
             Ok((mut out, run)) => {
-                self.usage.ran(&meter, run);
+                self.usage.ran(&meter, run, out.peak_memory);
                 crate::metrics::wasm_run(InvocationKind::Action, run.wall);
                 out.keep_queue = self.keeps_xcall_queue(&out);
                 out

@@ -128,6 +128,11 @@ pub struct Outcome {
     /// ([Outbox](https://calimero-network.github.io/core/protocol/xcall/#outbox)).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_queue: bool,
+    /// The most linear memory the engine granted the run, in bytes, for this node's memory
+    /// meter ([`crate::usage`]); `None` for a run the engine never ran (a fault before it
+    /// started). Never in the entry: only the node that ran it bills it.
+    #[serde(skip)]
+    pub peak_memory: Option<u64>,
 }
 
 /// One outbound request of a logged run and its response, as the entry records it:
@@ -391,6 +396,7 @@ impl Outcome {
                 .sum(),
             events: u32::try_from(outcome.events.len()).unwrap_or(u32::MAX),
         };
+        outcome.peak_memory = Some(measured.peak_memory);
         outcome
     }
 
@@ -405,6 +411,7 @@ impl Outcome {
                 events: 0,
                 ..self.usage
             },
+            peak_memory: self.peak_memory,
             ..Self::trap(host::TrapKind::HostDenied, detail)
         }
     }
@@ -490,6 +497,7 @@ impl Outcome {
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             keep_queue: false,
+            peak_memory: None,
         }
     }
 

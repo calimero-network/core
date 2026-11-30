@@ -314,6 +314,18 @@ impl Kv {
         Ok(env::time_now())
     }
 
+    /// Holds `pages` 64 KiB pages of heap, one byte of each written (writing them all would
+    /// spend the run's fuel), and returns how many bytes it held: the run's linear memory
+    /// grows past what the module declares (the memory meter).
+    #[app::view]
+    pub fn hold(&self, pages: u32) -> app::Result<u64> {
+        let mut held = vec![0_u8; pages as usize * 65_536];
+        for byte in held.iter_mut().step_by(65_536) {
+            *byte = 1;
+        }
+        Ok(std::hint::black_box(&held).len() as u64)
+    }
+
     /// A fresh unique id; writes nothing.
     pub fn new_id(&mut self) -> app::Result<String> {
         Ok(env::unique_id())
