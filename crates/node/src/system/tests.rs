@@ -18284,8 +18284,9 @@ fn a_removed_passkey_forgets_its_site() {
     assert_eq!(left, [&creds[1].id]);
 }
 
-/// An import keeps each passkey's site as its slice carries it. A slice written before they
-/// were kept brings its passkeys as they were, whatever origins the cluster holds.
+/// An import keeps each passkey's site as its slice carries it, and names the accounts whose
+/// sites this cluster does not hold. A slice written before they were kept brings its passkeys
+/// as they were, whatever origins the cluster holds.
 #[test]
 fn an_import_carries_its_passkeys_sites() {
     use super::{BackupHolder, ImportedApp};
@@ -18306,9 +18307,10 @@ fn an_import_carries_its_passkeys_sites() {
         .first_mut()
         .expect("the slice carries its people");
     account.passkeys.push(cred.clone());
+    let site_name = format!("origin:r:{NOTES}");
     account.passkey_sites = Some(std::collections::BTreeMap::from([(
         cred.id.clone(),
-        NOTES.to_owned(),
+        site_name.clone(),
     )]));
     let id = account.account_id.clone();
     let mut legacy = slice.clone();
@@ -18340,10 +18342,12 @@ fn an_import_carries_its_passkeys_sites() {
         app: None,
         registration: "r".into(),
     };
-    for (slice, origins, want) in [
-        (&slice, false, Some(NOTES)),
-        (&legacy, false, None),
-        (&legacy, true, None),
+    let locked = json!([{ "account": id, "locked": 1, "kinds": ["origin"] }]);
+    for (slice, origins, want, answer) in [
+        (&slice, false, Some(site_name.as_str()), Some(&locked)),
+        (&slice, true, Some(site_name.as_str()), None),
+        (&legacy, false, None, None),
+        (&legacy, true, None, None),
     ] {
         let mut m = SystemMachine::default();
         let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
@@ -18356,8 +18360,9 @@ fn an_import_carries_its_passkeys_sites() {
         if origins {
             let _prev = m.state.package_origins.insert(NOTES.into(), site.clone());
         }
-        let _ok = m.run_unproven(import(slice)).unwrap();
+        let done = m.run_unproven(import(slice)).unwrap();
         let kept = m.state.accounts[&id].passkey_sites.get(&cred.id);
         assert_eq!(kept.map(String::as_str), want, "origins: {origins}");
+        assert_eq!(done.get("lockedPasskeys"), answer, "origins: {origins}");
     }
 }
