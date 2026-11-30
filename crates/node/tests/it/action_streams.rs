@@ -161,3 +161,34 @@ async fn only_the_starter_watches_and_a_revoked_credential_stops_watching() {
         "a revoked key went on watching: {seen:?} then {rest:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_knows_no_leader_answers_a_retryable_unavailable() {
+    let (mut c, _alice, mut pk, _org, app) = approved_app().await;
+    let leader = c.app_leader(&app).expect("a leader");
+    let kept = (leader + 1) % 3;
+    let on = c.client(kept);
+    let _s = on.sign_in(&mut pk).await.unwrap();
+    for i in (0..3).filter(|i| *i != kept) {
+        c.stop(i).await;
+    }
+    let node = &c.nodes[kept].as_ref().unwrap().node;
+    crate::harness::poll::eventually(
+        Duration::from_secs(30),
+        "the kept node knows no leader",
+        || async {
+            node.hosted(&app)
+                .unwrap()
+                .status()
+                .leader
+                .map_or(Ok(()), Err)
+        },
+    )
+    .await;
+    let e = on
+        .action_stream(&app, "a.1.1.0")
+        .await
+        .err()
+        .expect("refused");
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+}

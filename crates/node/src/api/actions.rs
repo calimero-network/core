@@ -47,8 +47,7 @@ pub(super) async fn stream(
                 .into_response())
         }
         Err(Refused::Absent) => {
-            let addr =
-                action_node(&node, &app).ok_or_else(|| ApiError::not_found(NO_SUCH_ACTION))?;
+            let addr = action_node(&node, &app)?;
             let relayed = relay(&node, &addr, &app_id, &id, &account, false).await?;
             let body =
                 axum::body::Body::from_stream(judged(node, p, app_id, relayed).map(move |b| {
@@ -80,8 +79,7 @@ pub(super) async fn internal(node: &Arc<Node>, q: InternalStream) -> Result<Resp
             .into_response()),
         Err(Refused::Absent) if !q.last => {
             let app = node.app(&q.app).await?;
-            let addr =
-                action_node(node, &app).ok_or_else(|| ApiError::not_found(NO_SUCH_ACTION))?;
+            let addr = action_node(node, &app)?;
             let relayed = relay(node, &addr, &q.app, &q.id, &q.account, true).await?;
             Ok(sse_response(axum::body::Body::from_stream(relayed)))
         }
@@ -114,13 +112,20 @@ fn refusal(refused: &Refused) -> ApiError {
 }
 
 /// The node to ask: the app's leader as this node's replica knows it, or with no replica
-/// here, another replica, which asks its leader.
-fn action_node(node: &Node, app: &AppRecord) -> Option<String> {
+/// here, another replica, which asks its leader. This node leading: no such action.
+fn action_node(node: &Node, app: &AppRecord) -> Result<String, ApiError> {
     let Some(g) = node.replica_group(app) else {
-        return node.other_replica(app);
+        return node
+            .other_replica(app)
+            .ok_or_else(|| ApiError::unavailable("no replica known"));
     };
-    let leader = g.status().leader.filter(|l| *l != node.config.node_id)?;
-    node.sys(|s| s.nodes.get(&leader).map(|n| n.addr.clone()))
+    match g.status().leader {
+        Some(l) if l == node.config.node_id => Err(ApiError::not_found(NO_SUCH_ACTION)),
+        Some(l) => node
+            .sys(|s| s.nodes.get(&l).map(|n| n.addr.clone()))
+            .ok_or_else(|| ApiError::unavailable("the app's leader is not known yet; retry")),
+        None => Err(ApiError::unavailable("the app has no leader yet; retry")),
+    }
 }
 
 /// The stream `addr` serves for the subscription, as bytes; its refusal as this node's.
