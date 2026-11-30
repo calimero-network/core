@@ -69,6 +69,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /apps/{app}/access`.
     /// - Remark: Generated from `#/paths//apps/{app}/access/post(app_access)`.
     func appAccess(_ input: Operations.AppAccess.Input) async throws -> Operations.AppAccess.Output
+    /// An action's live answer as server-sent events
+    ///
+    /// The redacted text of each streamed answer the action reads (an outbound request with `calimero-stream: sse`, at the JSON Pointer its credential's binding declares as `stream.text`), as the node reads it: for the account that started the action only, from any node; anyone else gets the `404` of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, `end` with `failed: "stream too large"`; the app's answer stays whole), and 60 s after the end.
+    ///
+    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/actions/{id}/stream`.
+    /// - Remark: Generated from `#/paths//apps/{app}/actions/{id}/stream/get(actions_stream)`.
+    func actionsStream(_ input: Operations.ActionsStream.Input) async throws -> Operations.ActionsStream.Output
     /// Every replica's receipt-key attestation
     ///
     /// Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any other query parameter is ignored.
@@ -1919,6 +1928,23 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// An action's live answer as server-sent events
+    ///
+    /// The redacted text of each streamed answer the action reads (an outbound request with `calimero-stream: sse`, at the JSON Pointer its credential's binding declares as `stream.text`), as the node reads it: for the account that started the action only, from any node; anyone else gets the `404` of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, `end` with `failed: "stream too large"`; the app's answer stays whole), and 60 s after the end.
+    ///
+    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/actions/{id}/stream`.
+    /// - Remark: Generated from `#/paths//apps/{app}/actions/{id}/stream/get(actions_stream)`.
+    public func actionsStream(
+        path: Operations.ActionsStream.Input.Path,
+        headers: Operations.ActionsStream.Input.Headers = .init()
+    ) async throws -> Operations.ActionsStream.Output {
+        try await actionsStream(Operations.ActionsStream.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// Every replica's receipt-key attestation
@@ -22439,6 +22465,145 @@ public enum Operations {
             public static var allCases: [Self] {
                 [
                     .json
+                ]
+            }
+        }
+    }
+    /// An action's live answer as server-sent events
+    ///
+    /// The redacted text of each streamed answer the action reads (an outbound request with `calimero-stream: sse`, at the JSON Pointer its credential's binding declares as `stream.text`), as the node reads it: for the account that started the action only, from any node; anyone else gets the `404` of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, `end` with `failed: "stream too large"`; the app's answer stays whole), and 60 s after the end.
+    ///
+    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/actions/{id}/stream`.
+    /// - Remark: Generated from `#/paths//apps/{app}/actions/{id}/stream/get(actions_stream)`.
+    public enum ActionsStream {
+        public static let id: Swift.String = "actions_stream"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/actions/{id}/stream/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/actions/{id}/stream/GET/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/actions/{id}/stream/GET/path/id`.
+                public var id: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - id:
+                public init(
+                    app: Swift.String,
+                    id: Swift.String
+                ) {
+                    self.app = app
+                    self.id = id
+                }
+            }
+            public var path: Operations.ActionsStream.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/actions/{id}/stream/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ActionsStream.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ActionsStream.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ActionsStream.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.ActionsStream.Input.Path,
+                headers: Operations.ActionsStream.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/actions/{id}/stream/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/actions/{id}/stream/GET/responses/200/content/text\/event-stream`.
+                    case textEventStream(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.textEventStream`.
+                    ///
+                    /// - Throws: An error if `self` is not `.textEventStream`.
+                    /// - SeeAlso: `.textEventStream`.
+                    public var textEventStream: OpenAPIRuntime.HTTPBody {
+                        get throws {
+                            switch self {
+                            case let .textEventStream(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ActionsStream.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ActionsStream.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Server-sent events: `delta { text }` as the redaction releases it, `reset {}` when a retry starts over, then `end { failed: string | null }`.
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/actions/{id}/stream/get(actions_stream)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ActionsStream.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ActionsStream.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case textEventStream
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "text/event-stream":
+                    self = .textEventStream
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .textEventStream:
+                    return "text/event-stream"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .textEventStream
                 ]
             }
         }

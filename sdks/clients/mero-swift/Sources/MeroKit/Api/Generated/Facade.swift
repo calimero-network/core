@@ -14,6 +14,19 @@ extension CalimeroClient {
     public struct Apps: Sendable {
         let client: CalimeroClient
 
+        /// An action's live answer as server-sent events: `GET /apps/{app}/actions/{id}/stream` (`actions_stream`).
+        ///
+        /// The redacted text of each streamed answer the action reads (an outbound request with `calimero-stream: sse`, at the JSON Pointer its credential's binding declares as `stream.text`), as the node reads it: for the account that started the action only, from any node; anyone else gets the `404` of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, `end` with `failed: "stream too large"`; the app's answer stays whole), and 60 s after the end.
+        ///
+        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+        @discardableResult
+        public func actionsStream(app: Swift.String, id: Swift.String) async throws -> HTTPBody {
+            let input = Operations.ActionsStream.Input(path: .init(app: app, id: id))
+            return try await client.perform { api in
+                try await api.actionsStream(input).ok.body.textEventStream
+            }
+        }
+
         /// An app's ABI: `GET /apps/{app}/abi` (`app_abi`).
         ///
         /// The ABI its bundle embeds: methods, events, errors and state. `abi` is the bundle's own document, free-form here: its format is the ABI's, not this API's.
