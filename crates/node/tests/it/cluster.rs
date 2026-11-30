@@ -8684,3 +8684,50 @@ async fn a_node_past_its_request_bound_answers_503_and_calls_go_through() {
         assert!(call.is_ok(), "call {i}: {:?}", call.as_ref().err());
     }
 }
+
+/// One system voter down does not stop organizations from being made and used: the voter
+/// that would found a new organization's tenant group first (`group % voters`) is stopped,
+/// and another voter founds it, with the membership root recorded for it, once the founder
+/// has not within the grace period. Before, only that voter could, and the organization's
+/// every write waited for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_organization_is_usable_while_the_voter_that_would_found_its_group_is_down() {
+    let mut c = Cluster::start(3).await;
+    let node = |c: &Cluster, i: usize| std::sync::Arc::clone(&c.nodes[i].as_ref().unwrap().node);
+    let n0 = node(&c, 0);
+    let gid = n0.sys(|s| s.next_tenant_group.max(1 << 32));
+    let mut voters = n0.system.status().voters;
+    voters.sort_unstable();
+    let founder_id = voters[usize::try_from(gid % 3).unwrap()];
+    let founder = (0..3)
+        .find(|i| node(&c, *i).config.node_id == founder_id)
+        .unwrap();
+    let other = (0..3).find(|i| *i != founder).unwrap();
+    let (alice, mut a) = signed_up(&c, other, "alice").await;
+    c.stop(founder).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let org = loop {
+        match alice.orgs().create("Acme", None, None).await {
+            Ok(o) => break wire(o)["orgId"].as_str().unwrap().to_owned(),
+            Err(e) => {
+                assert!(std::time::Instant::now() < deadline, "never made: {e}");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    };
+    let renamed = loop {
+        match alice.orgs().rename(&org, "Acme Two", Some(&mut a)).await {
+            Ok(r) => break r,
+            Err(e) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the organization's writes never went through: {e}"
+                );
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    };
+    let _ = renamed;
+    let n = node(&c, other);
+    assert_eq!(n.org_of(&org).map(|o| o.name), Some("Acme Two".to_owned()));
+}

@@ -619,6 +619,9 @@ pub struct Node {
     /// Each organization's tenant read-index rounds, shared by the callers that arrive
     /// together and leased as root's are (`ReadRounds`), by organization.
     tenant_reads: Mutex<HashMap<crate::types::OrgId, Arc<ReadRounds>>>,
+    /// When this node first found each system-family group it hosts unformed
+    /// (`Node::initialize_on_system_voters`, `founding_grace`).
+    founding_seen: Mutex<HashMap<GroupId, tokio::time::Instant>>,
     /// On the founder of a cluster founded again from its backups: each
     /// organization's pending invites and used proofs from its tenant group's
     /// backup, written back (`RestoreTenant`) once its tenant group is seeded.
@@ -1281,6 +1284,7 @@ impl Node {
                 .map(|_| ReadRounds::default())
                 .collect(),
             tenant_reads: Mutex::default(),
+            founding_seen: Mutex::default(),
             inflight,
             apps: RwLock::new(HashMap::new()),
             wasm,
@@ -2227,7 +2231,7 @@ impl Node {
             // Hosted but never initialized (the voters were not all known yet
             // when it was first hosted): its founding voter initializes it now,
             // unless root records it formed (then it is joined, never refounded).
-            if g.status().voters.is_empty() {
+            if !self.sys(|s| s.formed_groups.contains(&g.id())) {
                 self.initialize_on_system_voters(&g).await;
             }
             return Ok(g);
@@ -2274,19 +2278,59 @@ impl Node {
     /// all known yet is left for the next reconcile.
     async fn initialize_on_system_voters(&self, g: &Group<SystemMachine>) {
         let group = g.status().group;
-        // Formed once, by one node: a group root records is joined (its
-        // members add this node), never founded again under the same id.
+        // Formed once: a group root records is joined (its members add this node), never
+        // founded again under the same id.
         if self.sys(|s| s.formed_groups.contains(&group)) {
             return;
         }
-        let mut members = self.system.status().voters;
-        members.sort_unstable();
-        // Founded by the voter at `group % voters`, which becomes its first
-        // leader: the groups' leadership (and their write load) spreads over
-        // the voters from the start, since leadership cannot be handed over
-        // later (`calimero_log::Group::transfer_leader` has no transfer).
-        let founder = members.get(usize::try_from(group).unwrap_or(0) % members.len().max(1));
-        if founder != Some(&self.config.node_id) {
+        // Initialized here already, its mark not on root yet: record it (tried on every pass
+        // until it lands).
+        if !g.status().voters.is_empty() {
+            self.mark_formed(group).await;
+            return;
+        }
+        let me = self.config.node_id;
+        // Founded by the voter at `group % voters`, which becomes its first leader: the
+        // groups' leadership (and their write load) spreads over the voters from the start,
+        // since leadership cannot be handed over later (`calimero_log::Group::transfer_leader`
+        // has no transfer). Once a group has waited `founding_grace` unformed (its founder is
+        // down), any of the voters founds it instead.
+        let prefers = |voters: &[NodeId]| {
+            voters.get(usize::try_from(group).unwrap_or(0) % voters.len().max(1)) == Some(&me)
+        };
+        let waited = {
+            let mut seen = self
+                .founding_seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            seen.entry(group)
+                .or_insert_with(tokio::time::Instant::now)
+                .elapsed()
+                >= self.founding_grace()
+        };
+        // The membership is root's first `FoundGroup` for the group: every node that founds
+        // it uses those voters, so two founders make one group (openraft takes the same
+        // membership initialized on several nodes as one), never two.
+        let mut recorded = self.sys(|s| s.founding.get(&group).cloned());
+        if recorded.is_none() {
+            let mut members = self.system.status().voters;
+            members.sort_unstable();
+            if !(prefers(&members) || waited) || members.is_empty() {
+                return;
+            }
+            let found = SystemCmd::FoundGroup {
+                group,
+                voters: members,
+            };
+            if Box::pin(self.sys_write(&found)).await.is_err() {
+                return;
+            }
+            recorded = self.sys(|s| s.founding.get(&group).cloned());
+        }
+        let Some(members) = recorded else {
+            return;
+        };
+        if !members.contains(&me) || !(prefers(&members) || waited) {
             return;
         }
         let voters: BTreeMap<NodeId, String> = self.sys(|s| {
@@ -2299,14 +2343,33 @@ impl Node {
             return;
         }
         match g.initialize(voters).await {
-            Ok(()) => {
-                let _marked = Box::pin(self.sys_write(&SystemCmd::MarkGroupsFormed {
-                    groups: vec![group],
-                }))
-                .await;
-            }
+            Ok(()) => self.mark_formed(group).await,
             Err(e) => debug!(error = %e, "system-family group not initialized yet"),
         }
+    }
+
+    /// Record on root that system-family group `group` is formed (`MarkGroupsFormed`); a
+    /// write that does not land is made again on the next pass, which finds the group
+    /// initialized and not yet marked.
+    async fn mark_formed(&self, group: GroupId) {
+        let marked = Box::pin(self.sys_write(&SystemCmd::MarkGroupsFormed {
+            groups: vec![group],
+        }))
+        .await;
+        if marked.is_ok() {
+            let _seen = self
+                .founding_seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&group);
+        }
+    }
+
+    /// How long a system-family group may wait unformed for its preferred founder before
+    /// any of its voters founds it: a few elections, long enough for a founder that is up
+    /// to have done it.
+    fn founding_grace(&self) -> Duration {
+        Duration::from_millis(self.config.raft.election_max_ms.saturating_mul(4))
     }
 
     /// Keep session group `k` in step, on the node that leads it: root's marks,
@@ -3475,7 +3538,7 @@ impl Node {
             .get(org)
             .cloned();
         if let Some(g) = hosted {
-            if g.status().voters.is_empty() {
+            if !self.sys(|s| s.formed_groups.contains(&g.id())) {
                 self.initialize_on_system_voters(&g).await;
             }
             return Ok(g);

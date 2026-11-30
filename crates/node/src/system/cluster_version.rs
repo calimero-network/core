@@ -989,6 +989,7 @@ impl SystemCmd {
             | Self::PutSession { .. }
             | Self::NoteSignIn { .. }
             | Self::MarkGroupsFormed { .. }
+            | Self::FoundGroup { .. }
             | Self::RevokeShardSessions { .. }
             | Self::BindInvite { .. }
             | Self::UnbindInvite { .. } => Vec::new(),

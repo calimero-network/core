@@ -974,6 +974,12 @@ pub struct SystemState {
     /// same id.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub formed_groups: BTreeSet<u64>,
+    /// Root-owned: the voters each system-family group not yet formed is founded with
+    /// (`FoundGroup`, the first one logged for a group). Every one of them initializes it
+    /// with exactly these, so a founder that is down is replaced without ever founding two
+    /// groups of different memberships under one id; dropped once the group is formed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub founding: BTreeMap<u64, Vec<u64>>,
     /// Tenant-owned: apps this tenant let go to another organization
     /// (`ReleaseApp`), with that organization, so root's mirror re-homes them
     /// rather than deleting them (`tenant_sync`). Kept until the next one.
@@ -6624,7 +6630,7 @@ impl SystemCmd {
             Self::SeedTenant { .. } | Self::RestoreTenant { .. } => Area::Orgs,
             Self::SyncTenantMarks { .. } => Area::Orgs,
             Self::SyncTenantRoot { .. } | Self::MirrorTenant { .. } => Area::Orgs,
-            Self::MarkGroupsFormed { .. } => Area::Orgs,
+            Self::MarkGroupsFormed { .. } | Self::FoundGroup { .. } => Area::Orgs,
             Self::BindInvite { .. } | Self::UnbindInvite { .. } => Area::Orgs,
             Self::SetOrgMetadata { .. } => Area::Orgs,
             Self::SetMemberMetadata { .. } => Area::Orgs,
@@ -8754,6 +8760,13 @@ pub enum SystemCmd {
     /// initializes them again (`SystemState::formed_groups`).
     MarkGroupsFormed {
         groups: Vec<u64>,
+    },
+    /// Node-written, never from a client: the voters system-family group `group` is founded
+    /// with (`SystemState::founding`). The first one logged for a group not yet formed
+    /// holds; any later one changes nothing.
+    FoundGroup {
+        group: u64,
+        voters: Vec<u64>,
     },
     /// Record an organization invite in the root routing directory
     /// ([`SystemState::invite_org`]): `invite_key` belongs to `org`. Written to

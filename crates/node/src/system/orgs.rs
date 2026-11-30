@@ -584,7 +584,19 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             if m.role != crate::system::shard::ShardId::Root {
                 return Err("formed groups are recorded only on root".into());
             }
+            for g in &groups {
+                let _done = m.state.founding.remove(g);
+            }
             m.state.formed_groups.extend(groups);
+            return Ok(Value::Null);
+        }
+        SystemCmd::FoundGroup { group, voters } => {
+            if m.role != crate::system::shard::ShardId::Root {
+                return Err("founding voters are recorded only on root".into());
+            }
+            if !m.state.formed_groups.contains(&group) && !voters.is_empty() {
+                let _first = m.state.founding.entry(group).or_insert(voters);
+            }
             return Ok(Value::Null);
         }
         SystemCmd::SyncTenantRoot {
