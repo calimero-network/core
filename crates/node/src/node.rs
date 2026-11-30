@@ -799,9 +799,15 @@ pub struct Node {
     pub checkpoints: Option<Arc<crate::rollback::Checkpoints>>,
     /// The system group's read-index rounds, shared by concurrent `sys_fresh`.
     sys_reads: ReadRounds,
+    /// Each app group's read-index rounds: strong views that arrive together share one
+    /// leadership confirmation (`Node::app_round`).
+    app_reads: Mutex<HashMap<GroupId, Arc<ReadRounds>>>,
     /// Read-index rounds this node began on the system group
     /// (`calimero_system_read_rounds_total`).
     pub sys_rounds: std::sync::atomic::AtomicU64,
+    /// Read-index rounds this node began for the strong views of its apps (`Node::app_round`):
+    /// strong views of one app that arrive together share one.
+    pub app_read_rounds: std::sync::atomic::AtomicU64,
     /// Strong views this replica answered itself, after a read index from
     /// the app's leader (`calimero_replica_strong_views_total`).
     pub replica_strong_views: std::sync::atomic::AtomicU64,
@@ -1357,7 +1363,9 @@ impl Node {
             compute: component::ComputeState::default(),
             runs_kick: Arc::new(tokio::sync::Notify::new()),
             sys_reads: ReadRounds::default(),
+            app_reads: Mutex::default(),
             sys_rounds: std::sync::atomic::AtomicU64::new(0),
+            app_read_rounds: std::sync::atomic::AtomicU64::new(0),
             replica_strong_views: std::sync::atomic::AtomicU64::new(0),
             conflicts: std::sync::atomic::AtomicU64::new(0),
             usage: Usage::default(),
@@ -5706,6 +5714,45 @@ impl Node {
             .and_then(|v| v["index"].as_u64())
     }
 
+    /// App group `group`'s read-index rounds, shared by the strong views of its app on this
+    /// node (`ReadRounds`).
+    fn app_round(&self, group: GroupId) -> Arc<ReadRounds> {
+        let mut rounds = self
+            .app_reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(rounds.entry(group).or_default())
+    }
+
+    /// A read index of `g`, the group of `app_id`, begun after this caller arrived and shared
+    /// with the strong views of the app arriving at the same moment: its leader's applied
+    /// index once it confirmed it leads, asked of the leader through `internal/app/index`
+    /// when this node does not lead. `None` when no leader answered; the caller then takes
+    /// the path of one view alone, which reports why.
+    /// ([Strong views](https://calimero-network.github.io/core/protocol/reads/))
+    async fn app_read_round(&self, g: &Group<AppMachine>, app_id: &str) -> Option<u64> {
+        let rounds = self.app_round(g.id());
+        rounds
+            .round(
+                Duration::ZERO,
+                Box::pin(async {
+                    let _prev = self
+                        .app_read_rounds
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    match g.read_strong(|_, applied| applied).await {
+                        Ok(i) => Some(i),
+                        Err(WriteError::NotLeader {
+                            leader: Some((id, addr)),
+                        }) if id != self.config.node_id && !addr.is_empty() => {
+                            self.app_read_index(&addr, app_id).await
+                        }
+                        Err(_) => None,
+                    }
+                }),
+            )
+            .await
+    }
+
     /// This node's applied index of `app_id`'s group, once it confirmed it
     /// leads it: what `internal/app/index` answers.
     pub async fn app_read_index_here(&self, app_id: &str) -> Result<u64, ApiError> {
@@ -5713,6 +5760,17 @@ impl Node {
         let g = self.replica_group(&app).ok_or_else(|| {
             ApiError::new(421, "NOT_LEADER", "this node holds no replica of the app")
         })?;
+        // Followers asking at the same moment share one confirmation.
+        let shared = self
+            .app_round(g.id())
+            .round(
+                Duration::ZERO,
+                Box::pin(async { g.read_strong(|_, applied| applied).await.ok() }),
+            )
+            .await;
+        if let Some(index) = shared {
+            return Ok(index);
+        }
         g.read_strong(|_, applied| applied)
             .await
             .map_err(|e| match e {
@@ -5799,6 +5857,17 @@ impl Node {
         let app = self.app(&req.app_id).await?;
         if let Some(g) = self.replica_group(&app) {
             if req.strong {
+                // Strong views arriving together share one read index (`Node::app_read_round`).
+                if let Some(index) = Box::pin(self.app_read_round(&g, &req.app_id)).await {
+                    if g.wait_applied(index, self.config.read_wait).await {
+                        if !g.status().is_leader {
+                            let _prev = self
+                                .replica_strong_views
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        return self.view_local(&g, req, searches).await;
+                    }
+                }
                 match g.read_strong(|_, applied| applied).await {
                     Ok(_) => return self.view_local(&g, req, searches).await,
                     Err(WriteError::NotLeader {

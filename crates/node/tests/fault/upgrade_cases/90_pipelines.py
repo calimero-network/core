@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import random
+import tarfile
 
 from rv2 import CliError
-from upgrade_deep import DeepCase, Failed, check, eq, person, refused, release_key, scratch, until
+from upgrade_deep import (DeepCase, Failed, check, decision, eq, kv_wasm, new_org, pack, person, refused, release_key, scratch,
+                          until)
 from upgrade_deep import not_covered
 from upgrade_path import OLD_JOB, case
 
 PIPELINE = "fanout"
+PACKAGE = "com.calimero.upgrade.pipelines"  # `scripts/upgrade-path.sh` packs it
+CALLER = "com.calimero.upgrade.pipeline-caller"
 SIZES = (300_000, 120_000, 70_000)
 LIVE_SIZES = (50_000, 40_000, 30_000)  # new content, so the step cache cannot answer the in-flight run
 REFUSED = ("FORBIDDEN", "NOT_FOUND")
@@ -166,6 +171,85 @@ class Pipelines(DeepCase):
         check(not any(st["cached"] for st in s["runs"][3]["summary"]["steps"].values()), "a new file ran its steps")
         got = pax.cli("cloud", "compute", "pipeline", "receipt", s["app"], s["runs"][3]["id"], "--verify")
         check(got["verified"] is True, f"the receipt of the run on the new release: {got}")
+
+
+def _calling_kv(w, since):
+    """The kv component whose `pipelineStart` and `pipelineGet` make the calls: the old release's own once it
+    has them, else this tree's (the case is then seeded on the rolled cluster)."""
+    if release_key(w.fixtures["from_version"]) >= release_key(since):
+        return kv_wasm(w).read_bytes()
+    w.this_tree()
+    with tarfile.open(w.fixtures["kv_next"]) as tar:
+        member = next(m for m in tar.getmembers() if m.name.lstrip("./") == "app.wasm")
+        return tar.extractfile(member).read()
+
+
+@case
+class AppPipelineRuns(DeepCase):
+    name = "app-pipeline-runs"
+    area = "Pipelines"
+    since = "1.0.0-rc.40"
+    seeds = ("an app whose release `uses` the fan-out pipeline package with `mode = \"attach\"`, attached to an "
+             "instance of it, and a second instance of that app with nothing attached; three sealed files in the "
+             "pipeline app; a run the attached app's own method starts over them, with an idempotency key")
+    verifies = ("the run read through the pipeline app, its caller the app that started it, and read by that app; "
+                "the start repeated with its key answers the same run; the app with nothing attached is refused "
+                "starting and reading it; on the new release the app starts another run, which succeeds")
+
+    def populate(self, w):
+        w.this_tree()
+        calum = person(w, "calum")
+        package, version = w.registry.publish(w.fixtures["pipelines"])
+        calum.raw("post", "packages/install", {"package": package, "version": version})
+        wasm = _calling_kv(w, self.since)
+        mpk = pack(calum, w, CALLER, "1.0.0", wasm,
+                   {"uses": {"jobs": {"package": PACKAGE, "range": "^1", "version": "1.0.0", "mode": "attach"}}})
+        w.registry.publish(mpk)
+        calum.raw("post", "packages/install", {"package": CALLER, "version": "1.0.0"})
+        org = new_org(calum, "Pipeline Callers")
+
+        def create(name, of, v):
+            return calum.raw("post", "apps", {"name": name, "package": of, "version": v, "org": org})["appId"]
+
+        s = {"pipes": create("caller-pipes", PACKAGE, version), "app": create("caller", CALLER, "1.0.0"),
+             "unlinked": create("caller-unlinked", CALLER, "1.0.0"), "runs": []}
+        calum.raw("put", f"apps/{s['app']}/links/jobs", {"app": s["pipes"]})
+        s["files"] = [calum.a.upload_file(s["pipes"], _data(30 + i, size))["id"] for i, size in enumerate(SIZES)]
+        self._start(calum, s, "upgrade-1")
+        return s
+
+    def _call(self, p, s, app, key):
+        args = {"app": s["pipes"], "pipeline": PIPELINE, "inputs": {"docs": s["files"]}, "key": key}
+        return p.call(app, "pipelineStart", args)["result"]
+
+    def _start(self, p, s, key):
+        run = self._call(p, s, s["app"], key)
+        view = until("the app's pipeline run ends",
+                     lambda: _ended(p.cli("cloud", "compute", "pipeline", "get", s["pipes"], run)), 180)
+        eq(view["state"], "succeeded", f"the app's pipeline run {run}")
+        s["runs"].append({"id": run, "key": key, "summary": _summary(view)})
+
+    def check(self, w, s):
+        calum = person(w, "calum")
+        for r in s["runs"]:
+            view = calum.cli("cloud", "compute", "pipeline", "get", s["pipes"], r["id"])
+            eq(_summary(view), r["summary"], f"pipeline run {r['id']}")
+            eq(view["caller"], {"kind": "app", "app": s["app"]}, f"the caller of run {r['id']}")
+            seen = json.loads(calum.result(s["app"], "pipelineGet", {"app": s["pipes"], "run": r["id"]}))
+            eq(_summary(seen), r["summary"], f"run {r['id']} as the app reads it")
+        first = s["runs"][0]
+        if w.phase != "mixed":  # a start is refused until every node runs the release that has it
+            eq(self._call(calum, s, s["app"], first["key"]), first["id"], "the start repeated with its key")
+        for what, f in (("start", lambda: self._call(calum, s, s["unlinked"], "upgrade-2")),
+                        ("read", lambda: calum.result(s["unlinked"], "pipelineGet",
+                                                    {"app": s["pipes"], "run": first["id"]}))):
+            check(decision(f) != "ok", f"an app with nothing attached could {what} a run")
+
+    def exercise(self, w, s):
+        calum = person(w, "calum")
+        self._start(calum, s, "upgrade-3")
+        check(s["runs"][-1]["id"] != s["runs"][0]["id"], "a new key started a new run")
+        self.check(w, s)
 
 
 # What no case in this file seeds yet, and why (the matrix lists it as not covered).

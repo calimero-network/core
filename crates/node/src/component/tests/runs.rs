@@ -1015,6 +1015,7 @@ fn an_output_that_is_already_a_file_or_listed_twice_is_refused() {
     w.start("r1");
     let _a = w.assign("r1", &k);
     let held = Box::new(CallEntry {
+        base_digest: None,
         outcome: Outcome {
             files: vec![out(1)],
             ..Outcome::default()
