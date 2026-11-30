@@ -135,6 +135,9 @@ answer: the target's idempotency key is derived from the sender's, the target,
 the method, the arguments and how many identical calls came before in the run.
 A read-only member's run may make a synchronous view, never a synchronous
 call. A delivered xcall makes no synchronous call.
+The methods `pipeline.start`, `pipeline.get` and `pipeline.cancel` reach no
+method of the target: the node answers them for a linked pipeline app
+([Runs an app starts](/protocol/compute-actions/#runs-an-app-starts)).
 
 **Concurrency.** The SDK runs an `async fn` method with a small executor of its
 own: it polls the method until every future it awaits waits on an xcall, then

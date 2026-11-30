@@ -2,6 +2,8 @@
 //! `POST /apps/{app}/pipeline-runs/{run}/cancel`: starting, reading and cancelling a pipeline
 //! run of the release the app runs. Those who may handle the app's files start, cancel and
 //! retry; who may reach it reads. A start is judged against the pinned pipeline first.
+//! A linked app starts, reads and cancels runs of its own through a cross-app call
+//! ([Runs an app starts](https://calimero-network.github.io/core/protocol/compute-actions/#runs-an-app-starts)).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -26,6 +28,7 @@ use crate::component::{
 use crate::error::ApiError;
 use crate::node::{Node, PIPELINE_VIEW};
 use crate::packages::pipelines::SELF_MODULE;
+use crate::system::cluster_version::Feature;
 use crate::types::{AppRecord, Caller, Executor};
 
 const MAX_PARAM_STRING_BYTES: usize = 4096; // a string param's value
@@ -43,16 +46,19 @@ const LIMIT_EXCEEDS_CAP: &str = "LIMIT_EXCEEDS_CAP";
 const STILL_RUNNING: &str = "STILL_RUNNING";
 const KEY_REUSED: &str = "IDEMPOTENCY_KEY_REUSED";
 const BAD_KEY: &str = "BAD_IDEMPOTENCY_KEY";
+const BAD_APP_CALL: &str = "BAD_PIPELINE_CALL"; // an app's pipeline call of the wrong kind or shape
 const MAX_IDEMPOTENCY_KEY_BYTES: usize = 256; // a CI job or request id fits; the key is only hashed
 
 /// An input that is a file id the app does not hold: a file is forgotten once nothing refers to
 /// it, so this cannot tell one that was never there from one that expired.
-fn expired() -> ApiError {
-    ApiError::new(
-        410,
-        INPUT_EXPIRED,
-        "an input is not a file this app holds; it may have expired",
-    )
+fn expired(caller: &Caller) -> ApiError {
+    let message = match caller {
+        Caller::App { .. } => {
+            "an input is not a file the pipeline app holds; an app cannot pass its own files"
+        }
+        _ => "an input is not a file this app holds; it may have expired",
+    };
+    ApiError::new(410, INPUT_EXPIRED, message)
 }
 
 #[derive(Deserialize)]
@@ -410,6 +416,18 @@ pub(super) async fn start(
     let app_id = node.canonical_app_id(&app_id);
     let (app, p) = runner(&node, &headers, &app_id, "start").await?;
     node.require_upgraded_nodes().await?;
+    let key = body.idempotency_key.clone();
+    let launch = launch_of(&node, &app, name, body).await?;
+    start_launch(&node, &app, p.caller, p.sys_index, key.as_deref(), launch).await
+}
+
+/// A start of the pipeline `name` of the release `app` runs, checked against its declarations.
+async fn launch_of(
+    node: &Node,
+    app: &AppRecord,
+    name: String,
+    body: StartBody,
+) -> Result<Launch, ApiError> {
     let no_pipeline = || {
         ApiError::new(
             404,
@@ -417,7 +435,7 @@ pub(super) async fn start(
             "the app's release has no such pipeline",
         )
     };
-    let release = node.release_of_app(&app).ok_or_else(no_pipeline)?;
+    let release = node.release_of_app(app).ok_or_else(no_pipeline)?;
     let registered = release
         .version
         .pipelines
@@ -444,7 +462,7 @@ pub(super) async fn start(
     let pipeline = node.pipeline_by_hash(&registered.hash).await?;
     let inputs = check_inputs(&pipeline, &body.inputs)?;
     let params = check_params(&pipeline, &body.params)?;
-    let launch = Launch {
+    Ok(Launch {
         name,
         version: release.at.version.clone(),
         hash: registered.hash.clone(),
@@ -456,9 +474,7 @@ pub(super) async fn start(
         limits: BTreeMap::new(),
         retry_of: None,
         max_cost: body.max_cost,
-    };
-    let key = body.idempotency_key.as_deref();
-    start_launch(&node, &app, p.caller, p.sys_index, key, launch).await
+    })
 }
 
 /// Everything a new pipeline run is made of: what a start takes from the request and the pinned
@@ -506,7 +522,7 @@ async fn start_launch(
             .ok_or_else(|| ApiError::bad_request(BAD_INPUTS, "an input is not a file id"))?;
         match node.file_held_strong(app, &raw).await {
             Some(true) => {}
-            Some(false) => return Err(expired()),
+            Some(false) => return Err(expired(&caller)),
             None => return Err(ApiError::unavailable("the app's leader did not answer")),
         }
     }
@@ -560,7 +576,7 @@ async fn start_launch(
             TOO_MANY_PIPELINE_RUNS,
             "this app has too many pipeline runs going; wait for one to end",
         )),
-        (_, Some(INPUT_NOT_HELD)) => Err(expired()),
+        (_, Some(INPUT_NOT_HELD)) => Err(expired(&caller)),
         // Another start with this key was applied first: answer its run.
         (_, Some(KEY_TAKEN)) => {
             let (Some(key), Some(launch)) = (key.as_deref(), raced.as_ref()) else {
@@ -687,6 +703,149 @@ fn check_limits(
         }
     }
     Ok(())
+}
+
+/// What an app's cross-app call asks of a linked pipeline app. An ABI method name holds no
+/// dot, so none of these is a method of the target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppMethod {
+    Start,
+    Get,
+    Cancel,
+}
+
+impl AppMethod {
+    pub(crate) fn named(method: &str) -> Option<Self> {
+        match method {
+            "pipeline.start" => Some(Self::Start),
+            "pipeline.get" => Some(Self::Get),
+            "pipeline.cancel" => Some(Self::Cancel),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppStart {
+    pipeline: String,
+    start: StartBody,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppRun {
+    run: String,
+}
+
+fn app_args<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, ApiError> {
+    serde_json::from_value(args).map_err(|e| ApiError::bad_request(BAD_APP_CALL, &e.to_string()))
+}
+
+/// The pipeline app `source` may use: linked under one of its references and in its
+/// organization, on the cluster's latest system state, whose index is answered with it.
+async fn linked_app(
+    node: &Node,
+    source: &str,
+    target: &str,
+) -> Result<(AppRecord, Option<u64>), ApiError> {
+    let sys_index = node.sys_fresh_index().await.0;
+    let app = component_app(node, target).await?;
+    let linked = node.sys(|s| {
+        let held = s.apps.get(target)?;
+        s.apps.get(source).map(|from| {
+            from.org == held.org
+                && from
+                    .links
+                    .values()
+                    .chain(from.attached.values())
+                    .any(|l| l == target)
+        })
+    });
+    if linked != Some(true) {
+        return Err(ApiError::forbidden(
+            "only an app linked to this pipeline app, in its organization, uses its pipelines",
+        ));
+    }
+    Ok((app, sys_index))
+}
+
+/// The run `run` of `app` as `caller` sees it: only one `caller` itself started.
+async fn own_run(
+    node: &Node,
+    app: &AppRecord,
+    caller: &Caller,
+    run: &str,
+) -> Result<Value, ApiError> {
+    let seen = node
+        .view(&crate::node::ViewRequest {
+            app_id: app.app_id.clone(),
+            method: PIPELINE_VIEW.to_owned(),
+            args: json!({ "run": run, "files": true }),
+            caller: caller.clone(),
+            strong: true,
+            min_index: 0,
+            via: None,
+            action: None,
+        })
+        .await?
+        .result;
+    if seen["caller"] != json!(caller) {
+        return Err(ApiError::not_found("no such pipeline run"));
+    }
+    Ok(seen)
+}
+
+/// `source`'s start, read or cancel of a run of the pipeline app `target`, as `Caller::App`.
+/// `key` is a call's own idempotency key, and none for a view.
+pub(crate) async fn for_app(
+    node: &Node,
+    source: &str,
+    target: &str,
+    method: AppMethod,
+    args: Value,
+    key: Option<&str>,
+) -> Result<Value, ApiError> {
+    if (method == AppMethod::Get) != key.is_none() {
+        return Err(ApiError::bad_request(
+            BAD_APP_CALL,
+            "pipeline.start and pipeline.cancel are calls, and pipeline.get is a view",
+        ));
+    }
+    let (app, sys_index) = linked_app(node, source, target).await?;
+    let caller = Caller::App {
+        app: source.to_owned(),
+    };
+    match method {
+        AppMethod::Start => {
+            let AppStart {
+                pipeline,
+                start: mut body,
+            } = app_args(args)?;
+            node.require_features(&[Feature::PipelineAppCaller]).await?;
+            node.require_upgraded_nodes().await?;
+            let key = body.idempotency_key.take().or(key.map(str::to_owned));
+            let launch = launch_of(node, &app, pipeline, body).await?;
+            let started =
+                start_launch(node, &app, caller, sys_index, key.as_deref(), launch).await?;
+            Ok(started.1 .0)
+        }
+        AppMethod::Get => {
+            let AppRun { run } = app_args(args)?;
+            own_run(node, &app, &caller, &run).await
+        }
+        AppMethod::Cancel => {
+            let AppRun { run } = app_args(args)?;
+            let _mine = own_run(node, &app, &caller, &run).await?;
+            let a = node
+                .cancel_pipeline_run(&app, &run, caller, sys_index)
+                .await?;
+            if a.status != Status::Ok {
+                return Err(ApiError::not_found("no pipeline run is going by that id"));
+            }
+            Ok(Value::Null)
+        }
+    }
 }
 
 #[derive(Deserialize)]

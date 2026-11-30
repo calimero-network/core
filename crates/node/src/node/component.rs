@@ -54,6 +54,7 @@ use tracing::debug;
 
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
 use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
+use crate::api::pipelines::{self, AppMethod};
 use crate::app::{AppMachine, Status};
 use crate::component::blobs::{grant_key, Blobs, RunBlobs, COLLECT_BATCH};
 use crate::component::xcall::{
@@ -3620,6 +3621,9 @@ impl NodeXcall {
         }
         let target = self.target(app)?;
         let args = parse_args(args).map_err(|e| xcall_failure(&e))?;
+        if let Some(method) = AppMethod::named(method) {
+            return Ok(self.prepare_pipeline(target, method, args, Some(key)));
+        }
         let (caller, via) =
             self.node
                 .caller_for(&self.source, &target, method, self.person.as_ref());
@@ -3644,6 +3648,9 @@ impl NodeXcall {
     fn prepare_view(&self, app: &str, method: &str, args: &[u8]) -> Result<XcallFuture, String> {
         let target = self.target(app)?;
         let args = parse_args(args).map_err(|e| xcall_failure(&e))?;
+        if let Some(method) = AppMethod::named(method) {
+            return Ok(self.prepare_pipeline(target, method, args, None));
+        }
         let (caller, via) =
             self.node
                 .caller_for(&self.source, &target, method, self.person.as_ref());
@@ -3665,6 +3672,27 @@ impl NodeXcall {
                 Err(e) => Err(refusal_text(&e)),
             }
         }))
+    }
+
+    /// A start, read or cancel of a pipeline run of `target`, which the node answers itself,
+    /// always as the source app: a person's grant names methods, and these are none.
+    fn prepare_pipeline(
+        &self,
+        target: String,
+        method: AppMethod,
+        args: Value,
+        key: Option<&str>,
+    ) -> XcallFuture {
+        let (node, source) = (Arc::clone(&self.node), self.source.clone());
+        let key = key.map(str::to_owned);
+        Box::pin(async move {
+            let answer =
+                pipelines::for_app(&node, &source, &target, method, args, key.as_deref()).await;
+            match answer {
+                Ok(v) => Ok(v.to_string().into_bytes()),
+                Err(e) => Err(refusal_text(&e)),
+            }
+        })
     }
 
     /// Run every one of `work` on the runtime at once and wait for them on this (blocking)
