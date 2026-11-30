@@ -1498,11 +1498,20 @@ async fn a_pipeline_output_is_downloaded_by_its_owner() {
 
 /// A second member of the app's organization, signed up on node `node`.
 async fn member(rig: &mut Rig, node: usize, name: &str) -> Client {
+    member_with_passkey(rig, node, name).await.0
+}
+
+/// [`member`], with the passkey that signs the member's own confirmations.
+async fn member_with_passkey(
+    rig: &mut Rig,
+    node: usize,
+    name: &str,
+) -> (Client, SoftAuthenticator) {
     let org = wire(rig.alice.apps().get(&rig.app).await.unwrap())["org"]
         .as_str()
         .unwrap()
         .to_owned();
-    let (member, _pk) = signed_up(&rig.c, node, name).await;
+    let (member, pk) = signed_up(&rig.c, node, name).await;
     let token = wire(
         rig.alice
             .orgs()
@@ -1514,7 +1523,7 @@ async fn member(rig: &mut Rig, node: usize, name: &str) -> Client {
         .unwrap()
         .to_owned();
     let _r = member.orgs().invite_redeem(&token).await.unwrap();
-    member
+    (member, pk)
 }
 
 /// A client on node `node` holding a read-only key for the app.
@@ -1566,13 +1575,17 @@ async fn only_a_runs_final_outputs_are_listed_and_exported() {
 
     let bob = member(&mut rig, 1, "bob").await;
     let key = read_only_key(&mut rig, 2).await;
+    // The starter is the owner here, and the key is its own; a member who did not start the run
+    // does not list or export even the final output (`a_runs_final_outputs_are_listed_and_exported_to_its_readers_only`).
+    assert_hidden(&rig, &bob, &b_out).await;
     for (who, client) in [("starter", &rig.alice), ("member", &bob), ("key", &key)] {
         let listed = client.apps().files_list(&rig.app).await.map(wire).unwrap();
-        assert_eq!(
-            listed_files(listed),
-            std::slice::from_ref(&b_out),
-            "{who} lists"
-        );
+        let shown: &[String] = if who == "member" {
+            &[]
+        } else {
+            std::slice::from_ref(&b_out)
+        };
+        assert_eq!(listed_files(listed), shown, "{who} lists");
         for held in [&file, &a_out] {
             let e = client.export_file(&rig.app, held).await.unwrap_err();
             assert_eq!(e.code(), Some("NOT_FOUND"), "{who} exports {held}: {e}");
@@ -1583,8 +1596,10 @@ async fn only_a_runs_final_outputs_are_listed_and_exported() {
                 .unwrap_err();
             assert_eq!(e.code(), Some("NOT_FOUND"), "{who} reads a segment: {e}");
         }
-        let got = client.export_file(&rig.app, &b_out).await.unwrap();
-        assert_eq!(got.len(), INPUT_LEN, "{who} exports the final output");
+        if who != "member" {
+            let got = client.export_file(&rig.app, &b_out).await.unwrap();
+            assert_eq!(got.len(), INPUT_LEN, "{who} exports the final output");
+        }
     }
 }
 
@@ -4989,4 +5004,473 @@ async fn after_a_restore_the_final_outputs_open_and_the_inputs_and_intermediates
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("INPUT_EXPIRED"), "the lost input: {e}");
+}
+
+async fn account_id(client: &Client) -> String {
+    wire(client.auth().me().await.unwrap())["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// A key of `owner` for the app, held by a client on node `node`.
+async fn key_for(
+    rig: &Rig,
+    owner: &Client,
+    pk: &mut SoftAuthenticator,
+    node: usize,
+    read_only: bool,
+) -> Client {
+    let key = owner
+        .auth()
+        .apikey_create(
+            typed(json!({ "readOnly": read_only, "apps": [rig.app] })),
+            Some(pk),
+        )
+        .await
+        .map(|k| k.key)
+        .unwrap();
+    let client = rig.c.client(node);
+    client.use_api_key(&key).await;
+    client
+}
+
+/// The status a `PUT` (grant) or `DELETE` (revoke) of `account`'s read of `run` answers.
+async fn set_reader(rig: &Rig, by: &Client, run: &str, account: &str, grant: bool) -> u16 {
+    let method = if grant { Method::PUT } else { Method::DELETE };
+    let path = format!("apps/{}/pipeline-runs/{run}/readers/{account}", rig.app);
+    let resp = by
+        .transport()
+        .send(Request::new(method, path))
+        .await
+        .unwrap();
+    resp.status().as_u16()
+}
+
+/// What a reader without the run's rights sees: status, timing and step states, nothing the
+/// run read or made.
+fn assert_status_only(seen: &Value, who: &str) {
+    let text = seen.to_string();
+    for private in [
+        "sha256",
+        "size",
+        "inputFiles",
+        "\"outputs\"",
+        "\"result\"",
+        "\"results\"",
+        "\"cost\"",
+        "costSoFar",
+        "fuel",
+        "\"limits\"",
+    ] {
+        assert!(!text.contains(private), "{who} sees {private}: {text}");
+    }
+    for (name, step) in seen["steps"].as_object().unwrap() {
+        assert!(
+            step["reason"].is_null(),
+            "{who} reads {name}'s text: {text}"
+        );
+    }
+    assert_eq!(seen["inputs"], json!({}), "{who}: {text}");
+    assert_eq!(seen["params"], json!({}), "{who}: {text}");
+    assert!(seen["state"].is_string(), "{who}: {text}");
+    assert!(seen["steps"]["b"]["status"].is_string(), "{who}: {text}");
+}
+
+fn assert_full(seen: &Value, who: &str) {
+    let b = &seen["steps"]["b"];
+    assert!(b["outputs"][0]["sha256"].is_string(), "{who}: {seen}");
+    assert!(b["result"].is_array(), "{who}: {seen}");
+    assert!(seen["inputFiles"].is_object(), "{who}: {seen}");
+}
+
+/// A run's final outputs, step text and results are read by the member who started it, the
+/// app's owner and an account the owner granted that run to; every other member, and a
+/// read-only key that did not start the run, sees its status, timing and step states.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_runs_outputs_text_and_results_are_read_by_its_starter_owner_and_grantees() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let (bob, mut bob_pk) = member_with_passkey(&mut rig, 1, "bob").await;
+    let (carol, mut carol_pk) = member_with_passkey(&mut rig, 2, "carol").await;
+    let doc = bob.upload_bytes(&rig.app, vec![5u8; 4096]).await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let started = bob
+        .start_pipeline_run(&rig.app, "chain", json!({ "docs": [doc] }), json!({}))
+        .await
+        .unwrap();
+    let run = started["run"].as_str().unwrap().to_owned();
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+
+    let bob_key = key_for(&rig, &bob, &mut bob_pk, 0, false).await;
+    let carol_key = key_for(&rig, &carol, &mut carol_pk, 1, true).await;
+    for (who, client) in [("starter", &bob), ("owner", &rig.alice)] {
+        assert_full(&client.pipeline_run(&rig.app, &run).await.unwrap(), who);
+    }
+    for (who, client) in [("member", &carol), ("member's read-only key", &carol_key)] {
+        let seen = client.pipeline_run(&rig.app, &run).await.unwrap();
+        assert_status_only(&seen, who);
+        let listed = client.pipeline_runs(&rig.app).await.unwrap();
+        assert_status_only(&listed["runs"][0], who);
+    }
+    // A key of the starter's account is the starter's own credential, not a second member's.
+    let _keyed = bob_key.pipeline_run(&rig.app, &run).await.unwrap();
+
+    let carol_id = account_id(&carol).await;
+    assert_eq!(set_reader(&rig, &bob, &run, &carol_id, true).await, 403);
+    assert_eq!(set_reader(&rig, &carol, &run, &carol_id, true).await, 403);
+    assert_eq!(
+        set_reader(&rig, &rig.alice, &run, &carol_id, true).await,
+        200
+    );
+    assert_full(
+        &carol.pipeline_run(&rig.app, &run).await.unwrap(),
+        "granted",
+    );
+    assert_status_only(
+        &carol_key.pipeline_run(&rig.app, &run).await.unwrap(),
+        "the grantee's read-only key",
+    );
+    assert_eq!(
+        set_reader(&rig, &rig.alice, &run, &carol_id, false).await,
+        200
+    );
+    assert_status_only(
+        &carol.pipeline_run(&rig.app, &run).await.unwrap(),
+        "revoked",
+    );
+}
+
+/// The starter's API key reads its run in full; a key of another member does not, and neither
+/// does that member's session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_runs_starting_api_key_reads_it_and_another_members_key_does_not() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let (bob, mut bob_pk) = member_with_passkey(&mut rig, 1, "bob").await;
+    let (carol, mut carol_pk) = member_with_passkey(&mut rig, 2, "carol").await;
+    let bob_key = key_for(&rig, &bob, &mut bob_pk, 1, false).await;
+    let carol_key = key_for(&rig, &carol, &mut carol_pk, 2, false).await;
+    let doc = bob.upload_bytes(&rig.app, vec![5u8; 4096]).await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let started = bob_key
+        .start_pipeline_run(&rig.app, "chain", json!({ "docs": [doc] }), json!({}))
+        .await
+        .unwrap();
+    let run = started["run"].as_str().unwrap().to_owned();
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    assert_full(&bob_key.pipeline_run(&rig.app, &run).await.unwrap(), "key");
+    assert_full(
+        &bob.pipeline_run(&rig.app, &run).await.unwrap(),
+        "its account",
+    );
+    for (who, client) in [("carol's key", &carol_key), ("carol", &carol)] {
+        let seen = client.pipeline_run(&rig.app, &run).await.unwrap();
+        assert_status_only(&seen, who);
+    }
+    let e = carol
+        .retry_pipeline_run(&rig.app, &run, json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("FORBIDDEN"), "a retry reads the run: {e}");
+}
+
+/// A signed-in outsider on an `anyone` app sees a run's status and nothing it read or made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_outsider_on_an_open_app_sees_no_file_ids_hashes_or_fuel() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let open = rig
+        .alice
+        .apps()
+        .create(typed(json!({ "name": "open", "package": "com.test.job", "version": "1.0.0", "grants": [{ "kind": "anyone" }] })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let doc = rig
+        .alice
+        .upload_bytes(&open, vec![5u8; 4096])
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = rig
+        .alice
+        .start_pipeline_run(&open, "chain", json!({ "docs": [doc] }), json!({}))
+        .await
+        .unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (zed, _pk) = signed_up(&rig.c, 1, "zed").await;
+    crate::harness::poll::eventually(WAIT, "the run ended", || async {
+        let v = rig.alice.pipeline_run(&open, &run).await.unwrap();
+        if v["state"] == "running" {
+            Err(v)
+        } else {
+            Ok(v)
+        }
+    })
+    .await;
+    let seen = zed.pipeline_run(&open, &run).await.unwrap();
+    assert_status_only(&seen, "outsider");
+    let listed = zed.pipeline_runs(&open).await.unwrap();
+    assert_status_only(&listed["runs"][0], "outsider");
+}
+
+/// A failed step's reason reaches the run's readers, in the run and in its event stream, and no
+/// other member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_failed_steps_reason_is_shown_to_readers_only_in_the_run_and_its_events() {
+    use futures_util::StreamExt as _;
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let (bob, _bob_pk) = member_with_passkey(&mut rig, 1, "bob").await;
+    let carol = member(&mut rig, 2, "carol").await;
+    let doc = bob.upload_bytes(&rig.app, vec![5u8; 4096]).await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = bob
+        .start_pipeline_run(&rig.app, "broken", json!({ "docs": [doc] }), json!({}))
+        .await
+        .unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let done = rig.ended(&run).await;
+    assert_eq!(done["steps"]["a"]["reason"], "fuel", "{done}");
+    let own = bob.pipeline_run(&rig.app, &run).await.unwrap();
+    assert_eq!(own["steps"]["a"]["reason"], "fuel", "{own}");
+    let other = carol.pipeline_run(&rig.app, &run).await.unwrap();
+    assert!(other["steps"]["a"]["reason"].is_null(), "{other}");
+    assert_eq!(other["steps"]["a"]["status"], "failed", "{other}");
+
+    let reasons = |client: Client| {
+        let app = rig.app.clone();
+        let run = run.clone();
+        async move {
+            let events = client.pipeline_run_events(&app, &run).await.unwrap();
+            let all: Vec<PipelineEvent> = tokio::time::timeout(
+                Duration::from_secs(10),
+                Box::pin(events).collect::<Vec<_>>(),
+            )
+            .await
+            .unwrap();
+            all.into_iter()
+                .filter_map(|e| match e {
+                    PipelineEvent::Step(s) => s.reason,
+                    PipelineEvent::Snapshot(s) => s.steps.into_iter().find_map(|s| s.reason),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        }
+    };
+    assert!(reasons(bob).await.contains(&"fuel".to_owned()));
+    assert!(reasons(carol).await.is_empty());
+}
+
+/// The file `out` is, to `client`, as an id the app does not hold.
+async fn assert_hidden(rig: &Rig, client: &Client, out: &str) {
+    let listed = client.apps().files_list(&rig.app).await.map(wire).unwrap();
+    assert!(!listed_files(listed).contains(&out.to_owned()), "listed");
+    let e = client.export_file(&rig.app, out).await.unwrap_err();
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+    let e = client.apps().file_info(&rig.app, out).await.unwrap_err();
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+    let e = client
+        .apps()
+        .exports_segment(&rig.app, out, "0")
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+}
+
+/// A run's final output is listed, described and exported for the run's readers only: its
+/// starter, the owner and a granted account; to another member it is as an id the app does not
+/// hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_runs_final_outputs_are_listed_and_exported_to_its_readers_only() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let bob = member(&mut rig, 1, "bob").await;
+    let (carol, _pk) = member_with_passkey(&mut rig, 2, "carol").await;
+    let doc = bob.upload_bytes(&rig.app, vec![5u8; 4096]).await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = bob
+        .start_pipeline_run(&rig.app, "chain", json!({ "docs": [doc] }), json!({}))
+        .await
+        .unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let out = output_ids(&done, "b")[0].clone();
+
+    for (who, client) in [("starter", &bob), ("owner", &rig.alice)] {
+        let listed = client.apps().files_list(&rig.app).await.map(wire).unwrap();
+        assert!(listed_files(listed).contains(&out), "{who} lists");
+        let got = client.export_file(&rig.app, &out).await.unwrap();
+        assert_eq!(got.len(), 4096, "{who} exports");
+    }
+    assert_hidden(&rig, &carol, &out).await;
+
+    let carol_id = account_id(&carol).await;
+    assert_eq!(
+        set_reader(&rig, &rig.alice, &run, &carol_id, true).await,
+        200
+    );
+    let listed = carol.apps().files_list(&rig.app).await.map(wire).unwrap();
+    assert!(
+        listed_files(listed).contains(&out),
+        "a granted account lists"
+    );
+    assert_eq!(carol.export_file(&rig.app, &out).await.unwrap().len(), 4096);
+    assert_eq!(
+        set_reader(&rig, &rig.alice, &run, &carol_id, false).await,
+        200
+    );
+    assert_hidden(&rig, &carol, &out).await;
+}
+
+/// A grant is an entry an earlier release cannot decode: it waits for the cluster version, and an
+/// owner's refusal, a stranger's and an unknown run's each have their own answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_grant_waits_for_the_cluster_version_and_is_the_owners_alone() {
+    let mut rig = Rig::start_with(&[JOB_A], |cfg| {
+        if cfg.node_id == 3 {
+            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0-rc.39"));
+        }
+    })
+    .await;
+    let carol = member(&mut rig, 1, "carol").await;
+    let carol_id = account_id(&carol).await;
+    let run = rig.start_run("slow", json!({}), json!({})).await;
+    assert_eq!(
+        set_reader(&rig, &rig.alice, &run, &carol_id, true).await,
+        409
+    );
+    calimero_node::testing::advertise_cluster_version(&rig.c.urls[2], None);
+    assert_eq!(
+        set_reader(&rig, &rig.alice, &run, &carol_id, true).await,
+        200
+    );
+    assert_eq!(
+        set_reader(&rig, &rig.alice, "no-such-run", &carol_id, true).await,
+        404
+    );
+    assert_eq!(
+        set_reader(&rig, &rig.alice, &run, "no-such-account", true).await,
+        404
+    );
+    let (zed, _pk) = signed_up(&rig.c, 2, "zed").await;
+    let long = "x".repeat(65);
+    assert_eq!(set_reader(&rig, &rig.alice, &run, &long, false).await, 400);
+    assert_eq!(
+        set_reader(&rig, &rig.alice, &long, &carol_id, true).await,
+        400
+    );
+    assert_eq!(set_reader(&rig, &carol, &run, &carol_id, false).await, 403);
+    assert_eq!(set_reader(&rig, &zed, &run, &carol_id, false).await, 404);
+}
+
+/// A granted member the organization removes reads nothing of the run, granted or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_granted_member_removed_from_the_organization_reads_nothing() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let carol = member(&mut rig, 1, "carol").await;
+    let carol_id = account_id(&carol).await;
+    let org = wire(rig.alice.apps().get(&rig.app).await.unwrap())["org"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let doc = rig.upload(&vec![5u8; 4096]).await;
+    let run = rig
+        .start_run("chain", json!({ "docs": [doc] }), json!({}))
+        .await;
+    let _done = rig.ended(&run).await;
+    assert_eq!(
+        set_reader(&rig, &rig.alice, &run, &carol_id, true).await,
+        200
+    );
+    assert_full(
+        &carol.pipeline_run(&rig.app, &run).await.unwrap(),
+        "granted",
+    );
+    let _removed = rig
+        .alice
+        .orgs()
+        .remove_member(&org, &carol_id, Some(&mut rig.pk))
+        .await
+        .unwrap();
+    let e = carol.pipeline_run(&rig.app, &run).await.unwrap_err();
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+}
+
+/// A pipeline step's compute run is the pipeline run's data: its file ids, hashes, usage and text
+/// go to the pipeline run's readers only, in `GET /runs/{run}` and in the list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_steps_compute_run_is_read_by_the_pipeline_runs_readers_only() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let bob = member(&mut rig, 1, "bob").await;
+    let (carol, _pk) = member_with_passkey(&mut rig, 2, "carol").await;
+    let doc = bob.upload_bytes(&rig.app, vec![5u8; 4096]).await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = bob
+        .start_pipeline_run(
+            &rig.app,
+            "chain",
+            json!({ "docs": [doc.clone()] }),
+            json!({}),
+        )
+        .await
+        .unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let done = rig.ended(&run).await;
+    let step = step_runs(&done, "a")[0].clone();
+    let a_out = output_ids(&done, "a")[0].clone();
+
+    for (who, client) in [("starter", &bob), ("owner", &rig.alice)] {
+        let seen = wire(client.apps().run(&rig.app, &step).await.unwrap());
+        assert!(
+            seen["final"]["outputs"][0]["sha256"].is_string(),
+            "{who}: {seen}"
+        );
+        assert!(seen["inputs"][0]["sha256"].is_string(), "{who}: {seen}");
+    }
+    let seen = wire(carol.apps().run(&rig.app, &step).await.unwrap());
+    let listed = wire(carol.apps().runs(&rig.app, None, None).await.unwrap());
+    for (what, text) in [("run", seen.to_string()), ("list", listed.to_string())] {
+        for private in ["sha256", &a_out, &doc] {
+            assert!(
+                !text.contains(private),
+                "another member's {what} shows {private}: {text}"
+            );
+        }
+    }
+    assert_eq!(seen["state"], "done", "{seen}");
+    assert_eq!(seen["inputs"], json!([]), "{seen}");
+    assert_eq!(seen["caps"]["fuel"], 0, "{seen}");
+    assert_eq!(seen["final"]["outputs"], json!([]), "{seen}");
+    assert_eq!(seen["final"]["usage"]["fuel"], 0, "{seen}");
+
+    let carol_id = account_id(&carol).await;
+    assert_eq!(
+        set_reader(&rig, &rig.alice, &run, &carol_id, true).await,
+        200
+    );
+    let seen = wire(carol.apps().run(&rig.app, &step).await.unwrap());
+    assert!(
+        seen["final"]["outputs"][0]["sha256"].is_string(),
+        "granted: {seen}"
+    );
 }
