@@ -541,9 +541,7 @@ impl Feature {
             | Self::PinnedLineage
             | Self::AppOrigins
             | Self::XcallKeepsQueue => "1.0.0-rc.39",
-            Self::PipelinedCalls | Self::PipelineAppCaller | Self::HeldDeletedOrgs => {
-                "1.0.0-rc.40"
-            }
+            Self::PipelinedCalls | Self::PipelineAppCaller | Self::HeldDeletedOrgs => "1.0.0-rc.40",
         }
     }
 }
@@ -1238,6 +1236,7 @@ mod tests {
     const RC37: &str = "1.0.0-rc.37";
     const RC38: &str = "1.0.0-rc.38";
     const RC39: &str = "1.0.0-rc.39";
+    const RC40: &str = "1.0.0-rc.40";
 
     /// An `ImportHolder` of a slice whose app record, or whose package's release, carries a
     /// lineage: an earlier release drops both.
@@ -1905,6 +1904,7 @@ mod tests {
             .partition(|f| {
                 ![
                     RC19, RC20, RC22, RC24, RC29, RC31, RC32, RC33, RC34, RC35, RC36, RC38, RC39,
+                    RC40,
                 ]
                 .contains(&f.since())
             });
@@ -1998,8 +1998,10 @@ mod tests {
             later.into_iter().partition(|f| f.since() == RC35);
         let (rc36, later): (Vec<Feature>, Vec<Feature>) =
             later.into_iter().partition(|f| f.since() == RC36);
-        let (rc38, rc39): (Vec<Feature>, Vec<Feature>) =
+        let (rc38, later): (Vec<Feature>, Vec<Feature>) =
             later.into_iter().partition(|f| f.since() == RC38);
+        let (rc39, rc40): (Vec<Feature>, Vec<Feature>) =
+            later.into_iter().partition(|f| f.since() == RC39);
         for &feature in &rc22 {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
@@ -2288,6 +2290,27 @@ mod tests {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
         propose(&mut nodes, &pinned_import(true)).unwrap();
+        // rc.40's (a deleted organization held against its owner's quota) waits past
+        // rc.39, which drops `DeleteOrg`'s time.
+        assert_eq!(rc40, [Feature::HeldDeletedOrgs]);
+        for &feature in &rc40 {
+            let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
+            assert_eq!(
+                (refused.feature, refused.active.as_deref()),
+                (feature, Some(RC39))
+            );
+        }
+        for n in &mut nodes {
+            n.release = RC40;
+        }
+        let raise = SystemCmd::SetClusterVersion {
+            version: RC40.into(),
+            nodes: (1..=3).map(|id| (id, RC40.to_owned())).collect(),
+        };
+        propose(&mut nodes, &raise).unwrap();
+        for &feature in &rc40 {
+            propose(&mut nodes, &uses(feature)).unwrap();
+        }
         assert!(same_state(&nodes));
     }
 

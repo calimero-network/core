@@ -446,7 +446,9 @@ pub(crate) async fn delete_org(
             consent,
             // Held against the owner's quota from the version that reads it;
             // below it, deleted as before rather than refused.
-            at: if node.sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::HeldDeletedOrgs)) {
+            at: if node
+                .sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::HeldDeletedOrgs))
+            {
                 super::recovery_now(node)
             } else {
                 0
