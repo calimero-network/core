@@ -1491,6 +1491,7 @@ impl Drive<'_> {
                                     compute: None,
                                 },
                                 RunExtras {
+                                    ahead: None,
                                     runs: Some(runs),
                                     compute_component,
                                     ..RunExtras::default()

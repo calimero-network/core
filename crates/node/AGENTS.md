@@ -75,7 +75,9 @@ that implements it. A module's own detail is in its `//!` doc. Read
 - **Calls overlap their commits.** Once the logged cluster version brings `PipelinedCalls`, a call
   builds through `Group::propose_pipelined` on a fork of the app's machine (`AppMachine::fork`)
   with the calls in flight applied ahead; its entry carries `CallEntry::base_digest`, and apply
-  answers `conflict` on any other state digest, so `Node::call` runs it again.
+  answers `conflict` on any other state digest, so `Node::call` runs it again. A run built
+  ahead calls no other app and sends no outbound request (`RunExtras::ahead`): the first try
+  makes the build answer a reply, and the call is built again on the applied state.
 - **Disk work leaves the async workers.** Every store write goes through `node::disk::Disk`
   (`Node::disk()`); `crates/node/clippy.toml` disallows the direct `Engine` writes elsewhere.
 - **Bundles are blobs, not log entries.** WASM and `.mpk` bytes sit in the sealed blob store on
