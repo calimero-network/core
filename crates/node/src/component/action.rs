@@ -6,7 +6,7 @@
 //!   the entry applies, the action is recorded as pending (host rows `rows::CACT ‖ id`,
 //!   `ActionsHead::pending`), with its caller and start time.
 //! - **Run**: the app's leader runs pending actions in a bounded worker pool
-//!   (`Node::run_actions`), outside the serial log, as `kind = action` with the starter's
+//!   (`Node::run_actions`, admitted by [`Runner`]), outside the serial log, as `kind = action` with the starter's
 //!   caller, the wall clock it declares (10 s by default), storage off, views and calls through the node, and
 //!   outbound HTTP through the outbound gate. A new leader resumes every pending action
 //!   with the same key.
@@ -15,12 +15,12 @@
 //!   reason, which also sends an `ActionFailed` event to the starter and runs the app's
 //!   `onActionFailed`, if it has one. An app error, a fault or out-of-fuel fails at once.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use calimero_app_host::{TrapKind, DEFAULT_ACTION_WALL_SECS};
 use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::app::{rows, Status};
 use crate::component::{trap_name, Outcome};
@@ -32,9 +32,17 @@ pub const MAX_PENDING_ACTIONS: usize = 1_000;
 pub const MAX_ATTEMPTS: u32 = 5;
 /// Actions one node runs at once, across its apps.
 pub const MAX_ACTION_WORKERS: usize = 8;
-/// Actions one app runs at once on a node, so long ones leave the others workers.
-pub const MAX_RUNNING_PER_APP: usize = 4;
-const _: () = assert!(MAX_RUNNING_PER_APP < MAX_ACTION_WORKERS); // one app never fills the pool
+/// Actions one owner's apps run at once on a node, however many instances it has.
+pub const MAX_RUNNING_PER_OWNER: usize = 2;
+/// Long actions (over the default wall clock) one node runs at once: short ones keep the rest.
+pub const MAX_RUNNING_LONG: usize = MAX_ACTION_WORKERS / 2;
+/// Wall seconds, waiting included, one owner's long actions run on a node per rolling hour.
+pub const MAX_ACTION_SECS_PER_OWNER_HOUR: u64 = 1_800;
+/// The `kind` of the reason a long action fails with once its owner's hour is spent.
+pub const QUOTA_EXCEEDED: &str = "QuotaExceeded";
+/// That rolling hour, kept as one-minute buckets.
+const BUDGET_WINDOW_MINUTES: u64 = 60;
+const _: () = assert!(MAX_RUNNING_PER_OWNER < MAX_RUNNING_LONG); // one owner never fills the long half
 /// The first retry's wait; each later one doubles.
 pub const RETRY_BASE_MS: u64 = 1_000;
 /// Bytes of a failed action's reason.
@@ -159,11 +167,106 @@ pub fn attempt_end(out: &Outcome, attempts: u32, wall_secs: u32) -> (Option<Stri
     }
 }
 
-/// Marks `key` (app, action id) running unless it already is or its app runs
-/// [`MAX_RUNNING_PER_APP`] already.
-pub fn admit(running: &mut HashSet<(String, String)>, key: (String, String)) -> bool {
-    running.iter().filter(|(app, _)| *app == key.0).count() < MAX_RUNNING_PER_APP
-        && running.insert(key)
+/// A running action's (app, action id).
+pub type RunKey = (String, String);
+
+/// This node's action runner: the actions it runs for whom, and each owner's long-action
+/// milliseconds in the last hour, by minute. Per node, never replicated.
+#[derive(Debug, Default)]
+pub struct Runner {
+    running: HashMap<RunKey, Hold>,
+    spent: HashMap<String, VecDeque<(u64, u64)>>,
+}
+
+/// What a held action takes: a worker of its owner's, or none while its refusal is logged.
+#[derive(Debug)]
+enum Hold {
+    Run { owner: String, long: bool },
+    Refused,
+}
+
+/// Whether the runner takes an action now.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Admit {
+    /// Run it now.
+    Run,
+    /// Running already, or a cap is reached: a later pass tries again.
+    Wait,
+    /// Its owner's long-action budget is spent: it fails with this reason, unrun.
+    Refuse(String),
+}
+
+impl Runner {
+    /// Whether `key` of `owner`'s app, declaring `wall_secs`, runs now: at most
+    /// [`MAX_RUNNING_PER_OWNER`] of an owner's and [`MAX_RUNNING_LONG`] long ones at once.
+    pub fn admit(&mut self, key: RunKey, owner: &str, wall_secs: u32, now_ms: u64) -> Admit {
+        if self.running.contains_key(&key) {
+            return Admit::Wait;
+        }
+        let long = wall_secs > DEFAULT_ACTION_WALL_SECS;
+        if long && self.spent_ms(owner, now_ms) >= MAX_ACTION_SECS_PER_OWNER_HOUR * 1_000 {
+            let _held = self.running.insert(key, Hold::Refused);
+            return Admit::Refuse(budget_spent());
+        }
+        let (mut owners, mut longs) = (0, 0);
+        for hold in self.running.values() {
+            if let Hold::Run { owner: o, long: l } = hold {
+                owners += usize::from(o == owner);
+                longs += usize::from(*l);
+            }
+        }
+        if owners >= MAX_RUNNING_PER_OWNER || (long && longs >= MAX_RUNNING_LONG) {
+            return Admit::Wait;
+        }
+        let owner = owner.to_owned();
+        let _held = self.running.insert(key, Hold::Run { owner, long });
+        Admit::Run
+    }
+
+    /// `key` ended at `now_ms` after `ran_ms` of wall clock, charged to its owner if long.
+    pub fn done(&mut self, key: &RunKey, now_ms: u64, ran_ms: u64) {
+        let minute = now_ms / 60_000;
+        self.spent.retain(|_, q| {
+            q.retain(|&(m, _)| in_window(m, minute));
+            !q.is_empty()
+        });
+        let Some(Hold::Run { owner, long: true }) = self.running.remove(key) else {
+            return;
+        };
+        let q = self.spent.entry(owner).or_default();
+        match q.back_mut() {
+            Some((m, ms)) if *m == minute => *ms = ms.saturating_add(ran_ms),
+            _ => q.push_back((minute, ran_ms)),
+        }
+    }
+
+    /// The milliseconds `owner`'s long actions ran in the hour up to `now_ms`.
+    #[must_use]
+    pub fn spent_ms(&self, owner: &str, now_ms: u64) -> u64 {
+        let minute = now_ms / 60_000;
+        self.spent.get(owner).map_or(0, |q| {
+            q.iter()
+                .filter(|&&(m, _)| in_window(m, minute))
+                .fold(0, |sum, &(_, ms)| sum.saturating_add(ms))
+        })
+    }
+}
+
+/// Whether bucket `m` is in the hour up to `minute`.
+fn in_window(m: u64, minute: u64) -> bool {
+    m + BUDGET_WINDOW_MINUTES > minute
+}
+
+/// The reason a long action fails with once its owner's hour is spent; `kind` is
+/// [`QUOTA_EXCEEDED`], as a trap's reason names its kind.
+fn budget_spent() -> String {
+    json!({
+        "kind": QUOTA_EXCEEDED,
+        "detail": format!(
+            "{MAX_ACTION_SECS_PER_OWNER_HOUR} s of long actions per owner per hour spent on this node"
+        ),
+    })
+    .to_string()
 }
 
 /// The wait before attempt `attempts + 1`: [`RETRY_BASE_MS`] doubling.
@@ -207,17 +310,114 @@ mod tests {
         assert!(failed.unwrap().contains("boom") && !retry);
     }
 
+    const SHORT: u32 = DEFAULT_ACTION_WALL_SECS;
+    const LONG: u32 = calimero_app_host::MAX_ACTION_WALL_SECS;
+    const HOUR_MS: u64 = 3_600_000;
+
+    fn key(app: &str, n: usize) -> RunKey {
+        (app.to_owned(), format!("a.1.{n}.0"))
+    }
+
     #[test]
-    fn one_app_runs_at_most_its_share_of_the_workers() {
-        let mut running = HashSet::new();
-        let key = |app: &str, n: usize| (app.to_owned(), format!("a.1.{n}.0"));
-        for n in 0..MAX_RUNNING_PER_APP {
-            assert!(admit(&mut running, key("busy", n)), "{n}");
+    fn two_instances_of_one_owner_share_its_cap() {
+        let mut r = Runner::default();
+        assert_eq!(r.admit(key("one", 0), "org-a", LONG, 0), Admit::Run);
+        assert_eq!(r.admit(key("two", 0), "org-a", LONG, 0), Admit::Run);
+        assert_eq!(r.admit(key("two", 1), "org-a", SHORT, 0), Admit::Wait);
+        assert_eq!(r.admit(key("three", 0), "org-a", LONG, 0), Admit::Wait);
+        assert_eq!(
+            r.admit(key("one", 0), "org-b", SHORT, 0),
+            Admit::Wait,
+            "already running"
+        );
+        assert_eq!(r.admit(key("other", 0), "org-b", LONG, 0), Admit::Run);
+        r.done(&key("one", 0), 0, 0);
+        assert_eq!(r.admit(key("three", 0), "org-a", LONG, 0), Admit::Run);
+    }
+
+    #[test]
+    fn long_actions_take_at_most_half_the_pool_and_short_ones_still_run() {
+        let mut r = Runner::default();
+        let owner = |n: usize| format!("org-{n}");
+        let app = |n: usize| format!("app-{n}");
+        for n in 0..MAX_RUNNING_LONG {
+            assert_eq!(
+                r.admit(key(&app(n), 0), &owner(n), LONG, 0),
+                Admit::Run,
+                "{n}"
+            );
         }
-        assert!(!admit(&mut running, key("busy", MAX_RUNNING_PER_APP)));
-        assert!(!admit(&mut running, key("busy", 0)), "already running");
-        assert!(admit(&mut running, key("other", 0)));
-        let _was = running.remove(&key("busy", 0));
-        assert!(admit(&mut running, key("busy", MAX_RUNNING_PER_APP)));
+        let n = MAX_RUNNING_LONG;
+        assert_eq!(r.admit(key(&app(n), 0), &owner(n), LONG, 0), Admit::Wait);
+        for n in MAX_RUNNING_LONG..MAX_ACTION_WORKERS {
+            assert_eq!(
+                r.admit(key(&app(n), 1), &owner(n), SHORT, 0),
+                Admit::Run,
+                "{n}"
+            );
+        }
+        r.done(&key(&app(0), 0), 0, 0);
+        assert_eq!(r.admit(key(&app(n), 0), &owner(n), LONG, 0), Admit::Run);
+    }
+
+    #[test]
+    fn a_spent_budget_refuses_long_actions_until_the_hour_rolls() {
+        let mut r = Runner::default();
+        let budget_ms = MAX_ACTION_SECS_PER_OWNER_HOUR * 1_000;
+        let mut now = 0;
+        for n in 0..(MAX_ACTION_SECS_PER_OWNER_HOUR / u64::from(LONG)) as usize {
+            assert_eq!(
+                r.admit(key("app", n), "org-a", LONG, now),
+                Admit::Run,
+                "{n}"
+            );
+            now += u64::from(LONG) * 1_000;
+            r.done(&key("app", n), now, u64::from(LONG) * 1_000);
+        }
+        assert!(r.spent_ms("org-a", now) >= budget_ms);
+        let Admit::Refuse(why) = r.admit(key("app", 99), "org-a", LONG, now) else {
+            panic!("a spent budget runs no long action");
+        };
+        let why: Value = serde_json::from_str(&why).unwrap();
+        assert_eq!(why["kind"], QUOTA_EXCEEDED);
+        r.done(&key("app", 99), now, 0);
+        assert_eq!(
+            r.admit(key("app", 98), "org-a", SHORT, now),
+            Admit::Run,
+            "short ones run"
+        );
+        assert_eq!(
+            r.admit(key("app", 97), "org-b", LONG, now),
+            Admit::Run,
+            "other owners run"
+        );
+        // The first run's seconds leave the window an hour after they were spent.
+        let later = u64::from(LONG) * 1_000 + HOUR_MS;
+        assert!(r.spent_ms("org-a", later) < budget_ms);
+        assert_eq!(r.admit(key("app", 99), "org-a", LONG, later), Admit::Run);
+        assert_eq!(r.spent_ms("org-a", now + 2 * HOUR_MS), 0);
+    }
+
+    #[test]
+    fn the_budget_keeps_a_bounded_state() {
+        let mut r = Runner::default();
+        for minute in 0..(10 * BUDGET_WINDOW_MINUTES) {
+            let owner = format!("org-{minute}");
+            let k = key("app", minute as usize);
+            assert_eq!(
+                r.admit(k.clone(), &owner, LONG, minute * 60_000),
+                Admit::Run
+            );
+            r.done(&k, minute * 60_000, 1);
+        }
+        assert!(
+            r.spent.len() as u64 <= BUDGET_WINDOW_MINUTES,
+            "{}",
+            r.spent.len()
+        );
+        assert!(r
+            .spent
+            .values()
+            .all(|q| q.len() as u64 <= BUDGET_WINDOW_MINUTES));
     }
 }

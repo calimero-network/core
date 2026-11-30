@@ -283,6 +283,10 @@ resumes every action that has not ended, with the same key.
   the remote side may already have charged for a request the node gave up on, so the
   action fails at once and your `onActionFailed` decides whether to start it again.
 - An app error, a trap or out-of-fuel ends it at once, as failed.
+- An action that declares more than 10 s fails unrun once its owner's long actions
+  have run 1800 s in the last hour on that node (waiting included).
+  Its reason is JSON whose `kind` is `QuotaExceeded`, so `onActionFailed` can match it
+  and start the action again later.
   So does a method the app's current release no longer has.
 - A retried action's `ctx.call`s replay instead of applying twice: each call's
   log key is derived from the action's key, the method, a hash of the
@@ -309,7 +313,8 @@ When an action fails for good, the node does two things for its starter:
 | Attempts per action | 5 (timeouts only); 1 for an action that declares more than 10 s |
 | Actions one run may start | 100 |
 | Pending actions per app | 1,000 |
-| Actions one node runs at once, across its apps | 8, at most 4 of them one app's |
+| Actions one node runs at once, across its apps | 8: at most 2 of one owner's apps, however many instances, and 4 that declare more than 10 s |
+| Long actions' wall clock per owner | 1800 s per rolling hour on a node, waiting included |
 | `ctx.call`s per action run | 1,000 |
 | HTTP requests per run (action, call or tick) | 8, request bodies up to 1 MiB (`MAX_HTTP_REQUESTS`, `MAX_HTTP_BODY_BYTES`) |
 | One response in a call or tick (`env::fetch`) | awaited at most 1.5 s, inside the 2 s budget |

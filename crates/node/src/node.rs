@@ -707,8 +707,8 @@ pub struct Node {
     /// Outbox messages this node failed to deliver as a source's leader: per
     /// (source app, seq), the attempts and the app time of the next one.
     xcall_retry: Mutex<HashMap<(String, u64), (u32, u64)>>,
-    /// Actions this node is running as their app's leader, by (app, action key).
-    actions_running: Mutex<HashSet<(String, String)>>,
+    /// Actions this node is running as their app's leader, and each owner's long-action time.
+    actions_running: Mutex<crate::component::action::Runner>,
     /// When an action that timed out may run again, app time.
     action_retry: Mutex<HashMap<(String, String), u64>>,
     /// The action worker pool: at most `MAX_ACTION_WORKERS` runs at once.
@@ -1359,7 +1359,7 @@ impl Node {
             swept: Mutex::new(HashMap::new()),
             peer_usage: Mutex::default(),
             xcall_retry: Mutex::new(HashMap::new()),
-            actions_running: Mutex::new(HashSet::new()),
+            actions_running: Mutex::new(crate::component::action::Runner::default()),
             action_retry: Mutex::new(HashMap::new()),
             action_slots: Arc::new(tokio::sync::Semaphore::new(
                 crate::component::action::MAX_ACTION_WORKERS,

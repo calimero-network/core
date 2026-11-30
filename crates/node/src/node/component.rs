@@ -56,6 +56,7 @@ use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stor
 use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::pipelines::{self, AppMethod};
 use crate::app::{AppMachine, Status};
+use crate::component::action::Admit;
 use crate::component::blobs::{grant_key, Blobs, RunBlobs, COLLECT_BATCH};
 use crate::component::xcall::{
     backoff_ms, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
@@ -257,6 +258,14 @@ pub fn due_slot(install_ms: u64, every: Duration, now_ms: u64) -> Option<u64> {
     let every = u64::try_from(every.as_millis()).ok().filter(|e| *e > 0)?;
     let k = now_ms.checked_sub(install_ms)? / every;
     (k >= 1).then(|| install_ms + k * every)
+}
+
+/// The wall clock `method` declares as an action, `None` if the release has no such action.
+fn action_wall_secs(prepared: &Prepared, method: &str) -> Option<u32> {
+    match prepared.abi.methods.get(method)?.kind {
+        MethodKind::Action { wall_secs } => Some(wall_secs),
+        _ => None,
+    }
 }
 
 /// The ABI checks of [`Node::abi_gate`] against `prepared`, the bundle that runs.
@@ -2710,6 +2719,7 @@ impl Node {
         };
         let pending = g.read_local(|m, _| m.pending_actions());
         let now = self.clock.now_ms();
+        let owner = self.meter(app_id, &prepared.hash).billed.developer;
         for record in pending {
             let key = (app_id.to_owned(), record.id.clone());
             let waiting = self
@@ -2720,24 +2730,32 @@ impl Node {
             if waiting.is_some_and(|at| now < at) {
                 continue;
             }
-            let started = self.actions_running.lock().is_ok_and(|mut running| {
-                crate::component::action::admit(&mut running, key.clone())
+            let wall_secs = action_wall_secs(prepared, &record.method);
+            let admitted = self.actions_running.lock().map_or(Admit::Wait, |mut r| {
+                r.admit(key.clone(), &owner, wall_secs.unwrap_or_default(), now)
             });
-            if !started {
-                continue;
-            }
-            let Ok(permit) = Arc::clone(&self.action_slots).try_acquire_owned() else {
-                if let Ok(mut running) = self.actions_running.lock() {
-                    let _was = running.remove(&key);
-                }
-                return;
+            let (permit, refused) = match admitted {
+                Admit::Wait => continue,
+                Admit::Refuse(why) => (None, Some(why)),
+                Admit::Run => match Arc::clone(&self.action_slots).try_acquire_owned() {
+                    Ok(permit) => (Some(permit), None),
+                    Err(_) => {
+                        if let Ok(mut r) = self.actions_running.lock() {
+                            r.done(&key, now, 0);
+                        }
+                        return;
+                    }
+                },
             };
             let (node, g, prepared) = (Arc::clone(&node), Arc::clone(g), prepared.clone());
             drop(tokio::spawn(async move {
-                node.run_action(&g, &prepared, record).await;
+                let started = node.clock.now_ms();
+                node.run_action(&g, &prepared, record, wall_secs, refused)
+                    .await;
                 drop(permit);
-                if let Ok(mut running) = node.actions_running.lock() {
-                    let _was = running.remove(&key);
+                let ended = node.clock.now_ms();
+                if let Ok(mut r) = node.actions_running.lock() {
+                    r.done(&key, ended, ended.saturating_sub(started));
                 }
             }));
         }
@@ -2745,31 +2763,27 @@ impl Node {
 
     /// One attempt at an action, then its end logged: done; an attempt that
     /// timed out (retried later as `attempt_end` decides); or failed, which also runs the
-    /// app's `onActionFailed`.
+    /// app's `onActionFailed`. One the runner `refused` fails with that reason, unrun;
+    /// `wall_secs` is `None` for a method the release no longer has.
     async fn run_action(
         self: &Arc<Self>,
         g: &Group<AppMachine>,
         prepared: &Prepared,
         record: crate::component::action::ActionRecord,
+        wall_secs: Option<u32>,
+        refused: Option<String>,
     ) {
         use crate::component::action::{attempt_end, retry_after_ms};
         let app_id = g.read_local(|m, _| m.app_id.clone());
-        let wall_secs = prepared
-            .abi
-            .methods
-            .get(&record.method)
-            .and_then(|m| match m.kind {
-                MethodKind::Action { wall_secs } => Some(wall_secs),
-                _ => None,
-            });
-        let (failed, retry) = match wall_secs {
-            Some(wall_secs) => {
+        let (failed, retry) = match (refused, wall_secs) {
+            (Some(why), _) => (Some(why), false),
+            (None, Some(wall_secs)) => {
                 let out = self
                     .attempt_action(&app_id, prepared, &record, wall_secs)
                     .await;
                 attempt_end(&out, record.attempts, wall_secs)
             }
-            None => (Some("method removed".to_owned()), false),
+            (None, None) => (Some("method removed".to_owned()), false),
         };
         let id = record.id.clone();
         let ended = g
