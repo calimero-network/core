@@ -1085,6 +1085,9 @@ pub struct GroupState {
 /// reads it, or one that adds an entry's rows, costs O(1) and shares the rest.
 pub type Overlay = imbl::OrdMap<Vec<u8>, Option<Vec<u8>>>;
 
+/// The rows one batch wrote, by key: `None` deletes.
+pub(crate) type Staged = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
+
 impl GroupState {
     pub(crate) fn new(db: Arc<Db>, group: GroupId, generation: u32) -> Self {
         Self {
@@ -1281,13 +1284,7 @@ impl<'a> StateTx<'a> {
     }
 
     /// The writes so far, and the state's digest as they leave it.
-    pub(crate) fn into_staged(
-        self,
-    ) -> (
-        BTreeMap<Vec<u8>, Option<Vec<u8>>>,
-        crate::digest::StateDigest,
-        bool,
-    ) {
+    pub(crate) fn into_staged(self) -> (Staged, crate::digest::StateDigest, bool) {
         let failed = self.failed();
         (self.staged, self.base.plus(self.delta), failed)
     }

@@ -229,7 +229,7 @@ impl Ahead {
     }
 
     /// Add the rows the entry predicted to take `index` wrote.
-    fn add(&mut self, index: u64, rows: std::collections::BTreeMap<Vec<u8>, Option<Vec<u8>>>) {
+    fn add(&mut self, index: u64, rows: store::Staged) {
         let keys = rows.keys().cloned().collect();
         for (key, row) in rows {
             let _was = self.writer.insert(key.clone(), index);
