@@ -1140,12 +1140,18 @@ async fn app_get(
         app.access = app.access.without_links();
     }
     let mut v = serde_json::to_value(&app).unwrap_or_default();
-    // A guest sees none of the organization's people: only their own grant.
-    if let Some(a) = account {
-        let org = node.org_of(&app.org);
-        if node.sys(|s| s.is_guest(&app, a, org.as_ref())) {
-            v["grants"] = json!(app.access.only(a));
+    // A guest sees none of the organization's people: only their own grant; a site's session,
+    // reaching it through the site grant alone, only that grant.
+    let org = node.org_of(&app.org);
+    let shown = node.sys(|s| match account {
+        Some(a) if s.is_guest(&app, a, org.as_ref()) => Some(app.access.only(a)),
+        _ if !s.may_reach(&app, account, org.as_ref()) => {
+            Some(Access::new(vec![crate::types::Grant::Site]))
         }
+        _ => None,
+    });
+    if let Some(grants) = shown {
+        v["grants"] = json!(grants);
     }
     Ok(Json(v))
 }
