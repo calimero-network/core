@@ -1150,6 +1150,10 @@ struct InternalEvents {
     /// The account a component's events are filtered for; empty: anonymous.
     #[serde(default)]
     subscriber: String,
+    /// The asking node judges the subscriber's reach on all it passes on
+    /// (`still_admitted`), as for a site's session: only the audience is judged here.
+    #[serde(default)]
+    reached: bool,
 }
 
 async fn internal_events(
@@ -1161,7 +1165,7 @@ async fn internal_events(
     let caller = peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &q.app).await?;
     let subscriber = Some(q.subscriber).filter(|s| !s.is_empty());
-    let stream = local_events(&node, &q.app, q.from, subscriber, None)
+    let stream = local_events(&node, &q.app, q.from, subscriber, None, q.reached)
         .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
     Ok(Sse::new(stream)
         .keep_alive(KeepAlive::default())

@@ -1780,7 +1780,13 @@ impl Node {
         let reached = match (&app, req.caller.account()) {
             (Some(app), Some(account)) => {
                 let org = self.org_of(&app.org);
-                self.sys(|s| s.may_reach(app, Some(account), org.as_ref()))
+                self.sys(|s| {
+                    s.may_reach(app, Some(account), org.as_ref())
+                        || req
+                            .site
+                            .as_ref()
+                            .is_some_and(|site| s.site_reaches(app, site))
+                })
             }
             _ => true,
         };

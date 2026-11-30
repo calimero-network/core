@@ -411,6 +411,10 @@ pub struct CallRequest {
     /// `internal/call`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain_budget: Option<u32>,
+    /// The origin registration the caller's session was opened under (`Principal::site`):
+    /// the leader judges the instance's site grant on it again. Set only by the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<crate::origins::SiteSession>,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -462,6 +466,7 @@ impl CallRequest {
             via: None,
             sys_index: None,
             chain_budget: None,
+            site: None,
         }
     }
 
