@@ -470,7 +470,7 @@ async fn an_app_asks_and_the_person_approves_on_the_nodes_page() {
     );
     let home = alice.get(&format!("apps/{app}")).await.unwrap()["org"].clone();
     assert!(home.is_string(), "{home}");
-    let expected = json!({
+    let mut expected = json!({
         "kind": "upgrade",
         "status": "pending",
         "decidedAt": null,
@@ -581,6 +581,9 @@ async fn an_app_asks_and_the_person_approves_on_the_nodes_page() {
             "minRuntimeVersion": { "from": "0.1.0", "to": "0.1.0" },
         },
     });
+    // Neither release's page connects anywhere else (`frontend.connect`); set apart
+    // from the literal above, which is at `json!`'s recursion limit.
+    expected["upgrade"]["frontend"]["connect"] = json!({ "added": [], "removed": [], "kept": [] });
     assert_eq!(
         snapshot,
         expected,
