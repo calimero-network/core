@@ -1968,7 +1968,10 @@ impl Node {
                             // It tried to leave the app: run again alone, on the applied state
                             // once the calls in flight committed, where the effect is real.
                             #[cfg(feature = "testing")]
-                            let _n = self.probes.runs_stopped_ahead.fetch_add(1, Ordering::SeqCst);
+                            let _n = self
+                                .probes
+                                .runs_stopped_ahead
+                                .fetch_add(1, Ordering::SeqCst);
                             return Stepped::Again;
                         }
                         ran
@@ -2001,15 +2004,15 @@ impl Node {
                     }
                     // What the run read must read the same here, or it would not have run
                     // the same: run again on this state.
-                    let besides_hold = read_besides.as_ref().is_some_and(|(blobs, runs, secrets)| {
-                        Arc::ptr_eq(blobs, &m.blob_view())
-                            && *runs == m.active_runs()
-                            && *secrets == m.instance_secrets()
-                    });
+                    let besides_hold =
+                        read_besides.as_ref().is_some_and(|(blobs, runs, secrets)| {
+                            Arc::ptr_eq(blobs, &m.blob_view())
+                                && *runs == m.active_runs()
+                                && *secrets == m.instance_secrets()
+                        });
                     let index_holds = at == applied || !reads.index.load(Ordering::Acquire);
                     let stamp_holds = ts_ms > m.state.component.head.last_ts_ms;
-                    if !(besides_hold && index_holds && stamp_holds && reads.hold_on(&*m.view()))
-                    {
+                    if !(besides_hold && index_holds && stamp_holds && reads.hold_on(&*m.view())) {
                         if !stamp_holds {
                             taken = None;
                         }
@@ -2133,12 +2136,12 @@ impl Node {
                         Stepped::Ran(_) | Stepped::Again => again(applied),
                     },
                     Stage::Run(run) => match build(Step::Run(run), basis) {
-                        Stepped::Ran(built) => g.read_local(|m, at| {
-                            match build(Step::Settle(m, at, built), basis) {
+                        Stepped::Ran(built) => {
+                            g.read_local(|m, at| match build(Step::Settle(m, at, built), basis) {
                                 Stepped::Done(p) => Staged::Done(p),
                                 Stepped::Run(_) | Stepped::Ran(_) | Stepped::Again => again(at),
-                            }
-                        }),
+                            })
+                        }
                         Stepped::Done(p) => Staged::Done(p),
                         Stepped::Run(_) | Stepped::Again => again(0),
                     },

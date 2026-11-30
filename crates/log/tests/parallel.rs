@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use calimero_log::{
     BoxFuture, Config, Engine, Group, GroupId, GroupState, Machine, NodeId, Proposal, RpcRequest,
-    RpcResponse, Step, Stepped, StateTx, Transport, WriteError,
+    RpcResponse, StateTx, Step, Stepped, Transport, WriteError,
 };
 
 /// Counters on disk. `<digest>:<key>:<value>` sets `key` to `value` only on a state of that
@@ -186,41 +186,43 @@ async fn increment(g: &Group<Counters>, key: &str, seen: &Seen, effect: bool) {
         let mut read_at = (0, true);
         let mut effect_at = None;
         let p = g
-            .propose_parallel(|step: Step<'_, Counters, Read, (Read, u64)>, basis| match step {
-                Step::Read(m, at) => {
-                    read_at = (at, at <= g.applied());
-                    effect_at = None;
-                    Stepped::Run((key.to_owned(), m.get(key)))
-                }
-                Step::Run((key, held)) => {
-                    if effect {
-                        if basis.ahead {
-                            let _n = seen.stopped.fetch_add(1, Ordering::Relaxed);
-                            return Stepped::Again;
+            .propose_parallel(
+                |step: Step<'_, Counters, Read, (Read, u64)>, basis| match step {
+                    Step::Read(m, at) => {
+                        read_at = (at, at <= g.applied());
+                        effect_at = None;
+                        Stepped::Run((key.to_owned(), m.get(key)))
+                    }
+                    Step::Run((key, held)) => {
+                        if effect {
+                            if basis.ahead {
+                                let _n = seen.stopped.fetch_add(1, Ordering::Relaxed);
+                                return Stepped::Again;
+                            }
+                            if !read_at.1 {
+                                let _n = seen.unsafe_effects.fetch_add(1, Ordering::Relaxed);
+                            }
+                            effect_at = Some(read_at.0);
+                            let _n = seen.effects.fetch_add(1, Ordering::Relaxed);
                         }
-                        if !read_at.1 {
+                        seen.run();
+                        Stepped::Ran(((key, held), held + 1))
+                    }
+                    Step::Settle(m, at, ((key, held), next)) => {
+                        if effect_at.is_some_and(|made| made != at) {
+                            // The effect rests on a state this entry does not follow.
                             let _n = seen.unsafe_effects.fetch_add(1, Ordering::Relaxed);
                         }
-                        effect_at = Some(read_at.0);
-                        let _n = seen.effects.fetch_add(1, Ordering::Relaxed);
+                        if m.get(&key) != held {
+                            let _n = seen.again.fetch_add(1, Ordering::Relaxed);
+                            return Stepped::Again;
+                        }
+                        Stepped::Done(Proposal::Append(
+                            format!("{}:{key}:{next}", hex(&basis.digest)).into_bytes(),
+                        ))
                     }
-                    seen.run();
-                    Stepped::Ran(((key, held), held + 1))
-                }
-                Step::Settle(m, at, ((key, held), next)) => {
-                    if effect_at.is_some_and(|made| made != at) {
-                        // The effect rests on a state this entry does not follow.
-                        let _n = seen.unsafe_effects.fetch_add(1, Ordering::Relaxed);
-                    }
-                    if m.get(&key) != held {
-                        let _n = seen.again.fetch_add(1, Ordering::Relaxed);
-                        return Stepped::Again;
-                    }
-                    Stepped::Done(Proposal::Append(
-                        format!("{}:{key}:{next}", hex(&basis.digest)).into_bytes(),
-                    ))
-                }
-            })
+                },
+            )
             .await;
         match p {
             Ok(p) if p.output == b"ok" => return,
@@ -294,7 +296,11 @@ async fn parallel_writers_on_disjoint_keys_never_conflict() {
     for w in 0..writers {
         assert_eq!(g.read_local(|m, _| m.get(&format!("k{w}"))), each as u64);
     }
-    assert_eq!(seen.again.load(Ordering::Relaxed), 0, "a disjoint run conflicted");
+    assert_eq!(
+        seen.again.load(Ordering::Relaxed),
+        0,
+        "a disjoint run conflicted"
+    );
     assert!(
         seen.peak.load(Ordering::SeqCst) > 1,
         "the runs never ran at once"
@@ -327,5 +333,8 @@ async fn a_run_reaching_outside_the_group_is_made_alone_on_the_applied_state() {
         seen.stopped.load(Ordering::Relaxed) > 0,
         "no run reaching outside was stopped ahead of the log: the test proves nothing"
     );
-    assert!(seen.peak.load(Ordering::SeqCst) > 1, "the runs never ran at once");
+    assert!(
+        seen.peak.load(Ordering::SeqCst) > 1,
+        "the runs never ran at once"
+    );
 }

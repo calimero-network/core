@@ -44,10 +44,10 @@ pub use machine::{
     read_snapshot_file, read_snapshot_rows, Applied, Machine, PortableRow, Shared, SNAPSHOT_FORMAT,
 };
 use network::Batcher;
-pub use parallel::{Step, Stepped, MAX_PARALLEL_RUNS};
 pub use network::{
     BoxFuture, RpcRequest, RpcResponse, Transport, HEARTBEAT_BATCH_WINDOW, MAX_HEARTBEATS_PER_BATCH,
 };
+pub use parallel::{Step, Stepped, MAX_PARALLEL_RUNS};
 use store::{Db, LogStore};
 pub use store::{GroupState, StateTx};
 pub use types::{Bytes, GroupId, NodeId, Raft};

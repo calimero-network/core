@@ -175,7 +175,9 @@ impl<M: Machine> Group<M> {
         if spec.is_none() && self.parallel.waiting() == 0 {
             // Nothing in flight and no run beside it: built alone, on the applied state.
             drop(slot);
-            return self.build_in_turn(guard, leadership, None, &mut build).await;
+            return self
+                .build_in_turn(guard, leadership, None, &mut build)
+                .await;
         }
         let (read, basis) = match &spec {
             Some(s) => {
@@ -194,12 +196,17 @@ impl<M: Machine> Group<M> {
                     digest: st.digest.to_bytes(),
                     ahead: true,
                 };
-                (build(Step::Read(&st.machine, st.applied_index()), basis), basis)
+                (
+                    build(Step::Read(&st.machine, st.applied_index()), basis),
+                    basis,
+                )
             }
         };
         let Stepped::Run(handed) = read else {
             drop(slot);
-            return self.build_in_turn(guard, leadership, spec, &mut build).await;
+            return self
+                .build_in_turn(guard, leadership, spec, &mut build)
+                .await;
         };
         let turn = self.parallel.turn();
         self.keep_ahead(spec);
@@ -219,7 +226,9 @@ impl<M: Machine> Group<M> {
             self.pipeline.drained().await;
             self.pipeline.broken.store(false, Ordering::Release);
             self.keep_ahead(None);
-            return self.build_in_turn(guard, leadership, None, &mut build).await;
+            return self
+                .build_in_turn(guard, leadership, None, &mut build)
+                .await;
         };
         let spec = self.ahead_of_log(leadership).await;
         let settled = match &spec {
@@ -247,7 +256,10 @@ impl<M: Machine> Group<M> {
                 self.append_ahead(guard, spec, leadership, cmd).await
             }
             // What it read changed, or it answers without an entry: built again, in its turn.
-            _ => self.build_in_turn(guard, leadership, spec, &mut build).await,
+            _ => {
+                self.build_in_turn(guard, leadership, spec, &mut build)
+                    .await
+            }
         };
         drop(turn);
         result
