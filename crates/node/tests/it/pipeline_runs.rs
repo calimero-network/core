@@ -1844,6 +1844,26 @@ async fn starting_with_an_expired_input_answers_input_expired() {
     assert_eq!(refused.code(), Some("INPUT_EXPIRED"), "{refused}");
 }
 
+/// A compute-only app has no tick that collects, but the quota a forgotten file held is still released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_forgotten_file_releases_its_quota_in_a_compute_only_app() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let charged = || {
+        rig.leader()
+            .sys(|s| s.app_file_bytes.get(&rig.app).copied().unwrap_or(0))
+    };
+    let _forgotten = rig.upload(&[1u8; 4096]).await;
+    assert_eq!(charged(), 4096);
+    rig.c
+        .advance_all(i64::try_from(BLOB_IDLE_MS).unwrap() + 1000);
+    // Any later entry expires what nothing refers to.
+    let _kept = rig.upload(&[2u8; 100]).await;
+    rig.until("the forgotten file's quota is released", async || {
+        charged() == 100
+    })
+    .await;
+}
+
 /// The operator's prices, signed as mdma does: `check` then costs 2020 per run at worst.
 async fn set_prices(rig: &Rig) {
     let ops = rig.c.client(0);
