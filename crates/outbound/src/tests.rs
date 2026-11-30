@@ -756,6 +756,74 @@ fn a_counted_run_counts_only_the_requests_it_sent() {
     assert_eq!(sent.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
 
+/// Answers `status` with `body`, or fails in transit when `status` is 0.
+#[derive(Debug)]
+struct Answers(u16, &'static [u8]);
+
+impl Transport for Answers {
+    fn send(&self, _request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
+        if self.0 == 0 {
+            bail!("connection reset");
+        }
+        Ok((self.0, self.1.to_vec()))
+    }
+}
+
+/// The node meters an app's outbound bytes (`calimero_app_outbound_bytes_total`):
+/// the body as handed to the transport, credentials attached, by the class of the
+/// host's answer, and the body the host answered before redaction. A refused
+/// request sent nothing and counts nothing.
+#[test]
+fn a_metered_run_counts_the_body_bytes_it_sent_and_received() {
+    let fake = Arc::new(Fake::default());
+    let bytes = Arc::new(OutboundBytes::default());
+    let metered = |transport: Arc<dyn Transport>| {
+        OutboundService::with_parts(&[HOST], Some(Arc::new(OneSecret)), transport)
+            .for_run_metered(
+                forms(),
+                vec![VERIFY.to_owned()],
+                Some(approving(&declared())),
+                "ctx".to_owned(),
+                Arc::default(),
+                Arc::clone(&bytes),
+                Arc::default(),
+            )
+            .unwrap()
+    };
+    let answer = metered(fake.clone())
+        .send(&borsh::to_vec(&post(VERIFY, "response=tok")).unwrap())
+        .expect("sent");
+    let _refused = metered(fake.clone())
+        .send(&borsh::to_vec(&post("https://elsewhere.example/", "1234")).unwrap())
+        .unwrap_err();
+    let sent_body = fake.0.lock().unwrap()[0].1.len() as u64;
+    assert!(
+        sent_body > "response=tok".len() as u64,
+        "the secret attached counts"
+    );
+    let raw = format!(r#"{{"success":true,"echo":"{SECRET}"}}"#).len() as u64;
+    let got = OutboundResponse::try_from_slice(&answer).unwrap();
+    assert_ne!(got.body.len() as u64, raw, "the run got it redacted");
+    assert_eq!(bytes.sent_answered(), [sent_body, 0, 0, 0]);
+    assert_eq!(bytes.received(), raw);
+
+    let _not_found = metered(Arc::new(Answers(404, b"nope")))
+        .send(&borsh::to_vec(&post(VERIFY, "abc")).unwrap())
+        .expect("answered");
+    let _failed = metered(Arc::new(Answers(0, b"")))
+        .send(&borsh::to_vec(&post(VERIFY, "abcdefg")).unwrap())
+        .unwrap_err();
+    let [ok, redirect, client, server] = bytes.sent_answered();
+    assert_eq!((ok, redirect, server), (sent_body, 0, 0));
+    assert!(client > 3 && bytes.sent_unanswered() > 7, "{client}");
+    assert_eq!(
+        client + 4,
+        bytes.sent_unanswered(),
+        "abc and abcdefg, same secret"
+    );
+    assert_eq!(bytes.received(), raw + 4);
+}
+
 mod merge {
     use calimero_primitives::outbound::OutboundSelection;
 

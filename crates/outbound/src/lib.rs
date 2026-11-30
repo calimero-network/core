@@ -107,6 +107,59 @@ pub trait OutboundHost: Send + Sync + fmt::Debug {
 /// The most prefixes one approval holds.
 pub const MAX_OUTBOUND_APPROVALS: usize = 64;
 
+/// The body bytes a run's outbound requests carried, for the node's per-app byte
+/// counters: what the node handed the transport (the body as sent, credentials
+/// attached), by the class of the host's answer, and what the host answered (the
+/// body as received, before redaction). A refused or malformed request left
+/// nothing and counts nothing. Headers are not counted, on either side.
+///
+/// It counts apart from the outbound audit (`audit.rs`), whose ring it leaves as
+/// it is.
+#[derive(Debug, Default)]
+pub struct OutboundBytes {
+    /// Bytes sent, by the answer's class: `2xx`, `3xx`, `4xx`, `5xx`, and no
+    /// answer (the connection, the timeout or the response's size failed it).
+    sent: [AtomicU64; 5],
+    received: AtomicU64,
+}
+
+impl OutboundBytes {
+    /// Bytes sent whose host answered, by the answer's class: `2xx` (and any
+    /// status below 300), `3xx`, `4xx`, `5xx` (and any status above 599).
+    #[must_use]
+    pub fn sent_answered(&self) -> [u64; 4] {
+        [0, 1, 2, 3].map(|i| self.sent[i].load(Ordering::Relaxed))
+    }
+
+    /// Bytes handed to the transport whose host never answered: they may or may
+    /// not have left the node.
+    #[must_use]
+    pub fn sent_unanswered(&self) -> u64 {
+        self.sent[4].load(Ordering::Relaxed)
+    }
+
+    /// Body bytes the hosts answered, before redaction.
+    #[must_use]
+    pub fn received(&self) -> u64 {
+        self.received.load(Ordering::Relaxed)
+    }
+
+    fn add_sent(&self, answer: Option<u16>, bytes: usize) {
+        let class = match answer {
+            Some(0..=299) => 0,
+            Some(300..=399) => 1,
+            Some(400..=499) => 2,
+            Some(_) => 3,
+            None => 4,
+        };
+        let _before = self.sent[class].fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    fn add_received(&self, bytes: usize) {
+        let _before = self.received.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+}
+
 /// The start of the refusal of a request that still writes `{{secret:NAME}}`.
 /// Stable: a developer searching for it finds the guide.
 pub const PLACEHOLDER_REFUSED: &str = "a request no longer names a secret as {{secret:NAME}}";
@@ -587,9 +640,8 @@ impl OutboundService {
 
     /// [`Self::for_run`], adding one to `sent` for each request it hands the
     /// transport: a refused or malformed request left nothing and counts
-    /// nothing. The node meters an app's outbound requests with it. Every
-    /// request the run hands it, sent or refused, is recorded in `audit` under
-    /// `context` (the node's per-instance outbound audit).
+    /// nothing. Every request the run hands it, sent or refused, is recorded in
+    /// `audit` under `context` (the node's per-instance outbound audit).
     #[must_use]
     pub fn for_run_counted(
         self: &Arc<Self>,
@@ -598,6 +650,35 @@ impl OutboundService {
         approval: Option<Approval>,
         context: String,
         sent: Arc<AtomicU64>,
+        audit: Arc<OutboundAudit>,
+    ) -> Option<Arc<dyn OutboundHost>> {
+        self.for_run_metered(
+            app,
+            declared,
+            approval,
+            context,
+            sent,
+            Arc::default(),
+            audit,
+        )
+    }
+
+    /// [`Self::for_run_counted`], also adding the body bytes each request it
+    /// hands the transport sent and received to `bytes`. The node meters an
+    /// app's outbound requests and bytes with it.
+    #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "`for_run_counted`'s arguments and the byte counters beside them"
+    )]
+    pub fn for_run_metered(
+        self: &Arc<Self>,
+        app: AppIdentity,
+        declared: Vec<String>,
+        approval: Option<Approval>,
+        context: String,
+        sent: Arc<AtomicU64>,
+        bytes: Arc<OutboundBytes>,
         audit: Arc<OutboundAudit>,
     ) -> Option<Arc<dyn OutboundHost>> {
         let declared: BTreeSet<String> = declared
@@ -614,6 +695,7 @@ impl OutboundService {
             approval,
             context,
             sent,
+            bytes,
             audit,
         }))
     }
@@ -929,6 +1011,8 @@ struct RunOutbound {
     context: String,
     /// Requests handed to the transport.
     sent: Arc<AtomicU64>,
+    /// The body bytes those requests sent and received.
+    bytes: Arc<OutboundBytes>,
     /// The node's outbound audit, recorded under `context`.
     audit: Arc<OutboundAudit>,
 }
@@ -979,6 +1063,7 @@ impl OutboundHost for RunOutbound {
             &self.app,
             &self.context,
             &self.sent,
+            &self.bytes,
             &self.declared,
             &prepared,
             started,
@@ -1002,22 +1087,32 @@ impl OutboundHost for RunOutbound {
 }
 
 impl OutboundService {
-    /// Sends a prepared request, counts it in `sent`, logs it (with the prefix of
-    /// `declared` that covers it, never its path) and redacts its secrets from
-    /// the answer: every request ends here.
+    /// Sends a prepared request, counts it in `sent` and its body bytes in
+    /// `bytes`, logs it (with the prefix of `declared` that covers it, never its
+    /// path) and redacts its secrets from the answer: every request ends here.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one call site, each argument a different part of the run's client"
+    )]
     fn transmit(
         &self,
         app: &AppIdentity,
         context: &str,
         sent: &AtomicU64,
+        bytes: &OutboundBytes,
         declared: &BTreeSet<String>,
         prepared: &Prepared,
         started: Instant,
     ) -> Result<(u16, Vec<u8>), String> {
         let _before = sent.fetch_add(1, Ordering::Relaxed);
         let (status, body) = match self.transport.send(prepared) {
-            Ok(answer) => answer,
+            Ok(answer) => {
+                bytes.add_sent(Some(answer.0), prepared.body.len());
+                bytes.add_received(answer.1.len());
+                answer
+            }
             Err(error) => {
+                bytes.add_sent(None, prepared.body.len());
                 // Only the kind the node names, never the transport's words: they can
                 // quote what was sent (a secret, in any encoding), and this line ships
                 // to the operator's log while the reason goes to the guest.

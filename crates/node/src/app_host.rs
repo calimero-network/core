@@ -567,7 +567,29 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
         .app_host_site(&host)
         .or_else(|| node.served_site(&host));
     match site {
-        Some(site) => serve(&node, &site, req).await,
+        Some(site) => {
+            // The page's bytes, under whoever the request names (`usage::egress`).
+            let payer = crate::usage::egress::frontend_payer(
+                &node,
+                &site.package,
+                site.deployment.as_deref(),
+                req.uri().path(),
+                req.uri().query().unwrap_or_default(),
+            );
+            let response = serve(&node, &site, req).await;
+            match payer {
+                Some((key, billed)) => {
+                    let bytes = node.usage.egress(
+                        &key,
+                        &billed,
+                        crate::usage::egress::Via::Frontend,
+                        response.status().as_u16(),
+                    );
+                    crate::usage::egress::counted(response, bytes)
+                }
+                None => response,
+            }
+        }
         None if looks_like_app_host(&node, &host) => StatusCode::NOT_FOUND.into_response(),
         None => next.run(req).await,
     }

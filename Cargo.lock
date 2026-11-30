@@ -940,6 +940,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hex",
+ "http-body",
  "imbl",
  "libc",
  "proptest",

@@ -29,6 +29,16 @@
 //! payer or developer starts over under the new values (`Usage::entry`).
 //! An app's series go once it leaves this node (deleted, or its replica moved).
 //! Counters start at zero when the process starts.
+//!
+//! Egress ([`egress`]) adds at most 22 series per app the cluster knows: 20 of
+//! `calimero_app_egress_bytes_total` (`via` api, events, blobs, frontend and
+//! outbound, by 4 status classes) and 2 of `calimero_app_outbound_bytes_total`
+//! (sent, received); at most 4 per deployment and per package (their frontend's).
+//! They go once the cluster forgets the app, deployment or package
+//! ([`Usage::retain_egress`]): a node answers an app's clients whether or not it
+//! hosts a replica.
+
+pub mod egress;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -179,6 +189,8 @@ pub struct Usage {
     apps: Mutex<HashMap<String, AppUsage>>,
     /// The declared linear memory per bundle hash ([`declared_memory`]).
     memories: Mutex<HashMap<String, u64>>,
+    /// Every app's egress on this node, by series key ([`egress`]).
+    egress: Mutex<HashMap<String, egress::AppEgress>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

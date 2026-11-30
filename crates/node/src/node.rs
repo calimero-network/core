@@ -2868,12 +2868,18 @@ impl Node {
                 approval,
             ))
         })?;
-        let gate = service.for_run_counted(
+        // The bytes its requests send and receive, billed as the run is (`usage::egress`).
+        let bytes = {
+            let meter = self.meter(app_id, bundle);
+            self.usage.outbound_bytes(&meter.app, &meter.billed)
+        };
+        let gate = service.for_run_metered(
             identity,
             release.version.outbound.clone(),
             approval,
             app_id.to_owned(),
             sent,
+            bytes,
             Arc::clone(&self.outbound_audit),
         )?;
         // The egress switch, asked before each request on this node's system state, so one
