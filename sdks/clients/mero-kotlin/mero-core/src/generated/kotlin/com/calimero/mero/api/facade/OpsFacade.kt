@@ -588,7 +588,7 @@ class OpsFacade internal constructor(
     /**
      * Remove a node
      *
-     * One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`.
+     * One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group has not yet followed the system voters (a reconcile after the last membership change): nothing is removed, and the same request succeeds once they have, within a reconcile.
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *

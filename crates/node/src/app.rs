@@ -395,6 +395,19 @@ impl AppMachine {
         self.is_component() && self.state.component.blobs.holds_segment(hash)
     }
 
+    /// How many sealed files `uploader` uploaded, and their plaintext bytes.
+    #[must_use]
+    pub fn uploaded_by(&self, uploader: &str) -> (usize, u64) {
+        let mine = (self.state.component.blobs.records.values()).filter(|r| {
+            r.file
+                .as_ref()
+                .is_some_and(|f| f.uploader.as_deref() == Some(uploader))
+        });
+        mine.fold((0, 0), |(n, bytes), r| {
+            (n + 1, bytes.saturating_add(r.size))
+        })
+    }
+
     /// The account that uploaded the sealed file `id`; none for a file a call or a run made.
     #[must_use]
     pub fn file_uploader(&self, id: &[u8; 32]) -> Option<String> {

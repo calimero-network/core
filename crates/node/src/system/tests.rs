@@ -2261,6 +2261,37 @@ fn a_keys_statement_names_follow_up_arguments_by_a_salted_hash_only() {
     assert_ne!(hash(secret, b"salt-2"), signed.args_hash);
 }
 
+/// A pipeline key's consent states its pipelines, so the log takes none under a consent
+/// without them; and an upgrade key takes none.
+#[test]
+fn a_pipeline_keys_consent_states_its_pipelines() {
+    let plain: crate::types::ApiKeyRecord = serde_json::from_value(json!({
+        "keyId": "k1", "account": "alice", "label": "ci", "apps": ["app"], "expiresAt": 99,
+    }))
+    .unwrap();
+    let scoped = crate::types::ApiKeyRecord {
+        pipelines: Some(vec!["ingest".into()]),
+        ..plain.clone()
+    };
+    let stated = super::api_key_args("h1", &scoped, &[]);
+    assert_eq!(stated["pipelines"], json!(["ingest"]));
+    assert_ne!(stated, super::api_key_args("h1", &plain, &[]));
+    let scope = crate::types::UpgradeScope {
+        app: "app".into(),
+        package: "p".into(),
+        signer: "s".into(),
+        proof_key: "k".into(),
+    };
+    let upgrade = crate::types::ApiKeyRecord {
+        apps: None,
+        ..scoped
+    };
+    assert_eq!(
+        SystemState::default().upgrade_key_fits(&upgrade, &scope, false),
+        Err("an upgrade key has no other scope")
+    );
+}
+
 /// A key without follow-ups states the bytes it did before they existed, so
 /// its consent verifies on every release.
 #[test]
@@ -8464,6 +8495,7 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
         label: "ci".into(),
         apps: None,
         methods: None,
+        pipelines: None,
         read_only: false,
         allow_confirm: false,
         expires_at,
@@ -9055,6 +9087,7 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
         label: "ci".into(),
         apps: None,
         methods: None,
+        pipelines: None,
         read_only: false,
         allow_confirm: false,
         expires_at: 100,

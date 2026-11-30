@@ -4,7 +4,7 @@
     clippy::wildcard_imports,
     reason = "the handlers moved here from `api.rs` read its items"
 )]
-use super::files::files_gate;
+use super::files::{files_gate_p, refuse_pipeline_key};
 use super::*;
 use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
@@ -588,7 +588,8 @@ async fn app_run_logs(
     headers: HeaderMap,
     Path((app_id, run)): Path<(String, String)>,
 ) -> ApiResult<Json<RunLogs>> {
-    let (app, account) = files_gate(&node, &headers, &app_id, false).await?;
+    let (app, account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
+    refuse_pipeline_key(&p)?;
     let answer = node
         .view(&ViewRequest {
             app_id: app.app_id,
