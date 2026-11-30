@@ -1023,14 +1023,23 @@ pub(super) async fn list(
             app_id,
             method: PIPELINE_VIEW.to_owned(),
             args: json!({ "limit": limit, "files": files, "pipelines": pipelines }),
-            caller: p.caller,
+            caller: p.caller.clone(),
             strong: true,
             min_index: 0,
             via: None,
             action: None,
         })
         .await?;
-    Ok(Json(answer.result))
+    let mut result = answer.result;
+    keep_shown(&p, &mut result);
+    Ok(Json(result))
+}
+
+/// Drops the runs of a list answer that a pipeline key does not reach, whatever the leader sent.
+fn keep_shown(p: &Principal, answer: &mut Value) {
+    if let Some(runs) = answer["runs"].as_array_mut().filter(|_| p.pipeline_key()) {
+        runs.retain(|run| shows(p, run));
+    }
 }
 
 /// Cancels a pipeline run: its pending steps end cancelled and its running steps' runs stop.
@@ -1226,6 +1235,36 @@ steps:
   one: { method: m, inputs: [inputs.docs] }
 "#;
         calimero_pipeline::compile(source).unwrap()
+    }
+
+    #[test]
+    fn a_pipeline_key_is_shown_only_its_pipelines_runs() {
+        let key = |pipelines: Option<Vec<String>>| Principal {
+            caller: Caller::Public,
+            session: None,
+            api_key: Some(crate::types::ApiKeyRecord {
+                key_id: "k".to_owned(),
+                account: "a".to_owned(),
+                label: String::new(),
+                apps: Some(vec!["app".to_owned()]),
+                methods: None,
+                pipelines,
+                read_only: false,
+                allow_confirm: false,
+                expires_at: 1,
+                upgrades: None,
+            }),
+            issuer_release: None,
+            consent_page: false,
+            sys_index: None,
+        };
+        let answer = || json!({ "runs": [{ "pipeline": "mine" }, { "pipeline": "theirs" }] });
+        let mut scoped = answer();
+        keep_shown(&key(Some(vec!["mine".to_owned()])), &mut scoped);
+        assert_eq!(scoped, json!({ "runs": [{ "pipeline": "mine" }] }));
+        let mut unscoped = answer();
+        keep_shown(&key(None), &mut unscoped);
+        assert_eq!(unscoped, answer(), "an unscoped key is shown them all");
     }
 
     fn files(n: usize) -> Vec<String> {

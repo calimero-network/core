@@ -875,8 +875,7 @@ async fn a_pipeline_key_reaches_no_other_app_and_nothing_else() {
     assert_eq!(refused(e), only, "a release");
 }
 
-/// `methods` grants a pipeline key those methods and no other; naming `__blob` lets it upload
-/// the files it starts runs over.
+/// A pipeline key calls no app method; naming `__blob` lets it upload the files it starts runs over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_pipeline_key_calls_only_the_methods_it_also_names() {
     let mut rig = Rig::start(&[]).await;
@@ -893,6 +892,74 @@ async fn a_pipeline_key_calls_only_the_methods_it_also_names() {
         .unwrap();
     let e = rig.capped_start(&key, &rig.app, "slow").await;
     assert_eq!(refused(e), not_this_key(), "another pipeline");
+}
+
+/// `__blob` on a pipeline key uploads, and reads only the files its pipelines' runs took in or
+/// made: not another run's files, nor a file someone else uploaded, and it deletes none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_with_blob_reaches_only_its_pipelines_files() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let id = |up: &Value| up["id"].as_str().unwrap().to_owned();
+
+    let theirs = id(&rig
+        .alice
+        .upload_bytes(&rig.app, b"theirs".to_vec())
+        .await
+        .unwrap());
+    let other = rig
+        .start_run("small", json!({ "docs": [theirs] }), json!({}))
+        .await;
+    let other = output_ids(&rig.ended(&other).await, "each");
+    assert!(!other.is_empty(), "the other pipeline made files");
+
+    let mine = id(&key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap());
+    let body = json!({ "inputs": { "docs": [mine] }, "maxCost": AMPLE_COST.to_string() });
+    let run = key
+        .start_pipeline_run_with(&rig.app, "chain", body)
+        .await
+        .unwrap();
+    let made = output_ids(&rig.ended(run["run"].as_str().unwrap()).await, "a");
+
+    let listed: Value = wire(key.apps().files_list(&rig.app).await.unwrap());
+    let listed: Vec<&str> = listed["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap())
+        .collect();
+    for file in made.iter().chain([&mine]) {
+        assert!(listed.contains(&file.as_str()), "its own file {file}");
+        key.apps().file_info(&rig.app, file).await.unwrap();
+    }
+    let bytes = key.export_file(&rig.app, &made[0]).await.unwrap();
+    assert!(!bytes.is_empty(), "its run's output reads");
+    for file in other.iter().chain([&theirs]) {
+        assert!(!listed.contains(&file.as_str()), "listed {file}");
+        let e = key.apps().file_info(&rig.app, file).await;
+        assert_eq!(refused(e).0, 404, "info of {file}");
+        let e = key.export_file(&rig.app, file).await;
+        assert_eq!(refused(e).0, 404, "export of {file}");
+        let e = key.apps().blob_info(&rig.app, file).await;
+        assert_eq!(refused(e).0, 404, "blob info of {file}");
+        let e = key.apps().blob_download(&rig.app, file, None).await;
+        assert_eq!(refused(e).0, 404, "download of {file}");
+    }
+    let blobs: Value = wire(key.apps().blob_list(&rig.app).await.unwrap());
+    let blobs = blobs["blobs"].as_array().unwrap();
+    assert!(blobs
+        .iter()
+        .all(|b| !other.contains(&b["id"].as_str().unwrap().to_owned())));
+
+    for file in made.iter().chain(&other).chain([&mine, &theirs]) {
+        let e = key.apps().blob_delete(&rig.app, file).await;
+        assert_eq!(refused(e).0, 403, "a pipeline key deletes {file}");
+        let e = key.apps().blob_revoke(&rig.app, file).await;
+        assert_eq!(refused(e).0, 403, "a pipeline key revokes {file}");
+    }
+    key.apps().file_info(&rig.app, &mine).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -966,6 +1033,14 @@ async fn a_pipeline_scope_names_its_apps_and_pipelines() {
             "a long name",
         ),
         (json!({ "apps": [app], "pipelines": many }), "too many"),
+        (
+            json!({ "apps": [app], "pipelines": ["slow"], "methods": ["*"] }),
+            "every method",
+        ),
+        (
+            json!({ "apps": [app], "pipelines": ["slow"], "methods": ["__blob", "set"] }),
+            "an app method",
+        ),
     ] {
         let e = rig.key_client(body).await.map(|_| ());
         assert_eq!(refused(e), (400, "BAD_PIPELINE_SCOPE".to_owned()), "{why}");

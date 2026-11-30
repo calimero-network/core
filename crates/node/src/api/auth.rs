@@ -1841,14 +1841,18 @@ fn key_room(node: &Node, account: &str) -> Result<(), ApiError> {
         .map_err(crate::node::rejected)
 }
 
-/// `400 BAD_PIPELINE_SCOPE`: `pipelines` names pipelines of the apps the key is scoped to.
+/// `400 BAD_PIPELINE_SCOPE`: `pipelines` names pipelines of the apps the key is scoped to, and
+/// the key's only method may be `__blob`.
 fn pipeline_scope_fits(body: &ApiKeyBody) -> Result<(), ApiError> {
     let Some(names) = &body.pipelines else {
         return Ok(());
     };
     let bad = |message: String| Err(ApiError::bad_request("BAD_PIPELINE_SCOPE", &message));
     if body.apps.as_ref().is_none_or(Vec::is_empty) {
-        return bad("pipelines are named per app: name the key's `apps` too".to_owned());
+        return bad("name the key's `apps` too: a pipeline name holds in each of them".to_owned());
+    }
+    if body.methods.iter().flatten().any(|m| m != "__blob") {
+        return bad("a pipeline key names no method but `__blob` (to upload inputs)".to_owned());
     }
     if !(1..=MAX_KEY_PIPELINES).contains(&names.len()) {
         return bad(format!("a key names 1 to {MAX_KEY_PIPELINES} pipelines"));

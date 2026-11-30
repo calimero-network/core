@@ -6,6 +6,7 @@
 )]
 use super::*;
 use crate::system::cluster_version::Feature::MeteredBlobs;
+use std::collections::HashSet;
 
 fn blob_json(id: &[u8; 32], size: u64) -> BlobView {
     BlobView {
@@ -255,7 +256,8 @@ async fn blob_download(
                 .ok_or_else(|| ApiError::not_found("no such blob in this app"))?,
         ),
         None => {
-            let _p = gate(&node, &headers, &app, "__blob", false).await?;
+            let p = gate(&node, &headers, &app, "__blob", false).await?;
+            reach_file(&node, &app, &p, &raw).await?;
             None
         }
     };
@@ -297,9 +299,11 @@ async fn blob_list(
 ) -> ApiResult<Json<BlobList>> {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let _p = gate(&node, &headers, &app, "__blob", false).await?;
+    let p = gate(&node, &headers, &app, "__blob", false).await?;
+    let held = key_files(&node, &app, &p).await?;
     let stats = node.storage_stats_strong(&app).await?;
     let blobs = (stats.blobs.iter())
+        .filter(|(id, _)| held.as_ref().is_none_or(|h| h.contains(id)))
         .map(|(id, size)| blob_json(id, *size))
         .collect();
     Ok(Json(BlobList { blobs }))
@@ -313,8 +317,9 @@ async fn blob_info(
 ) -> ApiResult<Json<BlobView>> {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let _p = gate(&node, &headers, &app, "__blob", false).await?;
+    let p = gate(&node, &headers, &app, "__blob", false).await?;
     let raw = parse_blob_id(&id)?;
+    reach_file(&node, &app, &p, &raw).await?;
     let stats = node.storage_stats_strong(&app).await?;
     if stats.files.iter().any(|(f, ..)| *f == raw) {
         return Err(ApiError::new(
@@ -340,6 +345,17 @@ pub(super) async fn files_gate(
     app_id: &str,
     write: bool,
 ) -> Result<(crate::types::AppRecord, String), ApiError> {
+    let (app, account, _p) = files_gate_p(node, headers, app_id, write).await?;
+    Ok((app, account))
+}
+
+/// [`files_gate`], and the caller too, for a route that reads files.
+pub(super) async fn files_gate_p(
+    node: &Node,
+    headers: &HeaderMap,
+    app_id: &str,
+    write: bool,
+) -> Result<(crate::types::AppRecord, String, Principal), ApiError> {
     let app_id = node.canonical_app_id(app_id);
     let app = node.app(&app_id).await?;
     let p = gate(node, headers, &app, "__blob", write).await?;
@@ -358,7 +374,59 @@ pub(super) async fn files_gate(
             "only the app's owner and its organization's members use its files",
         ));
     }
-    Ok((app, account))
+    Ok((app, account, p))
+}
+
+/// The files a pipeline key reaches: those its pipelines' runs took in or made, which holds a
+/// file it uploaded once a run takes it in. `None`: the caller is not held to a pipeline's files.
+pub(super) async fn key_files(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    p: &Principal,
+) -> Result<Option<HashSet<[u8; 32]>>, ApiError> {
+    let Some(names) = p.api_key.as_ref().and_then(|k| k.pipelines.clone()) else {
+        return Ok(None);
+    };
+    let answer = node
+        .view(&crate::node::ViewRequest {
+            app_id: app.app_id.clone(),
+            method: crate::node::PIPELINE_VIEW.to_owned(),
+            args: json!({ "pipelines": names, "fileIds": true }),
+            caller: p.caller.clone(),
+            strong: true,
+            min_index: 0,
+            via: None,
+            action: None,
+        })
+        .await?;
+    let ids = answer.result["files"].as_array().into_iter().flatten();
+    Ok(Some(
+        ids.filter_map(|id| parse_blob_id(id.as_str()?).ok())
+            .collect(),
+    ))
+}
+
+/// `404` for a file a pipeline key does not reach.
+pub(super) async fn reach_file(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    p: &Principal,
+    raw: &[u8; 32],
+) -> Result<(), ApiError> {
+    match key_files(node, app, p).await? {
+        Some(held) if !held.contains(raw) => Err(ApiError::not_found("no such file in this app")),
+        _ => Ok(()),
+    }
+}
+
+/// `403` for a pipeline key: it deletes and revokes nothing.
+fn refuse_pipeline_key(p: &Principal) -> Result<(), ApiError> {
+    if p.pipeline_key() {
+        return Err(ApiError::forbidden(
+            "a pipeline key does not delete or revoke files",
+        ));
+    }
+    Ok(())
 }
 
 /// A file a node committed, as the routes answer it.
@@ -390,9 +458,11 @@ async fn files_list(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<FileList>> {
-    let (app, _account) = files_gate(&node, &headers, &app_id, false).await?;
+    let (app, _account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
+    let held = key_files(&node, &app, &p).await?;
     let stats = node.storage_stats_strong(&app).await?;
     let files = (stats.files.iter())
+        .filter(|(id, ..)| held.as_ref().is_none_or(|h| h.contains(id)))
         .map(|(id, size, h)| file_json(id, *size, h))
         .collect();
     Ok(Json(FileList { files }))
@@ -404,8 +474,9 @@ async fn file_info(
     headers: HeaderMap,
     Path((app_id, id)): Path<(String, String)>,
 ) -> ApiResult<Json<FileView>> {
-    let (app, _account) = files_gate(&node, &headers, &app_id, false).await?;
+    let (app, _account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
     let raw = parse_blob_id(&id)?;
+    reach_file(&node, &app, &p, &raw).await?;
     let stats = node.storage_stats_strong(&app).await?;
     let (_, size, sha256) = (stats.files.iter().find(|(f, ..)| *f == raw))
         .ok_or_else(|| ApiError::not_found("no such file in this app"))?;
@@ -496,6 +567,7 @@ async fn blob_delete(
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "__blob", true).await?;
+    refuse_pipeline_key(&p)?;
     if !manages_app(&node, &app, p.caller.account()) {
         return Err(ApiError::forbidden(
             "only the app's owner or an org admin deletes its blobs",
@@ -532,6 +604,7 @@ async fn blob_revoke(
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "__blob", true).await?;
+    refuse_pipeline_key(&p)?;
     if !manages_app(&node, &app, p.caller.account()) {
         return Err(ApiError::forbidden(
             "only the app's owner or an org admin revokes grants",

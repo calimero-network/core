@@ -720,6 +720,17 @@ fn resolve(
     }
 }
 
+/// The files a run took in or made, by id.
+fn run_file_ids(run: &PipelineRun) -> Vec<String> {
+    let taken = run
+        .inputs
+        .values()
+        .flatten()
+        .chain(run.input_files.values().map(|f| &f.id));
+    let made = run.steps.values().flat_map(|s| s.outputs().map(|o| &o.id));
+    taken.chain(made).cloned().collect()
+}
+
 /// A pipeline run as the API shows it: sizes, hashes and results only to those who may list
 /// the app's files, a result as JSON when it is. Without `items` a step shows counters only: no
 /// `runs`, `outputs`, `result` or `results`.
@@ -864,13 +875,24 @@ impl Node {
                 None => {
                     // A pipeline key lists its pipelines' runs: filtered before the limit.
                     let named = req.args["pipelines"].as_array();
+                    let of_named = |r: &&PipelineRun| {
+                        named.is_none_or(|n| n.iter().any(|p| *p == r.pipeline.as_str()))
+                    };
+                    if req.args["fileIds"].as_bool() == Some(true) {
+                        let files: BTreeSet<String> = m
+                            .pipeline_runs_page(usize::MAX)
+                            .iter()
+                            .filter(of_named)
+                            .filter_map(|r| m.pipeline_run(&r.id))
+                            .flat_map(|r| run_file_ids(&r))
+                            .collect();
+                        return json!({ "files": files });
+                    }
                     json!({
                         "runs": m
                             .pipeline_runs_page(named.map_or(limit, |_| usize::MAX))
                             .iter()
-                            .filter(|r| {
-                                named.is_none_or(|n| n.iter().any(|p| *p == r.pipeline.as_str()))
-                            })
+                            .filter(of_named)
                             .take(limit)
                             .map(|r| run_json(r, files, false, hide))
                             .collect::<Vec<_>>(),

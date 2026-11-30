@@ -349,6 +349,7 @@ The inputs are held as long as the run's record is kept; a retry of a run whose 
 
 `maxCost` (a decimal string of micro-units) on a start caps what the run may owe.
 A person may leave it out. A start or retry by an [API key](/protocol/identities/#pipeline-keys) or by [an app](#runs-an-app-starts) must give it (`400 MAX_COST_REQUIRED`), so a cluster with no price table takes starts from people alone.
+The cap is the caller's own ceiling on one run: the node sets no limit on it, so it is not a budget over a key's or an app's runs.
 It needs the operator's price table (`409 NO_PRICE_TABLE` without one) and is priced by it: the node copies the table onto the run, with the pipeline's `worstCase` under it, which the start answers, so apply never reads system state.
 The cap stops admission and does not refuse the plan: a run whose `worstCase` is above `maxCost` still starts.
 Before every `start` or `more` decision the leader counts what the run may owe: the priced usage of its finished runs (never above `runCost` of their caps) plus the worst case of every active run, and starts only the runs that fit.
@@ -376,7 +377,7 @@ The run's `caller` is `{ "kind": "app", "app": <the calling app> }`.
 The app reads and cancels only the runs it started; any other run is `404`, as an unknown one.
 It sees its run's results and file hashes, since it chose the run's inputs and the owner linked it to do so.
 It may use any file the pipeline app holds whose id it knows, and no file of its own: another id is `410 INPUT_EXPIRED`.
-The pipeline app's payer pays, `maxCost` is [required](#cost-cap), and the app counts against the pipeline app's 8 running runs.
+The pipeline app's payer pays, `maxCost` is [required](#cost-cap) (a ceiling the calling app chooses, not a budget the node sets), and the app counts against the pipeline app's 8 running runs.
 
 An `idempotencyKey` is the calling app's own: the same string from a person or another app starts another run.
 Without one, the node uses the call's own key, derived from the calling run's, so a re-run of the calling method answers the run it already started.

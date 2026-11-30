@@ -407,7 +407,8 @@ meroctl account api-key create --label ingest --instance docs --pipelines wordco
   --methods __blob --dev-passkey ./dev-passkey.json   # __blob: the key also uploads inputs
 ```
 
-Every start and retry with a key takes a `maxCost`.
+Every start and retry with a key takes a `maxCost`, a ceiling the caller chooses and the node does not bound.
+To upload inputs the key also names `methods: ["__blob"]`, the only method it may name; it then reads only the files its pipelines' runs took in or made.
 `meroctl` resolves no alias for a pipeline key, so name the instance by its id.
 
 ## Start a run from another app
