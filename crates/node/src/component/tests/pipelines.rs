@@ -2086,8 +2086,16 @@ fn re_applying_a_file_keeps_its_hold_and_its_final_count() {
     hit_under(&mut w, "p1", &["other"]);
     let id = FileMark::fixture_id(1);
     let before = w.r.machine.state.component.blobs.records[&id].clone();
-    w.last += 1;
-    let a = w.r.apply(w.last, &file_cmd(1, 99, None));
-    assert!(a.status == Status::Ok, "{a:?}");
+    assert!(before
+        .file
+        .as_ref()
+        .is_some_and(|f| f.held && f.final_refs == 1));
+    let state = w.r.engine.group_state(5);
+    let mut tx = calimero_log::StateTx::new(&state);
+    w.r.machine
+        .state
+        .component
+        .blobs
+        .add_output(&mut tx, &out(1), 99);
     assert_eq!(w.r.machine.state.component.blobs.records[&id], before);
 }

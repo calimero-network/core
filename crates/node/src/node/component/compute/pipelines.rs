@@ -731,6 +731,12 @@ fn run_file_ids(run: &PipelineRun) -> Vec<String> {
     taken.chain(made).cloned().collect()
 }
 
+/// Whether `step`'s results stay in the run: it started under `Feature::FinalOutputsOnly` and its
+/// `outputs` do not name the step.
+fn hides_results(run: &PipelineRun, step: &str) -> bool {
+    run.final_steps.as_ref().is_some_and(|f| !f.contains(step))
+}
+
 /// A pipeline run as the API shows it: sizes, hashes and results only to those who may list
 /// the app's files, a result as JSON when it is. Without `items` a step shows counters only: no
 /// `runs`, `outputs`, `result` or `results`.
@@ -738,6 +744,7 @@ fn run_json(run: &PipelineRun, files: bool, items: bool, hide: Option<(&str, &[u
     let mut v = serde_json::to_value(run).unwrap_or(Value::Null);
     // The key's hash is the node's lookup, not part of the run a reader sees.
     let _key = v.as_object_mut().and_then(|o| o.remove("key"));
+    let _counted = v.as_object_mut().and_then(|o| o.remove("finalFiles"));
     if let Some((app, key)) = hide {
         v["params"] = json!(shown_params(run, app, key));
     }
@@ -775,6 +782,8 @@ fn run_json(run: &PipelineRun, files: bool, items: bool, hide: Option<(&str, &[u
         let _prev = shown.insert("outputs".to_owned(), Value::Array(outputs));
         let json_of =
             |b: &Bytes| serde_json::from_slice(&b.0).unwrap_or_else(|_| json!(hex::encode(&b.0)));
+        // A step the run does not hand out keeps its results to itself, as its files.
+        let files = files && !hides_results(run, name);
         let result = step.result().filter(|_| files).map(json_of);
         let _prev = shown.insert("result".to_owned(), result.unwrap_or(Value::Null));
         let results: Vec<Value> = step.run_results.values().map(json_of).collect();
@@ -1312,6 +1321,7 @@ steps:
             key: None,
             secret_params: BTreeSet::new(),
             final_steps: None,
+            final_files: BTreeMap::new(),
         }
     }
 

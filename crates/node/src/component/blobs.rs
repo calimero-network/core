@@ -149,6 +149,15 @@ fn is_zero_u32(n: &u32) -> bool {
 }
 
 impl FileSeal {
+    /// Whether `account` may name the file as an input of a new run: any file that may leave, or
+    /// a held upload of its own. Another run's held output, and another account's held upload,
+    /// are never an input, so no pipeline passes them on as a final output.
+    #[must_use]
+    pub fn named_by(&self, account: Option<&str>) -> bool {
+        self.leaves()
+            || (!self.output && self.uploader.is_some() && self.uploader.as_deref() == account)
+    }
+
     /// Whether the file may be listed, exported or published: no pipeline run holds it, or some
     /// run's record names it a final output.
     #[must_use]
@@ -314,13 +323,14 @@ impl BlobTable {
         self.put(tx, *id, record);
     }
 
-    /// Adds `delta` to the count of run records that name the sealed file `id` a final output.
-    pub fn count_final(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32], delta: i64) {
+    /// Adds `delta` to the count of run records that name the sealed file `id` a final output;
+    /// whether the app holds the file.
+    pub fn count_final(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32], delta: i64) -> bool {
         let Some(mut record) = self.records.get(id).cloned() else {
-            return;
+            return false;
         };
         let Some(seal) = record.file.as_mut() else {
-            return;
+            return false;
         };
         let was = seal.final_refs;
         let next = i64::from(was)
@@ -330,6 +340,7 @@ impl BlobTable {
         if seal.final_refs != was {
             self.put(tx, *id, record);
         }
+        true
     }
 
     /// [`Self::add_file`] for the module log of a run attempt.
@@ -347,7 +358,9 @@ impl BlobTable {
         let Some((id, mut record)) = BlobRecord::sealed(mark, ts_ms) else {
             return;
         };
-        if self.records.get(&id).is_some_and(|r| r.file.is_none()) {
+        if self.records.contains_key(&id) {
+            // A plain blob keeps its record; a sealed file keeps its seal, which a re-applied
+            // entry must not reset (`held`, `final_refs`).
             return;
         }
         if let Some(seal) = record.file.as_mut() {

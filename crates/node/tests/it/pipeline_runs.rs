@@ -98,6 +98,7 @@ inputs:
   docs: { kind: files }
 steps:
   each: { method: check, forEach: inputs.docs, maxItems: 2 }
+outputs: [each.outputs]
 ";
 
 const EAGER: &str = "apiVersion: compute.calimero.network/v1
@@ -932,7 +933,7 @@ async fn a_pipeline_key_with_blob_reaches_only_its_pipelines_files() {
         .start_pipeline_run_with(&rig.app, "chain", body)
         .await
         .unwrap();
-    let made = output_ids(&rig.ended(run["run"].as_str().unwrap()).await, "a");
+    let made = output_ids(&rig.ended(run["run"].as_str().unwrap()).await, "b");
 
     let listed: Value = wire(key.apps().files_list(&rig.app).await.unwrap());
     let listed: Vec<&str> = listed["files"]
@@ -941,13 +942,13 @@ async fn a_pipeline_key_with_blob_reaches_only_its_pipelines_files() {
         .iter()
         .map(|f| f["id"].as_str().unwrap())
         .collect();
-    for file in made.iter().chain([&mine]) {
+    for file in &made {
         assert!(listed.contains(&file.as_str()), "its own file {file}");
         key.apps().file_info(&rig.app, file).await.unwrap();
     }
     let bytes = key.export_file(&rig.app, &made[0]).await.unwrap();
     assert!(!bytes.is_empty(), "its run's output reads");
-    for file in other.iter().chain([&theirs]) {
+    for file in other.iter().chain([&theirs, &mine]) {
         assert!(!listed.contains(&file.as_str()), "listed {file}");
         let e = key.apps().file_info(&rig.app, file).await;
         assert_eq!(refused(e).0, 404, "info of {file}");
@@ -1018,13 +1019,13 @@ async fn a_pipeline_key_takes_in_only_files_it_may_reach() {
     let run = start(&mine).await.unwrap();
     let done = rig.ended(run["run"].as_str().unwrap()).await;
     assert_eq!(done["state"], "succeeded", "{done}");
-    let made = output_ids(&done, "a");
+    let made = output_ids(&done, "b");
     let again = start(&made[0]).await;
     again.unwrap();
     assert_eq!(
         rig.runs().await.len(),
         2,
-        "its own upload and its run's output"
+        "its own upload and its run's final output"
     );
 }
 
@@ -1127,12 +1128,13 @@ async fn a_segment_of_an_authorised_export_does_not_rescan() {
         .start_pipeline_run_with(&rig.app, "chain", body)
         .await
         .unwrap();
-    let _done = rig.ended(run["run"].as_str().unwrap()).await;
+    let done = rig.ended(run["run"].as_str().unwrap()).await;
+    let made = output_ids(&done, "b").remove(0);
 
     let before = calimero_node::testing::key_scans();
-    let _bytes = key.export_file(&rig.app, &mine).await.unwrap();
+    let _bytes = key.export_file(&rig.app, &made).await.unwrap();
     for _ in 0..5 {
-        let path = format!("apps/{}/files/{mine}/segments/0", rig.app);
+        let path = format!("apps/{}/files/{made}/segments/0", rig.app);
         assert_eq!(status_of(&key, path).await, 200);
     }
     let scans = calimero_node::testing::key_scans() - before;

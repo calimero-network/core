@@ -575,9 +575,9 @@ async fn start_launch(
     for id in launch.inputs.values().flatten() {
         let raw = parse_hex32(id)
             .ok_or_else(|| ApiError::bad_request(BAD_INPUTS, "an input is not a file id"))?;
-        match node.file_held_strong(app, &raw).await {
-            Some(true) => {}
-            Some(false) => return Err(expired(&caller)),
+        match node.file_record_strong(app, &raw).await {
+            Some(Some((_, seal))) if !seal.log && seal.named_by(caller.account()) => {}
+            Some(_) => return Err(expired(&caller)),
             None => return Err(ApiError::unavailable("the app's leader did not answer")),
         }
     }

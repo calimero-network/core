@@ -432,6 +432,10 @@ pub struct PipelineRun {
     /// `Feature::FinalOutputsOnly`, whose files are not held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_steps: Option<BTreeSet<String>>,
+    /// The files counted as this run's final outputs (`FileSeal::final_refs`), once per
+    /// occurrence, so dropping the record releases exactly what it counted.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub final_files: BTreeMap<String, u32>,
 }
 
 impl PipelineRun {
@@ -684,11 +688,9 @@ impl AppMachine {
         put_json(tx, rows::CITEM, &item_key(run, step, index), item);
     }
 
-    /// Deletes the item rows of `pipeline` and answers the files they pinned, and the ones among
-    /// them its final steps delivered.
-    fn drop_step_items(tx: &mut StateTx<'_>, pipeline: &PipelineRun) -> (Vec<String>, Vec<String>) {
+    /// Deletes the item rows of `pipeline` and answers the files they pinned.
+    fn drop_step_items(tx: &mut StateTx<'_>, pipeline: &PipelineRun) -> Vec<String> {
         let mut files = Vec::new();
-        let mut finals = Vec::new();
         for (name, step) in &pipeline.steps {
             // Runs recorded in the earlier shape pinned their outputs from the record itself.
             files.extend(step.outputs().map(|o| o.id.clone()));
@@ -697,26 +699,14 @@ impl AppMachine {
                 let key = item_key(&pipeline.id, name, index);
                 let item = get_json::<ItemRow>(tx, rows::CITEM, &key);
                 found += u32::from(item.is_some());
-                let made: Vec<String> = item
-                    .into_iter()
-                    .flat_map(|i| i.outputs)
-                    .map(|o| o.id)
-                    .collect();
-                if pipeline
-                    .final_steps
-                    .as_ref()
-                    .is_some_and(|f| f.contains(name))
-                {
-                    finals.extend(made.iter().cloned());
-                }
-                files.extend(made);
+                files.extend(item.into_iter().flat_map(|i| i.outputs).map(|o| o.id));
                 tx.delete_hidden(rows::CITEM, key.as_bytes());
             }
             if found != step.finished {
                 tracing::warn!(run = %pipeline.id, step = %name, "a dropped step's item rows were missing or unreadable");
             }
         }
-        (files, finals)
+        files
     }
 
     /// The marks of `ids` as the app's sealed files hold them; none when one is not held.
@@ -794,6 +784,10 @@ impl AppMachine {
             return no_op(TOO_MANY_PIPELINE_RUNS);
         }
         let files: BTreeSet<&String> = entry.inputs.values().flatten().collect();
+        let account = entry.caller.account();
+        if !files.iter().all(|f| self.may_name_input(f, account)) {
+            return no_op(INPUT_NOT_HELD);
+        }
         let Some(held) = self.file_refs(files.iter().copied()) else {
             return no_op(INPUT_NOT_HELD);
         };
@@ -828,6 +822,7 @@ impl AppMachine {
             key: entry.key.clone(),
             secret_params: entry.secret_params.clone(),
             final_steps: entry.final_steps.clone(),
+            final_files: BTreeMap::new(),
         };
         if record.final_steps.is_some() {
             self.hold_files(tx, record.input_files.keys());
@@ -1235,35 +1230,45 @@ impl AppMachine {
         }
     }
 
+    /// Whether `account` may name the sealed file `id` as an input of a new run
+    /// ([`crate::component::blobs::FileSeal::named_by`]).
+    fn may_name_input(&self, id: &str, account: Option<&str>) -> bool {
+        let blobs = &self.state.component.blobs.records;
+        parse_hex32(id)
+            .and_then(|id| blobs.get(&id))
+            .and_then(|r| r.file.as_ref())
+            .is_some_and(|f| f.named_by(account))
+    }
+
     /// Settles the visibility of the files `step` of `pipeline` made: a final step's are counted
     /// as the run's final outputs, every other step's held.
     fn place_outputs<'a>(
         &mut self,
         tx: &mut StateTx<'_>,
-        pipeline: &PipelineRun,
+        pipeline: &mut PipelineRun,
         step: &str,
-        ids: impl Iterator<Item = &'a String> + Clone,
+        ids: impl Iterator<Item = &'a String>,
     ) {
         if pipeline.final_steps.is_none() {
             return;
         }
         if Self::hides_outputs(pipeline, step) {
             self.hold_files(tx, ids);
-        } else {
-            self.count_finals(tx, ids, 1);
+            return;
+        }
+        for id in ids {
+            if self.count_final(tx, id, 1) {
+                *pipeline.final_files.entry(id.clone()).or_default() += 1;
+            }
         }
     }
 
-    /// Adds `delta` to the final-output count of each file `ids` names, once per occurrence.
-    fn count_finals<'a>(
-        &mut self,
-        tx: &mut StateTx<'_>,
-        ids: impl Iterator<Item = &'a String>,
-        delta: i64,
-    ) {
-        for id in ids.filter_map(|id| parse_hex32(id)) {
-            self.state.component.blobs.count_final(tx, &id, delta);
-        }
+    /// Adds `delta` to the final-output count of the file `id`; whether the app holds it.
+    fn count_final(&mut self, tx: &mut StateTx<'_>, id: &str, delta: i64) -> bool {
+        let Some(id) = parse_hex32(id) else {
+            return false;
+        };
+        self.state.component.blobs.count_final(tx, &id, delta)
     }
 
     /// A compute run that belongs to a step has ended: keep its outputs and result by its index,
@@ -1346,7 +1351,7 @@ impl AppMachine {
             }
             None => {
                 self.pin_files(tx, made.iter().map(|o| &o.id), 1, ts_ms);
-                self.place_outputs(tx, &pipeline, &link.step, made.iter().map(|o| &o.id));
+                self.place_outputs(tx, &mut pipeline, &link.step, made.iter().map(|o| &o.id));
                 if let Some(step) = pipeline.steps.get_mut(&link.step) {
                     let result = keep_result(step, result);
                     let item = ItemRow {
@@ -1479,9 +1484,11 @@ impl AppMachine {
             };
             if let Some(dropped) = get_json::<PipelineRun>(tx, rows::CPIPE, &old) {
                 Self::drop_step_proofs(tx, &dropped);
-                let (outputs, finals) = Self::drop_step_items(tx, &dropped);
+                let outputs = Self::drop_step_items(tx, &dropped);
                 self.pin_files(tx, &outputs, -1, ts_ms);
-                self.count_finals(tx, finals.iter(), -1);
+                for (id, n) in &dropped.final_files {
+                    let _held = self.count_final(tx, id, -i64::from(*n));
+                }
                 let inputs: BTreeSet<&String> = dropped.inputs.values().flatten().collect();
                 self.pin_files(tx, inputs, -1, ts_ms);
                 if let Some(key) = &dropped.key {
