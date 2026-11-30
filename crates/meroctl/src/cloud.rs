@@ -91,6 +91,29 @@ pub enum ClustersCmd {
         #[arg(long)]
         region: Option<String>,
     },
+    /// More nodes for a dedicated cluster, billed per hour as extra nodes. An
+    /// API key (`clusters:scale`) adds only within the organization's node quota.
+    AddNodes {
+        /// The cluster's id or name.
+        cluster: String,
+        /// How many.
+        #[arg(long, default_value_t = 1)]
+        count: u32,
+        /// `replica` holds app replicas; `job` runs compute only.
+        #[arg(long, value_parser = ["replica", "job"], default_value = "replica")]
+        role: String,
+        /// A zone (default: the one with the fewest nodes of that role).
+        #[arg(long)]
+        zone: Option<String>,
+    },
+    /// Remove a node added to a dedicated cluster: its app replicas move to the
+    /// other nodes first, then its VM is deleted. Founding nodes stay.
+    RemoveNode {
+        /// The cluster's id or name.
+        cluster: String,
+        /// The node's id (`clusters list`).
+        node: u32,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -292,6 +315,22 @@ async fn org_slug(home: &Home, org: Option<String>) -> eyre::Result<String> {
         .ok_or_else(|| eyre!("no organization: name one with --org"))
 }
 
+/// A cluster's numeric id: as given, else the id of the cluster of that name
+/// (`GET /api/clusters`, which a key needs `clusters:read` for).
+async fn cluster_id(home: &Home, cluster: &str) -> eyre::Result<u64> {
+    if let Ok(id) = cluster.parse::<u64>() {
+        return Ok(id);
+    }
+    let all = call(home, Method::GET, "clusters", None).await?;
+    all.as_array()
+        .or_else(|| all["clusters"].as_array())
+        .ok_or_else(|| eyre!("the Cloud answered no cluster list"))?
+        .iter()
+        .find(|c| c["name"] == cluster)
+        .and_then(|c| c["id"].as_u64())
+        .ok_or_else(|| eyre!("no cluster {cluster} (meroctl cloud clusters list)"))
+}
+
 /// An org path segment: a slug is `[a-z0-9-]`, so anything else is refused
 /// rather than escaped into another route.
 fn org_path(org: &str) -> eyre::Result<String> {
@@ -370,6 +409,35 @@ pub async fn run(cmd: CloudCmd, home: &Home) -> eyre::Result<Value> {
         CloudCmd::Orgs => call(home, Method::GET, "orgs", None).await,
         CloudCmd::Keys(cmd) => keys(cmd, home).await,
         CloudCmd::Clusters(ClustersCmd::List) => call(home, Method::GET, "clusters", None).await,
+        CloudCmd::Clusters(ClustersCmd::AddNodes {
+            cluster,
+            count,
+            role,
+            zone,
+        }) => {
+            let id = cluster_id(home, &cluster).await?;
+            let mut body = json!({ "count": count, "role": role });
+            if let Some(zone) = zone {
+                body["zone"] = json!(zone);
+            }
+            call(
+                home,
+                Method::POST,
+                &format!("dedicated/{id}/nodes"),
+                Some(body),
+            )
+            .await
+        }
+        CloudCmd::Clusters(ClustersCmd::RemoveNode { cluster, node }) => {
+            let id = cluster_id(home, &cluster).await?;
+            call(
+                home,
+                Method::DELETE,
+                &format!("dedicated/{id}/nodes/{node}"),
+                None,
+            )
+            .await
+        }
         CloudCmd::Clusters(ClustersCmd::Create {
             name,
             org,

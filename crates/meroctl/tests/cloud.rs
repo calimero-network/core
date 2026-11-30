@@ -221,7 +221,7 @@ async fn key_clusters(State(seen): State<Seen>, headers: HeaderMap) -> impl Into
     }
     (
         StatusCode::OK,
-        Json(json!([{ "id": "c-1", "name": "prod", "nodes": [] }])),
+        Json(json!([{ "id": 12, "name": "prod", "nodes": [] }])),
     )
 }
 
@@ -401,4 +401,122 @@ async fn cloud_makes_an_org_key_and_signs_in_with_it() {
     .await
     .unwrap();
     assert!(!out.status.success());
+}
+
+async fn add_nodes(
+    State(seen): State<Seen>,
+    UrlPath(id): UrlPath<u64>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    saw(
+        &seen,
+        "POST",
+        format!("/api/dedicated/{id}/nodes {body}"),
+        &headers,
+    );
+    if body["count"].as_u64() > Some(2) {
+        return (
+            StatusCode::CONFLICT,
+            Json(
+                json!({ "detail": "This API key may add nodes only within the quota: up to 5 per cluster" }),
+            ),
+        );
+    }
+    (
+        StatusCode::CREATED,
+        Json(json!({ "cluster_id": id, "added": [{ "node_id": 4 }] })),
+    )
+}
+
+async fn remove_node(
+    State(seen): State<Seen>,
+    UrlPath((id, node)): UrlPath<(u64, u64)>,
+    headers: HeaderMap,
+) -> (StatusCode, Json<Value>) {
+    saw(
+        &seen,
+        "DELETE",
+        format!("/api/dedicated/{id}/nodes/{node}"),
+        &headers,
+    );
+    (StatusCode::ACCEPTED, Json(json!({ "status": "deleting" })))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cloud_adds_and_removes_a_clusters_nodes() {
+    let seen: Seen = Arc::default();
+    let app = axum::Router::new()
+        .route("/api/clusters", get(key_clusters))
+        .route("/api/dedicated/{id}/nodes", axum::routing::post(add_nodes))
+        .route("/api/dedicated/{id}/nodes/{node}", delete(remove_node))
+        .with_state(Arc::clone(&seen));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let _server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().to_owned();
+    let run = |args: &[&str]| {
+        let (home, url) = (home.clone(), url.clone());
+        let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+        tokio::task::spawn_blocking(move || {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            env_run(
+                &home,
+                &[
+                    ("CALIMERO_CLOUD_API_KEY", "ck_live_k"),
+                    ("CALIMERO_CLOUD_URL", &url),
+                ],
+                &args,
+            )
+        })
+    };
+    let req = |m: &str, p: &str| (m.to_owned(), p.to_owned(), "ck_live_k".to_owned());
+
+    // By name: looked up first; by id: sent as is.
+    let added = ok(&run(&[
+        "cloud",
+        "clusters",
+        "add-nodes",
+        "prod",
+        "--role",
+        "job",
+        "--zone",
+        "europe-west4-b",
+    ])
+    .await
+    .unwrap());
+    assert_eq!(added["added"][0]["node_id"], 4);
+    let _ = ok(&run(&["cloud", "clusters", "remove-node", "12", "4"])
+        .await
+        .unwrap());
+    assert_eq!(
+        std::mem::take(&mut *seen.lock().unwrap()),
+        [
+            req("GET", "/api/clusters"),
+            req(
+                "POST",
+                r#"/api/dedicated/12/nodes {"count":1,"role":"job","zone":"europe-west4-b"}"#
+            ),
+            req("DELETE", "/api/dedicated/12/nodes/4"),
+        ]
+    );
+
+    // Past the quota: the Cloud's refusal, as it said it.
+    let out = run(&["cloud", "clusters", "add-nodes", "12", "--count", "3"])
+        .await
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("only within the quota"));
+    // A role the Cloud does not take is refused here, before any request.
+    let out = run(&["cloud", "clusters", "add-nodes", "12", "--role", "worker"])
+        .await
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    let out = run(&["cloud", "clusters", "add-nodes", "missing"])
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no cluster missing"));
 }
