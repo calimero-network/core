@@ -320,6 +320,7 @@ async fn register_finish(
         aliases: std::collections::BTreeMap::new(),
         // Set at apply, from the sign-up's time (`CreateAccount::at`).
         passkey_times: std::collections::BTreeMap::new(),
+        passkey_rp_ids: std::collections::BTreeMap::new(),
     };
     // A registration carries no signature by the new key (attestation
     // `none`): the new passkey signs the account it creates, and the session

@@ -986,6 +986,7 @@ fn add_imported_accounts(state: &mut SystemState, incoming: &[&SliceAccount]) {
             passkey_labels: BTreeMap::new(),
             aliases: BTreeMap::new(),
             passkey_times: BTreeMap::new(),
+            passkey_rp_ids: BTreeMap::new(),
         };
         for credential in &imported.passkeys {
             let _prev = state

@@ -333,6 +333,9 @@ pub enum Feature {
     /// assertion also approves outbound prefixes. An earlier release rebuilds the sign-in's
     /// statement without `then` and takes no sign-in's consent for an approval, so refuses both.
     SignInApprovals,
+    /// `passkeyRpIds` on a `CreateAccount`'s account: the rp-id its passkey was registered
+    /// under on a registered origin, which sign-in holds it to. An earlier release drops it.
+    PasskeyScopes,
 }
 
 /// Every feature, oldest first.
@@ -408,6 +411,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::FileRetention,
     Feature::RunScopedFiles,
     Feature::SignInApprovals,
+    Feature::PasskeyScopes,
 ];
 
 impl Feature {
@@ -486,6 +490,7 @@ impl Feature {
             Self::FileRetention => "fileRetention",
             Self::RunScopedFiles => "runScopedFiles",
             Self::SignInApprovals => "signInApprovals",
+            Self::PasskeyScopes => "passkeyScopes",
         }
     }
 
@@ -588,7 +593,8 @@ impl Feature {
             | Self::FinalOutputsOnly
             | Self::FileRetention
             | Self::RunScopedFiles
-            | Self::SignInApprovals => "1.0.0-rc.40",
+            | Self::SignInApprovals
+            | Self::PasskeyScopes => "1.0.0-rc.40",
         }
     }
 }
@@ -1031,9 +1037,15 @@ impl SystemCmd {
                 clamp_grants: true, ..
             } => vec![Feature::InviteCapabilities],
             Self::CreateAccount {
-                invite, refresh, ..
+                account,
+                invite,
+                refresh,
+                ..
             } => {
                 let mut f = Vec::new();
+                if !account.passkey_rp_ids.is_empty() {
+                    f.push(Feature::PasskeyScopes);
+                }
                 if invite.as_ref().is_some_and(|i| i.clamp_grants) {
                     f.push(Feature::InviteCapabilities);
                 }
@@ -1636,6 +1648,9 @@ mod tests {
             Feature::SignInApprovals => entry(json!({ "op": "setOutboundApproval",
                 "scope": { "kind": "org", "org": "org" }, "package": "p", "selection": ["https://a.example/"],
                 "actor": "alice", "at_sign_in": 0 })),
+            Feature::PasskeyScopes => entry(json!({ "op": "createAccount", "account": {
+                "accountId": "a", "name": "a", "createdAt": 1, "passkeys": [],
+                "passkeyRpIds": { "k": "site.example.com" } } })),
             Feature::SessionHolders => entry(json!({ "op": "createRefresh", "hash": "h",
                 "record": { "account": "a", "session": "s", "expiresAt": 1, "holder": "BA" } })),
             Feature::AppOrigins => entry(json!({ "op": "addAppOrigin", "app_id": "app",
@@ -2360,9 +2375,9 @@ mod tests {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
         propose(&mut nodes, &pinned_import(true)).unwrap();
-        // rc.40's wait past rc.39: an rc.39 node drops a key's `pipelines` and would take it
-        // for one that calls every method, and refuses a sign-in stating `then`.
-        assert_eq!(rc40, [Feature::PipelineKeyScope, Feature::SignInApprovals]);
+        // rc.40's wait past rc.39: an rc.39 node drops a key's `pipelines`, refuses a sign-in
+        // stating `then`, and drops a passkey's site.
+        assert_eq!(rc40, [Feature::PipelineKeyScope, Feature::SignInApprovals, Feature::PasskeyScopes]);
         for &feature in &rc40 {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
             assert_eq!(

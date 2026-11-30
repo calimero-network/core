@@ -18246,3 +18246,42 @@ fn only_a_write_that_may_change_a_registry_moves_the_registries_epoch() {
         "a node registered kept the epoch"
     );
 }
+
+/// A passkey removed takes its relying party with it: the credential id, used again, is the
+/// cluster's own.
+#[test]
+fn a_removed_passkey_forgets_its_relying_party() {
+    let mut m = instance_of_a_shared_bundle();
+    let rp = calimero_identity::RelyingParty {
+        id: "notes.example.com".into(),
+        origins: vec![NOTES.into()],
+        require_uv: false,
+    };
+    let mut creds = Vec::new();
+    for _ in 0..2 {
+        let challenge = calimero_identity::random::<32>();
+        let mut pk = Soft::new("notes.example.com", NOTES);
+        creds.push(
+            calimero_identity::verify_registration(&rp, &challenge, &pk.register(&challenge))
+                .unwrap(),
+        );
+    }
+    let alice = m.state.accounts.get_mut("alice").unwrap();
+    for c in &creds {
+        alice.passkeys.push(c.clone());
+        let _prev = alice
+            .passkey_rp_ids
+            .insert(c.id.clone(), "notes.example.com".into());
+        let _prev = m.state.credentials.insert(c.id.clone(), "alice".into());
+    }
+    let _ok = m
+        .run_unproven(SystemCmd::RemovePasskey {
+            account: "alice".into(),
+            credential_id: creds[0].id.clone(),
+            now: 1,
+            consent: Value::Null,
+        })
+        .unwrap();
+    let left: Vec<&String> = m.state.accounts["alice"].passkey_rp_ids.keys().collect();
+    assert_eq!(left, [&creds[1].id]);
+}

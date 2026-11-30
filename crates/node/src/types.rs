@@ -889,6 +889,10 @@ pub struct Account {
     /// write as they did.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub passkey_times: std::collections::BTreeMap<String, PasskeyTimes>,
+    /// The rp-id each passkey made on a registered origin was registered under, by credential
+    /// id (`Feature::PasskeyScopes`); a passkey absent here is the cluster's own.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub passkey_rp_ids: std::collections::BTreeMap<String, String>,
 }
 
 /// How many activity entries (`system::SystemState::activity`) an account keeps: the oldest goes

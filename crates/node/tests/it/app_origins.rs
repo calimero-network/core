@@ -569,6 +569,50 @@ async fn an_instance_moved_or_transferred_loses_its_origins() {
     assert_site_gone(&alice, &store, &dave).await;
 }
 
+/// A passkey signs in only under the relying party it was registered under: one made on an
+/// instance's site there alone, one made on the cluster's page on the cluster's page alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passkey_signs_in_only_under_the_relying_party_it_was_registered_under() {
+    let c = Cluster::start(3).await;
+    into_catalog(&c, release(KV, "1.0.0")).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let org = crate::common::home_org(&alice).await;
+    let store = alice
+        .apps()
+        .create(typed(json!({ "name": "flags", "package": KV, "org": org })))
+        .await
+        .unwrap()
+        .app_id;
+    let _ok = alice
+        .apps()
+        .origin_add(&store, SITE, None, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let mut site_pk = SoftAuthenticator::new(SITE_RP, SITE);
+    let _s = c
+        .client(2)
+        .sign_up_at(&mut site_pk, "carol", Some(SITE))
+        .await
+        .unwrap();
+
+    let again = c.client(1).sign_in(&mut site_pk).await.unwrap();
+    let claims = calimero_identity::peek_session(&again.session_token).unwrap();
+    assert_eq!(
+        (claims.app.as_deref(), claims.origin.as_deref()),
+        (Some(KV), Some(SITE))
+    );
+    let mut on_cluster = SoftAuthenticator::with_key(&site_pk, "localhost", crate::common::ORIGIN);
+    let e = c.client(0).sign_in(&mut on_cluster).await.unwrap_err();
+    assert_eq!(status(&e), 401, "{e}");
+
+    let mut on_site = SoftAuthenticator::with_key(&alice_pk, SITE_RP, SITE);
+    let e = c.client(0).sign_in(&mut on_site).await.unwrap_err();
+    assert_eq!(status(&e), 401, "{e}");
+    let again = c.client(1).sign_in(&mut alice_pk).await.unwrap();
+    let claims = calimero_identity::peek_session(&again.session_token).unwrap();
+    assert_eq!((claims.app, claims.origin), (None, None));
+}
+
 /// `store`'s manager registers [`SITE`] for it, and `name` signs up there.
 async fn signed_in_at_site(
     c: &Cluster,
