@@ -281,7 +281,7 @@ async fn site_of(node: &Node, app: Option<&AppOrigin>) -> Result<Option<String>,
     };
     node.require_features(&[crate::system::cluster_version::Feature::PasskeyScopes])
         .await?;
-    Ok(Some(app.origin.clone()))
+    Ok(Some(app.site()))
 }
 
 async fn register_finish(

@@ -406,8 +406,8 @@ account it creates (`register/finish` answers `412`). That `412` names the
 origin's rpId, as the new passkey belongs to it, and the confirmation is taken
 from that origin only.
 
-A passkey made on a package's frontend, a registered origin or one the cluster serves, is held to that origin: the account records it (`passkeySites`, cluster version `passkeyScopes`; below it a sign-up there is refused `409`), and every sign-in, step-up and consent page checks it, so the passkey answers on that origin alone and never on the cluster's own pages, whatever rpId it was made under.
-The frontend's code may hold such a key outright (a software authenticator signs whatever origin and rpId it is told), so the origin, not the rpId, is what binds it.
+A passkey made on a package's frontend is held to that site, a registered origin or the package's hosts the cluster serves: the account records it (`passkeySites`, cluster version `passkeyScopes`; below it a sign-up there is refused `409`), and every sign-in, step-up and consent page checks it, so the passkey answers on that site alone and never on the cluster's own pages, whatever rpId it was made under.
+The frontend's code may hold such a key outright (a software authenticator signs whatever origin and rpId it is told), so the site, not the rpId, is what binds it.
 A passkey without a record (the cluster's, or one stored before sites were recorded) answers wherever its rpId does, as before.
 A holder slice carries the records; one written before them restores its passkeys without records, as nothing in it tells a site's passkey apart.
 

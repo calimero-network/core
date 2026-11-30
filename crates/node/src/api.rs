@@ -637,6 +637,13 @@ impl AppOrigin {
     fn registered(&self) -> Option<String> {
         self.rp_id.as_ref().map(|_| self.origin.clone())
     }
+
+    /// The site a passkey made here is held to ([`crate::types::Account::passkey_sites`]): a
+    /// registered origin, else the package, whose served hosts are all one site.
+    pub(crate) fn site(&self) -> String {
+        self.registered()
+            .unwrap_or_else(|| format!("package:{}", self.package))
+    }
 }
 
 /// The package frontend `origin` is, if any: a served one first, else a
@@ -690,7 +697,7 @@ async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
 /// Whether a passkey registered on `site` (none: not on a package's frontend) answers a ceremony
 /// on `app`: a site's passkey on its own frontend alone, whose code may hold its key outright.
 fn site_admits(site: Option<&str>, app: Option<&AppOrigin>) -> bool {
-    site.is_none_or(|site| app.is_some_and(|a| a.origin == site))
+    site.is_none_or(|site| app.is_some_and(|a| a.site() == site))
 }
 
 /// The relying party for a ceremony that may come from `app`'s frontend
@@ -3212,6 +3219,14 @@ mod tests {
         ] {
             assert!(!site_admits(site, elsewhere.as_ref()), "{elsewhere:?}");
         }
+        let served = Some("package:p");
+        for host in ["http://x.apps.localhost", "http://y.apps.localhost"] {
+            assert!(site_admits(served, Some(&at(host, None))), "{host}");
+        }
+        assert!(!site_admits(
+            served,
+            Some(&at("https://a.example.com", Some("example.com")))
+        ));
         for anywhere in [None, Some(at("https://a.example.com", Some("example.com")))] {
             assert!(site_admits(None, anywhere.as_ref()));
         }

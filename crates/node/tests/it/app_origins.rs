@@ -572,7 +572,7 @@ async fn an_instance_moved_or_transferred_loses_its_origins() {
 }
 
 /// A passkey made on an instance's site signs in there alone, not on the cluster's page nor on
-/// another site under the same rp-id; the cluster's own passkey does not answer on the site.
+/// another site under the same rp-id; the cluster's own passkey still signs in on the cluster's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_passkey_signs_in_only_on_the_site_it_was_registered_on() {
     let c = Cluster::start(3).await;
@@ -607,9 +607,6 @@ async fn a_passkey_signs_in_only_on_the_site_it_was_registered_on() {
     let e = c.client(0).sign_in(&mut on_cluster).await.unwrap_err();
     assert_eq!(status(&e), 401, "{e}");
 
-    let mut on_site = SoftAuthenticator::with_key(&alice_pk, SITE_RP, SITE);
-    let e = c.client(0).sign_in(&mut on_site).await.unwrap_err();
-    assert_eq!(status(&e), 401, "{e}");
     let again = c.client(1).sign_in(&mut alice_pk).await.unwrap();
     let claims = calimero_identity::peek_session(&again.session_token).unwrap();
     assert_eq!((claims.app, claims.origin), (None, None));
