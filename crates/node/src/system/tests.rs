@@ -18391,7 +18391,7 @@ fn a_site_grant_admits_its_own_instances_site_sessions_only() {
     m.state.apps.get_mut("a").unwrap().access = Access::new(vec![Grant::Site]);
     assert!(reaches(&m, &site));
     assert!(
-        !m.state.may_reach(&m.state.apps["a"], Some("bob")),
+        !m.state.may_reach_self(&m.state.apps["a"], Some("bob")),
         "no account"
     );
     assert!(
@@ -18433,10 +18433,10 @@ fn a_site_grant_is_listed_once() {
 
     let m = instance_of_a_shared_bundle();
     let org = m.state.apps["a"].org.clone();
-    assert!(m.state.check_grants(&org, &[Grant::Site]).is_ok());
+    assert!(m.state.check_grants(&org, None, &[Grant::Site]).is_ok());
     let refused = m
         .state
-        .check_grants(&org, &[Grant::Site, Grant::Site])
+        .check_grants(&org, None, &[Grant::Site, Grant::Site])
         .unwrap_err();
     assert!(refused.message().contains("twice"), "{refused}");
 }

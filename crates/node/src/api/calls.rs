@@ -83,7 +83,11 @@ fn component_answer(
         .sys(|s| s.apps.get(app_id).map(|a| a.org.clone()))
         .and_then(|o| node.org_of(&o));
     let events: Vec<AppEvent> = node.sys(|s| {
-        let Some(app) = s.apps.get(app_id).filter(|app| p.reaches(s, app, org.as_ref())) else {
+        let Some(app) = s
+            .apps
+            .get(app_id)
+            .filter(|app| p.reaches(s, app, org.as_ref()))
+        else {
             return Vec::new();
         };
         a.events

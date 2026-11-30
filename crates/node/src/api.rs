@@ -2065,9 +2065,7 @@ async fn gate_for(
         Some(p) => p.sys_index,
         None => node.sys_fresh_index().await.0,
     };
-    let reached = p
-        .as_ref()
-        .is_some_and(|p| node.sys(|s| fresh_record(s, app).is_some_and(|now| p.reaches(s, now))));
+    let reached = p.is_some() && principal_reaches(node, app, p.as_ref());
     if !reached {
         return Err(if p.is_none() {
             ApiError::unauthenticated("sign in to use this app")
