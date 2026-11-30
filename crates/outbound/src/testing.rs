@@ -21,13 +21,16 @@ use tracing::warn;
 use zeroize::Zeroizing;
 
 use super::{
-    is_secret_name, normalize_hosts, EnvSecret, EnvSecrets, Prepared, SecretProvider, Transport,
+    is_secret_name, normalize_hosts, EnvSecret, EnvSecrets, Prepared, ResponseSink, SecretProvider,
+    Transport,
 };
 use crate::{OutboundSettings, OutboundTestSettings};
 
 /// The suffix of a host the echo answers. RFC 2606 reserves `.test`, so no
 /// public name ends in it.
 const ECHO_SUFFIX: &str = ".test";
+const CHUNK_PARAM: &str = "chunk"; // query parameter: characters per event of a streamed echo
+const PACE_PARAM: &str = "pace_ms"; // query parameter: milliseconds between a streamed echo's events
 
 /// Swaps in the test secrets and wraps the transport, as `testing` asks.
 pub(super) fn apply(
@@ -112,6 +115,35 @@ impl Transport for Echo {
         });
         Ok((200, serde_json::to_vec(&echo)?))
     }
+
+    /// A streamed request to a `.test` host gets its body back as events `{"text"}`, at most
+    /// `chunk` characters each (default 4), `pace_ms` apart.
+    fn send_streamed(
+        &self,
+        request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        if !request.host.ends_with(ECHO_SUFFIX) {
+            return self.inner.send_streamed(request, sink);
+        }
+        let param = |name: &str| {
+            request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == name)
+                .and_then(|(_, v)| v.parse::<u64>().ok())
+        };
+        let chunk = param(CHUNK_PARAM).map_or(4, |c| c.max(1) as usize);
+        let pace = std::time::Duration::from_millis(param(PACE_PARAM).unwrap_or(0));
+        let body: Vec<char> = String::from_utf8_lossy(&request.body).chars().collect();
+        sink.head(200, true)?;
+        for piece in body.chunks(chunk) {
+            std::thread::sleep(pace);
+            let text: String = piece.iter().collect();
+            sink.chunk(format!("data: {}\n\n", json!({ "text": text })).as_bytes())?;
+        }
+        Ok(())
+    }
 }
 
 /// Answers Turnstile's siteverify as Cloudflare does for its test secrets
@@ -125,6 +157,14 @@ struct Turnstile {
 }
 
 impl Transport for Turnstile {
+    fn send_streamed(
+        &self,
+        request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        self.inner.send_streamed(request, sink)
+    }
+
     fn send(&self, request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
         if request.url.as_str() != crate::TURNSTILE_VERIFY_URL {
             return self.inner.send(request);
@@ -166,7 +206,9 @@ impl Transport for Turnstile {
 
 #[cfg(test)]
 mod tests {
-    use calimero_primitives::outbound::{OutboundMethod, OutboundRequest, OutboundResponse};
+    use calimero_primitives::outbound::{
+        OutboundMethod, OutboundRequest, OutboundResponse, STREAM_HEADER, STREAM_SSE,
+    };
 
     use super::*;
     use crate::TestSecretSettings;
@@ -251,6 +293,75 @@ mod tests {
         assert_eq!(echo["body"], "key=none");
         assert_eq!(echo["headers"]["x-key"], "[redacted]");
         assert!(!String::from_utf8_lossy(&response.body).contains("s3cr3t-e2e"));
+    }
+
+    /// The text a run's sink was handed, piece by piece.
+    #[derive(Debug, Default)]
+    struct Texts(Mutex<Vec<String>>);
+
+    impl crate::TextSink for Texts {
+        fn text(&self, text: &str) {
+            self.0.lock().unwrap().push(text.to_owned());
+        }
+    }
+
+    #[test]
+    fn a_streamed_request_to_a_test_host_streams_its_body_back_in_pieces() {
+        let service = OutboundService::from_settings(&settings(true))
+            .unwrap()
+            .unwrap();
+        let app = AppIdentity {
+            package: "com.calimero.outbound-probe".to_owned(),
+            signer: "did:key:zProbe".to_owned(),
+            secrets: [(
+                "ECHO_KEY".to_owned(),
+                calimero_bundle::BundleSecret {
+                    stream: Some(calimero_bundle::BundleStream {
+                        text: "/text".to_owned(),
+                    }),
+                    ..calimero_bundle::BundleSecret::body_field(
+                        "echo.outbound.test",
+                        &["/v1/"],
+                        "key",
+                    )
+                },
+            )]
+            .into(),
+            own: crate::OwnSecrets::default(),
+        };
+        let texts = Arc::new(Texts::default());
+        let run = service
+            .for_run_counted(
+                app,
+                vec![URL.to_owned()],
+                Some(Approval {
+                    prefixes: vec![URL.to_owned()],
+                    reviewed: vec![URL.to_owned()],
+                }),
+                "ctx".to_owned(),
+                Arc::default(),
+                Arc::default(),
+                Some(texts.clone()),
+            )
+            .unwrap();
+        let request = OutboundRequest {
+            method: OutboundMethod::Post,
+            url: format!("{URL}stream?chunk=3"),
+            headers: vec![
+                ("content-type".to_owned(), "application/json".to_owned()),
+                (STREAM_HEADER.to_owned(), STREAM_SSE.to_owned()),
+            ],
+            body: br#"{"say":"hi"}"#.to_vec(),
+        };
+        let answer = run.send(&borsh::to_vec(&request).unwrap()).unwrap();
+        let response: OutboundResponse = borsh::from_slice(&answer).unwrap();
+        let body = String::from_utf8(response.body).unwrap();
+
+        let echoed = r#"{"key":"[redacted]","say":"hi"}"#;
+        let pieces = texts.0.lock().unwrap();
+        assert_eq!(pieces.concat(), echoed);
+        assert!(pieces.len() > 3, "{pieces:?}");
+        assert!(!body.contains("s3cr3t-e2e") && body.starts_with("data: {\"text\":"));
     }
 
     #[test]
