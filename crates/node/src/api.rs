@@ -629,6 +629,8 @@ pub(crate) struct AppOrigin {
     pub(crate) rp_id: Option<String>,
     /// A registered origin's registration (`SessionClaims::registration`).
     pub(crate) registration: String,
+    /// The deployment whose host under the apps domain this is.
+    pub(crate) deployment: Option<String>,
 }
 
 impl AppOrigin {
@@ -639,22 +641,26 @@ impl AppOrigin {
     }
 
     /// The site a passkey made here is held to ([`crate::types::Account::passkey_sites`]): a
-    /// registered origin, else the package, whose served hosts are all one site.
+    /// registered origin, a deployment's host, else the package's own hosts, which are one site.
     pub(crate) fn site(&self) -> String {
-        self.registered()
-            .unwrap_or_else(|| format!("package:{}", self.package))
+        match (self.registered(), &self.deployment) {
+            (Some(origin), _) => origin,
+            (None, Some(d)) => format!("deployment:{d}"),
+            (None, None) => format!("package:{}", self.package),
+        }
     }
 }
 
 /// The package frontend `origin` is, if any: a served one first, else a
 /// registered one whose rp-id cannot answer for the cluster's passkeys.
 pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
-    if let Some(package) = node.app_origin_package(origin) {
+    if let Some(site) = node.app_origin_site(origin) {
         return Some(AppOrigin {
-            package,
+            package: site.package,
             origin: origin.to_owned(),
             rp_id: None,
             registration: String::new(),
+            deployment: site.deployment,
         });
     }
     let held = node.sys(|s| s.package_origins.get(origin).cloned())?;
@@ -666,6 +672,7 @@ pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
         origin: origin.to_owned(),
         rp_id: Some(held.rp_id),
         registration: held.registration,
+        deployment: None,
     })
 }
 
@@ -3206,6 +3213,7 @@ mod tests {
             origin: origin.into(),
             rp_id: rp_id.map(Into::into),
             registration: "r".into(),
+            deployment: None,
         };
         let site = Some("https://a.example.com");
         assert!(site_admits(
@@ -3227,6 +3235,18 @@ mod tests {
             served,
             Some(&at("https://a.example.com", Some("example.com")))
         ));
+        let deployed = |d: &str| AppOrigin {
+            deployment: Some(d.into()),
+            ..at("http://d.apps.localhost", None)
+        };
+        assert!(site_admits(Some("deployment:a"), Some(&deployed("a"))));
+        for other in [deployed("b"), at("http://x.apps.localhost", None)] {
+            assert!(
+                !site_admits(Some("deployment:a"), Some(&other)),
+                "{other:?}"
+            );
+        }
+        assert!(!site_admits(served, Some(&deployed("a"))));
         for anywhere in [None, Some(at("https://a.example.com", Some("example.com")))] {
             assert!(site_admits(None, anywhere.as_ref()));
         }

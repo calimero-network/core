@@ -889,8 +889,8 @@ pub struct Account {
     /// write as they did.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub passkey_times: std::collections::BTreeMap<String, PasskeyTimes>,
-    /// The site each passkey made on a package's frontend was registered on (a registered origin,
-    /// or `package:{name}` for its served hosts), by credential id (`Feature::PasskeyScopes`).
+    /// The site each passkey made on a package's frontend was registered on, by credential id
+    /// (`Feature::PasskeyScopes`): a registered origin, `deployment:{id}` or `package:{name}`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub passkey_sites: std::collections::BTreeMap<String, String>,
 }

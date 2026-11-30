@@ -447,6 +447,12 @@ impl Node {
     /// `https`, or `http` on a `localhost` apps domain.
     #[must_use]
     pub fn app_origin_package(&self, origin: &str) -> Option<String> {
+        self.app_origin_site(origin).map(|s| s.package)
+    }
+
+    /// What the frontend origin `origin` serves, as [`Self::app_origin_package`] reads it.
+    #[must_use]
+    pub fn app_origin_site(&self, origin: &str) -> Option<Site> {
         let domain = self.config.apps_domain.as_deref()?;
         let local = domain == "localhost" || domain.ends_with(".localhost");
         let host = origin
@@ -455,7 +461,7 @@ impl Node {
         if host.contains('/') {
             return None;
         }
-        self.app_host_package(host)
+        self.app_host_site(host)
     }
 
     /// `package@version`'s frontend, verified; `None` when it ships none.
