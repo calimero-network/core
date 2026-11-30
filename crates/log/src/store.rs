@@ -1540,6 +1540,7 @@ impl RaftLogStorage<TypeConfig> for LogStore {
             return Ok(());
         }
         let (db, group) = (Arc::clone(&self.db), self.group);
+        let _guard = scopeguard_record("s2.save_committed", std::time::Instant::now(), 1);
         off_workers(move || {
             let mut tx = Transaction::default();
             db.stage_meta(&mut tx, group, "committed", &committed)
@@ -1568,6 +1569,8 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     {
         let entries: Vec<Entry> = entries.into_iter().collect();
         let (db, group) = (Arc::clone(&self.db), self.group);
+        let (t, n) = (std::time::Instant::now(), entries.len() as u64);
+        let _guard = scopeguard_record("s1.log_append_synced", t, n);
         // Synced before the callback: openraft counts the entries as this
         // node's only once they are on the disk.
         let res = off_workers(move || db.put_entries(group, &entries).map_err(io)).await;
@@ -1777,4 +1780,17 @@ mod apply_reads {
         assert_eq!(tx.get_hidden(7, b"other"), None);
         assert!(!tx.failed());
     }
+}
+
+/// TEMPORARY: records a stage when dropped.
+pub(crate) struct StageGuard(&'static str, std::time::Instant, u64);
+
+impl Drop for StageGuard {
+    fn drop(&mut self) {
+        crate::stagestats::record(self.0, self.1, self.2);
+    }
+}
+
+pub(crate) fn scopeguard_record(name: &'static str, t: std::time::Instant, n: u64) -> StageGuard {
+    StageGuard(name, t, n)
 }

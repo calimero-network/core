@@ -31,6 +31,7 @@ pub mod digest;
 pub mod format;
 pub mod machine;
 pub mod network;
+mod stagestats;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -699,10 +700,17 @@ impl<M: Machine> Group<M> {
     where
         F: FnMut(Stage<'_, M, P>, Basis) -> Staged<P>,
     {
+        let t = std::time::Instant::now();
         let guard = self.propose_lock.lock().await;
+        stagestats::record("p1.lock_wait", t, 0);
+        let t = std::time::Instant::now();
         self.pipeline.room().await;
+        stagestats::record("p2.room_wait", t, 0);
+        let t = std::time::Instant::now();
         let leadership = self.led_term().await?;
         self.catch_up(leadership).await?;
+        stagestats::record("p3.led_term", t, 0);
+        let t_ahead = std::time::Instant::now();
         let mut spec = self
             .spec
             .lock()
@@ -721,6 +729,8 @@ impl<M: Machine> Group<M> {
             self.pipeline.drained().await;
             self.pipeline.broken.store(false, Ordering::Release);
         }
+        stagestats::record("p4.ahead_of_log", t_ahead, u64::from(spec.is_some()));
+        let t_build = std::time::Instant::now();
         let (mut proposal, mut built_at) = match &spec {
             Some(s) => {
                 let basis = Basis {
@@ -759,6 +769,7 @@ impl<M: Machine> Group<M> {
                 )
             })?;
         }
+        stagestats::record("p5.build", t_build, 0);
         let cmd = match proposal {
             Proposal::Append(cmd) => cmd,
             Proposal::Reply(output) => {
@@ -808,7 +819,11 @@ impl<M: Machine> Group<M> {
             None => self.raft().metrics().borrow().last_log_index.unwrap_or(0) + 1,
         };
         // Apply it ahead of the log, to a copy of the machine.
-        let (next, ahead_out) = match self.apply_ahead(spec, predicted, &cmd) {
+        let t = std::time::Instant::now();
+        let inflight_now = self.pipeline.inflight() as u64;
+        let applied_ahead = self.apply_ahead(spec, predicted, &cmd);
+        stagestats::record("p6.apply_ahead", t, inflight_now);
+        let (next, ahead_out) = match applied_ahead {
             Some((next, out)) => (
                 Some(Spec {
                     term: leadership.term,
@@ -818,7 +833,11 @@ impl<M: Machine> Group<M> {
             ),
             None => (None, None),
         };
-        let rx = match self.raft().client_write_ff(Bytes(cmd)).await {
+        let t = std::time::Instant::now();
+        let ff = self.raft().client_write_ff(Bytes(cmd)).await;
+        stagestats::record("p7.client_write_ff", t, 0);
+        let t_commit = std::time::Instant::now();
+        let rx = match ff {
             Ok(rx) => rx,
             Err(e) => return Err(WriteError::Unavailable(e.to_string())),
         };
@@ -849,7 +868,9 @@ impl<M: Machine> Group<M> {
             pipeline.inflight.send_modify(|n| *n = n.saturating_sub(1));
             let _gone = done_tx.send(result);
         }));
-        match done_rx.await {
+        let done = done_rx.await;
+        stagestats::record("p8.commit_wait", t_commit, 0);
+        match done {
             Ok(Ok(Ok(r))) => Ok(Proposed {
                 index: r.log_id.index,
                 output: r.data.0,
@@ -1829,6 +1850,19 @@ impl Engine {
 
     /// Dispatch an RPC that arrived from a peer.
     pub async fn handle_rpc(&self, group: GroupId, request: RpcRequest) -> RpcResponse {
+        let appends = match &request {
+            RpcRequest::Append(a) => a.entries.len() as u64,
+            _ => 0,
+        };
+        let t = std::time::Instant::now();
+        let answer = self.handle_rpc_inner(group, request).await;
+        if appends > 0 {
+            stagestats::record("f1.follower_append_rpc", t, appends);
+        }
+        answer
+    }
+
+    async fn handle_rpc_inner(&self, group: GroupId, request: RpcRequest) -> RpcResponse {
         let target = self
             .groups
             .read()
