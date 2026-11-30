@@ -34,7 +34,7 @@ use eyre::Result as EyreResult;
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use calimero_client::recovery::signing_message;
 pub use calimero_client::recovery::{
@@ -78,6 +78,12 @@ pub struct AppMeta {
     pub record: Value,
     /// `backup::file_key(K_c, app)` (hex).
     pub file_key: String,
+}
+
+impl Drop for AppMeta {
+    fn drop(&mut self) {
+        self.file_key.zeroize();
+    }
 }
 
 /// The node's signer: its receipt key and that key's attestation.
