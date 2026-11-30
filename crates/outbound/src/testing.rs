@@ -21,13 +21,16 @@ use tracing::warn;
 use zeroize::Zeroizing;
 
 use super::{
-    is_secret_name, normalize_hosts, EnvSecret, EnvSecrets, Prepared, SecretProvider, Transport,
+    is_secret_name, normalize_hosts, EnvSecret, EnvSecrets, Prepared, ResponseSink, SecretProvider,
+    Transport,
 };
 use crate::{OutboundSettings, OutboundTestSettings};
 
 /// The suffix of a host the echo answers. RFC 2606 reserves `.test`, so no
 /// public name ends in it.
 const ECHO_SUFFIX: &str = ".test";
+const ECHO_REASONING: &str = "Echoing the prompt."; // a streamed echo's reasoning
+const PACE_PARAM: &str = "pace_ms"; // query parameter: milliseconds between a streamed echo's words
 
 /// Swaps in the test secrets and wraps the transport, as `testing` asks.
 pub(super) fn apply(
@@ -110,6 +113,45 @@ impl Transport for Echo {
         });
         Ok((200, serde_json::to_vec(&echo)?))
     }
+
+    /// A streamed chat completion to a `.test` host streams its last message back as NEAR AI
+    /// would: reasoning, then a word a chunk, `pace_ms` apart, then usage and `[DONE]`.
+    fn send_streamed(
+        &self,
+        request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        if !request.host.ends_with(ECHO_SUFFIX) {
+            return self.inner.send_streamed(request, sink);
+        }
+        let body: serde_json::Value = serde_json::from_slice(&request.body)?;
+        let prompt = body["messages"]
+            .as_array()
+            .and_then(|m| m.last())
+            .and_then(|m| m["content"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let pace = request
+            .url
+            .query_pairs()
+            .find(|(k, _)| k == PACE_PARAM)
+            .and_then(|(_, v)| v.parse().ok())
+            .map_or(std::time::Duration::ZERO, std::time::Duration::from_millis);
+        let event = |delta: serde_json::Value| {
+            format!(
+                "data: {}\n\n",
+                json!({ "id": "echo", "choices": [{ "index": 0, "delta": delta }] })
+            )
+        };
+        sink.head(200, true)?;
+        sink.chunk(event(json!({ "reasoning_content": ECHO_REASONING })).as_bytes())?;
+        for word in prompt.split_inclusive(' ') {
+            std::thread::sleep(pace);
+            sink.chunk(event(json!({ "content": word })).as_bytes())?;
+        }
+        let usage = json!({ "id": "echo", "choices": [], "usage": { "total_tokens": 1 } });
+        sink.chunk(format!("data: {usage}\n\ndata: [DONE]\n\n").as_bytes())
+    }
 }
 
 /// Answers Turnstile's siteverify as Cloudflare does for its test secrets
@@ -123,6 +165,14 @@ struct Turnstile {
 }
 
 impl Transport for Turnstile {
+    fn send_streamed(
+        &self,
+        request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        self.inner.send_streamed(request, sink)
+    }
+
     fn send(&self, request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
         if request.url.as_str() != crate::TURNSTILE_VERIFY_URL {
             return self.inner.send(request);
@@ -248,6 +298,78 @@ mod tests {
         assert_eq!(echo["body"], "key=none");
         assert_eq!(echo["headers"]["x-key"], "[redacted]");
         assert!(!String::from_utf8_lossy(&response.body).contains("s3cr3t-e2e"));
+    }
+
+    /// What a sink was handed, in order: `(reasoning?, text)`.
+    #[derive(Debug, Default)]
+    struct Seen(Mutex<Vec<(bool, String)>>);
+
+    impl crate::DeltaSink for Seen {
+        fn reasoning(&self, text: &str) {
+            self.0.lock().unwrap().push((true, text.to_owned()));
+        }
+
+        fn delta(&self, text: &str) {
+            self.0.lock().unwrap().push((false, text.to_owned()));
+        }
+    }
+
+    #[test]
+    fn a_streamed_chat_to_a_test_host_streams_its_prompt_back_word_by_word() {
+        let service = OutboundService::from_settings(&settings(false))
+            .unwrap()
+            .unwrap();
+        let app = AppIdentity {
+            package: "com.calimero.outbound-probe".to_owned(),
+            signer: "did:key:zProbe".to_owned(),
+            secrets: BTreeMap::new(),
+            own: crate::OwnSecrets::default(),
+        };
+        let seen = Arc::new(Seen::default());
+        let run = service
+            .for_run_counted(
+                app,
+                vec![URL.to_owned()],
+                Some(Approval {
+                    prefixes: vec![URL.to_owned()],
+                    reviewed: vec![URL.to_owned()],
+                }),
+                "ctx".to_owned(),
+                Arc::default(),
+                Arc::default(),
+                Some(seen.clone()),
+            )
+            .unwrap();
+        let request = OutboundRequest {
+            method: OutboundMethod::Post,
+            url: format!("{URL}chat/completions"),
+            headers: vec![
+                ("content-type".to_owned(), "application/json".to_owned()),
+                (
+                    calimero_primitives::outbound::STREAM_HEADER.to_owned(),
+                    calimero_primitives::outbound::STREAM_CHAT_COMPLETIONS.to_owned(),
+                ),
+            ],
+            body: br#"{"messages":[{"role":"user","content":"three small words"}]}"#.to_vec(),
+        };
+        let answer = run.send(&borsh::to_vec(&request).unwrap()).unwrap();
+        let response: OutboundResponse = borsh::from_slice(&answer).unwrap();
+        let completion: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            completion["choices"][0]["message"]["content"],
+            "three small words"
+        );
+        assert_eq!(
+            *seen.0.lock().unwrap(),
+            [
+                (true, ECHO_REASONING.to_owned()),
+                (false, "three ".to_owned()),
+                (false, "small ".to_owned()),
+                (false, "words".to_owned()),
+            ]
+        );
     }
 
     #[test]
