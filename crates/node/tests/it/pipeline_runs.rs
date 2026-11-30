@@ -1864,6 +1864,45 @@ async fn a_forgotten_file_releases_its_quota_in_a_compute_only_app() {
     .await;
 }
 
+/// What a run still holds, as its retry window does, keeps its quota and bytes through the drain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_file_a_run_still_holds_keeps_its_quota_when_forgotten_files_are_collected() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let charged = || {
+        rig.leader()
+            .sys(|s| s.app_file_bytes.get(&rig.app).copied().unwrap_or(0))
+    };
+    let held = rig.upload(&vec![7u8; 1024 * 1024]).await;
+    let first = rig
+        .start_run("strict", json!({ "docs": [held] }), json!({}))
+        .await;
+    assert_eq!(rig.ended(&first).await["state"], "failed");
+    let _forgotten = rig.upload(&[3u8; 50]).await;
+    let before = charged();
+    rig.c
+        .advance_all(i64::try_from(BLOB_IDLE_MS).unwrap() + 1000);
+    let _later = rig.upload(&[2u8; 100]).await;
+    // The forgotten file's quota is released, so the drain ran; the held file's is not.
+    let after = before - 50 + 100;
+    rig.until("the forgotten file is collected", async || {
+        charged() == after
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(charged(), after);
+    let retried = rig
+        .alice
+        .retry_pipeline_run(
+            &rig.app,
+            &first,
+            json!({ "limits": { "a": { "fuel": 400_000_000u64 } } }),
+        )
+        .await
+        .unwrap();
+    let done = rig.ended(retried["run"].as_str().unwrap()).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+}
+
 /// The operator's prices, signed as mdma does: `check` then costs 2020 per run at worst.
 async fn set_prices(rig: &Rig) {
     let ops = rig.c.client(0);
