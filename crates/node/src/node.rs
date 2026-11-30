@@ -628,9 +628,10 @@ pub struct Node {
     /// organization's pending invites and used proofs from its tenant group's
     /// backup, written back (`RestoreTenant`) once its tenant group is seeded.
     pub(crate) tenant_restores: Mutex<BTreeMap<crate::types::OrgId, TenantRestore>>,
-    /// Per organization, the root index at which this node found its tenant's
-    /// replica of root's registries matching root's (`Node::sync_tenant`): at
-    /// that index they are not scanned again.
+    /// Per organization, root's registries epoch (`SystemMachine::registries_epoch`)
+    /// at which this node found its tenant's replica of root's registries
+    /// matching root's (`Node::sync_tenant`): until an entry that may change a
+    /// registry applies, they are not scanned again.
     registries_checked: Mutex<HashMap<crate::types::OrgId, u64>>,
     /// The client requests this node serves at once (`Config::max_inflight_requests`;
     /// `None`: no bound), taken by `api::admit`.
@@ -4175,39 +4176,42 @@ impl Node {
             let _caught_up = self.sys_fresh().await;
         }
         loop {
-            // Root's registries change only by root's entries: a replica that
-            // matched them at root's current index needs them scanned no more
-            // (only the accounts the command names).
+            // Root's registries change only by root's entries that may change
+            // one: a replica that matched them at root's current registries
+            // epoch needs them scanned no more (only the accounts the command
+            // names), however many sign-ins and sign-ups root applied since.
             let checked = self
                 .registries_checked
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(org)
                 .copied();
-            let (base, through, records) = g.read_local(|m, _| {
+            let (base, through, epoch, records) = g.read_local(|m, _| {
                 self.system.read_local(|root, index| {
+                    let epoch = root.registries_epoch();
                     (
                         m.state.root_through,
                         index,
+                        epoch,
                         tenant_sync::root_diff(
                             &m.state,
                             &root.state,
                             org,
                             named,
-                            checked != Some(index),
+                            checked != Some(epoch),
                         ),
                     )
                 })
             });
-            let mark = |through: u64| {
+            let mark = || {
                 let _prev = self
                     .registries_checked
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(org.to_owned(), through);
+                    .insert(org.to_owned(), epoch);
             };
             if records.is_empty() {
-                mark(through);
+                mark();
                 return None;
             }
             let mut base = base;
@@ -4227,7 +4231,7 @@ impl Node {
                 base = base.max(through);
             }
             if synced {
-                mark(through);
+                mark();
                 return Some(through);
             }
             if tokio::time::Instant::now() >= deadline {
