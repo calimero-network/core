@@ -2769,6 +2769,14 @@ impl Node {
                 return Ok(false);
             }
         }
+        // A command only a role in the organization may make, from an actor who holds none
+        // there, is refused on the organization's own records before the tenant's replica of
+        // root is synced: that sync is a log entry, which a refused write must not cost.
+        if let crate::system::shard::ShardId::Tenant(org) = &routed {
+            if let Some(refusal) = self.refused_without_role(org, cmd).await {
+                return Err(rejected(refusal));
+            }
+        }
         let synced = !keeps_shards_in_step(cmd)
             && matches!(
                 routed,
@@ -2824,6 +2832,25 @@ impl Node {
             return Ok(synced);
         }
         judge().map(|()| synced).map_err(rejected)
+    }
+
+    /// [`crate::system::refused_without_role`] on organization `org`'s tenant group: judged on
+    /// this replica, and again once it applied a read index of the group begun after the call,
+    /// since a role granted through another node a moment ago may not have applied here yet.
+    /// `None` when the tenant lets it through, or this replica could not catch up (the command
+    /// then takes the usual path, and `apply` judges it).
+    async fn refused_without_role(
+        &self,
+        org: &str,
+        cmd: &SystemCmd,
+    ) -> Option<crate::system::Rejection> {
+        let g = self.hosted_tenant(org)?;
+        let judge = || g.read_local(|m, _| crate::system::refused_without_role(m, cmd));
+        judge()?;
+        if !self.tenant_group_fresh(org).await {
+            return None;
+        }
+        judge()
     }
 
     /// [`Node::sys_write`] past the gate: only for `SetClusterVersion`, which

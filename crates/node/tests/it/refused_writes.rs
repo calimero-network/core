@@ -19,7 +19,12 @@ use harness::{home_org, kv_wasm, signed_up, typed, wire, Cluster};
 /// since the control plane was sharded. A refused write proposed to any of them shows here.
 fn last_log(c: &Cluster, org: &str) -> [u64; 3] {
     let most = |f: &dyn Fn(&calimero_node::Node) -> u64| {
-        c.nodes.iter().flatten().map(|r| f(&r.node)).max().unwrap_or(0)
+        c.nodes
+            .iter()
+            .flatten()
+            .map(|r| f(&r.node))
+            .max()
+            .unwrap_or(0)
     };
     [
         most(&|n| n.system.status().last_log.unwrap_or(0)),
