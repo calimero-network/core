@@ -962,6 +962,155 @@ async fn a_pipeline_key_with_blob_reaches_only_its_pipelines_files() {
     key.apps().file_info(&rig.app, &mine).await.unwrap();
 }
 
+/// The status a `GET` of `path` answers.
+async fn status_of(client: &Client, path: String) -> u16 {
+    let req = Request::new(Method::GET, path);
+    client
+        .transport()
+        .send(req)
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// A pipeline key starts a run only over files its pipelines already took in or made, or that
+/// it uploaded itself: a file id it merely knows is not a way to read someone else's file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_takes_in_only_files_it_may_reach() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let theirs = rig
+        .alice
+        .upload_bytes(&rig.app, b"theirs".to_vec())
+        .await
+        .unwrap();
+    let theirs = theirs["id"].as_str().unwrap().to_owned();
+    let start = |docs: &str| {
+        let body = json!({ "inputs": { "docs": [docs] }, "maxCost": AMPLE_COST.to_string() });
+        key.start_pipeline_run_with(&rig.app, "chain", body)
+    };
+    let e = start(&theirs).await;
+    assert_eq!(
+        refused(e),
+        (410, "INPUT_EXPIRED".to_owned()),
+        "someone else's file"
+    );
+    assert!(rig.runs().await.is_empty(), "the refusal logged nothing");
+    let e = key.export_file(&rig.app, &theirs).await;
+    assert_eq!(refused(e).0, 404, "and it is no more readable");
+
+    let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
+    let mine = mine["id"].as_str().unwrap().to_owned();
+    let run = start(&mine).await.unwrap();
+    let done = rig.ended(run["run"].as_str().unwrap()).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let made = output_ids(&done, "a");
+    let again = start(&made[0]).await;
+    again.unwrap();
+    assert_eq!(
+        rig.runs().await.len(),
+        2,
+        "its own upload and its run's output"
+    );
+}
+
+/// A pipeline key's uploads are bounded; a person's are not held to its cap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_keys_uploads_are_bounded() {
+    let mut rig = Rig::start(&[]).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let over = 2u64 << 30;
+    let e = key.apps().upload_begin(&rig.app, over).await;
+    assert_eq!(
+        refused(e),
+        (429, "KEY_UPLOAD_LIMIT".to_owned()),
+        "past the key's bytes"
+    );
+    let begun = rig.alice.apps().upload_begin(&rig.app, over).await;
+    assert_ne!(
+        begun
+            .map(|_| ())
+            .map_err(|e| e.code().map(str::to_owned))
+            .err(),
+        Some(Some("KEY_UPLOAD_LIMIT".to_owned())),
+        "a person is not held to it"
+    );
+}
+
+/// The deprecated run log route and the file segments are files' routes: a pipeline key reaches
+/// neither another file's segments nor a run's log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_reaches_no_segment_or_log_it_may_not() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let theirs = rig
+        .alice
+        .upload_bytes(&rig.app, b"theirs".to_vec())
+        .await
+        .unwrap();
+    let theirs = theirs["id"].as_str().unwrap().to_owned();
+    let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
+    let mine = mine["id"].as_str().unwrap().to_owned();
+    let body = json!({ "inputs": { "docs": [mine] }, "maxCost": AMPLE_COST.to_string() });
+    let run = key
+        .start_pipeline_run_with(&rig.app, "chain", body)
+        .await
+        .unwrap();
+    let done = rig.ended(run["run"].as_str().unwrap()).await;
+
+    let segment = |id: &str| format!("apps/{}/files/{id}/segments/0", rig.app);
+    assert_eq!(
+        status_of(&key, segment(&theirs)).await,
+        404,
+        "another file's segment"
+    );
+    assert_eq!(
+        status_of(&key, segment(&mine)).await,
+        200,
+        "its own file's segment"
+    );
+    let logs = format!("apps/{}/runs/{}/logs", rig.app, step_run(&done, "a"));
+    assert_eq!(status_of(&key, logs.clone()).await, 403, "a run's log");
+    assert_eq!(
+        status_of(&rig.alice, logs).await,
+        200,
+        "a person's is unchanged"
+    );
+}
+
+/// The list the API answers keeps only the runs the key reaches, whatever the leader sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_run_list_is_filtered_again_by_the_api() {
+    let mut rig = Rig::start(&[]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["slow"] });
+    let key = rig.key_client(body).await.unwrap();
+    let theirs = rig.start_run("empty", json!({}), json!({})).await;
+    let mine = rig.capped_start(&key, &rig.app, "slow").await.unwrap();
+    let _c = rig
+        .alice
+        .cancel_pipeline_run(&rig.app, &mine)
+        .await
+        .unwrap();
+    for url in &rig.c.urls {
+        calimero_node::testing::list_every_run(url, true);
+    }
+    let listed: Value = wire(key.pipeline_runs(&rig.app).await.unwrap());
+    let ids: Vec<&str> = listed["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [mine.as_str()], "not {theirs}: {listed}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_start_by_an_api_key_needs_a_max_cost() {
     let mut rig = Rig::start(&[]).await;

@@ -283,7 +283,7 @@ class PipelineKeys(DeepCase):
         made = kira.raw("post", "auth/apikeys", {"label": "ingest", "apps": [pipes], "pipelines": [PIPELINE],
                                                  "methods": ["__blob"], "readOnly": False, "allowConfirm": False})
         _price(w)
-        files = [kira.a.upload_file(pipes, _data(40 + i, size))["id"] for i, size in enumerate(SIZES)]
+        files = [kira.a.upload_file(pipes, _data(40 + i, size), key=made["key"])["id"] for i, size in enumerate(SIZES)]
         s = {"pipes": pipes, "other": other, "key": made["key"], "files": files, "runs": []}
         self._start(kira, s)
         return s

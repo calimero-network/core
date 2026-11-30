@@ -242,6 +242,27 @@ pub(crate) fn update_clock_shift() -> u64 {
     UPDATE_CLOCK_SHIFT.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Nodes whose leader answers a run list without the pipelines a key names, by public URL.
+static EVERY_RUN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url`, as an app's leader, ignore the pipeline names a pipeline key's
+/// run list asks for, so a test sees the API keep only the runs the key reaches.
+pub fn list_every_run(public_url: &str, on: bool) {
+    if let Ok(mut l) = EVERY_RUN.lock() {
+        l.retain(|u| u != public_url);
+        if on {
+            l.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`list_every_run`] is on for the node at `public_url`.
+pub(crate) fn lists_every_run(public_url: &str) -> bool {
+    EVERY_RUN
+        .lock()
+        .is_ok_and(|l| l.iter().any(|u| u == public_url))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

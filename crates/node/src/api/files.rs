@@ -123,6 +123,7 @@ async fn blob_upload(
     if p.caller.account().is_none() {
         return Err(ApiError::unauthenticated("sign in to upload"));
     }
+    refuse_pipeline_key(&p)?;
     let size = body.len() as u64;
     if app.executor == crate::types::Executor::Component {
         refuse_full_app(&node, &app, size).await?;
@@ -337,16 +338,16 @@ async fn blob_info(
     Ok(Json(blob_json(&raw, size)))
 }
 
-/// The app and signed-in account of a files route: a component app, and an account that may
-/// handle its files (its owner or an organization member).
+/// The app and uploader name of a files route ([`Principal::uploader`]): a component app, and an
+/// account that may handle its files (its owner or an organization member).
 pub(super) async fn files_gate(
     node: &Node,
     headers: &HeaderMap,
     app_id: &str,
     write: bool,
 ) -> Result<(crate::types::AppRecord, String), ApiError> {
-    let (app, account, _p) = files_gate_p(node, headers, app_id, write).await?;
-    Ok((app, account))
+    let (app, uploader, _p) = files_gate_p(node, headers, app_id, write).await?;
+    Ok((app, uploader))
 }
 
 /// [`files_gate`], and the caller too, for a route that reads files.
@@ -374,7 +375,8 @@ pub(super) async fn files_gate_p(
             "only the app's owner and its organization's members use its files",
         ));
     }
-    Ok((app, account, p))
+    let uploader = p.uploader().unwrap_or(account);
+    Ok((app, uploader, p))
 }
 
 /// The files a pipeline key reaches: those its pipelines' runs took in or made, which holds a
@@ -419,8 +421,8 @@ pub(super) async fn reach_file(
     }
 }
 
-/// `403` for a pipeline key: it deletes and revokes nothing.
-fn refuse_pipeline_key(p: &Principal) -> Result<(), ApiError> {
+/// `403` for a pipeline key: it deletes and revokes nothing, and uploads no plain blob.
+pub(super) fn refuse_pipeline_key(p: &Principal) -> Result<(), ApiError> {
     if p.pipeline_key() {
         return Err(ApiError::forbidden(
             "a pipeline key does not delete or revoke files",

@@ -19,6 +19,7 @@ use calimero_pipeline::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::files::key_files;
 use super::{
     may_handle_files, pipeline_gate, read_only_in, signed_in, typed_id, ApiResult, Principal,
 };
@@ -427,6 +428,31 @@ pub(super) async fn estimate_run(
     })))
 }
 
+/// A pipeline key starts a run only over files its pipelines' runs already took in or made, or
+/// that it uploaded: another file is answered as one the app does not hold.
+async fn key_takes_in(
+    node: &Node,
+    app: &AppRecord,
+    p: &Principal,
+    inputs: &BTreeMap<String, Vec<String>>,
+) -> Result<(), ApiError> {
+    let Some(held) = key_files(node, app, p).await? else {
+        return Ok(());
+    };
+    let own = p.uploader();
+    for raw in inputs.values().flatten().filter_map(|id| parse_hex32(id)) {
+        if held.contains(&raw) {
+            continue;
+        }
+        match node.file_record_strong(app, &raw).await {
+            Some(Some((_, seal))) if own.is_some() && seal.uploader == own => {}
+            Some(_) => return Err(expired(&p.caller)),
+            None => return Err(ApiError::unavailable("the app's leader did not answer")),
+        }
+    }
+    Ok(())
+}
+
 /// Starts a run of the named pipeline of the release the app runs.
 pub(super) async fn start(
     State(node): State<Arc<Node>>,
@@ -440,6 +466,7 @@ pub(super) async fn start(
     node.require_upgraded_nodes().await?;
     let key = body.idempotency_key.clone();
     let launch = launch_of(&node, &app, name, body).await?;
+    key_takes_in(&node, &app, &p, &launch.inputs).await?;
     start_launch(&node, &app, p.caller, p.sys_index, key.as_deref(), launch).await
 }
 

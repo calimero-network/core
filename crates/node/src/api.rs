@@ -801,6 +801,18 @@ impl Principal {
         self.api_key.as_ref().is_some_and(|k| k.pipelines.is_some())
     }
 
+    /// The name the caller's uploads are recorded under: the account, and for a pipeline key
+    /// the account with the key, so what the key uploads is its own.
+    pub(crate) fn uploader(&self) -> Option<String> {
+        let account = self.caller.account()?;
+        Some(
+            match self.api_key.as_ref().filter(|k| k.pipelines.is_some()) {
+                Some(k) => crate::node::key_uploader(account, &k.key_id),
+                None => account.to_owned(),
+            },
+        )
+    }
+
     /// Whether the caller may reach `pipeline`'s runs: only a pipeline key is held to names.
     pub(crate) fn runs_pipeline(&self, pipeline: &str) -> bool {
         self.api_key.as_ref().is_none_or(|k| k.runs(pipeline))

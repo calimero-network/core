@@ -17,7 +17,9 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use super::compute::path_of;
-use super::files::{files_unavailable, segment_blob, uploaded, Stored, Upload, Uploaded};
+use super::files::{
+    files_unavailable, is_key_uploader, segment_blob, uploaded, Stored, Upload, Uploaded,
+};
 use crate::app::AppMachine;
 use crate::component::FileMark;
 use crate::error::ApiError;
@@ -27,6 +29,10 @@ use crate::types::{AppRecord, Caller};
 
 /// Sessions one app holds at once on its leader.
 const MAX_UPLOADS_PER_APP: usize = 4;
+/// Files one pipeline key may upload, held and in flight together.
+const MAX_KEY_UPLOADS: usize = 1_000;
+/// Plaintext bytes one pipeline key may upload, held and in flight together.
+const MAX_KEY_UPLOAD_BYTES: u64 = 1 << 30;
 /// Sessions one node holds at once.
 const MAX_UPLOADS_PER_NODE: usize = 32;
 /// Plaintext bytes the open sessions of one leader may declare together.
@@ -63,6 +69,19 @@ const _: () = assert!(
 const _: () = assert!(PUSH_RETRY_MAX.as_millis() < COMPLETE_WAIT.as_millis());
 // Session segments are not pinned: the sweep's grace must outlive any session.
 const _: () = assert!(UPLOAD_TTL.as_secs() < crate::node::segments::SEGMENT_GRACE.as_secs());
+
+/// `429 KEY_UPLOAD_LIMIT` when a pipeline key that has `files` files and `bytes` bytes may not add
+/// one of `size` bytes.
+fn key_room(files: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
+    if files >= MAX_KEY_UPLOADS || bytes.saturating_add(size) > MAX_KEY_UPLOAD_BYTES {
+        return Err(ApiError::new(
+            429,
+            "KEY_UPLOAD_LIMIT",
+            "this pipeline key has uploaded as much as it may",
+        ));
+    }
+    Ok(())
+}
 
 /// What an upload request asks, as it travels from the node that got it to the leader.
 pub(crate) enum UploadOp {
@@ -467,7 +486,10 @@ impl Node {
         let (app_id, now) = (app.app_id.as_str(), self.app_clock().now_ms());
         let done: Result<Value, ApiError> = async {
             match op {
-                UploadOp::Begin { size } => self.begin_upload(app, account, *size, now),
+                UploadOp::Begin { size } => {
+                    self.admit_key_upload(g, app_id, account, *size)?;
+                    self.begin_upload(app, account, *size, now)
+                }
                 UploadOp::Complete { upload } => {
                     self.complete_upload(g, app, account, upload, now).await
                 }
@@ -494,6 +516,31 @@ impl Node {
         }
         .await;
         done.map_err(Upload::Refused)
+    }
+
+    /// A pipeline key's upload within [`MAX_KEY_UPLOADS`] and [`MAX_KEY_UPLOAD_BYTES`], counting
+    /// what it holds and has open; any other uploader is not held to them.
+    fn admit_key_upload(
+        &self,
+        g: &Group<AppMachine>,
+        app_id: &str,
+        uploader: &str,
+        size: u64,
+    ) -> Result<(), ApiError> {
+        if !is_key_uploader(uploader) {
+            return Ok(());
+        }
+        let (held, held_bytes) = g.read_local(|m, _| m.uploaded_by(uploader));
+        let open = self
+            .uploads
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mine = open
+            .values()
+            .filter(|s| s.app_id == app_id && s.account == uploader);
+        let (open_files, open_bytes) = mine.fold((0, 0u64), |(n, b), s| (n + 1, b + s.size));
+        key_room(held + open_files, held_bytes + open_bytes, size)
     }
 
     /// The session `id` of `account` on `app_id`, unless it ran out (then it ends).
@@ -953,6 +1000,20 @@ async fn replayed(g: &Group<AppMachine>, key: &str, account: &str) -> Result<Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pipeline_key_uploads_within_its_files_and_bytes() {
+        assert!(key_room(0, 0, MAX_KEY_UPLOAD_BYTES).is_ok());
+        assert!(key_room(MAX_KEY_UPLOADS - 1, 0, 1).is_ok());
+        let full = [
+            key_room(MAX_KEY_UPLOADS, 0, 1),
+            key_room(0, MAX_KEY_UPLOAD_BYTES, 1),
+            key_room(0, 0, MAX_KEY_UPLOAD_BYTES + 1),
+        ];
+        for refused in full {
+            assert_eq!(refused.unwrap_err().code, "KEY_UPLOAD_LIMIT");
+        }
+    }
 
     #[test]
     fn an_app_holds_four_sessions_and_a_node_thirty_two() {
