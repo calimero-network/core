@@ -34,8 +34,11 @@ mod prejudge;
 mod recovery;
 mod rejection;
 mod routing;
+/// The tenant-shard placement seam: see the module's own documentation.
+pub(crate) mod shard;
 mod sign_up;
 mod state_caps;
+pub(crate) mod tenant_sync;
 mod updates;
 
 pub use accounts::SessionsRevoked;
@@ -47,6 +50,7 @@ pub use deployments::{
     DeploymentAccepted, DeploymentDeleted, DeploymentMade, DeploymentOffered,
     DeploymentSecretCleared, DeploymentSecretSet, DeploymentTransferCancelled, GovernanceSet,
 };
+pub(crate) use orgs::tenant_marks_lag;
 pub use orgs::{
     InviteRedeemed, OrgCreated, OrgDeleted, OrgRenamed, OrgSettingsSet, TeamCreated, TeamDeleted,
 };
@@ -824,6 +828,10 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
         *s.node_epoch.entry(node.id).or_default() += 1;
         let _prev = s.nodes.insert(node.id, node.clone());
     }
+    // The new fleet forms the tenant and session groups afresh (each tenant is
+    // seeded from root's mirror, `SeedTenant`); root's record that the old
+    // fleet formed them would keep it from founding any.
+    s.formed_groups.clear();
     let fleet: Vec<u64> = s.replica_nodes().map(|n| n.id).collect();
     let want = replicas.min(fleet.len()).max(1);
     for app in s.apps.values_mut() {
@@ -838,6 +846,36 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
         }
         app.restore = Some(crate::types::PendingRestore::AWAITING_BACKUP);
     }
+}
+
+/// Fold a session group's sessions into root's state `root`, for a system
+/// backup or recovery file that holds the cluster's sessions whole: a cluster
+/// founded again from it starts with empty session groups, and each session
+/// moves back into its group on its first refresh (`PutSession`). A session the
+/// group holds replaces root's copy (root keeps the one a sign-up opened, whose
+/// token the group may have exchanged since), and one it revoked stays revoked.
+pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
+    let held: BTreeSet<&String> = group
+        .refresh
+        .values()
+        .chain(group.rotated_refresh.values())
+        .map(|r| &r.session)
+        .chain(group.revoked_sessions.iter())
+        .collect();
+    root.refresh.retain(|_, r| !held.contains(&r.session));
+    root.refresh
+        .extend(group.refresh.iter().map(|(h, r)| (h.clone(), r.clone())));
+    root.rotated_refresh.extend(
+        group
+            .rotated_refresh
+            .iter()
+            .map(|(h, r)| (h.clone(), r.clone())),
+    );
+    root.revoked_sessions
+        .extend(group.revoked_sessions.iter().cloned());
+    root.revoked_at
+        .extend(group.revoked_at.iter().map(|(s, t)| (s.clone(), *t)));
+    root.used_proofs.extend(group.used_proofs.iter().cloned());
 }
 
 /// Everything the system group replicates.
@@ -899,8 +937,67 @@ pub struct SystemState {
     pub refresh: BTreeMap<String, RefreshRecord>,
     pub revoked_sessions: BTreeSet<String>,
     pub orgs: BTreeMap<OrgId, Org>,
+    /// The organization whose tenant group holds this state; `None` on root and on a
+    /// session group. Not replicated: each machine knows its own shard
+    /// (`SystemMachine::role`), and sets it at start and on every restore. On its own
+    /// tenant an organization's record is the authority, so a governance command is
+    /// judged by it, never by the standing it carries ([`Self::org_judged`]).
+    #[serde(skip)]
+    pub(crate) own_org: Option<OrgId>,
+    /// Root-owned: the system shard that carries each organization's own state.
+    /// An org's tenant group is allocated from `next_group` when the org is
+    /// created and dropped when it is deleted, so a tenant's control plane lives
+    /// in its own Raft group rather than the single system group. Empty until the
+    /// first org is created under sharding; left out of a snapshot while empty, so
+    /// state written before sharding reads and writes as it did
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tenant_groups: BTreeMap<OrgId, u64>,
+    /// Root-owned: the next tenant group id to hand out, monotonic across org
+    /// deletions so a tenant group id is never reused. Starts from
+    /// `shard::TENANT_GROUP_BASE`; left out of a snapshot while unset, so state
+    /// written before sharding reads and writes as it did.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub next_tenant_group: u64,
+    /// Tenant-owned: the root index this tenant's replica of root's registries
+    /// reflects (`SyncTenantRoot`, `tenant_sync`); 0 on root and before sharding.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub root_through: u64,
+    /// Root-owned: for each organization, the index of its tenant group that
+    /// root's mirror of its records reflects (`MirrorTenant`, `tenant_sync`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mirrored: BTreeMap<OrgId, u64>,
+    /// Root-owned: the system-family groups (tenant and session groups) a node
+    /// has initialized (`MarkGroupsFormed`). A group root names here is joined,
+    /// never initialized again: a node that starts hosting it before its
+    /// members add it would otherwise found a second, empty group under the
+    /// same id.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub formed_groups: BTreeSet<u64>,
+    /// Root-owned: the voters each system-family group not yet formed is founded with
+    /// (`FoundGroup`, the first one logged for a group). Every one of them initializes it
+    /// with exactly these, so a founder that is down is replaced without ever founding two
+    /// groups of different memberships under one id; dropped once the group is formed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub founding: BTreeMap<u64, Vec<u64>>,
+    /// Tenant-owned: apps this tenant let go to another organization
+    /// (`ReleaseApp`), with that organization, so root's mirror re-homes them
+    /// rather than deleting them (`tenant_sync`). Kept until the next one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub moved_out: BTreeMap<AppId, OrgId>,
     /// invite key (the token's Ed25519 public key, hex) -> invite
     pub invites: BTreeMap<String, Invite>,
+    /// Root-held routing directory for organization invites: invite key -> the
+    /// organization it belongs to. An invite token names no organization, so the
+    /// redeem path reads this on root to find the invite's tenant group and
+    /// route `RedeemInvite` there (the invite record itself lives on that tenant,
+    /// written by `CreateInvite`). Routing metadata only — never the authority
+    /// for a redemption, which the tenant re-checks against its own invite record
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    /// Left out when empty, so a state from before sharding reads and writes as
+    /// it did.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub invite_org: BTreeMap<String, OrgId>,
     /// Instance invites ([`crate::types::AppInvite`]), by the token's Ed25519 public key:
     /// whoever redeems one becomes a guest of its instance. Left out when empty, so a
     /// state from before reads and writes as it did.
@@ -2344,7 +2441,15 @@ impl SystemState {
     /// binding decides whose approvals cover the key's packages.
     #[must_use]
     pub fn holds_approve_releases(&self, org: &str, account: &str) -> bool {
-        self.orgs.get(org).is_some_and(|o| {
+        self.holds_approve_releases_at(self.orgs.get(org), account)
+    }
+
+    /// [`Self::holds_approve_releases`] reading the organization from its own
+    /// shard (its tenant group when sharded), for the access gate
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    #[must_use]
+    pub fn holds_approve_releases_at(&self, org: Option<&Org>, account: &str) -> bool {
+        org.is_some_and(|o| {
             o.role(account).is_some_and(|r| r >= OrgRole::Member)
                 && o.may(account, None, crate::types::caps::APPROVE_RELEASES)
         })
@@ -2471,26 +2576,61 @@ impl SystemState {
     /// (one that names no release, only when `v` is not recorded private).
     #[must_use]
     pub fn reads_release(&self, package: &str, v: &PackageVersion, who: &str) -> bool {
-        self.sees_release(v, who)
-            || (who != OPERATOR
-                && self.apps.values().any(|a| {
-                    // Releases may share a WASM: an app runs the one its record names, and
-                    // one naming none is never told a private sibling.
-                    a.release
-                        .as_ref()
-                        .map_or(v.visibility != Some(Visibility::Private), |r| {
-                            r.package == package && r.version == v.version
-                        })
-                        && v.app_parts().values().any(|h| *h == a.bundle)
-                        && self.may_reach(a, Some(who))
-                }))
+        self.sees_release(v, who) || self.reads_release_through_an_app(package, v, who)
+    }
+
+    /// [`Self::reads_release`] with the organizations the release serves read
+    /// from `extra` when it holds them (the cross-shard read convention at
+    /// [`Self::member_of`]); the instance branch still reads this state.
+    #[must_use]
+    pub fn reads_release_with(
+        &self,
+        package: &str,
+        v: &PackageVersion,
+        who: &str,
+        extra: &BTreeMap<OrgId, Org>,
+    ) -> bool {
+        self.sees_release_with(v, who, extra) || self.reads_release_through_an_app(package, v, who)
+    }
+
+    /// [`Self::newest_read`] judging release visibility with `extra`
+    /// ([`Self::reads_release_with`]).
+    #[must_use]
+    pub fn newest_read_with(
+        &self,
+        package: &str,
+        who: &str,
+        frontend: bool,
+        extra: &BTreeMap<OrgId, Org>,
+    ) -> Option<&PackageVersion> {
+        self.packages.get(package)?.latest_where(|v| {
+            (frontend && v.visibility.is_none()) || self.reads_release_with(package, v, who, extra)
+        })
+    }
+
+    /// The instance half of [`Self::reads_release`]: `who` reaches an app that
+    /// runs this release.
+    fn reads_release_through_an_app(&self, package: &str, v: &PackageVersion, who: &str) -> bool {
+        who != OPERATOR
+            && self.apps.values().any(|a| {
+                // Releases may share a WASM: an app runs the one its record names, and
+                // one naming none is never told a private sibling.
+                a.release
+                    .as_ref()
+                    .map_or(v.visibility != Some(Visibility::Private), |r| {
+                        r.package == package && r.version == v.version
+                    })
+                    && v.app_parts().values().any(|h| *h == a.bundle)
+                    && self.may_reach(a, Some(who), self.orgs.get(&a.org))
+            })
     }
 
     /// Whether `who` reaches an app running one of `v`'s services.
     fn reaches_release(&self, v: &PackageVersion, who: &str) -> bool {
-        self.apps
-            .values()
-            .any(|a| v.app_parts().values().any(|h| *h == a.bundle) && self.may_reach(a, Some(who)))
+        self.apps.values().any(|a| {
+            v.app_parts().values().any(|h| *h == a.bundle)
+                && self.may_reach(a, Some(who), self.orgs.get(&a.org))
+        })
     }
 
     /// [`Self::sees_release`] for a session bound to the package's frontend (`frontend`):
@@ -2501,6 +2641,26 @@ impl SystemState {
         (frontend && v.visibility.is_none()) || self.sees_release(v, who)
     }
 
+    // Cross-shard organization reads come in three shapes, by convention, because
+    // an organization's membership lives in its own tenant group once the control
+    // plane is sharded while this state is the root group's
+    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>):
+    //
+    //   * a plain method (`member_of`, `sees_release`, `acts_for`, `offer_serves`,
+    //     `approves_releases`, `team_apps`, …) reads the organization from **this**
+    //     machine's own state — the common case, and the only one `apply` may use;
+    //   * its `_with` twin (for a read that spans many organizations, e.g. a
+    //     release's serving orgs) takes an `extra: &BTreeMap<OrgId, Org>` of
+    //     organizations resolved from their tenant shards, preferring it over this
+    //     state (`org_for`); its `_at` twin (for a single organization already
+    //     resolved) takes that `Option<&Org>` directly;
+    //   * the leader fans the organizations out and fills `extra` (or the one
+    //     `Option<&Org>`) before it proposes or answers, in `Node`'s `*_fresh` /
+    //     `*_view` helpers (`node.rs`), so `apply` and the twin never read a peer.
+    //
+    // A gate on a sharded read calls the `_with`/`_at` form through one of those
+    // `Node` helpers; a local read calls the plain method.
+
     /// Whether `who` is a member (or above) of `org`.
     #[must_use]
     pub fn member_of(&self, org: &str, who: &str) -> bool {
@@ -2508,6 +2668,91 @@ impl SystemState {
             .get(org)
             .and_then(|o| o.role(who))
             .is_some_and(|r| r >= OrgRole::Member)
+    }
+
+    /// The organization record for `org`, preferring `extra` — organizations the
+    /// caller resolved from their own shards (their tenant groups) and passed in
+    /// — over this (root) state. Release visibility reads an organization's
+    /// membership, which lives in its tenant group once the control plane is
+    /// sharded, so the node fans those organizations out and passes them here
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    fn org_for<'a>(&'a self, org: &str, extra: &'a BTreeMap<OrgId, Org>) -> Option<&'a Org> {
+        extra.get(org).or_else(|| self.orgs.get(org))
+    }
+
+    /// [`Self::member_of`] reading the organization from `extra` when it holds it.
+    #[must_use]
+    pub fn member_of_with(&self, org: &str, who: &str, extra: &BTreeMap<OrgId, Org>) -> bool {
+        self.org_for(org, extra)
+            .and_then(|o| o.role(who))
+            .is_some_and(|r| r >= OrgRole::Member)
+    }
+
+    /// [`Self::sees_release`] reading the organizations a private release serves
+    /// from `extra` (their tenant groups), for the access gate. The legacy
+    /// (`visibility` absent) branch still reads root; genesis-sharded clusters
+    /// record visibility on every release.
+    #[must_use]
+    pub fn sees_release_with(
+        &self,
+        v: &PackageVersion,
+        who: &str,
+        extra: &BTreeMap<OrgId, Org>,
+    ) -> bool {
+        if v.installed_by_any(OPERATOR) {
+            return true;
+        }
+        if who == OPERATOR {
+            return false;
+        }
+        match v.visibility {
+            Some(Visibility::Public) => true,
+            Some(Visibility::Private) if v.orgs.is_empty() => v.installed_by_any(who),
+            Some(Visibility::Private) => v.orgs.iter().any(|o| self.member_of_with(o, who, extra)),
+            None => self.sees_release(v, who),
+        }
+    }
+
+    /// [`Self::sees_release_from`] with the organizations resolved from `extra`.
+    #[must_use]
+    pub fn sees_release_from_with(
+        &self,
+        v: &PackageVersion,
+        who: &str,
+        frontend: bool,
+        extra: &BTreeMap<OrgId, Org>,
+    ) -> bool {
+        (frontend && v.visibility.is_none()) || self.sees_release_with(v, who, extra)
+    }
+
+    /// Whether `who` may use one of `package`'s releases ([`Self::package_used`]),
+    /// the serving organizations resolved from `extra`.
+    #[must_use]
+    pub fn package_used_with(
+        &self,
+        package: &str,
+        who: &str,
+        frontend: bool,
+        extra: &BTreeMap<OrgId, Org>,
+    ) -> bool {
+        self.packages.get(package).is_some_and(|p| {
+            p.versions
+                .values()
+                .any(|v| self.sees_release_from_with(v, who, frontend, extra))
+        })
+    }
+
+    /// The distinct organizations every release of `package` serves
+    /// ([`PackageVersion::orgs`]): the node fans these out through its shards to
+    /// build the `extra` map the `*_with` readers take.
+    #[must_use]
+    pub fn release_serving_orgs(&self, package: &str) -> BTreeSet<OrgId> {
+        self.packages.get(package).map_or_else(BTreeSet::new, |p| {
+            p.versions
+                .values()
+                .flat_map(|v| v.orgs.iter().cloned())
+                .collect()
+        })
     }
 
     /// The organizations `v` was installed for that `who` is a member of: never another.
@@ -2942,13 +3187,26 @@ impl SystemState {
     /// consent names: a publisher's run every instance of its package the
     /// starter may upgrade, a retry the apps the run it repeats failed on,
     /// any other the organization's apps in its scope ([`Self::org_run_apps`]).
-    fn upgrade_run_apps(
+    pub(crate) fn upgrade_run_apps(
         &self,
         org: &str,
         run: &crate::types::UpgradeRun,
         consent: &Value,
         by_release: bool,
         owner_approves: bool,
+    ) -> Vec<AppId> {
+        self.upgrade_run_apps_with(org, run, consent, (by_release, owner_approves), None)
+    }
+
+    /// [`Self::upgrade_run_apps`], a publisher's run covering `published` when
+    /// given (the apps root's mirror found, `SystemCmd::StartUpgradeRun`).
+    pub(crate) fn upgrade_run_apps_with(
+        &self,
+        org: &str,
+        run: &crate::types::UpgradeRun,
+        consent: &Value,
+        (by_release, owner_approves): (bool, bool),
+        published: Option<&[AppId]>,
     ) -> Vec<AppId> {
         let st = serde_json::from_value::<crate::proof::Statement>(consent.clone()).ok();
         match st.as_ref().map(|st| st.method.as_str()) {
@@ -2974,9 +3232,10 @@ impl SystemState {
                     Some(apps)
                 })
                 .unwrap_or_default(),
-            Some("__upgrade_published") => {
-                self.published_run_apps(&run.package, &run.by, by_release, owner_approves)
-            }
+            Some("__upgrade_published") => published.map_or_else(
+                || self.published_run_apps(&run.package, &run.by, by_release, owner_approves),
+                <[AppId]>::to_vec,
+            ),
             Some("__upgrade_org_retry") => st
                 .and_then(|st| {
                     let prev = st.args()["run"].as_str().map(str::to_owned)?;
@@ -3056,6 +3315,14 @@ impl SystemState {
     /// not an install.
     #[must_use]
     pub fn may_deploy(&self, account: &str, now: u64) -> bool {
+        self.may_deploy_with(account, now, &BTreeMap::new())
+    }
+
+    /// [`Self::may_deploy`] reading each organization that holds a grant from
+    /// `extra` when it holds it (the cross-shard read convention at
+    /// [`Self::member_of`]).
+    #[must_use]
+    pub fn may_deploy_with(&self, account: &str, now: u64, extra: &BTreeMap<OrgId, Org>) -> bool {
         if account == OPERATOR || self.governance().deployments == Deployments::Open {
             return true;
         }
@@ -3065,7 +3332,7 @@ impl SystemState {
         }
         self.deployers.iter().any(|(key, g)| {
             g.live(now)
-                && matches!(Deployer::from_key(key), Some(Deployer::Org(o)) if self.manages_apps(&o, account, None))
+                && matches!(Deployer::from_key(key), Some(Deployer::Org(o)) if self.manages_apps(self.org_for(&o, extra), account, None))
         })
     }
 
@@ -3132,7 +3399,36 @@ impl SystemState {
     pub fn acts_for(&self, owner: &Deployer, account: &str) -> bool {
         match owner {
             Deployer::Account(a) => a == account,
-            Deployer::Org(o) => self.manages_apps(o, account, None),
+            Deployer::Org(o) => self.manages_apps_self(o, account, None),
+        }
+    }
+
+    /// The organizations a root-applied command carries the actor's standing in
+    /// (`Org::standing_of`), keyed by each one's own id, as the `extra` map the
+    /// `_with` readers take: a standing filed under another organization's key is
+    /// never read for it
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    #[must_use]
+    pub fn judged_orgs(standings: Vec<Org>) -> BTreeMap<OrgId, Org> {
+        standings
+            .into_iter()
+            .map(|o| (o.org_id.clone(), o))
+            .collect()
+    }
+
+    /// [`Self::acts_for`] reading the owner organization from `extra` (its tenant
+    /// group), for the deployment-serve gate
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    #[must_use]
+    pub fn acts_for_with(
+        &self,
+        owner: &Deployer,
+        account: &str,
+        extra: &BTreeMap<OrgId, Org>,
+    ) -> bool {
+        match owner {
+            Deployer::Account(a) => a == account,
+            Deployer::Org(o) => self.manages_apps(self.org_for(o, extra), account, None),
         }
     }
 
@@ -3196,7 +3492,22 @@ impl SystemState {
     pub fn hands_over(&self, owner: &Deployer, actor: &str) -> bool {
         match owner {
             Deployer::Account(a) => a == actor,
-            Deployer::Org(o) => self.is_org_admin(o, actor),
+            Deployer::Org(o) => self.is_org_admin_self(o, actor),
+        }
+    }
+
+    /// [`Self::hands_over`] reading the owner organization from `extra` when it
+    /// holds it (the cross-shard read convention at [`Self::member_of`]).
+    #[must_use]
+    pub fn hands_over_with(
+        &self,
+        owner: &Deployer,
+        actor: &str,
+        extra: &BTreeMap<OrgId, Org>,
+    ) -> bool {
+        match owner {
+            Deployer::Account(a) => a == actor,
+            Deployer::Org(o) => self.is_org_admin(self.org_for(o, extra), actor),
         }
     }
 
@@ -3260,6 +3571,15 @@ impl SystemState {
                         return Err(Rejection::sign_up("the invite's organization is gone"));
                     }
                     Admission::OrgInvite
+                } else if self
+                    .invite_org
+                    .get(key)
+                    .is_some_and(|org| self.orgs.contains_key(org))
+                {
+                    // The invite lives on its organization's tenant group (
+                    // sharded): root admits by its routing directory, and the
+                    // redemption is the tenant's, after the account exists.
+                    Admission::OrgInvite
                 } else {
                     return Err(Rejection::sign_up(
                         "this invite was used up, revoked or never existed",
@@ -3305,7 +3625,8 @@ impl SystemState {
         // read from state at this log position, so replicas agree.
         let clamp =
             clamp_grants || self.cluster_brings(cluster_version::Feature::InviteCapabilities);
-        let all_apps = inv.all_apps && (!clamp || self.is_org_admin(&inv.org, &inv.created_by));
+        let all_apps =
+            inv.all_apps && (!clamp || self.is_org_admin_self(&inv.org, &inv.created_by));
         let o = self.orgs.get(&inv.org).ok_or("no such organization")?;
         // From the logged version that brings it, an invite gives only what its
         // creator could still give: a creator removed (or unknown), demoted below
@@ -3416,12 +3737,18 @@ impl SystemState {
     }
 
     /// Whether `actor` may grant or revoke deployers now: the operator while
-    /// it grants them, else whoever acts for the cluster's owner.
-    fn grants_deployers(&self, actor: &str) -> Result<(), &'static str> {
+    /// it grants them, else whoever acts for the cluster's owner, that owner
+    /// organization read from `extra` when it holds it (the cross-shard read
+    /// convention at [`Self::member_of`]).
+    fn grants_deployers_with(
+        &self,
+        actor: &str,
+        extra: &BTreeMap<OrgId, Org>,
+    ) -> Result<(), &'static str> {
         match self.deployers_owner() {
             None if actor == OPERATOR => Ok(()),
             None => Err("the operator grants this cluster's deployers"),
-            Some(owner) if actor != OPERATOR && self.acts_for(owner, actor) => Ok(()),
+            Some(owner) if actor != OPERATOR && self.acts_for_with(owner, actor, extra) => Ok(()),
             Some(_) => Err("this cluster's owner grants its deployers"),
         }
     }
@@ -3467,6 +3794,45 @@ impl SystemState {
         candidates
             .into_iter()
             .any(|m| self.acts_for(&d.owner, m) && self.sees_release(v, m))
+    }
+
+    /// [`Self::offer_serves`] reading the deployment owner's organization and
+    /// the release's serving organizations from `extra` (their tenant groups),
+    /// for the deployment-serve gate
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    #[must_use]
+    pub fn offer_serves_with(
+        &self,
+        d: &Deployment,
+        v: &PackageVersion,
+        extra: &BTreeMap<OrgId, Org>,
+    ) -> bool {
+        let owner_org = match &d.owner {
+            Deployer::Account(_) => None,
+            Deployer::Org(o) => self.org_for(o, extra),
+        };
+        let candidates: Vec<&str> = match &d.owner {
+            Deployer::Account(a) => vec![a],
+            Deployer::Org(o) => {
+                let for_all = v.installed_by_any(OPERATOR)
+                    || v.visibility == Some(Visibility::Public)
+                    || (v.visibility == Some(Visibility::Private) && v.orgs.contains(o));
+                if for_all {
+                    return owner_org
+                        .into_iter()
+                        .flat_map(|o| o.members.keys())
+                        .any(|m| self.acts_for_with(&d.owner, m, extra));
+                }
+                owner_org
+                    .into_iter()
+                    .flat_map(|o| o.members.keys())
+                    .map(String::as_str)
+                    .collect()
+            }
+        };
+        candidates
+            .into_iter()
+            .any(|m| self.acts_for_with(&d.owner, m, extra) && self.sees_release_with(v, m, extra))
     }
 
     /// Whether `d` offers a release that ships `bundle`: what an instance
@@ -3865,7 +4231,7 @@ impl SystemState {
     /// bundle, or none, does not) and its organization does not turn them off
     /// ([`crate::types::Org::allow_guests`]). The stricter switch wins.
     #[must_use]
-    pub fn guests_allowed(&self, app: &AppRecord) -> bool {
+    pub fn guests_allowed(&self, app: &AppRecord, org: Option<&Org>) -> bool {
         let release = app.release.as_ref().and_then(|r| {
             self.packages
                 .get(&r.package)
@@ -3873,7 +4239,7 @@ impl SystemState {
         });
         let developer =
             release.and_then(|v| v.guests) == Some(calimero_bundle::GuestPolicy::Allowed);
-        developer && self.orgs.get(&app.org).is_some_and(|o| o.allow_guests)
+        developer && org.is_some_and(|o| o.allow_guests)
     }
 
     /// The instance whose guest list judges `app`: the top of its unit (the app whose
@@ -3896,23 +4262,19 @@ impl SystemState {
     /// ([`Self::guests_allowed`]). Judged on the state of the moment, so a guest taken off
     /// the list, or a switch turned off, stops reaching it at once.
     #[must_use]
-    pub fn guest_reaches(&self, app: &AppRecord, account: &str) -> bool {
+    pub fn guest_reaches(&self, app: &AppRecord, account: &str, org: Option<&Org>) -> bool {
         if !self.guests_on() {
             return false;
         }
         let holder = self.guest_holder(app);
-        holder.access.names(account) && self.guests_allowed(holder)
+        holder.access.names(account) && self.guests_allowed(holder, org)
     }
 
     /// Whether `account` is a guest of `app` and not a member of its organization: it
     /// reaches the app only as a guest ([`Self::guest_reaches`]).
     #[must_use]
-    pub fn is_guest(&self, app: &AppRecord, account: &str) -> bool {
-        self.orgs
-            .get(&app.org)
-            .and_then(|o| o.role(account))
-            .is_none()
-            && self.guest_reaches(app, account)
+    pub fn is_guest(&self, app: &AppRecord, account: &str, org: Option<&Org>) -> bool {
+        org.and_then(|o| o.role(account)).is_none() && self.guest_reaches(app, account, org)
     }
 
     /// The scope of `account`'s grant on `app` ([`crate::types::Grant::Account`]): on `app`
@@ -3971,8 +4333,14 @@ impl SystemState {
     /// grants: a team's leads on their team's instance, else who manages the organization's
     /// apps).
     #[must_use]
-    pub fn manages_grants(&self, app: &AppRecord, actor: &str) -> bool {
-        self.owner_acts(app, actor) || self.may_set_access(app, &app.access, actor)
+    pub fn manages_grants(&self, app: &AppRecord, actor: &str, org: Option<&Org>) -> bool {
+        self.owner_acts(app, actor, org) || self.may_set_access(app, &app.access, actor, org)
+    }
+
+    /// [`Self::manages_grants`] reading the app's org from this state.
+    #[must_use]
+    pub fn manages_grants_self(&self, app: &AppRecord, actor: &str) -> bool {
+        self.manages_grants(app, actor, self.orgs.get(&app.org))
     }
 
     /// Whether `org` is kept apart as a personal organization: flagged so, and only
@@ -3993,8 +4361,15 @@ impl SystemState {
     }
 
     /// Whether `actor` may change `d`: [`Self::acts_for`] its owner.
-    fn manages_deployment(&self, d: &Deployment, actor: &str) -> Result<(), &'static str> {
-        if actor == OPERATOR || !self.acts_for(&d.owner, actor) {
+    /// The owner organization is read from `extra` when it holds it (the
+    /// cross-shard read convention at [`Self::member_of`]).
+    fn manages_deployment_with(
+        &self,
+        d: &Deployment,
+        actor: &str,
+        extra: &BTreeMap<OrgId, Org>,
+    ) -> Result<(), &'static str> {
+        if actor == OPERATOR || !self.acts_for_with(&d.owner, actor, extra) {
             return Err("only the deployment's owner, or MANAGE_APPLICATION in its organization, may manage it");
         }
         Ok(())
@@ -4105,7 +4480,7 @@ impl SystemState {
             {
                 !by_operator && self.approves_upgrades(org, actor)
             }
-            BackupHolder::Org(org) => !by_operator && self.manages_apps(org, actor, None),
+            BackupHolder::Org(org) => !by_operator && self.manages_apps_self(org, actor, None),
             BackupHolder::Account(account) => {
                 !by_operator && actor == account && self.accounts.contains_key(account)
             }
@@ -4270,7 +4645,32 @@ impl SystemState {
     /// of any package.
     #[must_use]
     pub fn approves_upgrades(&self, org: &str, account: &str) -> bool {
+        self.is_org_admin_self(org, account)
+    }
+
+    /// [`Self::approves_upgrades`] reading the organization from its own shard
+    /// (the cross-shard read convention at [`Self::member_of`]).
+    #[must_use]
+    pub fn approves_upgrades_at(&self, org: Option<&Org>, account: &str) -> bool {
         self.is_org_admin(org, account)
+    }
+
+    /// Organization `org` as a governance command applied on this (root) state
+    /// judges who acts in it: the `standing` the command carries
+    /// ([`crate::types::Org::standing_of`], read from the organization's tenant
+    /// group at propose) when it is this organization's, else this state's own
+    /// copy, when no standing is carried. A standing of another
+    /// organization is never used, nor any standing on the organization's own tenant
+    /// group, whose record is newer than one read at propose.
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>)
+    #[must_use]
+    pub fn org_judged<'a>(&'a self, org: &str, standing: Option<&'a Org>) -> Option<&'a Org> {
+        if self.own_org.as_deref() == Some(org) {
+            return self.orgs.get(org);
+        }
+        standing
+            .filter(|o| o.org_id == org)
+            .or_else(|| self.orgs.get(org))
     }
 
     /// Whether the rule [`cluster_version::Feature::OwnerApprovedUpgrades`] brings
@@ -4306,17 +4706,17 @@ impl SystemState {
         if !self.upgrades_of(release).is_owner() {
             return self
                 .upgraded_by_publisher(release)
-                .is_some_and(|p| self.manages_apps(p, account, None));
+                .is_some_and(|p| self.manages_apps_self(p, account, None));
         }
-        self.owner_acts_as_logged(app, account, rule)
-            || self.manages_access(&app.org, account, &app.access)
+        self.owner_acts_as_logged(app, account, rule, self.orgs.get(&app.org))
+            || self.manages_access_self(&app.org, account, &app.access)
     }
 
     /// Whether `actor` manages the apps an instance with `access` is: on each team it admits
     /// (every team grant), else organization-wide
     /// ([`Self::manages_apps`]).
     #[must_use]
-    pub fn manages_access(&self, org: &str, actor: &str, access: &Access) -> bool {
+    pub fn manages_access(&self, org: Option<&Org>, actor: &str, access: &Access) -> bool {
         let teams = access.teams();
         if teams.is_empty() {
             return self.manages_apps(org, actor, None);
@@ -4355,8 +4755,13 @@ impl SystemState {
     /// ([`Self::manages_access`]). Org admins and the owner hold it everywhere, a
     /// team's leads on their team.
     #[must_use]
-    pub fn may_set_access(&self, app: &AppRecord, to: &Access, actor: &str) -> bool {
-        let org = app.org.as_str();
+    pub fn may_set_access(
+        &self,
+        app: &AppRecord,
+        to: &Access,
+        actor: &str,
+        org: Option<&Org>,
+    ) -> bool {
         self.manages_access(org, actor, &app.access) && self.manages_access(org, actor, to)
     }
 
@@ -4370,37 +4775,40 @@ impl SystemState {
     /// keys, files and blobs), as [`Self::may_reach`] no longer lets them
     /// reach it. A personal app is its owner's alone.
     #[must_use]
-    pub fn owner_acts(&self, app: &AppRecord, account: &str) -> bool {
-        self.owner_acts_as_logged(app, account, OwnerRule::CURRENT)
+    pub fn owner_acts(&self, app: &AppRecord, account: &str, org: Option<&Org>) -> bool {
+        self.owner_acts_as_logged(app, account, OwnerRule::CURRENT, org)
     }
 
     /// [`Self::owner_acts`], as the release that logged the command judged
     /// it ([`OwnerRule`]).
-    fn owner_acts_as_logged(&self, app: &AppRecord, account: &str, rule: OwnerRule) -> bool {
+    fn owner_acts_as_logged(
+        &self,
+        app: &AppRecord,
+        account: &str,
+        rule: OwnerRule,
+        org: Option<&Org>,
+    ) -> bool {
         if app.owner != account {
             return false;
         }
-        let org = app.org.as_str();
         if rule == OwnerRule::Ownership {
             return true;
         }
-        let Some(o) = self.orgs.get(org) else {
+        let Some(o) = org else {
             return false;
         };
         o.role(account).is_some_and(|r| r >= OrgRole::Member)
-            && (rule == OwnerRule::InOrg || self.owner_in_team(app, account))
+            && (rule == OwnerRule::InOrg || self.owner_in_team(app, account, org))
     }
 
     /// Whether `app`'s team, if it is on one, holds `owner`: an owner reaches
     /// and manages an app on a team only while they are in it.
-    fn owner_in_team(&self, app: &AppRecord, owner: &str) -> bool {
+    fn owner_in_team(&self, app: &AppRecord, owner: &str, org: Option<&Org>) -> bool {
         let teams = app.access.teams();
         if teams.is_empty() || app.access.org_wide() || app.access.names(owner) {
             return true;
         }
-        self.orgs
-            .get(&app.org)
-            .is_some_and(|o| teams.into_iter().any(|t| o.in_team(owner, t)))
+        org.is_some_and(|o| teams.into_iter().any(|t| o.in_team(owner, t)))
     }
 
     /// Whether `account` manages `app` as a whole (transfers or deletes it,
@@ -4408,14 +4816,26 @@ impl SystemState {
     /// [`Self::owner_acts`], or an admin of its organization, so an
     /// organization cleans up the app of an owner who left.
     #[must_use]
-    pub fn manages_app(&self, app: &AppRecord, account: &str) -> bool {
-        self.manages_app_as_logged(app, account, OwnerRule::CURRENT)
+    pub fn manages_app(&self, app: &AppRecord, account: &str, org: Option<&Org>) -> bool {
+        self.manages_app_as_logged(app, account, OwnerRule::CURRENT, org)
+    }
+
+    /// [`Self::manages_app`] reading the app's org from this state.
+    #[must_use]
+    pub fn manages_app_self(&self, app: &AppRecord, account: &str) -> bool {
+        self.manages_app(app, account, self.orgs.get(&app.org))
     }
 
     /// [`Self::manages_app`], with the owner judged as the release that
     /// logged the command did ([`OwnerRule`]).
-    fn manages_app_as_logged(&self, app: &AppRecord, account: &str, rule: OwnerRule) -> bool {
-        self.owner_acts_as_logged(app, account, rule) || self.is_org_admin(&app.org, account)
+    fn manages_app_as_logged(
+        &self,
+        app: &AppRecord,
+        account: &str,
+        rule: OwnerRule,
+        org: Option<&Org>,
+    ) -> bool {
+        self.owner_acts_as_logged(app, account, rule, org) || self.is_org_admin(org, account)
     }
 
     /// Whether `actor` sees (and may revoke) the organization invite `inv`:
@@ -4423,8 +4843,8 @@ impl SystemState {
     /// member, or whoever manages every team it names (an invite naming no
     /// team is organization-wide: an admin's).
     #[must_use]
-    pub fn sees_invite(&self, inv: &Invite, actor: &str) -> bool {
-        let Some(o) = self.orgs.get(&inv.org) else {
+    pub fn sees_invite(&self, inv: &Invite, actor: &str, org: Option<&Org>) -> bool {
+        let Some(o) = org else {
             return false;
         };
         let Some(role) = o.role(actor) else {
@@ -4811,7 +5231,7 @@ impl SystemState {
                 .flat_map(|a| {
                     o.members
                         .keys()
-                        .filter(|m| self.may_reach(a, Some(m.as_str())))
+                        .filter(|m| self.may_reach(a, Some(m.as_str()), self.orgs.get(&a.org)))
                         .cloned()
                         .collect::<Vec<_>>()
                 })
@@ -5079,7 +5499,7 @@ impl SystemState {
         if from == to_org {
             return Err("the app is in that organization already".into());
         }
-        if !self.manages_app(app, actor) {
+        if !self.manages_app_self(app, actor) {
             return Err(ONLY_MANAGERS_MOVE.into());
         }
         let target = self.orgs.get(to_org).ok_or("no such organization")?;
@@ -5112,7 +5532,7 @@ impl SystemState {
             Some(o) if bring_members => o
                 .members
                 .iter()
-                .filter(|(m, _)| self.may_reach(app, Some(m.as_str())))
+                .filter(|(m, _)| self.may_reach(app, Some(m.as_str()), self.orgs.get(&app.org)))
                 .map(|(m, r)| (m.clone(), *r))
                 .collect(),
             _ => Vec::new(),
@@ -5121,7 +5541,7 @@ impl SystemState {
         // app team (an owner reaches an app on a team only while in it), so
         // a move never takes their app away without their consent.
         let owner_keeps = self
-            .may_reach(app, Some(app.owner.as_str()))
+            .may_reach(app, Some(app.owner.as_str()), self.orgs.get(&app.org))
             .then(|| app.owner.clone());
         let joins: Vec<(AccountId, OrgRole)> = reached
             .iter()
@@ -5343,13 +5763,73 @@ impl SystemState {
         }))
     }
 
+    /// [`SystemCmd::ReleaseApp`]: the source organization's tenant group lets
+    /// app `app_id` go to `to_org` after the target applied the move — its
+    /// manager's, as the move was; what the move dropped at the source goes
+    /// (the app's update policy and first approval, its invites, the source's
+    /// invites naming the team it left once no app of it is on that team), and
+    /// root's mirror re-homes the app rather than deleting it (`moved_out`).
+    pub(crate) fn release_moved_app(
+        &mut self,
+        app_id: &str,
+        to_org: &str,
+        actor: &str,
+    ) -> Result<Value, Rejection> {
+        let app = self.apps.get(app_id).ok_or("no such app")?;
+        if app.org == to_org {
+            return Err("the app is in that organization already".into());
+        }
+        if !self.manages_app_self(app, actor) {
+            return Err(ONLY_MANAGERS_MOVE.into());
+        }
+        let from = app.org.clone();
+        let package = self.package_of(app).map(str::to_owned);
+        let left_team = app
+            .access
+            .teams()
+            .first()
+            .map(|t| (*t).clone())
+            .or_else(|| {
+                package
+                    .as_deref()
+                    .and_then(|p| self.orgs.get(&from)?.app_team(p))
+                    .map(|t| t.team_id.clone())
+            });
+        let _gone = self.apps.remove(app_id);
+        self.app_invites.retain(|_, i| i.app != app_id);
+        if let Some(o) = self.orgs.get_mut(&from) {
+            let _policy = o.app_upgrade_policies.remove(app_id);
+            let _approval = o.pending_upgrades.remove(app_id);
+        }
+        let before_invites = self.invites.len();
+        if let Some(team) = left_team {
+            let still = self
+                .apps
+                .values()
+                .any(|a| a.org == from && a.access.teams().iter().any(|t| t.as_str() == team));
+            if !still {
+                self.invites
+                    .retain(|_, i| !(i.org == from && i.teams.contains(&team)));
+            }
+        }
+        let revoked = before_invites - self.invites.len();
+        // A handful at most wait for root's mirror at once: keep the newest.
+        while self.moved_out.len() >= 64 {
+            let _oldest = self.moved_out.pop_first();
+        }
+        let _prev = self.moved_out.insert(app_id.to_owned(), to_org.to_owned());
+        Ok(
+            json!({ "appId": app_id, "from": from, "org": to_org, "revokedInvites": revoked as u64 }),
+        )
+    }
+
     /// `MANAGE_APPLICATION`: whether `account` may upgrade `org`'s apps
     /// (on `team`, or org-wide when `None`) and approve its outbound hosts.
     /// The owner, an admin, a team's lead, or a member holding the capability
     /// there; never someone outside the organization or below member.
     #[must_use]
-    pub fn manages_apps(&self, org: &str, account: &str, team: Option<&str>) -> bool {
-        self.orgs.get(org).is_some_and(|o| {
+    pub fn manages_apps(&self, org: Option<&Org>, account: &str, team: Option<&str>) -> bool {
+        org.is_some_and(|o| {
             o.role(account).is_some_and(|r| r >= OrgRole::Member)
                 && o.may(account, team, crate::types::caps::MANAGE_APPLICATION)
         })
@@ -5366,13 +5846,32 @@ impl SystemState {
         self.governance().releases == Authority::Owner && self.holds_approve_releases(org, account)
     }
 
+    /// [`Self::approves_releases`] reading the organization from its own shard:
+    /// the cluster governance is root's (`self`), the member's capability is the
+    /// organization's, passed from the shard that owns it
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    #[must_use]
+    pub fn approves_releases_at(&self, org: Option<&Org>, account: &str) -> bool {
+        self.governance().releases == Authority::Owner
+            && self.holds_approve_releases_at(org, account)
+    }
+
     /// Who may approve `org`'s releases ([`Self::approves_releases`]).
     #[must_use]
     pub fn release_approvers(&self, org: &str) -> Vec<AccountId> {
-        self.orgs.get(org).map_or_else(Vec::new, |o| {
+        self.release_approvers_at(self.orgs.get(org))
+    }
+
+    /// [`Self::release_approvers`] reading the organization from its own shard
+    /// (its tenant group when sharded): its members and their capabilities are
+    /// the organization's, the cluster governance is root's
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    #[must_use]
+    pub fn release_approvers_at(&self, org: Option<&Org>) -> Vec<AccountId> {
+        org.map_or_else(Vec::new, |o| {
             o.members
                 .keys()
-                .filter(|a| self.approves_releases(org, a))
+                .filter(|a| self.approves_releases_at(Some(o), a))
                 .cloned()
                 .collect()
         })
@@ -5536,10 +6035,13 @@ impl SystemState {
     /// Revoke every session `account` has, and forget what no token can
     /// outlive: answers how many it revoked.
     fn revoke_account_sessions(&mut self, account: &str, now: u64) -> usize {
+        // Only sessions opened by `now`: a revocation retried later (a session group that did
+        // not take it at once, `Node::revoke_sessions_everywhere`) never ends a session the
+        // account opened after it.
         let sessions: BTreeSet<String> = self
             .refresh
             .values()
-            .filter(|r| r.account == account)
+            .filter(|r| r.account == account && r.opened_at <= now)
             .map(|r| r.session.clone())
             .collect();
         let n = sessions.len();
@@ -5594,8 +6096,34 @@ impl SystemState {
     /// Whether `account` may reach `app` at all: through one of its grants
     /// (`Self::grants_reach`). Nobody without an account does.
     #[must_use]
-    pub fn may_reach(&self, app: &AppRecord, account: Option<&str>) -> bool {
-        account.is_some_and(|a| self.grants_reach(app, a))
+    pub fn may_reach(&self, app: &AppRecord, account: Option<&str>, org: Option<&Org>) -> bool {
+        account.is_some_and(|a| self.grants_reach(app, a, org))
+    }
+
+    /// [`Self::may_reach`] reading the app's organization from this state. For a
+    /// state that holds the org (tests, and a tenant machine applying its own
+    /// org's entry); the gate passes the org from its shard explicitly.
+    #[must_use]
+    pub fn may_reach_self(&self, app: &AppRecord, account: Option<&str>) -> bool {
+        self.may_reach(app, account, self.orgs.get(&app.org))
+    }
+
+    /// [`Self::is_guest`] reading the app's organization from this state.
+    #[must_use]
+    pub fn is_guest_self(&self, app: &AppRecord, account: &str) -> bool {
+        self.is_guest(app, account, self.orgs.get(&app.org))
+    }
+
+    /// [`Self::receives`] reading the app's organization from this state.
+    #[must_use]
+    pub fn receives_self(
+        &self,
+        app: &AppRecord,
+        audience: &Audience,
+        emitter: Option<&str>,
+        account: Option<&str>,
+    ) -> bool {
+        self.receives(app, audience, emitter, account, self.orgs.get(&app.org))
     }
 
     /// Whether `account` lets `source`'s runs for them call `method` of `target` as them.
@@ -5612,11 +6140,20 @@ impl SystemState {
     /// beside a team (it covers them), a team not of `org`, an account the cluster does not
     /// know (one name per account), a scope past [`crate::types::MAX_GRANT_SCOPE_BYTES`], or more than
     /// [`crate::types::MAX_TEAM_GRANTS`] teams or [`crate::types::MAX_ACCOUNT_GRANTS`] names.
-    pub fn check_grants(&self, org: &str, grants: &[Grant]) -> Result<(), Rejection> {
+    /// `baked` is the app's organization as its own shard (its tenant group)
+    /// holds it, resolved at propose; `None` reads it from this (root) state.
+    pub fn check_grants(
+        &self,
+        org: &str,
+        baked: Option<&Org>,
+        grants: &[Grant],
+    ) -> Result<(), Rejection> {
         if grants.len() > crate::types::MAX_GRANTS {
             return Err(Rejection::quota("an instance holds at most 1018 grants"));
         }
-        let o = self.orgs.get(org).ok_or("no such organization")?;
+        let o = baked
+            .or_else(|| self.orgs.get(org))
+            .ok_or("no such organization")?;
         let mut named: BTreeSet<&str> = BTreeSet::new();
         let mut teams: BTreeSet<&str> = BTreeSet::new();
         let (mut whole, mut anyone) = (false, false);
@@ -5667,23 +6204,27 @@ impl SystemState {
     /// only) or through a grant: the organization (an `app_only` guest of it never), a team
     /// they are in, or their name; a name, and the owner of an instance only names admit, only
     /// while they are in the package's app team where it has one.
-    fn grants_reach(&self, app: &AppRecord, a: &str) -> bool {
+    fn grants_reach(&self, app: &AppRecord, a: &str, org: Option<&Org>) -> bool {
         let grants = app.access.grants();
         if app.access.anyone() {
             return true;
         }
-        let Some(o) = self.orgs.get(&app.org) else {
+        // The app's organization comes from its shard (its tenant group when the
+        // control plane is sharded), not from `self`, which holds the fleet,
+        // packages and guest records this still reads
+        // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        let Some(o) = org else {
             return false;
         };
         if o.role(a).is_none() {
-            return (o.personal && app.access.names(a)) || self.guest_reaches(app, a);
+            return (o.personal && app.access.names(a)) || self.guest_reaches(app, a, org);
         }
         let in_app_team = || {
-            self.app_team_of(app)
-                .is_none_or(|(o, team)| o.in_team(a, &team.team_id))
+            self.app_team_of(app, org)
+                .is_none_or(|team| o.in_team(a, &team.team_id))
         };
         if a == app.owner
-            && self.owner_in_team(app, a)
+            && self.owner_in_team(app, a, org)
             && (!app.access.named_only() || in_app_team())
         {
             return true;
@@ -5698,13 +6239,12 @@ impl SystemState {
         })
     }
 
-    /// The app team of `app`'s package in `app`'s organization, with the
-    /// organization, if both are there.
+    /// The app team of `app`'s package in its organization `org` (its shard's),
+    /// if both are there. `self` provides the package the app instances.
     #[must_use]
-    pub fn app_team_of(&self, app: &AppRecord) -> Option<(&Org, &Team)> {
-        let o = self.orgs.get(&app.org)?;
-        let team = o.app_team(self.package_of(app)?)?;
-        Some((o, team))
+    pub fn app_team_of<'a>(&self, app: &AppRecord, org: Option<&'a Org>) -> Option<&'a Team> {
+        let o = org?;
+        o.app_team(self.package_of(app)?)
     }
 
     /// Whether `account` (`None`: anonymous) receives an event of `app` sent to
@@ -5718,19 +6258,20 @@ impl SystemState {
         audience: &Audience,
         emitter: Option<&str>,
         account: Option<&str>,
+        org: Option<&Org>,
     ) -> bool {
-        if !self.may_reach(app, account) {
+        if !self.may_reach(app, account, org) {
             return false;
         }
-        let org = |id: &str| (app.org == id).then(|| self.orgs.get(id)).flatten();
+        // Every audience below names the app's own organization, which comes
+        // from its shard; an event cannot address another organization's roster.
+        let org = |id: &str| (app.org == id).then_some(org).flatten();
         match (audience, account) {
             (Audience::All, _) => true,
             (_, None) => false,
             (Audience::Caller, Some(a)) => emitter == Some(a),
             (Audience::Accounts { accounts }, Some(a)) => accounts.iter().any(|x| x == a),
-            (Audience::Team { team }, Some(a)) => {
-                self.orgs.get(&app.org).is_some_and(|o| o.in_team(a, team))
-            }
+            (Audience::Team { team }, Some(a)) => org(&app.org).is_some_and(|o| o.in_team(a, team)),
             (Audience::OrgMembers { org: id }, Some(a)) => {
                 org(id).is_some_and(|o| o.role(a).is_some_and(|r| r >= OrgRole::Member))
             }
@@ -5745,7 +6286,16 @@ impl SystemState {
     /// `DeleteTeam { keep_apps }` the same apps stay, without those teams' grants.
     #[must_use]
     pub fn team_apps(&self, org: &str, team: &str) -> Vec<AppId> {
-        let Some(o) = self.orgs.get(org).filter(|o| o.teams.contains_key(team)) else {
+        self.team_apps_at(self.orgs.get(org), team)
+    }
+
+    /// [`Self::team_apps`] reading the organization from its own shard (its
+    /// tenant group when sharded): the team structure is the organization's, the
+    /// app directory it filters is root's (`self`)
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    #[must_use]
+    pub fn team_apps_at(&self, org: Option<&Org>, team: &str) -> Vec<AppId> {
+        let Some(o) = org.filter(|o| o.teams.contains_key(team)) else {
             return Vec::new();
         };
         let gone = o.subtree(team);
@@ -5755,7 +6305,7 @@ impl SystemState {
             // team, a grant to the organization) stays and loses only those grants.
             .filter(|a| {
                 let teams = a.access.teams();
-                a.org == org
+                a.org == o.org_id
                     && !teams.is_empty()
                     && !a.access.org_wide()
                     && teams.into_iter().all(|t| gone.contains(t))
@@ -5796,11 +6346,45 @@ impl SystemState {
     }
 
     #[must_use]
-    pub fn is_org_admin(&self, org: &str, account: &str) -> bool {
-        self.orgs
-            .get(org)
-            .and_then(|o| o.role(account))
+    pub fn is_org_admin(&self, org: Option<&Org>, account: &str) -> bool {
+        org.and_then(|o| o.role(account))
             .is_some_and(|r| r >= OrgRole::Admin)
+    }
+
+    /// [`Self::is_org_admin`] reading `org` from this state (apply, tests).
+    #[must_use]
+    pub fn is_org_admin_self(&self, org: &str, account: &str) -> bool {
+        self.is_org_admin(self.orgs.get(org), account)
+    }
+
+    /// [`Self::manages_apps`] reading `org` from this state.
+    #[must_use]
+    pub fn manages_apps_self(&self, org: &str, account: &str, team: Option<&str>) -> bool {
+        self.manages_apps(self.orgs.get(org), account, team)
+    }
+
+    /// [`Self::manages_access`] reading `org` from this state.
+    #[must_use]
+    pub fn manages_access_self(&self, org: &str, actor: &str, access: &Access) -> bool {
+        self.manages_access(self.orgs.get(org), actor, access)
+    }
+
+    /// [`Self::may_set_access`] reading the app's org from this state.
+    #[must_use]
+    pub fn may_set_access_self(&self, app: &AppRecord, to: &Access, actor: &str) -> bool {
+        self.may_set_access(app, to, actor, self.orgs.get(&app.org))
+    }
+
+    /// [`Self::owner_acts`] reading the app's org from this state.
+    #[must_use]
+    pub fn owner_acts_self(&self, app: &AppRecord, account: &str) -> bool {
+        self.owner_acts(app, account, self.orgs.get(&app.org))
+    }
+
+    /// [`Self::sees_invite`] reading the invite's org from this state.
+    #[must_use]
+    pub fn sees_invite_self(&self, inv: &Invite, actor: &str) -> bool {
+        self.sees_invite(inv, actor, self.orgs.get(&inv.org))
     }
 }
 
@@ -5973,6 +6557,7 @@ impl SystemCmd {
             Self::UndoUpgrade { .. } => Area::Updates,
             Self::TransferApp { .. } => Area::Apps,
             Self::MoveApp { .. } => Area::Apps,
+            Self::ReleaseApp { .. } => Area::Apps,
             Self::SetDelegation { .. } => Area::Apps,
             Self::LinkApp { .. } => Area::Apps,
             Self::DeleteApp { .. } => Area::Apps,
@@ -5988,6 +6573,9 @@ impl SystemCmd {
             Self::RemovePasskey { .. } => Area::Accounts,
             Self::RevokeAllSessions { .. } => Area::Accounts,
             Self::RefreshReused { .. } => Area::Accounts,
+            Self::PutSession { .. }
+            | Self::RevokeShardSessions { .. }
+            | Self::NoteSignIn { .. } => Area::Accounts,
             Self::SetSignCount { .. } => Area::Accounts,
             Self::CreateApiKey { .. } => Area::Accounts,
             Self::RevokeApiKey { .. } => Area::Accounts,
@@ -6039,6 +6627,11 @@ impl SystemCmd {
             Self::SetOutboundApproval { .. } => Area::Approvals,
             Self::SetEgress { .. } => Area::Approvals,
             Self::DeleteOrg { .. } => Area::Orgs,
+            Self::SeedTenant { .. } | Self::RestoreTenant { .. } => Area::Orgs,
+            Self::SyncTenantMarks { .. } => Area::Orgs,
+            Self::SyncTenantRoot { .. } | Self::MirrorTenant { .. } => Area::Orgs,
+            Self::MarkGroupsFormed { .. } | Self::FoundGroup { .. } => Area::Orgs,
+            Self::BindInvite { .. } | Self::UnbindInvite { .. } => Area::Orgs,
             Self::SetOrgMetadata { .. } => Area::Orgs,
             Self::SetMemberMetadata { .. } => Area::Orgs,
             Self::SetAppMetadata { .. } => Area::Apps,
@@ -6046,6 +6639,7 @@ impl SystemCmd {
             Self::UpgradeFailed { .. } => Area::Apps,
             Self::StartUpgradeRun { .. } => Area::Apps,
             Self::FinishUpgradeRun { .. } => Area::Apps,
+            Self::NoteRunOutcome { .. } => Area::Apps,
             Self::SetAlias { .. } => Area::Apps,
             Self::SetOrgRole { .. } => Area::Orgs,
             Self::RemoveOrgMember { .. } => Area::Orgs,
@@ -6073,6 +6667,202 @@ impl SystemCmd {
             Self::StartRecovery { .. } => Area::Recovery,
             Self::CancelRecovery { .. } => Area::Recovery,
             Self::FinishRecovery { .. } => Area::Recovery,
+        }
+    }
+
+    /// The shard a command's state belongs to ([`shard::Scope`]) — the first,
+    /// behaviour-preserving half of tenant routing. A command that names an
+    /// organization routes to that org's shard; one that names an app routes to
+    /// the app's org (resolved from root state at propose). `CreateOrg` and
+    /// `DeleteOrg` are root lifecycle operations — root owns the tenant-group
+    /// registry. Everything else — the fleet, the package registry, cluster
+    /// governance, account identity and recovery, and the session/invite
+    /// commands that still need their org field (the session-sharding slice adds
+    /// it) — stays on root. Nothing moves until the gate turns on and tenant
+    /// groups exist (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    pub(crate) fn scope(&self) -> shard::Scope {
+        self.scope_of()
+    }
+
+    /// Whether this command applies on its organization's tenant group: every command of the areas moved there (`shard::flipped`:
+    /// the organization's structure, its apps and their updates), and the
+    /// organization-scoped commands of the governance areas that write the
+    /// organization's or its apps' records (egress, its release and outbound
+    /// approvals, its recovery key and recoveries). Root keeps everything else
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    #[must_use]
+    pub(crate) fn on_tenant(&self) -> bool {
+        if shard::flipped(self.area()) {
+            return true;
+        }
+        matches!(
+            self,
+            Self::SetEgress { .. }
+                | Self::SetReleaseApproval {
+                    scope: ReleaseScope::Org { .. },
+                    ..
+                }
+                | Self::SetOutboundApproval {
+                    scope: ReleaseScope::Org { .. },
+                    ..
+                }
+                | Self::SetRecoveryKey { .. }
+                | Self::StartRecovery { .. }
+                | Self::CancelRecovery { .. }
+                | Self::FinishRecovery { .. }
+        )
+    }
+
+    /// The session group this command applies on once sessions shard
+    /// ([`shard::session_shard`]): the session family's commands, by the
+    /// session they open, exchange or revoke. `None` for any other command.
+    #[must_use]
+    pub(crate) fn session_group(&self) -> Option<u32> {
+        match self {
+            Self::CreateRefresh { record, .. }
+            | Self::UseRefresh { record, .. }
+            | Self::PutSession { record, .. } => Some(shard::session_shard(&record.session)),
+            Self::RevokeSession { session, .. }
+            | Self::RefreshReused {
+                session: Some(session),
+                ..
+            } => Some(shard::session_shard(session)),
+            Self::RevokeShardSessions { shard, .. }
+            | Self::SyncTenantRoot {
+                session: Some(shard),
+                ..
+            }
+            | Self::SyncTenantMarks {
+                session: Some(shard),
+                ..
+            } => Some(*shard),
+            _ => None,
+        }
+    }
+
+    /// The shard this command applies on: its session's group, its
+    /// organization's tenant group (read from `s`, [`Self::tenant_in`]), or root.
+    #[must_use]
+    pub(crate) fn shard_in(&self, s: &SystemState) -> shard::ShardId {
+        if let Some(k) = self.session_group() {
+            return shard::ShardId::Session(k);
+        }
+        shard::shard_for(self.tenant_in(s))
+    }
+
+    /// The organization whose tenant group applies this command
+    /// ([`Self::on_tenant`]), an app's or an invite's read from `s`: root's
+    /// mirror where a write is routed, the tenant's own records where it
+    /// applies. `None` for a command root applies, or whose app is unknown in `s`.
+    #[must_use]
+    pub(crate) fn tenant_in(&self, s: &SystemState) -> Option<OrgId> {
+        use shard::Scope;
+        if !self.on_tenant() {
+            return None;
+        }
+        shard::tenant_of(&self.scope(), |scope| match scope {
+            Scope::OfApp(id) => s.apps.get(id).map(|a| a.org.clone()),
+            Scope::OfAppInvite(key) => s
+                .app_invites
+                .get(key)
+                .and_then(|i| s.apps.get(&i.app))
+                .map(|a| a.org.clone()),
+            _ => None,
+        })
+    }
+
+    fn scope_of(&self) -> shard::Scope {
+        use shard::Scope;
+        match self {
+            // Org structure, teams, invites, org-scoped governance and recovery.
+            Self::RenameOrg { org, .. }
+            | Self::SetOrgMetadata { org, .. }
+            | Self::SetMemberMetadata { org, .. }
+            | Self::SetOrgRole { org, .. }
+            | Self::RemoveOrgMember { org, .. }
+            | Self::CreateTeam { org, .. }
+            | Self::SetTeamMember { org, .. }
+            | Self::SetTeamMembers { org, .. }
+            | Self::UpdateTeam { org, .. }
+            | Self::DeleteTeam { org, .. }
+            | Self::SetCapabilities { org, .. }
+            | Self::SetAllApps { org, .. }
+            | Self::SetDefaultCapabilities { org, .. }
+            | Self::RemoveTeamMember { org, .. }
+            | Self::RemoveTeamMembers { org, .. }
+            | Self::RevokeInvite { org, .. }
+            | Self::SetOrgSettings { org, .. }
+            | Self::ScopeApps { org, .. }
+            | Self::SetEgress { org, .. }
+            | Self::StartUpgradeRun { org, .. }
+            | Self::FinishUpgradeRun { org, .. }
+            | Self::NoteRunOutcome { org, .. }
+            | Self::SetUpgradePolicy { org, .. }
+            | Self::SetRecoveryKey { org, .. }
+            | Self::StartRecovery { org, .. }
+            | Self::CancelRecovery { org, .. }
+            | Self::FinishRecovery { org, .. } => Scope::Org(org.clone()),
+            // Seeded into the organization's own tenant group.
+            Self::SeedTenant { org, .. } => Scope::Org(org.org_id.clone()),
+            Self::RestoreTenant { org, .. } => Scope::Org(org.clone()),
+            Self::SyncTenantMarks { org, .. } | Self::SyncTenantRoot { org, .. } => {
+                Scope::Org(org.clone())
+            }
+            // Root's mirror of a tenant is root's own state.
+            Self::MirrorTenant { .. } => Scope::Cluster,
+            // An invite and its redemption live in the organization's tenant
+            // group: the invite carries its org directly; the redemption's org is
+            // resolved from the root `invite_org` directory at propose and baked
+            // in (`None`: cluster-routed to root, where the invite is not).
+            Self::CreateInvite { invite, .. } => Scope::Org(invite.org.clone()),
+            Self::RedeemInvite { org: Some(org), .. } => Scope::Org(org.clone()),
+            // The invite routing directory is cluster-wide root state.
+            Self::BindInvite { .. } | Self::UnbindInvite { .. } => Scope::Cluster,
+            // A new app carries its org directly.
+            Self::CreateApp { app, .. } => Scope::Org(app.org.clone()),
+            // An organization's release and outbound approvals; the operator's
+            // (`ReleaseScope::Cluster`) are root's.
+            Self::SetReleaseApproval {
+                scope: ReleaseScope::Org { org },
+                ..
+            }
+            | Self::SetOutboundApproval {
+                scope: ReleaseScope::Org { org },
+                ..
+            } => Scope::Org(org.clone()),
+            // A move applies on the target once the source's records are baked in.
+            Self::MoveApp {
+                to_org,
+                source: Some(_),
+                ..
+            } => Scope::Org(to_org.clone()),
+            Self::ReleaseApp { app_id, .. } => Scope::OfApp(app_id.clone()),
+            // An instance's invites and links live with the instance.
+            Self::CreateAppInvite { invite, .. } => Scope::OfApp(invite.app.clone()),
+            Self::CreatePublicLink { link, .. } => Scope::OfApp(link.app.clone()),
+            Self::RedeemAppInvite { invite_key, .. } => Scope::OfAppInvite(invite_key.clone()),
+            // Commands on an existing app → the app's owning org (resolved from
+            // the root directory at propose).
+            Self::UpgradeApp { app_id, .. }
+            | Self::ApproveUpgrade { app_id, .. }
+            | Self::UndoUpgrade { app_id, .. }
+            | Self::TransferApp { app_id, .. }
+            | Self::MoveApp { app_id, .. }
+            | Self::DeleteApp { app_id, .. }
+            | Self::SetReplicas { app_id, .. }
+            | Self::RestoreApp { app_id, .. }
+            | Self::FinishRestore { app_id, .. }
+            | Self::SetAccess { app_id, .. }
+            | Self::LinkApp { app_id, .. }
+            | Self::SetAppMetadata { app_id, .. }
+            | Self::UpgradeFailed { app_id, .. }
+            | Self::RevokeAppInvite { app_id, .. }
+            | Self::RevokePublicLink { app_id, .. }
+            | Self::ChargeFileBytes { app_id, .. } => Scope::OfApp(app_id.clone()),
+            // Fleet, packages, compute queue, cluster governance, sign-up,
+            // account identity + recovery, and the session/invite commands whose
+            // org field is added by a later slice: all root for now.
+            _ => Scope::Cluster,
         }
     }
 }
@@ -6461,6 +7251,16 @@ pub fn move_app_args(to_org: &str, bring_members: bool) -> Value {
     json!({ "toOrg": to_org, "bringMembers": bring_members })
 }
 
+/// Root's accounting a sharded `MoveApp` carries to the target's tenant
+/// ([`SystemCmd::MoveApp`]): loaded for the move's judgment, never kept there.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovePayer {
+    pub app_file_bytes: BTreeMap<AppId, u64>,
+    pub payer_file_bytes: BTreeMap<String, u64>,
+    pub compute: BTreeMap<AppId, BTreeMap<String, RunSlot>>,
+}
+
 /// What a person consents to when setting an update policy
 /// (`org:<org> / __set_upgrade_policy`): the app it is for (`null`: the organization's)
 /// and the policy (`null`: dropped).
@@ -6558,6 +7358,15 @@ pub enum SystemCmd {
     },
     CreateApp {
         app: Box<AppRecord>,
+        /// The app's organization as the proposing node read it from the org's
+        /// shard (its tenant group) at propose, baked in so every replica judges
+        /// the app's membership, capability, team and grant checks against the
+        /// same organization — the resolve-at-propose the sharded control plane
+        /// needs, since `apply` cannot read another shard
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        /// Absent: the checks read the organization from this state.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        org: Option<Box<crate::types::Org>>,
         /// A unit's member created from its instance's deployment (`app.deployment`): the
         /// release the deployment offers for the instance, whose offer covers the member's
         /// own release ([`Feature::WholeUnits`](cluster_version::Feature::WholeUnits)).
@@ -6675,6 +7484,15 @@ pub enum SystemCmd {
         /// The actor's passkey consent over it ([`crate::proof`]).
         #[serde(default)]
         consent: Value,
+        /// The actor's standing in the organization (`Org::standing_of`),
+        /// read at propose from the organization's own shard (its tenant group
+        /// once the control plane is sharded): `apply` runs on the root group,
+        /// whose copy of the organization holds only what `CreateOrg` wrote, so
+        /// it judges the actor against this instead. Absent: read from this state's
+        /// own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// The first approval of a red update of `app_id` where its policy asks for a second
     /// approver: an owner or admin of its organization, with passkey consent over
@@ -6695,6 +7513,16 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
+        /// The standing in the app's organization (`Org::standing_of`) of the
+        /// actor and of the account whose first approval it may meet,
+        /// read at propose from the organization's own shard (its tenant group
+        /// once the control plane is sharded): `apply` runs on the root group,
+        /// whose copy of the organization holds only what `CreateOrg` wrote, so
+        /// it judges the actor against this instead. Absent: read from this state's
+        /// own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// Undo `app_id`'s last upgrade within [`crate::types::UNDO_WINDOW_SECS`] of it
     /// (judged at `at`): an owner or admin of its organization, with passkey consent
@@ -6718,6 +7546,15 @@ pub enum SystemCmd {
         /// set once every node reads it ([`cluster_version::Feature::UndoToInstalledRelease`]).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         release_installed: bool,
+        /// The actor's standing in the organization (`Org::standing_of`),
+        /// read at propose from the organization's own shard (its tenant group
+        /// once the control plane is sharded): `apply` runs on the root group,
+        /// whose copy of the organization holds only what `CreateOrg` wrote, so
+        /// it judges the actor against this instead. Absent: read from this state's
+        /// own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     TransferApp {
         app_id: AppId,
@@ -6740,6 +7577,14 @@ pub enum SystemCmd {
         /// logged, which replays judging the owner without the team.
         #[serde(default)]
         owner_in_team: bool,
+        /// The app's organization as its own shard (its tenant group) holds it,
+        /// baked at propose: `apply` runs on the root group and cannot read
+        /// another shard, so it judges the owner's and the new owner's membership
+        /// against this rather than root's copy. Absent: read from this
+        /// state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        org: Option<Box<crate::types::Org>>,
     },
     /// Move an app instance to another organization, its data where it is:
     /// whoever manages it where it is now ([`SystemState::manages_app`]; a
@@ -6785,6 +7630,41 @@ pub enum SystemCmd {
         /// limits, as that release did.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         org_quotas: bool,
+        /// The move applies on the target organization's
+        /// tenant group, which holds neither the app nor its source: the app's
+        /// record, the source organization's record and its members' accounts,
+        /// read at propose from the source's tenant, so the target judges the
+        /// move whole; the source then lets the app go (`ReleaseApp`). Absent:
+        /// judged on this state's own records
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<Box<AppRecord>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<Box<Org>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        accounts: Vec<Account>,
+        /// Root's accounting the move is judged by, read at propose (root
+        /// holds it; the target's tenant does not): the file bytes the app
+        /// holds and the target pays for, and the compute runs of the app and
+        /// of the target's apps.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payer: Option<Box<MovePayer>>,
+    },
+    /// The second half of a `MoveApp`: the source
+    /// organization's tenant group lets app `app_id` go to `to_org`, once the
+    /// target applied the move. Carries the move's own consent, judged again
+    /// here against the source's records (the actor manages the app where it
+    /// is), so a node cannot take an app out of an organization without it.
+    /// Written by the node after the target applied the move
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    ReleaseApp {
+        app_id: AppId,
+        to_org: OrgId,
+        actor: AccountId,
+        #[serde(default)]
+        consent: Value,
+        #[serde(default)]
+        bring_members: bool,
     },
     DeleteApp {
         app_id: AppId,
@@ -6885,6 +7765,13 @@ pub enum SystemCmd {
         /// logged, which replays judging the owner without the team.
         #[serde(default)]
         owner_in_team: bool,
+        /// The app's organization from its own shard (its tenant group), baked
+        /// at propose so `apply` on the root group judges who may set access and
+        /// validates the grants against it, not root's copy. Absent: read from
+        /// this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        org: Option<Box<crate::types::Org>>,
     },
     /// A new account, with the session its sign-up opens. Carries the new
     /// passkey's assertion over [`account_args`] (`account:<id> /
@@ -6954,6 +7841,46 @@ pub enum SystemCmd {
         now: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         holder_proof: Option<crate::types::HolderProof>,
+        /// The session the reused token belongs to, so the write routes to that
+        /// session's group (sessions sharded, `shard::session_shard`). Absent
+        /// with the sharding off
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+    },
+    /// Node-written, never from a client: a session root opened (a sign-up's,
+    /// an account recovery's), put into its session group, where sessions live
+    /// once they shard. Keeps a record already there
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    PutSession {
+        hash: String,
+        record: RefreshRecord,
+        /// The token was exchanged already (root holds it among its exchanged
+        /// tokens, after a cluster was founded again from its backups): it goes
+        /// to the group's exchanged tokens, so a copy presented again is a
+        /// reuse there (`RefreshReused`), as it was before the backup.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        exchanged: bool,
+    },
+    /// Node-written after a sign-in's `CreateRefresh` applied on its session
+    /// group: its account's half on root — the passkey's last sign-in and the
+    /// activity entry
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    NoteSignIn {
+        record: RefreshRecord,
+    },
+    /// Node-written after `RevokeAllSessions` on root: revoke account `actor`'s
+    /// sessions held in session group `shard` as of `now` (an account's
+    /// sessions spread over every group, `shard::session_shard`)
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    RevokeShardSessions {
+        actor: AccountId,
+        now: u64,
+        shard: u32,
+        /// Only the sessions opened with this passkey (after `RemovePasskey`);
+        /// none: every session of the account.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passkey: Option<String>,
     },
     /// A passkey's counter moved: carries the assertion that moved it,
     /// which only the authenticator signs.
@@ -7276,6 +8203,15 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing in the organization (`Org::standing_of`),
+        /// read at propose from the organization's own shard (its tenant group
+        /// once the control plane is sharded): `apply` runs on the root group,
+        /// whose copy of the organization holds only what `CreateOrg` wrote, so
+        /// it judges the actor against this instead. Absent: read from this state's
+        /// own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// Bind a package signing key to an organization: the key's own
     /// signature over [`publisher_binding_message`] at the key's current
@@ -7325,6 +8261,16 @@ pub enum SystemCmd {
         /// The same statement, as the owner-side account's passkey consent.
         #[serde(default)]
         consent: Option<Value>,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read — its owner, the owner it is offered to, the
+        /// organizations holding deployer grants, the cluster's owner — read at
+        /// propose from each organization's own shard: `apply` runs on the root
+        /// group, whose copy of an organization holds only what `CreateOrg`
+        /// wrote, so it judges the actor against these (keyed by their own
+        /// `org_id`). Empty: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
     },
     /// End `deployer`'s grant: it installs nothing new; what it installed,
     /// and the apps running it, stay. Authorized as [`SystemCmd::GrantDeployer`]
@@ -7337,6 +8283,16 @@ pub enum SystemCmd {
         proof: Option<Value>,
         #[serde(default)]
         consent: Option<Value>,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read — its owner, the owner it is offered to, the
+        /// organizations holding deployer grants, the cluster's owner — read at
+        /// propose from each organization's own shard: `apply` runs on the root
+        /// group, whose copy of an organization holds only what `CreateOrg`
+        /// wrote, so it judges the actor against these (keyed by their own
+        /// `org_id`). Empty: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
     },
     /// The operator moves the cluster's deployments from `open` to `granted`
     /// (`cluster / __deployments_granted / {}`): once, never back. It changes
@@ -7403,6 +8359,16 @@ pub enum SystemCmd {
         /// ([`SystemState::keeps_recoverable`]); absent in an earlier entry.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         deployment_needs_recovery: bool,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read — its owner, the owner it is offered to, the
+        /// organizations holding deployer grants, the cluster's owner — read at
+        /// propose from each organization's own shard: `apply` runs on the root
+        /// group, whose copy of an organization holds only what `CreateOrg`
+        /// wrote, so it judges the actor against these (keyed by their own
+        /// `org_id`). Empty: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
     },
     /// Offer `package@version`, installed already, as `app` in `deployment`,
     /// adding the entry or moving it to another release of its package
@@ -7418,6 +8384,24 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
+        /// The organizations the offered release serves, each read from its own
+        /// shard (its tenant group) at propose, so `apply` on the root group can
+        /// judge whether the manager sees the release (a member of an
+        /// organization it serves) without reading another shard. Empty: the
+        /// check reads this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        serving: Vec<crate::types::Org>,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read — its owner, the owner it is offered to, the
+        /// organizations holding deployer grants, the cluster's owner — read at
+        /// propose from each organization's own shard: `apply` runs on the root
+        /// group, whose copy of an organization holds only what `CreateOrg`
+        /// wrote, so it judges the actor against these (keyed by their own
+        /// `org_id`). Empty: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
     },
     /// Remove `app` from `deployment` (`__withdraw_app / { app }`): refused
     /// while an instance created from the deployment runs its package. The
@@ -7428,6 +8412,16 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read — its owner, the owner it is offered to, the
+        /// organizations holding deployer grants, the cluster's owner — read at
+        /// propose from each organization's own shard: `apply` runs on the root
+        /// group, whose copy of an organization holds only what `CreateOrg`
+        /// wrote, so it judges the actor against these (keyed by their own
+        /// `org_id`). Empty: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
     },
     /// Register `origin` for `package`'s frontend, its ceremonies verified
     /// against `rp_id` (`package:{package} / __add_origin / { origin, rpId }`,
@@ -7489,6 +8483,16 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read — its owner, the owner it is offered to, the
+        /// organizations holding deployer grants, the cluster's owner — read at
+        /// propose from each organization's own shard: `apply` runs on the root
+        /// group, whose copy of an organization holds only what `CreateOrg`
+        /// wrote, so it judges the actor against these (keyed by their own
+        /// `org_id`). Empty: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
     },
     /// A manager of `to` accepts the offer of `deployment` to it made at `offered_at`
     /// (`deployment:{id} / __accept_deployment / { to, offeredAt }`): `to` becomes its
@@ -7501,6 +8505,16 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read — its owner, the owner it is offered to, the
+        /// organizations holding deployer grants, the cluster's owner — read at
+        /// propose from each organization's own shard: `apply` runs on the root
+        /// group, whose copy of an organization holds only what `CreateOrg`
+        /// wrote, so it judges the actor against these (keyed by their own
+        /// `org_id`). Empty: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
     },
     /// A manager of either side drops the offer of `deployment`
     /// (`deployment:{id} / __cancel_deployment_transfer / {}`).
@@ -7509,6 +8523,16 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read — its owner, the owner it is offered to, the
+        /// organizations holding deployer grants, the cluster's owner — read at
+        /// propose from each organization's own shard: `apply` runs on the root
+        /// group, whose copy of an organization holds only what `CreateOrg`
+        /// wrote, so it judges the actor against these (keyed by their own
+        /// `org_id`). Empty: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
     },
     /// Remove a deployment that offers nothing and no instance came from
     /// (`__delete_deployment / {}`). Its secret values go with it.
@@ -7517,6 +8541,16 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read — its owner, the owner it is offered to, the
+        /// organizations holding deployer grants, the cluster's owner — read at
+        /// propose from each organization's own shard: `apply` runs on the root
+        /// group, whose copy of an organization holds only what `CreateOrg`
+        /// wrote, so it judges the actor against these (keyed by their own
+        /// `org_id`). Empty: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
     },
     /// A manager of `deployment` sets its value of secret `name`, which a
     /// release it offers declares (`deployment:{id} / __set_secret / { name,
@@ -7537,6 +8571,16 @@ pub enum SystemCmd {
         /// offered releases alone, as before. Left out when `false`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         used: bool,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read — its owner, the owner it is offered to, the
+        /// organizations holding deployer grants, the cluster's owner — read at
+        /// propose from each organization's own shard: `apply` runs on the root
+        /// group, whose copy of an organization holds only what `CreateOrg`
+        /// wrote, so it judges the actor against these (keyed by their own
+        /// `org_id`). Empty: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
     },
     /// A manager removes the deployment's value of `name`
     /// (`deployment:{id} / __clear_secret / { name }`): its instances fall
@@ -7547,6 +8591,16 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read — its owner, the owner it is offered to, the
+        /// organizations holding deployer grants, the cluster's owner — read at
+        /// propose from each organization's own shard: `apply` runs on the root
+        /// group, whose copy of an organization holds only what `CreateOrg`
+        /// wrote, so it judges the actor against these (keyed by their own
+        /// `org_id`). Empty: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
     },
     /// The owner approves URL prefixes for a package's publisher to call out
     /// to, in an org's apps or their own outside one. `selection` is the latest release's declared
@@ -7561,6 +8615,24 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing (`Org::standing_of`) in the organization the
+        /// scope names and in every organization the package's releases serve,
+        /// read at propose from each one's own shard: `apply` runs on the root
+        /// group, whose copy of an organization holds only what `CreateOrg`
+        /// wrote, so it judges the actor, and which release it reads, against
+        /// these (keyed by their own `org_id`). Empty: read from this
+        /// state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
+        /// The newest release of the package the actor reads, as root's mirror
+        /// of every organization finds it at propose: an actor may read a
+        /// private release through an instance in another organization, which
+        /// this organization's tenant group (where it applies)
+        /// does not hold. Absent: none is read
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reads_version: Option<String>,
     },
     /// Turn egress off (`egress: false`) or back on for every app of an organization, or
     /// with `app` for that instance alone ([`crate::types::Org::egress_off`],
@@ -7577,6 +8649,15 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing in the organization (`Org::standing_of`),
+        /// read at propose from the organization's own shard (its tenant group
+        /// once the control plane is sharded): `apply` runs on the root group,
+        /// whose copy of the organization holds only what `CreateOrg` wrote, so
+        /// it judges the actor against this instead. Absent: read from this state's
+        /// own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// The owner deletes the organization: its teams, invites and apps go
     /// with it. Logged with the owner's passkey consent.
@@ -7585,6 +8666,126 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+    },
+    /// Node-written, never from a client: seeds an organization's own record and
+    /// a projection of its members' account identity (their passkeys) into the
+    /// organization's tenant group when the node forms it, so the tenant group
+    /// can authorize its own commands from the log alone — `consent_of` reads the
+    /// member passkeys this carries. Applied only on the matching tenant machine,
+    /// and idempotent (re-seeding is a no-op). The tenant-sharding backbone
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    SeedTenant {
+        org: Box<crate::types::Org>,
+        members: Vec<crate::types::Account>,
+        /// Where the tenant's own app group ids start
+        /// (`shard::tenant_app_groups`): its `next_group` counts up from here.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        app_groups_from: u64,
+        /// The organization's apps root holds when the tenant forms (an
+        /// organization imported with its apps, `ImportHolder`): the tenant is
+        /// authoritative for them from here on.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        apps: Vec<crate::types::AppRecord>,
+    },
+    /// Node-written, never from a client, once: what a cluster founded again
+    /// from its backups puts back into an organization's tenant group after
+    /// seeding it from root's mirror (`SeedTenant`), which holds neither: its
+    /// pending invites and the proofs it had used, as the tenant's own backup
+    /// held them (`Node::refound`). Trusted at the same attestation boundary as
+    /// the seed; idempotent (an invite already there is kept).
+    RestoreTenant {
+        org: OrgId,
+        invites: Vec<(String, Invite)>,
+        used_proofs: Vec<String>,
+    },
+    /// Node-written, never from a client: brings an organization's tenant group
+    /// to the cluster-wide marks its root group logged — the cluster version and
+    /// the marks that switch rules on from a log position (`current_rules_from`,
+    /// `session_proofs_from`) or for good (`attributes_by_release`,
+    /// `expires_proofs`). `apply` judges an entry by the marks logged before it
+    /// on its own log, and a tenant group's log is not root's, so without this a
+    /// tenant applies every command under the earliest rules. The tenant's
+    /// leader writes it whenever the tenant lags root's marks; a mark only ever
+    /// rises, and an index mark starts at this entry's own index on the tenant's
+    /// log. Applied only on a tenant machine
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    SyncTenantMarks {
+        org: OrgId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cluster_version: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        current_rules: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        session_proofs: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        attributes_by_release: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        expires_proofs: bool,
+        /// For a session group (`shard::session_group`) rather than a tenant.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<u32>,
+    },
+    /// Node-written, never from a client: brings organization `org`'s tenant
+    /// replica of root's cluster-wide registries (packages, bundles, the fleet,
+    /// governance, quotas, deployments) to root's records as of root index
+    /// `through`, computed against the replica as of `base` (refused unless the
+    /// replica is still there). Applied only on a tenant machine
+    /// (`tenant_sync`; <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    SyncTenantRoot {
+        org: OrgId,
+        base: u64,
+        through: u64,
+        #[serde(default)]
+        records: Vec<tenant_sync::RootRecord>,
+        /// For a session group (`shard::session_group`) rather than a tenant:
+        /// the accounts its session commands name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<u32>,
+    },
+    /// Node-written, never from a client: brings root's mirror of organization
+    /// `org`'s records (its organization record, its apps and their invites) to
+    /// its tenant group's as of tenant index `through`, computed against the
+    /// mirror as of `base` (refused unless the mirror is still there). Applied
+    /// only on root (`tenant_sync`;
+    /// <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    MirrorTenant {
+        org: OrgId,
+        base: u64,
+        through: u64,
+        #[serde(default)]
+        records: Vec<tenant_sync::TenantRecord>,
+    },
+    /// Node-written, never from a client: system-family groups (tenant and
+    /// session groups) a node initialized, recorded on root so no node ever
+    /// initializes them again (`SystemState::formed_groups`).
+    MarkGroupsFormed {
+        groups: Vec<u64>,
+    },
+    /// Node-written, never from a client: the voters system-family group `group` is founded
+    /// with (`SystemState::founding`). The first one logged for a group not yet formed
+    /// holds; any later one changes nothing.
+    FoundGroup {
+        group: u64,
+        voters: Vec<u64>,
+    },
+    /// Record an organization invite in the root routing directory
+    /// ([`SystemState::invite_org`]): `invite_key` belongs to `org`. Written to
+    /// the root group alongside the `CreateInvite` that stores the invite on the
+    /// org's tenant group, so the redeem path can find the invite's tenant from
+    /// the token alone. Carries no authority — the redemption is authorized on
+    /// the tenant against its own invite record
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    BindInvite {
+        invite_key: String,
+        org: OrgId,
+    },
+    /// Drop `invite_key` from the root routing directory once its invite is used up or
+    /// revoked on `org`'s tenant group (`Node::unbind_if_spent`); a key bound to another
+    /// organization is left. Carries no authority, as `BindInvite`
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    UnbindInvite {
+        invite_key: String,
+        org: OrgId,
     },
     SetOrgMetadata {
         org: OrgId,
@@ -7636,6 +8837,12 @@ pub enum SystemCmd {
         /// logged, which replays judging the owner without the team.
         #[serde(default)]
         owner_in_team: bool,
+        /// The app's organization from its own shard (its tenant group), baked
+        /// at propose so `apply` on root judges owner and admin against it.
+        /// Absent: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        org: Option<Box<crate::types::Org>>,
     },
     SetPasskeyLabel {
         account: AccountId,
@@ -7684,10 +8891,32 @@ pub enum SystemCmd {
         /// cluster version brings the rule ([`SystemState::cluster_brings`]).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         owner_approves: bool,
+        /// A publisher's run covers instances in many organizations, which
+        /// the publisher's tenant group (where the run applies)
+        /// does not hold: the apps it covers, as root's mirror finds them at
+        /// propose ([`SystemState::published_run_apps`]). Absent: the
+        /// apps this state holds
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        published: Option<Vec<AppId>>,
     },
     FinishUpgradeRun {
         org: OrgId,
         run_id: String,
+    },
+    /// Node-written: record on run `run_id` of organization `org` how one of
+    /// its apps in **another** organization fared (`error`: why it failed;
+    /// none: done). That app's upgrade applies on its own
+    /// organization's tenant group, which notes it only on its copy of the run;
+    /// the run's own tenant learns it from this. Applied only where the run is
+    /// and the app is one of it
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    NoteRunOutcome {
+        org: OrgId,
+        run_id: String,
+        app_id: AppId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<Value>,
     },
     /// An account names an app (`Some`) or drops the name (`None`).
     SetAlias {
@@ -7703,6 +8932,14 @@ pub enum SystemCmd {
         /// The actor's passkey consent over it ([`crate::proof`]).
         #[serde(default)]
         consent: Value,
+        /// The account's identity (its passkeys), read from the root account
+        /// directory at propose: this applies on the
+        /// organization's tenant group, which holds only its members' accounts
+        /// (`SeedTenant`), so it registers a new member from the entry, as
+        /// `RedeemInvite` registers its redeemer. Absent: none is registered
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<Box<Account>>,
     },
     /// Remove a member, or (`account == actor`) leave.
     RemoveOrgMember {
@@ -7899,6 +9136,22 @@ pub enum SystemCmd {
         now: u64,
         #[serde(default)]
         signature: String,
+        /// The organization this invite belongs to, resolved at propose from the
+        /// root `invite_org` directory so the command routes to that org's tenant
+        /// group (the invite record and the membership both live there). Absent
+        /// when the directory names none: it then routes to root
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        org: Option<OrgId>,
+        /// The redeemer's account identity (its passkeys), read from the root
+        /// account directory at propose and carried so the tenant group can
+        /// register the new member from the entry alone — the redeemer is not yet
+        /// a seeded member, so the tenant does not hold their account. Trusted at
+        /// the same attestation boundary as the tenant seed's member projection;
+        /// the redemption itself is authorized by the bearer token, re-verified
+        /// on the tenant against its own invite record.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        redeemer: Option<Box<Account>>,
         /// A redemption that changes nothing for `account` (a member at the
         /// invite's role or above, in every team it names) spends no use.
         /// Absent (`false`) in a redemption an earlier release logged:
@@ -8157,15 +9410,77 @@ pub struct SystemMachine {
     /// messages of every app group ([`routing`]); dropped whenever `state`
     /// changes through [`Machine::apply`] or [`Machine::restore`].
     routing: routing::Routing,
+    /// Which shard this machine is: the cluster-wide `Root` (group 1), or an
+    /// organization's `Tenant` group. `apply` judges each command against this —
+    /// a command routes to, and so applies on, exactly the shard that owns it
+    /// ([`SystemCmd::shard_in`]); one that reaches the wrong shard is a routing bug,
+    /// refused rather than applied. Defaults to `Root`.
+    role: shard::ShardId,
+    /// Unit tests only: a machine made with `default()` applies every shard's
+    /// commands, so one machine exercises every area's rules; one made with
+    /// [`Self::new`] checks its role as a node's does.
+    #[cfg(test)]
+    every_shard: EveryShard,
+}
+
+/// Whether a unit test's machine applies every shard's commands (see
+/// `SystemMachine::every_shard`): yes unless it was made for a role.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+struct EveryShard(bool);
+
+#[cfg(test)]
+impl Default for EveryShard {
+    fn default() -> Self {
+        Self(true)
+    }
 }
 
 impl SystemMachine {
-    /// The system machine of the cluster named `cluster`.
+    /// The system machine of the cluster named `cluster`, serving `role`.
     #[must_use]
-    pub fn new(cluster: String) -> Self {
+    pub(crate) fn new(cluster: String, role: shard::ShardId) -> Self {
+        let state = SystemState {
+            own_org: role.tenant_org(),
+            ..SystemState::default()
+        };
         Self {
             cluster,
+            state,
+            role,
+            #[cfg(test)]
+            every_shard: EveryShard(false),
             ..Self::default()
+        }
+    }
+
+    /// The root group's machine of the cluster named `cluster`: what group 1, the system
+    /// group, applies with (the fuzz targets drive it).
+    #[must_use]
+    pub fn root(cluster: String) -> Self {
+        Self::new(cluster, shard::ShardId::Root)
+    }
+
+    /// Unit tests only: the machine of the cluster named `cluster` that applies
+    /// every shard's commands, as `default()`'s does.
+    #[cfg(test)]
+    pub(crate) fn every_shard(cluster: &str) -> Self {
+        Self {
+            cluster: cluster.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether `apply` checks that a command routed to this machine's role
+    /// (always, but for a unit test's `default()` machine).
+    const fn checks_its_shard(&self) -> bool {
+        #[cfg(test)]
+        {
+            !self.every_shard.0
+        }
+        #[cfg(not(test))]
+        {
+            true
         }
     }
 
@@ -8227,6 +9542,29 @@ impl SystemMachine {
     /// is new work its scope has lost ([`Self::new_work_refusal`]), else by its
     /// own rules. The proof is spent only when the command applies.
     fn run(&mut self, mut cmd: SystemCmd) -> Result<Value, Rejection> {
+        // This command routed to this shard, so this shard owns it: one that
+        // reaches the wrong system shard is a routing bug, refused not applied
+        // ([`SystemCmd::shard_in`]). `SeedTenant` and the sync commands are the
+        // node's own, written straight to the group they keep in step.
+        // On a tenant, a command for an app (or invite) it does not hold is its
+        // own still, and is refused by its own rules (`no such app`).
+        let mut routed = cmd.shard_in(&self.state);
+        if let (shard::ShardId::Tenant(org), shard::ShardId::Root) = (&self.role, &routed) {
+            if cmd.on_tenant() {
+                routed = shard::ShardId::Tenant(org.clone());
+            }
+        }
+        if self.checks_its_shard()
+            && !matches!(
+                cmd,
+                SystemCmd::SeedTenant { .. }
+                    | SystemCmd::SyncTenantMarks { .. }
+                    | SystemCmd::SyncTenantRoot { .. }
+            )
+            && routed != self.role
+        {
+            return Err("this command reached the wrong system shard".into());
+        }
         // From the mark on, a flag naming an older rule is no choice of the
         // proposer's: this release's nodes always set it.
         if self.state.holds_current_rules(self.index) {
@@ -8435,6 +9773,7 @@ impl Machine for SystemMachine {
         } else {
             serde_json::from_slice(data)?
         };
+        self.state.own_org = self.role.tenant_org();
         crate::metrics::system_state_bytes(data.len());
         self.routing.forget();
         Ok(())

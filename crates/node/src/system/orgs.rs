@@ -207,6 +207,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             role,
             actor,
             consent,
+            ..
         } => org_consent(
             proofs,
             actor,
@@ -577,10 +578,102 @@ pub(super) fn prejudge(s: &SystemState, cmd: &SystemCmd) -> Result<(), Rejection
 /// `CreateTeam`, `SetTeamMember`, `UpdateTeam`) goes whole to its function,
 /// which takes its fields by name.
 pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Rejection> {
+    match cmd {
+        SystemCmd::SyncTenantMarks { .. } => return sync_tenant_marks(m, cmd),
+        SystemCmd::MarkGroupsFormed { groups } => {
+            if m.role != crate::system::shard::ShardId::Root {
+                return Err("formed groups are recorded only on root".into());
+            }
+            for g in &groups {
+                let _done = m.state.founding.remove(g);
+            }
+            m.state.formed_groups.extend(groups);
+            return Ok(Value::Null);
+        }
+        SystemCmd::FoundGroup { group, voters } => {
+            if m.role != crate::system::shard::ShardId::Root {
+                return Err("founding voters are recorded only on root".into());
+            }
+            if !m.state.formed_groups.contains(&group) && !voters.is_empty() {
+                let _first = m.state.founding.entry(group).or_insert(voters);
+            }
+            return Ok(Value::Null);
+        }
+        SystemCmd::SyncTenantRoot {
+            base,
+            through,
+            records,
+            ..
+        } => {
+            let own = match m.role.clone() {
+                crate::system::shard::ShardId::Tenant(own) => own,
+                // A session group holds no organization of its own.
+                crate::system::shard::ShardId::Session(_) => String::new(),
+                crate::system::shard::ShardId::Root => {
+                    return Err("root's registries are synced only into a tenant group".into());
+                }
+            };
+            super::tenant_sync::apply_sync(&mut m.state, &own, base, through, records)?;
+            return Ok(Value::Null);
+        }
+        SystemCmd::MirrorTenant {
+            org,
+            base,
+            through,
+            records,
+        } => {
+            if m.role != crate::system::shard::ShardId::Root {
+                return Err("a tenant's records are mirrored only on root".into());
+            }
+            super::tenant_sync::apply_mirror(&mut m.state, &org, base, through, records)?;
+            return Ok(Value::Null);
+        }
+        _ => {}
+    }
     let state = &mut m.state;
     match cmd {
         cmd @ SystemCmd::CreateOrg { .. } => create_org(state, cmd),
         SystemCmd::DeleteOrg { org, actor, .. } => delete_org(state, &org, &actor),
+        SystemCmd::RestoreTenant {
+            org,
+            invites,
+            used_proofs,
+        } => {
+            if m.role == crate::system::shard::ShardId::Root {
+                return Err("a tenant's records are restored only on its tenant group".into());
+            }
+            for (key, invite) in invites.into_iter().filter(|(_, i)| i.org == org) {
+                let _kept = state.invites.entry(key).or_insert(invite);
+            }
+            state.used_proofs.extend(used_proofs);
+            Ok(Value::Null)
+        }
+        SystemCmd::SeedTenant {
+            org,
+            members,
+            app_groups_from,
+            apps,
+        } => {
+            // The tenant's app groups count up from its own block; a re-seed
+            // never moves the counter back.
+            state.next_group = state.next_group.max(app_groups_from);
+            if !state.orgs.contains_key(&org.org_id) {
+                for app in apps.into_iter().filter(|a| a.org == org.org_id) {
+                    let _kept = state.apps.entry(app.app_id.clone()).or_insert(app);
+                }
+            }
+            seed_tenant(state, *org, members)
+        }
+        SystemCmd::BindInvite { invite_key, org } => {
+            let _prev = state.invite_org.insert(invite_key, org);
+            Ok(Value::Null)
+        }
+        SystemCmd::UnbindInvite { invite_key, org } => {
+            if state.invite_org.get(&invite_key) == Some(&org) {
+                let _gone = state.invite_org.remove(&invite_key);
+            }
+            Ok(Value::Null)
+        }
         SystemCmd::RenameOrg {
             org, name, actor, ..
         } => rename_org(state, org, name, &actor),
@@ -600,8 +693,21 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             account,
             role,
             actor,
+            member,
             ..
-        } => set_org_role(state, &org, account, role, &actor),
+        } => {
+            // On a tenant group a new member's account is not yet in the shard:
+            // the proposer carries it from the root directory (`member`);
+            // register it, as `RedeemInvite` registers its redeemer, so the
+            // account is known here and the member's later tenant commands
+            // verify. Trusted at the seed's attestation boundary; the change
+            // itself is authorized by the actor's consent
+            // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+            if let Some(member) = member.filter(|m| m.account_id == account) {
+                let _kept = state.accounts.entry(account.clone()).or_insert(*member);
+            }
+            set_org_role(state, &org, account, role, &actor)
+        }
         SystemCmd::RemoveOrgMember {
             org,
             account,
@@ -679,8 +785,22 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             now,
             free_when_unchanged,
             clamp_grants,
+            redeemer,
             ..
         } => {
+            // On a tenant group the redeemer is, by definition, not yet a member,
+            // so the shard does not hold their account. The proposer carries it
+            // from the root directory (`redeemer`); register it here, as the
+            // tenant seed registers an existing member, so `check_known_account`
+            // passes and the new member's later tenant commands verify. Trusted
+            // at the seed's attestation boundary; the redemption itself was
+            // authorized against the tenant's own invite record
+            // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+            if let Some(redeemer) = redeemer {
+                if redeemer.account_id == account {
+                    let _kept = state.accounts.entry(account.clone()).or_insert(*redeemer);
+                }
+            }
             check_known_account(state, &account)?;
             let org = state.redeem_org_invite(
                 &invite_key,
@@ -778,13 +898,123 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
     // are made under a new organization's default; a refused team removes the org.
     let _prev = state.orgs.insert(org_id.clone(), org);
     let Some(package) = app_team else {
+        bind_tenant_group(state, &org_id);
         set_new_orgs_default(state, &org_id, capabilities);
         return Ok(json!(OrgCreated {
             org_id,
             team_id: None
         }));
     };
-    make_app_team(state, &org_id, package, &actor, capabilities)
+    // `make_app_team` removes the org when it refuses the team, so bind the
+    // tenant group only once it has succeeded — never leaving a binding for an
+    // org that was rolled back.
+    let created = make_app_team(state, &org_id, package, &actor, capabilities)?;
+    bind_tenant_group(state, &org_id);
+    Ok(created)
+}
+
+/// Allocate and record an organization's tenant group: the Raft group its own
+/// control plane lives in once the system group is sharded by tenant. The id
+/// comes from the dedicated tenant range ([`shard::TENANT_GROUP_BASE`]) through a
+/// monotonic counter, so it never shifts an app group id and is never reused
+/// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+/// Seed an organization's own record and a projection of its members' account
+/// identity into its tenant group. Applied only on the organization's tenant
+/// machine (the node writes it to that group alone), and idempotent: a member
+/// or the org already present is left as it is, so a re-seed on a later node
+/// reconcile changes nothing. The member projection carries each member's
+/// passkeys so the tenant can verify that member's consent from the log alone
+/// (`Proofs::consent_of`), the identity the root account directory holds
+/// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+fn seed_tenant(
+    state: &mut SystemState,
+    org: crate::types::Org,
+    members: Vec<crate::types::Account>,
+) -> Result<Value, Rejection> {
+    let _kept = state.orgs.entry(org.org_id.clone()).or_insert(org);
+    for account in members {
+        let _kept = state
+            .accounts
+            .entry(account.account_id.clone())
+            .or_insert(account);
+    }
+    Ok(Value::Null)
+}
+
+/// Raise a tenant machine's cluster-wide marks to those `SyncTenantMarks`
+/// carries ([`SystemCmd::SyncTenantMarks`]): the cluster version only ever
+/// rises, and an index mark not yet set starts at this entry.
+fn sync_tenant_marks(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Rejection> {
+    let SystemCmd::SyncTenantMarks {
+        cluster_version,
+        current_rules,
+        session_proofs,
+        attributes_by_release,
+        expires_proofs,
+        ..
+    } = cmd
+    else {
+        // SAFETY: `apply` sends only a `SyncTenantMarks` here.
+        unreachable!("sync_tenant_marks applies a SyncTenantMarks")
+    };
+    if m.role == crate::system::shard::ShardId::Root {
+        return Err("a tenant's marks are synced only on its tenant group".into());
+    }
+    let index = m.index;
+    let state = &mut m.state;
+    if let Some(v) = cluster_version {
+        let newer = state
+            .cluster_version
+            .as_deref()
+            .is_none_or(|held| compare_versions(held, &v) == std::cmp::Ordering::Less);
+        if newer {
+            state.cluster_version = Some(v);
+        }
+    }
+    if current_rules && state.current_rules_from.is_none() {
+        state.current_rules_from = Some(index);
+    }
+    if session_proofs && state.session_proofs_from.is_none() {
+        state.session_proofs_from = Some(index);
+    }
+    state.attributes_by_release |= attributes_by_release;
+    state.expires_proofs |= expires_proofs;
+    Ok(Value::Null)
+}
+
+/// Whether a tenant state lags `root`'s cluster-wide marks
+/// ([`SystemCmd::SyncTenantMarks`]), and the command that brings it level.
+pub(crate) fn tenant_marks_lag(
+    org: &str,
+    tenant: &SystemState,
+    root: &SystemState,
+) -> Option<SystemCmd> {
+    let version_behind = match (&tenant.cluster_version, &root.cluster_version) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(held), Some(v)) => compare_versions(held, v) == std::cmp::Ordering::Less,
+    };
+    let behind = version_behind
+        || (root.current_rules_from.is_some() && tenant.current_rules_from.is_none())
+        || (root.session_proofs_from.is_some() && tenant.session_proofs_from.is_none())
+        || (root.attributes_by_release && !tenant.attributes_by_release)
+        || (root.expires_proofs && !tenant.expires_proofs);
+    behind.then(|| SystemCmd::SyncTenantMarks {
+        session: None,
+        org: org.to_owned(),
+        cluster_version: root.cluster_version.clone(),
+        current_rules: root.current_rules_from.is_some(),
+        session_proofs: root.session_proofs_from.is_some(),
+        attributes_by_release: root.attributes_by_release,
+        expires_proofs: root.expires_proofs,
+    })
+}
+
+pub(super) fn bind_tenant_group(state: &mut SystemState, org_id: &str) {
+    use crate::system::shard;
+    let gid = state.next_tenant_group.max(shard::TENANT_GROUP_BASE);
+    state.next_tenant_group = gid + 1;
+    state.tenant_groups.insert(org_id.to_owned(), gid);
 }
 
 /// The account exists.
@@ -888,7 +1118,13 @@ fn delete_org(state: &mut SystemState, org: &str, actor: &str) -> Result<Value, 
         return Err(OWNS_A_DEPLOYMENT);
     }
     let _gone = state.orgs.remove(org);
+    // Drop the org's tenant-group binding; its id is never reused
+    // (`next_tenant_group` stays monotonic), so no new group can alias it.
+    let _unbound = state.tenant_groups.remove(org);
     state.invites.retain(|_, invite| invite.org != org);
+    // Its invites' routing entries go too: a token of a deleted organization
+    // finds no tenant to redeem on.
+    state.invite_org.retain(|_, o| o != org);
     unbind_publishers(state, org);
     let apps: Vec<String> = state
         .apps
@@ -1686,7 +1922,7 @@ fn set_org_settings(
     settings: &OrgSettings,
     actor: &str,
 ) -> Result<Value, Rejection> {
-    if !state.is_org_admin(org, actor) {
+    if !state.is_org_admin_self(org, actor) {
         return Err(ONLY_ADMINS_CHANGE_SETTINGS);
     }
     if settings.is_empty() {
@@ -1717,7 +1953,7 @@ fn revoke_invite(
     if invite.org != org {
         return Err(INVITE_GONE.into());
     }
-    if !state.sees_invite(invite, actor) {
+    if !state.sees_invite_self(invite, actor) {
         return Err(ONLY_CREATOR_OR_MANAGERS_REVOKE_ORG_INVITE);
     }
     let _gone = state.invites.remove(invite_key);

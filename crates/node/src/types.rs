@@ -1663,6 +1663,53 @@ pub struct OutboundApproval {
 }
 
 impl Org {
+    /// The part of this organization that judges `accounts`' standing in it:
+    /// their roles and organization-wide capabilities ([`Self::role`],
+    /// [`Self::org_caps`]), the default capabilities, and nothing else — no
+    /// teams, metadata, approvals or policies. A governance command that
+    /// applies on the root group carries this, read at propose from the
+    /// organization's tenant group (where its membership lives once the control
+    /// plane is sharded), so `apply` judges the actor against it rather than
+    /// root's copy; projecting only the accounts judged keeps the entry small
+    /// whatever the organization's size
+    /// ([design note](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md)).
+    #[must_use]
+    pub fn standing_of<'a>(&self, accounts: impl IntoIterator<Item = &'a str>) -> Self {
+        let accounts: std::collections::BTreeSet<&str> = accounts.into_iter().collect();
+        Self {
+            org_id: self.org_id.clone(),
+            name: String::new(),
+            members: self
+                .members
+                .iter()
+                .filter(|(a, _)| accounts.contains(a.as_str()))
+                .map(|(a, r)| (a.clone(), *r))
+                .collect(),
+            teams: BTreeMap::new(),
+            default_capabilities: self.default_capabilities,
+            capabilities: self
+                .capabilities
+                .iter()
+                .filter(|(a, _)| accounts.contains(a.as_str()))
+                .map(|(a, c)| (a.clone(), *c))
+                .collect(),
+            approved_releases: std::collections::BTreeSet::new(),
+            outbound_approvals: BTreeMap::new(),
+            metadata: serde_json::Value::Null,
+            member_metadata: BTreeMap::new(),
+            upgrade_runs: BTreeMap::new(),
+            recovery: None,
+            all_apps: std::collections::BTreeSet::new(),
+            personal: self.personal,
+            allow_guests: self.allow_guests,
+            allow_public_links: self.allow_public_links,
+            egress_off: false,
+            upgrade_policy: None,
+            app_upgrade_policies: BTreeMap::new(),
+            pending_upgrades: BTreeMap::new(),
+        }
+    }
+
     #[must_use]
     pub fn role(&self, account: &str) -> Option<OrgRole> {
         self.members.get(account).copied()

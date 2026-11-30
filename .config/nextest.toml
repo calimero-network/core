@@ -68,11 +68,12 @@ filter = """binary_id(calimero-log::cluster) & (
 slow-timeout = { period = "15s", terminate-after = 3 }
 
 [[profile.ci.overrides]]
-# slowest 24 s
+# slowest 24 s (the chain-budget test: 18-20 s alone, past 30 s on a loaded runner)
 filter = """binary_id(calimero-node::it) & (
     test(=cluster::a_cluster_started_on_one_node_grows_and_survives_losing_it)
     | test(=cluster::presence_reaches_every_node_and_expires)
     | test(=cluster::the_deployment_decides_who_upgrades_and_users_can_prove_it)
+    | test(=component_cluster::an_app_that_xcalls_itself_stops_at_the_chain_budget)
 )"""
 slow-timeout = { period = "15s", terminate-after = 3 }
 
