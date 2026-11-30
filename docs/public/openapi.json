@@ -18259,7 +18259,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "Remove a node",
-        "description": "One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
+        "description": "One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group has not yet followed the system voters (a reconcile after the last membership change): nothing is removed, and the same request succeeds once they have, within a reconcile.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
         "security": [
           {
             "opsToken": []
@@ -18375,6 +18375,19 @@
                 "$ref": "#/components/schemas/OperatorSignatureRequired"
               }
             }
+          },
+          "503": {
+            "description": "`UNAVAILABLE`: the cluster cannot answer now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAVAILABLE"
+            ]
           }
         }
       }
