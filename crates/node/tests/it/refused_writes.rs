@@ -14,23 +14,27 @@ use crate::harness;
 
 use harness::{home_org, kv_wasm, signed_up, typed, wire, Cluster};
 
-/// The highest system log index any node holds.
-fn last_log(c: &Cluster) -> u64 {
-    c.nodes
-        .iter()
-        .flatten()
-        .map(|r| r.node.system.status().last_log.unwrap_or(0))
-        .max()
-        .unwrap_or(0)
+/// The highest index each log of the system family holds on any node: root's, the session
+/// groups' (summed per node), and organization `org`'s tenant group's, where its commands apply
+/// since the control plane was sharded. A refused write proposed to any of them shows here.
+fn last_log(c: &Cluster, org: &str) -> [u64; 3] {
+    let most = |f: &dyn Fn(&calimero_node::Node) -> u64| {
+        c.nodes.iter().flatten().map(|r| f(&r.node)).max().unwrap_or(0)
+    };
+    [
+        most(&|n| n.system.status().last_log.unwrap_or(0)),
+        most(&|n| n.session_log_entries()),
+        most(&|n| n.tenant_last_log(org).unwrap_or(0)),
+    ]
 }
 
-/// The system log index once nothing has been appended for half a second.
-async fn settled(c: &Cluster) -> u64 {
-    let mut last = last_log(c);
+/// [`last_log`] once nothing has been appended for half a second.
+async fn settled(c: &Cluster, org: &str) -> [u64; 3] {
+    let mut last = last_log(c, org);
     let mut since = Instant::now();
     while since.elapsed() < Duration::from_millis(500) {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let now = last_log(c);
+        let now = last_log(c, org);
         if now != last {
             (last, since) = (now, Instant::now());
         }
@@ -75,7 +79,8 @@ fn said<T>(answer: Result<T, Error>) -> String {
 
 /// An account with no role anywhere is refused every system write it tries on
 /// another account's organization and instance, and none of them is proposed:
-/// the system log does not grow.
+/// no log of the system family grows, root's, the session groups' or the
+/// organization's tenant group's (where its metadata, member and team commands apply).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_refused_system_write_costs_no_log_entry() {
     let c = Cluster::start(3).await;
@@ -98,7 +103,11 @@ async fn a_refused_system_write_costs_no_log_entry() {
         .to_owned();
     let app = instance(&alice, &org).await;
 
-    let before = settled(&c).await;
+    let before = settled(&c, &org).await;
+    assert!(
+        before[2] > 0,
+        "organization {org} has a tenant group whose log this test watches"
+    );
     let mut answers: Vec<(&str, String)> = vec![
         (
             "org metadata",
@@ -178,9 +187,9 @@ async fn a_refused_system_write_costs_no_log_entry() {
         assert_eq!(answer == "ok", owner_noop, "{what}: {answer}");
     }
     assert_eq!(
-        last_log(&c),
+        settled(&c, &org).await,
         before,
-        "refused or empty writes reached the system log: {answers:#?}"
+        "refused or empty writes reached a log of the system family ([root, sessions, tenant]): {answers:#?}"
     );
 }
 

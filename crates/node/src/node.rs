@@ -2639,6 +2639,15 @@ impl Node {
             .sum()
     }
 
+    /// Test hook: the last entry of organization `org`'s tenant group's log on this node
+    /// (`None` when this node does not host it): where that organization's writes go.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn tenant_last_log(&self, org: &str) -> Option<u64> {
+        self.hosted_tenant(org)
+            .map(|g| g.status().last_log.unwrap_or(0))
+    }
+
     /// Test hook: the organization app `app` belongs to as organization
     /// `org`'s tenant group holds it on this node — `None` when this node does
     /// not host that tenant or the tenant does not hold the app.
