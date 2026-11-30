@@ -226,6 +226,34 @@ impl Drop for AutoUpdatePass {
     }
 }
 
+/// Nodes whose strong views' read-index rounds ask a node of the test's choosing, by public
+/// URL: the URL they ask, and how long a round holds its turn before it asks.
+static MISLED_READ_ROUNDS: Mutex<Vec<(String, String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make each read-index round of the strong views on the node at `public_url`
+/// (`Node::app_read_round`) hold its turn for `delay`, then ask the node at `leader_url` for
+/// the read index, as a replica does that still believes `leader_url` leads in a leadership
+/// change. Two nodes misled toward each other forward their rounds to each other. `None`
+/// lifts it.
+pub fn mislead_read_rounds(public_url: &str, leader: Option<(&str, Duration)>) {
+    if let Ok(mut m) = MISLED_READ_ROUNDS.lock() {
+        m.retain(|(u, ..)| u != public_url);
+        if let Some((leader_url, delay)) = leader {
+            m.push((public_url.to_owned(), leader_url.to_owned(), delay));
+        }
+    }
+}
+
+/// The leader and delay [`mislead_read_rounds`] set for the node at `public_url`.
+pub(crate) fn misled_read_round(public_url: &str) -> Option<(String, Duration)> {
+    MISLED_READ_ROUNDS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, ..)| u == public_url)
+        .map(|(_, l, d)| (l.clone(), *d))
+}
+
 /// How far update decisions' times run ahead of the clock ([`shift_update_clock`]).
 static UPDATE_CLOCK_SHIFT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 

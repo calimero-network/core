@@ -3977,6 +3977,13 @@ impl Node {
                     let _prev = self
                         .app_read_rounds
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    #[cfg(feature = "testing")]
+                    if let Some((leader, delay)) =
+                        crate::testing::misled_read_round(&self.config.public_url)
+                    {
+                        tokio::time::sleep(delay).await;
+                        return self.app_read_index(&leader, app_id).await;
+                    }
                     match g.read_strong(|_, applied| applied).await {
                         Ok(i) => Some(i),
                         Err(WriteError::NotLeader {

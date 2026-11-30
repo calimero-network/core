@@ -198,6 +198,12 @@ the system group's: a view takes the answer of a round begun after it arrived, n
 under way (that round could predate a write the view must see), so it stays linearizable.
 A leader answering `internal/app/index` shares its rounds the same way, across the replicas
 asking.
+A replica that does not lead answers `internal/app/index` `421` before it joins its rounds: in a
+leadership change two replicas can each believe the other leads, and each one's round, forwarded
+to the other, would wait on the other's round until the forward's timeout (5 s). The test hook
+`testing::mislead_read_rounds` makes two replicas do that, and their strong views still answer
+within `read_wait` (`strong_reads::replicas_forwarding_rounds_to_each_other_answer_within_read_wait`;
+5.3 s without the early `421`).
 No lease: every view waits for a round of its own or one it joined.
 `Node::app_read_rounds` counts the rounds; with 32 strong views sent together, through the leader
 or through a follower, they are fewer than 32 (`strong_reads::strong_views_sent_together_share_read_index_rounds`;
