@@ -168,18 +168,30 @@ bundle needs no origin here.
 
 ## cloud
 
-Calimero Cloud's manager API (mdma). Its organizations and clusters take a
-console session (Google sign-in): `cloud login` checks and keeps the session
-token a signed-in console sends, in `{home}/meroctl/cloud.json` (mode `0600`),
-and saves the fresh one the manager sends back on each answer
-(`X-MDMA-Session-Refresh`). No node. The manager (and, for `app publish`, the
+Calimero Cloud's manager API (mdma). It takes one of two credentials, which
+`cloud login` checks and keeps in `{home}/meroctl/cloud.json` (mode `0600`):
+
+- a **console session** (Google sign-in), the token a signed-in console sends;
+  meroctl saves the fresh one the manager sends back on each answer
+  (`X-MDMA-Session-Refresh`);
+- an **organization API key** (`ck_live_…`) for an agent or CI, made with
+  `cloud keys create`. It acts only in its organization and within its scopes,
+  never renews, and is refused (`401`) on a route the manager keeps for a
+  person, such as making keys. `CALIMERO_CLOUD_API_KEY` uses one without
+  `login` and wins over what is saved; nothing is written.
+
+No node. The manager (and, for `app publish`, the
 registry) is called at `/api/...` only; one that serves nothing but
 `/api/v2/...` answers `404`.
 
 | Command | Route | Meaning |
 | --- | --- | --- |
 | `cloud login --token TOKEN [--url URL]` | `GET /api/orgs` | Check and keep the session. `CALIMERO_CLOUD_TOKEN` and `CALIMERO_CLOUD_URL` (default `https://cloud.calimero.network`) work too. |
-| `cloud logout` | | Forget the saved session. |
+| `cloud login --api-key KEY [--url URL]` | `GET /api/clusters` | Check and keep an organization's API key instead (it needs `clusters:read`). |
+| `cloud logout` | | Forget the saved credential. |
+| `cloud keys list [--org ORG]` (`ls`) | `GET /api/orgs/{org}/api-keys` | The organization's live keys (default: your personal one): name, prefix, scopes, creator, last use. Never the secret. |
+| `cloud keys create NAME --scope S[,S...] [--org ORG]` | `POST /api/orgs/{org}/api-keys` | A new key (an organization admin, with a session). The secret is in this answer only. A scope the Cloud does not offer is refused with the list it does. |
+| `cloud keys revoke ID [--org ORG]` | `DELETE /api/orgs/{org}/api-keys/{id}` | Revoke a key: every request with it is refused from now on. |
 | `cloud orgs` | `GET /api/orgs` | Your organizations, the personal one first. |
 | `cloud clusters list` (`ls`) | `GET /api/clusters` | Your dedicated clusters, each with its nodes' `public_url`. |
 | `cloud clusters create NAME --size SIZE [--org ORG] [--region R]` | `POST /api/clusters` | A new dedicated cluster: an organization admin, within quota, with a payment method (`402` otherwise). |

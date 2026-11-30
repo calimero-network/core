@@ -4,10 +4,13 @@
 //! node; `compute` is a cluster's pipelines and compute runs (any cluster,
 //! `local` included, through `--node`).
 //!
-//! The manager accepts only a console session for clusters and organizations
-//! (Google sign-in): `login --token` takes the session token the console shows,
-//! and the manager's `X-MDMA-Session-Refresh` header keeps it fresh. An
-//! organization's API key (`ck_live_…`) publishes (`meroctl app publish --org`).
+//! Two credentials sign in. A console session (Google sign-in): `login --token`
+//! takes the session token the console shows, and the manager's
+//! `X-MDMA-Session-Refresh` header keeps it fresh. An organization's API key
+//! (`ck_live_…`, made with `keys create`): `login --api-key`, or
+//! `CALIMERO_CLOUD_API_KEY` with nothing saved, for an agent or CI; it acts
+//! only within its organization and its scopes, and never renews. A key also
+//! publishes (`meroctl app publish --org`).
 
 use std::path::PathBuf;
 
@@ -24,12 +27,23 @@ const REFRESH_HEADER: &str = "x-mdma-session-refresh";
 
 #[derive(Debug, Subcommand)]
 pub enum CloudCmd {
-    /// Keep a console session for the commands below: a signed-in console's
-    /// session token (the bearer it sends the manager), checked against the Cloud.
+    /// Keep a credential for the commands below, checked against the Cloud: a
+    /// signed-in console's session token (the bearer it sends the manager), or
+    /// an organization's API key.
     Login {
         /// The session token (also `CALIMERO_CLOUD_TOKEN`).
-        #[arg(long, env = "CALIMERO_CLOUD_TOKEN", hide_env_values = true)]
-        token: String,
+        #[arg(
+            long,
+            env = "CALIMERO_CLOUD_TOKEN",
+            hide_env_values = true,
+            required_unless_present = "api_key",
+            conflicts_with = "api_key"
+        )]
+        token: Option<String>,
+        /// An organization's API key (`ck_live_…`). `CALIMERO_CLOUD_API_KEY`
+        /// is used without `login`, and wins over what is saved.
+        #[arg(long)]
+        api_key: Option<String>,
         /// The Cloud.
         #[arg(long, env = "CALIMERO_CLOUD_URL", default_value = DEFAULT_CLOUD)]
         url: String,
@@ -41,6 +55,10 @@ pub enum CloudCmd {
     /// Your dedicated clusters, and a new one.
     #[command(subcommand)]
     Clusters(ClustersCmd),
+    /// An organization's API keys, for an agent or CI (an organization admin,
+    /// signed in with a console session).
+    #[command(subcommand)]
+    Keys(KeysCmd),
     /// Save a cluster's node as a meroctl node (default: named after the
     /// cluster) and make it the default, so every other command talks to it.
     Use {
@@ -76,6 +94,37 @@ pub enum ClustersCmd {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum KeysCmd {
+    /// The organization's live keys: name, prefix, scopes, creator, last use.
+    #[command(alias = "ls")]
+    List {
+        /// The organization (default: your personal one).
+        #[arg(long)]
+        org: Option<String>,
+    },
+    /// A new key. The secret is in this answer only: the Cloud keeps its hash.
+    Create {
+        /// What the key is for, e.g. `deploy-agent`.
+        name: String,
+        /// What it may do (repeat, or comma-separated), e.g. `clusters:read`;
+        /// the Cloud refuses a scope it does not offer and names those it does.
+        #[arg(long = "scope", value_delimiter = ',', required = true)]
+        scopes: Vec<String>,
+        /// The organization (default: your personal one).
+        #[arg(long)]
+        org: Option<String>,
+    },
+    /// Revoke a key: every request with it is refused from now on.
+    Revoke {
+        /// The key's id (`keys list`).
+        id: u64,
+        /// The organization (default: your personal one).
+        #[arg(long)]
+        org: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum ComputeCmd {
     /// An instance's pipelines: validate, estimate, run, follow, receipts, outputs.
     #[command(subcommand)]
@@ -99,12 +148,27 @@ impl CloudCmd {
     }
 }
 
-/// The saved console session, `{home}/meroctl/cloud.json` (owner-only).
+/// Which credential a bearer is: a console session renews, a key does not.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    /// A file saved before keys existed holds a session.
+    #[default]
+    Session,
+    ApiKey,
+}
+
+/// The saved credential, `{home}/meroctl/cloud.json` (owner-only).
 #[derive(Debug, Serialize, Deserialize)]
 struct Saved {
     url: String,
     token: String,
+    #[serde(default)]
+    kind: Kind,
 }
+
+const API_KEY_ENV: &str = "CALIMERO_CLOUD_API_KEY";
+const URL_ENV: &str = "CALIMERO_CLOUD_URL";
 
 fn file(home: &Home) -> PathBuf {
     home.dir.join("meroctl").join("cloud.json")
@@ -112,7 +176,10 @@ fn file(home: &Home) -> PathBuf {
 
 fn load(home: &Home) -> eyre::Result<Saved> {
     let text = std::fs::read_to_string(file(home)).map_err(|_| {
-        eyre!("not signed in to the Cloud: meroctl cloud login --token <session token>")
+        eyre!(
+            "not signed in to the Cloud: meroctl cloud login --token <session token>, \
+             or an organization's API key in {API_KEY_ENV}"
+        )
     })?;
     Ok(serde_json::from_str(&text)?)
 }
@@ -121,12 +188,32 @@ fn save(home: &Home, saved: &Saved) -> eyre::Result<()> {
     write_private(&file(home), &serde_json::to_string_pretty(saved)?)
 }
 
-/// One manager request (`path` under `/api/`) with the saved session; a
-/// refreshed token is saved.
+/// The API key in `CALIMERO_CLOUD_API_KEY`, at `CALIMERO_CLOUD_URL` (default
+/// the Cloud): nothing is read from or written to `cloud.json`.
+fn key_from_env() -> Option<Saved> {
+    let token = std::env::var(API_KEY_ENV)
+        .ok()
+        .filter(|k| !k.trim().is_empty())?;
+    let url = std::env::var(URL_ENV)
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_CLOUD.to_owned());
+    Some(Saved {
+        url,
+        token: token.trim().to_owned(),
+        kind: Kind::ApiKey,
+    })
+}
+
+/// One manager request (`path` under `/api/`) with the key in the environment,
+/// else the saved credential; a session's refreshed token is saved.
 async fn call(home: &Home, method: Method, path: &str, body: Option<Value>) -> eyre::Result<Value> {
+    if let Some(key) = key_from_env() {
+        return Ok(request(&key, method, path, body).await?.0);
+    }
     let mut saved = load(home)?;
-    let (answer, refreshed) = request(&saved.url, &saved.token, method, path, body).await?;
-    if let Some(token) = refreshed {
+    let (answer, refreshed) = request(&saved, method, path, body).await?;
+    if let Some(token) = refreshed.filter(|_| saved.kind == Kind::Session) {
         saved.token = token;
         save(home, &saved)?;
     }
@@ -134,15 +221,15 @@ async fn call(home: &Home, method: Method, path: &str, body: Option<Value>) -> e
 }
 
 async fn request(
-    url: &str,
-    token: &str,
+    cred: &Saved,
     method: Method,
     path: &str,
     body: Option<Value>,
 ) -> eyre::Result<(Value, Option<String>)> {
+    let (url, token) = (&cred.url, &cred.token);
     let base = url.trim_end_matches('/');
     if !base.starts_with("https://") && !crate::make::is_loopback(base) {
-        bail!("the Cloud URL must be https:// (a session is never sent in the clear)");
+        bail!("the Cloud URL must be https:// (a credential is never sent in the clear)");
     }
     let mut req = reqwest::Client::new()
         .request(method, format!("{base}/api/{path}"))
@@ -162,7 +249,15 @@ async fn request(
         .map(str::to_owned);
     let answer: Value = res.json().await.unwrap_or(Value::Null);
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        bail!("the Cloud refused the session (401): sign in again with meroctl cloud login");
+        match cred.kind {
+            Kind::Session => {
+                bail!("the Cloud refused the session (401): sign in again with meroctl cloud login")
+            }
+            Kind::ApiKey => bail!(
+                "the Cloud refused the API key (401): it is revoked, mistyped, or this route \
+                 takes a console session only"
+            ),
+        }
     }
     if !status.is_success() {
         let detail = answer["detail"]
@@ -176,25 +271,93 @@ async fn request(
     Ok((answer, refreshed))
 }
 
+/// The organization a key command names, else the caller's personal one (the
+/// manager's org paths take a slug, `id` in its `orgs` answer).
+async fn org_slug(home: &Home, org: Option<String>) -> eyre::Result<String> {
+    if let Some(org) = org {
+        return Ok(org);
+    }
+    let orgs = call(home, Method::GET, "orgs", None).await?;
+    let list = orgs
+        .as_array()
+        .ok_or_else(|| eyre!("the Cloud answered no organization list"))?;
+    list.iter()
+        .find(|o| o["personal"] == true)
+        .or_else(|| list.first())
+        .and_then(|o| o["id"].as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| eyre!("no organization: name one with --org"))
+}
+
+/// An org path segment: a slug is `[a-z0-9-]`, so anything else is refused
+/// rather than escaped into another route.
+fn org_path(org: &str) -> eyre::Result<String> {
+    if org.is_empty()
+        || !org
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        bail!("not an organization: {org:?} (meroctl cloud orgs)");
+    }
+    Ok(format!("orgs/{org}/api-keys"))
+}
+
+async fn keys(cmd: KeysCmd, home: &Home) -> eyre::Result<Value> {
+    match cmd {
+        KeysCmd::List { org } => {
+            let path = org_path(&org_slug(home, org).await?)?;
+            call(home, Method::GET, &path, None).await
+        }
+        KeysCmd::Create { name, scopes, org } => {
+            let path = org_path(&org_slug(home, org).await?)?;
+            let body = json!({ "name": name, "scopes": scopes });
+            call(home, Method::POST, &path, Some(body)).await
+        }
+        KeysCmd::Revoke { id, org } => {
+            let path = format!("{}/{id}", org_path(&org_slug(home, org).await?)?);
+            call(home, Method::DELETE, &path, None).await
+        }
+    }
+}
+
 /// The commands that talk to the Cloud itself.
 pub async fn run(cmd: CloudCmd, home: &Home) -> eyre::Result<Value> {
     match cmd {
-        CloudCmd::Login { token, url } => {
-            let (orgs, refreshed) = request(&url, &token, Method::GET, "orgs", None).await?;
-            save(
-                home,
-                &Saved {
+        CloudCmd::Login {
+            token,
+            api_key,
+            url,
+        } => {
+            if let Some(key) = api_key {
+                // A key is checked on a route a key may call: `orgs` is a person's.
+                let cred = Saved {
                     url: url.clone(),
-                    token: refreshed.unwrap_or(token),
-                },
-            )?;
-            Ok(json!({ "cloud": url, "orgs": orgs }))
+                    token: key.trim().to_owned(),
+                    kind: Kind::ApiKey,
+                };
+                let (clusters, _) = request(&cred, Method::GET, "clusters", None).await?;
+                save(home, &cred)?;
+                return Ok(json!({ "cloud": url, "credential": "api_key", "clusters": clusters }));
+            }
+            let token = token.ok_or_else(|| eyre!("--token or --api-key"))?;
+            let mut cred = Saved {
+                url: url.clone(),
+                token,
+                kind: Kind::Session,
+            };
+            let (orgs, refreshed) = request(&cred, Method::GET, "orgs", None).await?;
+            if let Some(token) = refreshed {
+                cred.token = token;
+            }
+            save(home, &cred)?;
+            Ok(json!({ "cloud": url, "credential": "session", "orgs": orgs }))
         }
         CloudCmd::Logout => {
             let _ = std::fs::remove_file(file(home));
             Ok(Value::Null)
         }
         CloudCmd::Orgs => call(home, Method::GET, "orgs", None).await,
+        CloudCmd::Keys(cmd) => keys(cmd, home).await,
         CloudCmd::Clusters(ClustersCmd::List) => call(home, Method::GET, "clusters", None).await,
         CloudCmd::Clusters(ClustersCmd::Create {
             name,
