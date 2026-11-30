@@ -107,8 +107,10 @@ restart keeps its key, and a stopped node's sessions verify on the others
 
 A sealed handshake the node refuses `busy` (its rate of new sessions,
 merod's `--sealed-handshakes-per-second`) is tried again up to five times, after
-the `Retry-After` it names or a pause doubling from 1 s to 4 s
-(`calimero_sealed::client`; test `a_rush_of_clients_past_the_handshake_rate_all_open_their_sessions`).
+the longer of the `Retry-After` it names and a backoff doubling from 1 s to 4 s, plus up
+to half again at random (`calimero_sealed::client::handshake_pause`; tests
+`a_rush_of_clients_past_the_handshake_rate_all_open_their_sessions`,
+`a_refused_handshake_waits_its_backoff_with_jitter_whatever_retry_after_says`).
 Every retry of a `503` waits a jittered pause (half to all of its backoff), so
 clients a busy node refused together do not come back together.
 
