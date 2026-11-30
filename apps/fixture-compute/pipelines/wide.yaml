@@ -5,3 +5,4 @@ inputs:
   docs: { kind: files }
 steps:
   each: { method: check, forEach: inputs.docs, maxItems: 40 }
+outputs: [each.outputs]

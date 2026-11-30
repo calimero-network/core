@@ -75,6 +75,17 @@ steps:
   all: { method: digest, collect: each.outputs }
 ";
 
+const WIDE: &str = "apiVersion: compute.calimero.network/v1
+kind: Pipeline
+name: wide
+inputs:
+  docs: { kind: files }
+steps:
+  each: { method: check, forEach: inputs.docs, maxItems: 200, maxParallel: 6, allowFailures: 5% }
+  all: { method: digest, collect: each.outputs }
+outputs: [each.outputs, all.outputs]
+";
+
 const BATCHED: &str = "apiVersion: compute.calimero.network/v1
 kind: Pipeline
 name: batched
@@ -273,6 +284,7 @@ impl Rig {
             ("pipelines/broken.yaml", BROKEN),
             ("pipelines/slow.yaml", SLOW),
             ("pipelines/lots.yaml", LOTS),
+            ("pipelines/wide.yaml", WIDE),
             ("pipelines/batched.yaml", BATCHED),
             ("pipelines/empty.yaml", EMPTY),
             ("pipelines/small.yaml", SMALL),
@@ -4046,7 +4058,7 @@ async fn a_runs_outputs_are_one_export_however_many_there_are() {
     let mut runs = Vec::new();
     for _ in 0..2 {
         let run = rig
-            .start_run("lots", json!({ "docs": files }), json!({}))
+            .start_run("wide", json!({ "docs": files }), json!({}))
             .await;
         let done = rig.ended(&run).await;
         assert_eq!(done["state"], "succeeded", "{done}");
@@ -4067,6 +4079,26 @@ async fn a_runs_outputs_are_one_export_however_many_there_are() {
         left >= 28,
         "two run exports spent more than two: {left} left"
     );
+}
+
+/// A run export hands out only the files of the steps `outputs` names; step `a` of the chain is held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_export_holds_back_the_files_the_pipeline_does_not_name() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(b"one input").await;
+    let run = rig
+        .start_run("chain", json!({ "docs": [file] }), json!({}))
+        .await;
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let mut finals = output_ids(&done, "b");
+    finals.extend(output_ids(&done, "c"));
+    finals.sort();
+    let (status, answer) = export_run(&rig.alice, &rig.app, &run).await;
+    assert_eq!(status, 200, "{answer}");
+    let got = exported_ids(&answer);
+    assert_eq!(got, finals, "{answer}");
+    assert!(output_ids(&done, "a").iter().all(|id| !got.contains(id)));
 }
 
 /// A run export takes one export of the account's budget, which single-file exports share.
