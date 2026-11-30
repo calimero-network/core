@@ -322,6 +322,7 @@ So a backup of an app holds the wrapped data key of every such file but never wh
 A run holds its own key and the key of every input it was handed (a retry holds the key of the run it repeats); a key is deleted when the last run holding it releases its inputs or its record is dropped.
 Every copy of the files wrapped under it, in any backup, is then unreadable.
 After a full-cluster restore the inputs and intermediates of every run are lost by design: a start or retry that names such an input answers `410 INPUT_EXPIRED`, a run that was running when the backup was taken ends refused at the step that needs them, and a read of one answers `the file is lost`.
+The key itself stays in the live nodes' Raft log (the start entry carries it) and in their current snapshot until the log is compacted, and nowhere else: a backup, a restore point and a recovery file are written from the snapshot without it.
 The final outputs are restored, and a final output the owner deleted stays recoverable from the backups that held it until those backups expire.
 
 An input uploaded before its run starts is wrapped under the app's file key until the run's start moves it, so a backup taken in between holds a copy that opens.

@@ -1185,7 +1185,8 @@ impl Node {
         app_id: &str,
         entry: &PipelineStartEntry,
     ) -> Option<RunKeyGrant> {
-        let key: [u8; 32] = calimero_identity::random();
+        let key: zeroize::Zeroizing<[u8; 32]> =
+            zeroize::Zeroizing::new(calimero_identity::random());
         let file_key = self.file_key_of(app_id);
         let wrapping = crate::files::run_file_key(&key, app_id, &entry.id);
         let blobs = m.blob_view();
@@ -1195,7 +1196,13 @@ impl Node {
             .filter_map(|id| {
                 let record = blobs.get(&crate::component::parse_hex32(id)?)?;
                 let seal = record.file.as_ref()?;
-                if record.refs != 0 || seal.scope.is_some() || seal.log {
+                if record.refs != 0
+                    || seal.scope.is_some()
+                    || seal.log
+                    || seal.output
+                    || seal.held
+                    || seal.final_refs != 0
+                {
                     return None;
                 }
                 let data_key =
@@ -1205,7 +1212,7 @@ impl Node {
             })
             .collect();
         Some(RunKeyGrant {
-            key: calimero_log::Bytes(key.to_vec()),
+            key: crate::component::run_keys::SecretKey::new(key.to_vec()),
             inputs,
         })
     }

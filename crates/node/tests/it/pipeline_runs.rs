@@ -4659,6 +4659,10 @@ async fn after_a_restore_the_final_outputs_open_and_the_inputs_and_intermediates
 
     let after = rig.alice.export_file(&rig.app, &finals[0]).await.unwrap();
     assert_eq!(kept, after, "a final output comes back with the backup");
+    assert!(
+        rig.alice.export_file(&rig.app, &file).await.is_err(),
+        "the input does not leave the app, restored or not"
+    );
     let e = rig
         .alice
         .retry_pipeline_run(&rig.app, &run, json!({}))

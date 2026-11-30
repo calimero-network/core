@@ -1353,7 +1353,8 @@ impl AppMachine {
                         }
                     }
                 }
-                deltas.retain(|_, d| *d != 0);
+                // A file under a run key goes with the run: an app's reference to it is not one.
+                deltas.retain(|id, d| *d != 0 && !c.blobs.is_scoped(id));
                 c.blobs.count(tx, &deltas, ts_ms);
             }
             self.apply_run_changes(tx, ts_ms, starter, outcome);

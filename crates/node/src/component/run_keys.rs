@@ -9,9 +9,13 @@
 //! [file retention rules](https://calimero-network.github.io/core/protocol/compute-actions/#file-retention).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use calimero_log::{Bytes, StateTx};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use zeroize::Zeroizing;
 
 use super::pipelines::PipelineRun;
 use super::{get_json, parse_hex32, put_json};
@@ -20,11 +24,59 @@ use crate::app::{rows, AppMachine};
 /// The length of a run key.
 pub const RUN_KEY_BYTES: usize = 32;
 
+/// A run key's bytes, wiped when dropped and never printed; on the wire and in the row it is
+/// base64, as [`Bytes`] is.
+#[derive(Clone)]
+pub struct SecretKey(Zeroizing<Vec<u8>>);
+
+impl SecretKey {
+    #[must_use]
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
+    fn array(&self) -> Option<Zeroizing<[u8; RUN_KEY_BYTES]>> {
+        <[u8; RUN_KEY_BYTES]>::try_from(self.0.as_slice())
+            .ok()
+            .map(Zeroizing::new)
+    }
+}
+
+impl PartialEq for SecretKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_slice() == other.0.as_slice()
+    }
+}
+
+impl Eq for SecretKey {}
+
+impl fmt::Debug for SecretKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretKey")
+    }
+}
+
+impl Serialize for SecretKey {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(self.0.as_slice()))
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        STANDARD
+            .decode(text)
+            .map(Self::new)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// A run key and the runs that hold it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunKeyRow {
-    pub key: Bytes,
+    pub key: SecretKey,
     pub holders: BTreeSet<String>,
 }
 
@@ -32,7 +84,7 @@ pub struct RunKeyRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunKeyGrant {
-    pub key: Bytes,
+    pub key: SecretKey,
     /// File id to the file's data key wrapped under `key`; a file moves only if nothing but
     /// pipeline runs refer to it ([`super::blobs::BlobTable::rescope`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -53,9 +105,11 @@ impl AppMachine {
 
     /// The key `scope` names, as the key its files are wrapped under for `app_id`.
     #[must_use]
-    pub fn run_wrap_key(&self, app_id: &str, scope: &str) -> Option<[u8; 32]> {
-        let key = <[u8; 32]>::try_from(self.run_key(scope)?.key.0.as_slice()).ok()?;
-        Some(crate::files::run_file_key(&key, app_id, scope))
+    pub fn run_wrap_key(&self, app_id: &str, scope: &str) -> Option<Zeroizing<[u8; 32]>> {
+        let key = self.run_key(scope)?.key.array()?;
+        Some(Zeroizing::new(crate::files::run_file_key(
+            &key, app_id, scope,
+        )))
     }
 
     /// The scope a file `rec` makes is wrapped under: its pipeline run's own key, for a step the
@@ -77,6 +131,11 @@ impl AppMachine {
             .any(|k| self.run_key(k).is_none())
     }
 
+    /// Whether any of the sealed files `files` is wrapped under a run key.
+    pub(super) fn any_keyed<'a>(&self, files: impl IntoIterator<Item = &'a String>) -> bool {
+        !self.scopes_of(files).is_empty()
+    }
+
     /// The run keys the sealed files `files` are wrapped under; none for a file under the app's key.
     fn scopes_of<'a>(&self, files: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
         let blobs = &self.state.component.blobs.records;
@@ -95,9 +154,7 @@ impl AppMachine {
         grant: &RunKeyGrant,
         files: &BTreeSet<&String>,
     ) -> Result<BTreeSet<String>, &'static str> {
-        if grant.key.0.len() != RUN_KEY_BYTES
-            || get_json::<RunKeyRow>(tx, rows::CRUNKEY, run).is_some()
-        {
+        if grant.key.array().is_none() || get_json::<RunKeyRow>(tx, rows::CRUNKEY, run).is_some() {
             return Err(super::pipelines::BAD_START);
         }
         let mut held = self.scopes_of(files.iter().copied());

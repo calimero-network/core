@@ -259,7 +259,10 @@ impl Drive<'_> {
                 .g
                 .read_local(|m, _| m.run_wrap_key(&self.app.app_id, id))
                 .ok_or(Staging::Lost)?,
-            None => crate::backup::file_key(&self.node.cluster_key, &self.app.app_id),
+            None => zeroize::Zeroizing::new(crate::backup::file_key(
+                &self.node.cluster_key,
+                &self.app.app_id,
+            )),
         };
         let wrapped = wrap_key(&wrapping, &self.app.app_id, &key).map_err(|_| Staging::Lost)?;
         Ok(FileMark {

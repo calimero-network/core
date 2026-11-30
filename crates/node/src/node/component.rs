@@ -507,10 +507,8 @@ impl Node {
         let Some(scope) = &seal.scope else {
             return Some(self.file_key_of(app));
         };
-        let key = self
-            .hosted(app)?
-            .read_local(|m, _| m.run_wrap_key(app, scope))?;
-        Some(zeroize::Zeroizing::new(key))
+        self.hosted(app)?
+            .read_local(|m, _| m.run_wrap_key(app, scope))
     }
 
     /// The key `app`'s file data keys are wrapped under. Tests only.

@@ -198,6 +198,15 @@ pub struct BlobTable {
 }
 
 impl BlobTable {
+    /// Whether `id` is a sealed file under a run key.
+    #[must_use]
+    pub fn is_scoped(&self, id: &[u8; 32]) -> bool {
+        self.records
+            .get(id)
+            .and_then(|r| r.file.as_ref())
+            .is_some_and(|f| f.scope.is_some())
+    }
+
     /// Whether a sealed file of the app lists segment `hash`.
     #[must_use]
     pub fn holds_segment(&self, hash: &str) -> bool {
@@ -514,8 +523,8 @@ impl BlobTable {
     }
 
     /// Move the sealed file `id` under run key `scope`, with its data key wrapped under it as
-    /// `wrapped`; only a file nothing refers to that still has the app's file key, so a file the
-    /// app also uses keeps it. Whether it moved.
+    /// `wrapped`; only an upload nothing refers to that still has the app's file key: a file the
+    /// app also uses, or any run's output, keeps it. Whether it moved.
     pub fn rescope(
         &mut self,
         tx: &mut StateTx<'_>,
@@ -527,7 +536,14 @@ impl BlobTable {
             return false;
         };
         match record.file.as_mut() {
-            Some(f) if record.refs == 0 && f.scope.is_none() && !f.log => {
+            Some(f)
+                if record.refs == 0
+                    && f.scope.is_none()
+                    && !f.log
+                    && !f.output
+                    && !f.held
+                    && f.final_refs == 0 =>
+            {
                 f.scope = Some(scope.to_owned());
                 f.wrapped_key = wrapped.clone();
             }

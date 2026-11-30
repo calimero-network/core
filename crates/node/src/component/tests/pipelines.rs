@@ -2530,7 +2530,7 @@ fn a_setting_outside_one_to_ninety_days_changes_nothing() {
 
 fn grant(key: u8, inputs: &[(u8, u8)]) -> crate::component::run_keys::RunKeyGrant {
     crate::component::run_keys::RunKeyGrant {
-        key: Bytes(vec![key; 32]),
+        key: crate::component::run_keys::SecretKey::new(vec![key; 32]),
         inputs: inputs
             .iter()
             .map(|(file, wrap)| (fid(*file), Bytes(vec![*wrap; 60])))
@@ -2577,7 +2577,10 @@ fn a_run_with_a_key_moves_an_unreferenced_input_under_it_and_holds_the_key() {
     assert_eq!(wrap_of(&w, INPUT), vec![9; 60]);
     assert_ne!(before, wrap_of(&w, INPUT));
     let row = w.r.machine.run_key("first").expect("the key is stored");
-    assert_eq!(row.key.0, vec![7; 32]);
+    assert_eq!(
+        row.key,
+        crate::component::run_keys::SecretKey::new(vec![7; 32])
+    );
     assert_eq!(row.holders, BTreeSet::from(["first".to_owned()]));
 }
 
@@ -2597,7 +2600,7 @@ fn an_input_the_app_also_refers_to_keeps_the_file_key() {
 fn a_key_that_is_not_32_bytes_refuses_the_start() {
     let mut w = World::new();
     let mut bad = grant(7, &[]);
-    bad.key = Bytes(vec![7; 31]);
+    bad.key = crate::component::run_keys::SecretKey::new(vec![7; 31]);
     let a = granted_start(&mut w, "first", &["a"], &bad);
     assert_eq!(why(&a), BAD_START);
     assert!(w.r.machine.run_key("first").is_none());

@@ -845,6 +845,8 @@ impl AppMachine {
                 Ok(held) => run_keys = held,
                 Err(why) => return no_op(why),
             }
+        } else if self.any_keyed(files.iter().copied()) {
+            return no_op(INPUT_NOT_HELD);
         }
         let record = PipelineRun {
             id: entry.id.clone(),

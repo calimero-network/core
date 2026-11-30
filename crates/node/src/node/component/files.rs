@@ -489,10 +489,9 @@ impl Files for NodeFiles {
         let held = u32::try_from(sealed_len(raw.size).min(OPEN_READER_BYTES))
             .map_err(|_| FileError::Unavailable)?;
         let permits = self.reserve(held).ok_or(FileError::Unavailable)?;
-        let file_key = self
-            .node
-            .upgrade()
-            .and_then(|node| node.wrap_key_of(&self.app_id, seal))
+        let node = self.node.upgrade().ok_or(FileError::Unavailable)?;
+        let file_key = node
+            .wrap_key_of(&self.app_id, seal)
             .ok_or_else(|| FileError::Failed(LOST_IN_RESTORE.to_owned()))?;
         let source = self.source();
         Ok(Box::new(SealedReader::new(
