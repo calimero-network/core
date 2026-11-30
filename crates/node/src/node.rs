@@ -2206,6 +2206,13 @@ impl Node {
             .collect()
     }
 
+    /// Test hook: whether this node hosts organization `org`'s tenant group.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn hosts_tenant(&self, org: &str) -> bool {
+        self.hosted_tenant(org).is_some()
+    }
+
     /// Test hook: the group ids of the session groups (`shard::SESSION_SHARDS` of them).
     #[cfg(feature = "testing")]
     #[must_use]
@@ -3982,6 +3989,52 @@ impl Node {
             )
             .await;
         }
+        self.prune_deleted_tenants().await;
+    }
+
+    /// Stop hosting the tenant groups of organizations root no longer names (deleted), and
+    /// drop their data: a deleted organization's group is served, backed up and searched
+    /// no more. Judged on root as of a read index taken now, so an organization this
+    /// replica has not applied yet is never taken for a deleted one.
+    async fn prune_deleted_tenants(&self) {
+        let gone = |node: &Self| -> Vec<crate::types::OrgId> {
+            let hosted: Vec<crate::types::OrgId> = node
+                .tenants
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .keys()
+                .cloned()
+                .collect();
+            node.sys(|s| {
+                hosted
+                    .into_iter()
+                    .filter(|o| !s.tenant_groups.contains_key(o) && !s.orgs.contains_key(o))
+                    .collect()
+            })
+        };
+        if gone(self).is_empty() || !self.sys_caught_up().await {
+            return;
+        }
+        for org in gone(self) {
+            let removed = self
+                .tenants
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&org);
+            if let Some(g) = removed {
+                let group = g.id();
+                let _gone = self
+                    .tenant_reads
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&org);
+                let _r = self.engine.remove_group(group).await;
+                info!(
+                    group,
+                    "stopped hosting a deleted organization's tenant group"
+                );
+            }
+        }
     }
 
     /// One tenant group's share of the reconcile: host it, seed it once, and on
@@ -4276,8 +4329,15 @@ impl Node {
             .values()
             .cloned()
             .collect();
-        tenants
-            .iter()
+        // Only an organization root still names: a deleted one's group (until the reconcile
+        // drops it) serves no app.
+        let live: Vec<Arc<Group<SystemMachine>>> = self.sys(|s| {
+            tenants
+                .into_iter()
+                .filter(|g| s.tenant_groups.values().any(|id| *id == g.id()))
+                .collect()
+        });
+        live.iter()
             .find_map(|g| g.read_local(|m, _| m.state.apps.get(app_id).cloned()))
     }
 

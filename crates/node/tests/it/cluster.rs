@@ -2810,6 +2810,16 @@ async fn org_metadata_labels_and_deletion_work_like_v1() {
     assert!(alice.apps().get(&app).await.is_err());
     let (carol, _cpk) = signed_up(&c, 2, "carol").await;
     assert!(carol.orgs().invite_redeem(&invite).await.is_err());
+    // Its tenant group is hosted, served and backed up by no node any more.
+    for i in 0..3 {
+        let node = std::sync::Arc::clone(&c.nodes[i].as_ref().unwrap().node);
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            "the deleted organization's tenant group is dropped",
+            || !node.hosts_tenant(&org),
+        )
+        .await;
+    }
 }
 
 // ---------------------------------------------------------------- blobs, storage
