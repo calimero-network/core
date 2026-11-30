@@ -4,11 +4,27 @@
 import { CalimeroClient } from '../client/calimero-client.js';
 import type { NodePolicy } from '../runtime/attestation.js';
 import { CLOUD_ENVIRONMENTS, type CloudEnvironment } from '../runtime/directory.js';
-import { cloudCollateralUrl } from '../sealed/release.js';
-import { KvClient } from './kv/client.js';
+import { cloudCollateralUrl, compareReleaseVersions, releaseVersion } from '../sealed/release.js';
+import { KvClient, type AppTransport } from './kv/client.js';
 
 /** The environment `fromEnv` reads, `process.env` by default. */
 export type CalimeroEnv = Record<string, string | undefined>;
+
+/** What `kv()` requires of the store's instance, checked on first use. */
+export interface KvOptions {
+  /** The oldest app release to talk to, e.g. `'0.3.0'`. */
+  minVersion?: string;
+  /** Only an instance pinned to its package and publisher (its record has a `lineage`). */
+  pinned?: boolean;
+}
+
+/** `kv()` refused the store's instance: `RELEASE_TOO_OLD` (below `minVersion`) or `NOT_PINNED` (no `lineage`). */
+export class KvReleaseRefused extends Error {
+  constructor(readonly code: 'RELEASE_TOO_OLD' | 'NOT_PINNED', message: string) {
+    super(message);
+    this.name = 'KvReleaseRefused';
+  }
+}
 
 export class Calimero {
   private constructor(
@@ -33,11 +49,39 @@ export class Calimero {
     return new Calimero(client, env.CALIMERO_KV_STORE || undefined);
   }
 
-  /** The Confidential KV `store` (its app id; default `CALIMERO_KV_STORE`). */
-  kv(store = this.store): KvClient<CalimeroClient> {
+  /** The Confidential KV `store` (its app id; default `CALIMERO_KV_STORE`), held to `options` on first use. */
+  kv(store = this.store, options: KvOptions = {}): KvClient<AppTransport> {
     if (!store) throw new Error('CALIMERO_KV_STORE is not set: set it to the store\'s app id, or pass one to kv()');
-    return new KvClient(this.client, store);
+    if (options.minVersion !== undefined) releaseVersion(options.minVersion, 'minVersion');
+    return new KvClient(options.minVersion === undefined && !options.pinned ? this.client : checked(this.client, store, options), store);
   }
+}
+
+/** `client` as a transport that reads the instance once, before its first call or view, and refuses per `options`. */
+function checked(client: CalimeroClient, app: string, options: KvOptions): AppTransport {
+  let verified: Promise<void> | undefined;
+  const verify = () => {
+    verified ??= verifyInstance(client, app, options).catch((error: unknown) => {
+      verified = undefined;
+      throw error;
+    });
+    return verified;
+  };
+  return {
+    apps: {
+      call: async (args, opts) => (await verify(), client.apps.call(args, opts)),
+      view: async (args, opts) => (await verify(), client.apps.view(args, opts)),
+    },
+    events: (id, from, signal) => client.events(id, from, signal),
+  };
+}
+
+async function verifyInstance(client: CalimeroClient, app: string, { minVersion, pinned }: KvOptions): Promise<void> {
+  const { release, lineage } = await client.apps.get({ app });
+  if (minVersion !== undefined && (!release || compareReleaseVersions(release.version, minVersion) < 0)) {
+    throw new KvReleaseRefused('RELEASE_TOO_OLD', `the store runs ${release?.version ?? 'no release'}, older than the required minVersion ${minVersion}`);
+  }
+  if (pinned && !lineage) throw new KvReleaseRefused('NOT_PINNED', 'pinned was required but the store\'s instance has no lineage');
 }
 
 /** The Calimero Cloud `CALIMERO_ENVIRONMENT` names, or `undefined` when it is unset. */

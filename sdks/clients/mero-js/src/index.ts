@@ -52,8 +52,8 @@ export type { HolderKeyStoreOptions, HolderProof, SessionHolder } from './runtim
 
 // `Calimero.fromEnv().kv()`: the Confidential KV's client, generated from its ABI
 // (`KvClient`; its argument, answer and error types under `Kv`).
-export { Calimero } from './products/calimero.js';
-export type { CalimeroEnv } from './products/calimero.js';
+export { Calimero, KvReleaseRefused } from './products/calimero.js';
+export type { CalimeroEnv, KvOptions } from './products/calimero.js';
 export { KvClient } from './products/kv/client.js';
 export * as Kv from './products/kv/client.js';
 

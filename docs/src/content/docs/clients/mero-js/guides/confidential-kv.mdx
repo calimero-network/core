@@ -33,6 +33,8 @@ const entry = await kv.get({ bucket: 'default', key: 'flags/beta' }); // { value
 The types are under `Kv`, for example `Kv.EntryView`.
 `kv(store)` binds another store, and `.client` is the `CalimeroClient` underneath, for every route the KV client does not cover.
 
+`kv(store, { minVersion: '0.3.0', pinned: true })` makes the first call or view read the store's instance record and refuse with a `KvReleaseRefused` when its release is older than `minVersion` (`code` `RELEASE_TOO_OLD`) or, with `pinned`, when the record has no `lineage` (`code` `NOT_PINNED`).
+
 A refusal is an `AppError` whose `appCode` is one of `Kv.AppErrorCode` and whose `fields` are its fields.
 A `NotGranted` reads as a sentence, "You can't view bucket default.", and so does a `NotLinked` ("This app isn't connected to a KV store yet.").
 

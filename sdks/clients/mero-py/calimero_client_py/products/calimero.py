@@ -2,6 +2,7 @@
 generated Confidential KV client on it."""
 
 import os
+import re
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple
 
 from ..client import Client
@@ -9,11 +10,24 @@ from ..client import Client
 if TYPE_CHECKING:
     from .kv.client import KvClient
 
-__all__ = ["Calimero"]
+__all__ = ["Calimero", "KvReleaseRefused"]
 
 PROFILE = (
     "locked-read-only"  # the default: the release image profile a production node runs
 )
+
+VERSION = re.compile(
+    r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$"
+)
+
+
+class KvReleaseRefused(Exception):
+    """`kv()` refused the store's instance: `code` is `RELEASE_TOO_OLD` (below
+    `min_version`) or `NOT_PINNED` (its record has no `lineage`)."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
 
 
 class Calimero:
@@ -39,8 +53,17 @@ class Calimero:
         client.use_api_key(api_key)
         return cls(client, env.get("CALIMERO_KV_STORE") or None)
 
-    def kv(self, store: Optional[str] = None) -> "KvClient":
-        """The Confidential KV `store` (its app id; default `CALIMERO_KV_STORE`)."""
+    def kv(
+        self,
+        store: Optional[str] = None,
+        *,
+        min_version: Optional[str] = None,
+        pinned: bool = False,
+    ) -> "KvClient":
+        """The Confidential KV `store` (its app id; default `CALIMERO_KV_STORE`).
+        On first use it reads the store's instance and raises `KvReleaseRefused`
+        for a release older than `min_version` (e.g. `"0.3.0"`) or, with
+        `pinned`, an instance that has no `lineage`."""
         # The generated client imports `calimero`, which imports this package.
         from .kv.client import KvClient
 
@@ -50,7 +73,49 @@ class Calimero:
                 "CALIMERO_KV_STORE is not set: set it to the store's app id,"
                 " or pass one to kv()"
             )
-        return KvClient(self.client, store)
+        kv = KvClient(self.client, store)
+        if min_version is None and not pinned:
+            return kv
+        floor = _version_key(min_version, "min_version") if min_version else None
+        verified = []
+
+        def verify() -> None:
+            if not verified:
+                _verify_instance(self.client, store, floor, min_version, pinned)
+                verified.append(True)
+
+        for name in ("_call", "_view"):
+            inner = getattr(kv, name)
+            setattr(kv, name, lambda *a, _inner=inner: (verify(), _inner(*a))[1])
+        return kv
+
+
+def _version_key(version: str, what: str) -> tuple:
+    """`version` ordered as semver does: a pre-release before its release."""
+    match = VERSION.match(version)
+    if not match:
+        raise ValueError(f"{what} is {version!r}, not a version like 0.3.0")
+    *core, pre = match.groups()
+    ids = [
+        (0, int(i), "") if i.isdigit() else (1, 0, i) for i in (pre or "").split(".")
+    ]
+    return (tuple(int(n) for n in core), pre is None, ids)
+
+
+def _verify_instance(
+    client: Any, store: str, floor: Any, min_version: Any, pinned: bool
+) -> None:
+    record = client.json.apps.get(app=store)
+    version = (record.get("release") or {}).get("version")
+    if floor and (version is None or _version_key(version, "release.version") < floor):
+        raise KvReleaseRefused(
+            "RELEASE_TOO_OLD",
+            f"the store runs {version or 'no release'}, older than the required min_version {min_version}",
+        )
+    if pinned and not record.get("lineage"):
+        raise KvReleaseRefused(
+            "NOT_PINNED", "pinned was required but the store's instance has no lineage"
+        )
 
 
 def _settings(env: Mapping[str, str]) -> Tuple[Any, Any, str, Dict[str, Any]]:

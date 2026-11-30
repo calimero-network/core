@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { StandInNode } from '../../tests/support/stand-in-node.js';
 import { CalimeroClient } from '../client/index.js';
-import { Calimero } from './calimero.js';
+import { Calimero, KvReleaseRefused } from './calimero.js';
 import { KvClient } from './kv/client.js';
 
 const node = new StandInNode();
@@ -192,5 +192,48 @@ describe('Calimero.fromEnv: what each mistake says', () => {
     const connect = vi.spyOn(CalimeroClient, 'connect').mockRejectedValue(new Error('connected'));
     expect(await failure(Calimero.fromEnv(env))).toMatchObject({ message: expect.stringMatching(message) });
     expect(connect).not.toHaveBeenCalled();
+  });
+});
+
+describe('kv(store, { minVersion, pinned })', () => {
+  const instance = (release: { version: string } | undefined, lineage?: object) => {
+    node.answer = (head) =>
+      head.path === '/apps/kv-1'
+        ? { status: 200, json: { appId: 'kv-1', release: release && { package: 'confidential-kv', ...release }, ...(lineage ? { lineage } : {}) } }
+        : { status: 200, json: { index: 3, result: '7', events: [] } };
+  };
+  const lineage = { package: 'confidential-kv', signerId: 'did:key:z', floor: '0.3.0' };
+  const sets = () => node.requests.filter((r) => r.head.path === '/apps/kv-1/intents');
+  const set = (kv: ReturnType<Calimero['kv']>) => kv.set({ bucket: 'b', key: 'k', value: 'v' });
+
+  it('refuses a release older than minVersion, before the call is sent', async () => {
+    instance({ version: '0.2.2' });
+    const error = await failure(set((await Calimero.fromEnv(devEnv())).kv(undefined, { minVersion: '0.3.0' })));
+    expect(error).toBeInstanceOf(KvReleaseRefused);
+    expect(error).toMatchObject({ code: 'RELEASE_TOO_OLD' });
+    expect(String(error)).toMatch(/0\.2\.2.*0\.3\.0/);
+    expect(sets()).toHaveLength(0);
+  });
+
+  it('refuses a pinned request when the instance has no lineage', async () => {
+    instance({ version: '0.3.0' });
+    const error = await failure(set((await Calimero.fromEnv(devEnv())).kv(undefined, { pinned: true })));
+    expect(error).toBeInstanceOf(KvReleaseRefused);
+    expect(error).toMatchObject({ code: 'NOT_PINNED' });
+    expect(sets()).toHaveLength(0);
+  });
+
+  it('passes a new enough pinned release, reading the instance once', async () => {
+    instance({ version: '0.3.0' }, lineage);
+    const kv = (await Calimero.fromEnv(devEnv())).kv(undefined, { minVersion: '0.3.0', pinned: true });
+    expect(await set(kv)).toBe('7');
+    await set(kv);
+    expect(sets()).toHaveLength(2);
+    expect(node.requests.filter((r) => r.head.path === '/apps/kv-1')).toHaveLength(1);
+  });
+
+  it('rejects a minVersion that is not a version when kv() is called', async () => {
+    const calimero = await Calimero.fromEnv(devEnv());
+    expect(() => calimero.kv(undefined, { minVersion: 'new' })).toThrow(/minVersion/);
   });
 });

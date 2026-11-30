@@ -18,7 +18,7 @@ from ._native import (
     WrongNode,
 )
 from .client import Client, CloudClient, Visitor, new_visitor_seed
-from .products.calimero import Calimero
+from .products.calimero import Calimero, KvReleaseRefused
 
 __all__ = [
     "Calimero",
@@ -26,6 +26,7 @@ __all__ = [
     "CloudClient",
     "CloudError",
     "FeatureNotActive",
+    "KvReleaseRefused",
     "LoginRequired",
     "SoftPasskey",
     "Visitor",

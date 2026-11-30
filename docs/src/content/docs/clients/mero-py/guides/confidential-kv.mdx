@@ -35,6 +35,8 @@ entry = kv.get("default", "flags/beta")  # {"value", "version", ...} or None
 The types are in `calimero_client_py.products.kv.client`, for example `EntryView`.
 `kv(store)` binds another store, and `.client` is the `Client` underneath, for every route the KV client does not cover.
 
+`kv(store, min_version="0.3.0", pinned=True)` makes the first call or view read the store's instance record and raise `KvReleaseRefused` when its release is older than `min_version` (`code` `RELEASE_TOO_OLD`) or, with `pinned`, when the record has no `lineage` (`code` `NOT_PINNED`).
+
 A refusal is a `CloudError` `422 APP_ERROR` whose `details` carry the app's `code` (one of `AppErrorCode`) and `fields`.
 A `NotGranted` reads as a sentence, "You can't view bucket default.", and so does a `NotLinked` ("This app isn't connected to a KV store yet.").
 

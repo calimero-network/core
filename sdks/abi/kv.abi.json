@@ -1,6 +1,10 @@
 {
   "abiVersion": 1,
   "errors": {
+    "AccountFull": {
+      "limit": "string",
+      "max": "u64"
+    },
     "BadCursor": {},
     "BadName": {
       "name": "string"
@@ -12,6 +16,9 @@
       "right": "string"
     },
     "BatchTooLarge": {
+      "max": "u64"
+    },
+    "BucketAccountsFull": {
       "max": "u64"
     },
     "BucketExists": {
@@ -31,11 +38,15 @@
       "current": "u64"
     },
     "EmptyKey": {},
+    "ExpiredBacklog": {},
     "GrantRefused": {
       "reason": "string"
     },
     "KeyTooLarge": {
       "max": "u64"
+    },
+    "NoSuchAccount": {
+      "account": "string"
     },
     "NoSuchBucket": {
       "bucket": "string"
@@ -43,6 +54,9 @@
     "NotGranted": {
       "bucket": "string",
       "need": "string"
+    },
+    "NotOnPrivate": {
+      "what": "string"
     },
     "NotOwner": {},
     "NotStoreAdmin": {},
@@ -52,12 +66,40 @@
     "PersonRequired": {
       "bucket": "string"
     },
+    "PrivateOnly": {
+      "what": "string"
+    },
+    "TooManyGrants": {
+      "max": "u64"
+    },
     "ValueTooLarge": {
       "max": "u64"
     }
   },
   "events": {},
   "methods": {
+    "accounts": {
+      "allowSystem": false,
+      "confirm": false,
+      "doc": "The accounts holding entries in a private bucket, with their counts and bytes, in\naccount order; never a key or a value. Bucket admins.",
+      "kind": "view",
+      "params": [
+        [
+          "bucket",
+          "string"
+        ],
+        [
+          "cursor",
+          "option<string>"
+        ],
+        [
+          "limit",
+          "option<u32>"
+        ]
+      ],
+      "public": false,
+      "returns": "AccountsPage"
+    },
     "addAdmin": {
       "allowSystem": false,
       "confirm": true,
@@ -115,7 +157,7 @@
       ],
       "allowSystem": false,
       "confirm": false,
-      "doc": "The writes after version `after` (`\"0\"` for every write still kept), oldest first.\n`ChangesTrimmed` when `after` is older than the bucket keeps: list the bucket again.\nNeeds `read`.",
+      "doc": "The writes after revision `after` (`\"0\"` for every write still kept), oldest first;\non a private bucket the caller's own, by its own revisions. `ChangesTrimmed` when\n`after` is older than the bucket keeps: list the bucket again. Needs `read`.",
       "kind": "view",
       "params": [
         [
@@ -137,7 +179,7 @@
     "createBucket": {
       "allowSystem": false,
       "confirm": true,
-      "doc": "Creates a bucket; the caller becomes its admin. Store admins only.",
+      "doc": "Creates a bucket and grants the caller the `manage` preset on it: `admin` alone on a\n`servicesOnly` or `private` bucket, where `anyone` gets `read` and `write`. A\n`private` bucket takes neither `servicesOnly`, `passkeyWrites` nor `maxEntries`; only\nit takes the per-account limits, by default 1,000 entries, 1 MiB and 10,000 accounts.\nStore admins only.",
       "kind": "call",
       "params": [
         [
@@ -163,6 +205,22 @@
         [
           "appAlone",
           "option<bool>"
+        ],
+        [
+          "private",
+          "option<bool>"
+        ],
+        [
+          "maxEntriesPerAccount",
+          "option<u64>"
+        ],
+        [
+          "maxBytesPerAccount",
+          "option<u64>"
+        ],
+        [
+          "maxAccounts",
+          "option<u64>"
         ]
       ],
       "public": false,
@@ -186,7 +244,7 @@
       ],
       "allowSystem": false,
       "confirm": false,
-      "doc": "Removes `key`; with `expectedVersion`, only if the entry is at it. Whether a value\nwas removed. Needs `write` (and `read` with `expectedVersion`).",
+      "doc": "Removes `key`; with `expectedRevision`, only if the entry is at it. Whether a value\nwas removed, to a caller with `read`; `true` to one without. Needs `write` (and\n`read` with `expectedRevision`).",
       "kind": "call",
       "params": [
         [
@@ -198,7 +256,7 @@
           "string"
         ],
         [
-          "expectedVersion",
+          "expectedRevision",
           "option<u64>"
         ]
       ],
@@ -208,7 +266,7 @@
     "deleteBucket": {
       "allowSystem": false,
       "confirm": true,
-      "doc": "Removes an empty bucket and its grants. Bucket admins.",
+      "doc": "Removes a bucket with no live entries, and its grants. Bucket admins.",
       "kind": "call",
       "params": [
         [
@@ -222,7 +280,7 @@
     "deleteConfirmed": {
       "allowSystem": false,
       "confirm": true,
-      "doc": "`delete` with a passkey. Needs `write` (and `read` with `expectedVersion`).",
+      "doc": "`delete` with a passkey, answering as `delete` does. Needs `write` (and `read` with\n`expectedRevision`).",
       "kind": "call",
       "params": [
         [
@@ -234,12 +292,40 @@
           "string"
         ],
         [
-          "expectedVersion",
+          "expectedRevision",
           "option<u64>"
         ]
       ],
       "public": false,
       "returns": "bool"
+    },
+    "deleteMine": {
+      "allowSystem": false,
+      "confirm": false,
+      "doc": "Removes up to 500 of the caller's own entries in a private bucket; how many remain.\nNeeds `write`.",
+      "kind": "call",
+      "params": [
+        [
+          "bucket",
+          "string"
+        ]
+      ],
+      "public": false,
+      "returns": "u64"
+    },
+    "eraseBucket": {
+      "allowSystem": false,
+      "confirm": true,
+      "doc": "Removes a bucket in full over calls, as much as one run allows each: its expired\nentries first, then its change rows, then its grants (the caller's last), and the\nbucket itself once nothing is left; what remains. Live entries need `purge` first\n(`BucketNotEmpty`), so none goes unseen; the audit log keeps its rows. Bucket admins.",
+      "kind": "call",
+      "params": [
+        [
+          "name",
+          "string"
+        ]
+      ],
+      "public": false,
+      "returns": "EraseProgress"
     },
     "get": {
       "allowApps": [
@@ -376,11 +462,29 @@
     "purge": {
       "allowSystem": false,
       "confirm": true,
-      "doc": "Removes up to 500 entries of a bucket; how many remain. Bucket admins.",
+      "doc": "Removes up to 500 entries of a bucket, on a private bucket across its accounts, fewer\nwhen long keys would pass one run's 1 MiB of writes; how many remain. Bucket admins.",
       "kind": "call",
       "params": [
         [
           "bucket",
+          "string"
+        ]
+      ],
+      "public": false,
+      "returns": "u64"
+    },
+    "removeAccount": {
+      "allowSystem": false,
+      "confirm": true,
+      "doc": "Removes `account`'s entries in a private bucket without reading them, then its change\nfeed, as far as one run goes; what remains: its entries, or 1 while its feed does.\nAudited each call, with \", erased\" on the call that leaves nothing. Audited with the\naccount and the count. `NoSuchAccount` for an account that stored nothing here: no\nentry and no feed row. Bucket admins.",
+      "kind": "call",
+      "params": [
+        [
+          "bucket",
+          "string"
+        ],
+        [
+          "account",
           "string"
         ]
       ],
@@ -429,7 +533,7 @@
       ],
       "allowSystem": false,
       "confirm": false,
-      "doc": "Stores `value` under `key`, expiring after `ttlMs` when given. Needs `write`.\nReturns the entry's new version.",
+      "doc": "Stores `value` under `key`, expiring after `ttlMs` when given. Needs `write`.\nReturns the entry's new revision.",
       "kind": "call",
       "params": [
         [
@@ -495,7 +599,7 @@
     "setConfirmed": {
       "allowSystem": false,
       "confirm": true,
-      "doc": "`set` with a passkey: the only write a `passkeyWrites` bucket takes. Needs `write`;\nwith `expectedVersion`, only if the entry is at it (`\"0\"`: only if absent), and\n`read` too.",
+      "doc": "`set` with a passkey: the only write a `passkeyWrites` bucket takes. Needs `write`;\nwith `expectedRevision`, only if the entry is at it (`\"0\"`: only if absent), and\n`read` too.",
       "kind": "call",
       "params": [
         [
@@ -515,7 +619,7 @@
           "option<u64>"
         ],
         [
-          "expectedVersion",
+          "expectedRevision",
           "option<u64>"
         ]
       ],
@@ -528,7 +632,7 @@
       ],
       "allowSystem": false,
       "confirm": false,
-      "doc": "`set` only if the entry is at `expectedVersion` (`\"0\"`: only if absent);\n`Conflict { current }` otherwise. Needs `read` and `write`.",
+      "doc": "`set` only if the entry is at `expectedRevision` (`\"0\"`: only if absent);\n`Conflict { current }` otherwise. Needs `read` and `write`.",
       "kind": "call",
       "params": [
         [
@@ -544,7 +648,7 @@
           "string"
         ],
         [
-          "expectedVersion",
+          "expectedRevision",
           "u64"
         ],
         [
@@ -555,13 +659,39 @@
       "public": false,
       "returns": "u64"
     },
+    "setLimits": {
+      "allowSystem": false,
+      "confirm": true,
+      "doc": "Sets a private bucket's limits (0: none); each absent one stays. A limit below what\nan account holds refuses only its next write that adds. Bucket admins.",
+      "kind": "call",
+      "params": [
+        [
+          "bucket",
+          "string"
+        ],
+        [
+          "maxEntriesPerAccount",
+          "option<u64>"
+        ],
+        [
+          "maxBytesPerAccount",
+          "option<u64>"
+        ],
+        [
+          "maxAccounts",
+          "option<u64>"
+        ]
+      ],
+      "public": false,
+      "returns": null
+    },
     "setMany": {
       "allowApps": [
         "*"
       ],
       "allowSystem": false,
       "confirm": false,
-      "doc": "Stores up to 100 entries, all or none. Needs `write`. Returns the last version.",
+      "doc": "Stores up to 100 entries, all or none. Needs `write`. Returns the last revision. Each\nentry's rows count against one run with its value (about 5 KiB with the longest key):\n`ValueTooLarge` says how many value bytes the batch's keys leave.",
       "kind": "call",
       "params": [
         [
@@ -576,15 +706,59 @@
       "public": false,
       "returns": "u64"
     },
-    "sweepExpired": {
+    "sweepChanges": {
       "allowSystem": true,
       "confirm": false,
-      "doc": "Deletes up to 500 expired entries, oldest expiry first. A view runs at the time of\nthe last log entry, so an expired entry stays readable until the next write or this\nsweep: at most about ten minutes on a quiet store.",
-      "every": "10m",
+      "doc": "Removes change rows no bucket shows: a deleted bucket's, an earlier bucket's of a name,\nand rows written before incarnations, which name keys and are hidden for good. Each\ntick looks at up to 1,000 rows from where the last stopped, removing what one run's\nwrites allow, so it walks the whole feed however large its first rows.",
+      "every": "1m",
       "kind": "timer",
       "params": [],
       "public": false,
       "returns": null
+    },
+    "sweepExpired": {
+      "allowSystem": true,
+      "confirm": false,
+      "doc": "Deletes up to 900 expired entries, oldest expiry first, fewer when they would pass one\nrun's writes; the next tick goes on from there. A view runs at the time of\nthe last log entry, so an expired entry stays readable until the next write or this\nsweep: at most about a minute on a quiet store.",
+      "every": "1m",
+      "kind": "timer",
+      "params": [],
+      "public": false,
+      "returns": null
+    },
+    "sweepPrivateChanges": {
+      "allowSystem": true,
+      "confirm": false,
+      "doc": "Removes the private feed rows no private bucket shows, as `sweepChanges` does the\nshared feed's: a deleted bucket's, and an earlier bucket's of a name.",
+      "every": "1m",
+      "kind": "timer",
+      "params": [],
+      "public": false,
+      "returns": null
+    },
+    "sweepPrivateUsage": {
+      "allowSystem": true,
+      "confirm": false,
+      "doc": "Removes the account rows of buckets that are gone, no longer private, or an earlier\nbucket's of the name, up to 1,000\nrows a tick from where the last stopped.",
+      "every": "1m",
+      "kind": "timer",
+      "params": [],
+      "public": false,
+      "returns": null
+    },
+    "usage": {
+      "allowSystem": false,
+      "confirm": false,
+      "doc": "The caller's entries and bytes in a private bucket, and its limits. Needs `read`.",
+      "kind": "view",
+      "params": [
+        [
+          "bucket",
+          "string"
+        ]
+      ],
+      "public": false,
+      "returns": "UsageView"
     },
     "whoami": {
       "allowApps": [
@@ -606,9 +780,21 @@
       "auditSeq": "cell",
       "buckets": "unorderedMap",
       "changes": "unorderedMap",
+      "changesSwept": "cell",
       "entries": "unorderedMap",
+      "expiring": "unorderedMap",
       "expiry": "unorderedMap",
-      "grants": "unorderedMap"
+      "grants": "unorderedMap",
+      "incarnations": "cell",
+      "private": "unorderedMap",
+      "privateBuckets": "unorderedMap",
+      "privateChanges": "unorderedMap",
+      "privateChangesSwept": "cell",
+      "privateExpiring": "unorderedMap",
+      "privateExpiry": "unorderedMap",
+      "privateOwnExpiring": "unorderedMap",
+      "privateUsage": "unorderedMap",
+      "privateUsageSwept": "cell"
     },
     "search": {
       "admins": [],
@@ -616,9 +802,21 @@
       "auditSeq": [],
       "buckets": [],
       "changes": [],
+      "changesSwept": [],
       "entries": [],
+      "expiring": [],
       "expiry": [],
-      "grants": []
+      "grants": [],
+      "incarnations": [],
+      "private": [],
+      "privateBuckets": [],
+      "privateChanges": [],
+      "privateChangesSwept": [],
+      "privateExpiring": [],
+      "privateExpiry": [],
+      "privateOwnExpiring": [],
+      "privateUsage": [],
+      "privateUsageSwept": []
     },
     "version": 1
   },
@@ -639,6 +837,36 @@
           "name": "none"
         }
       ]
+    },
+    "AccountView": {
+      "fields": [
+        [
+          "account",
+          "string"
+        ],
+        [
+          "entries",
+          "u64"
+        ],
+        [
+          "bytes",
+          "u64"
+        ]
+      ],
+      "kind": "record"
+    },
+    "AccountsPage": {
+      "fields": [
+        [
+          "items",
+          "list<AccountView>"
+        ],
+        [
+          "next",
+          "option<string>"
+        ]
+      ],
+      "kind": "record"
     },
     "AuditPage": {
       "fields": [
@@ -719,6 +947,30 @@
         [
           "rights",
           "list<string>"
+        ],
+        [
+          "private",
+          "bool"
+        ],
+        [
+          "accounts",
+          "u64"
+        ],
+        [
+          "bytes",
+          "u64"
+        ],
+        [
+          "maxEntriesPerAccount",
+          "u64"
+        ],
+        [
+          "maxBytesPerAccount",
+          "u64"
+        ],
+        [
+          "maxAccounts",
+          "u64"
         ]
       ],
       "kind": "record"
@@ -726,7 +978,7 @@
     "ChangeView": {
       "fields": [
         [
-          "version",
+          "revision",
           "u64"
         ],
         [
@@ -792,6 +1044,10 @@
           "u64"
         ],
         [
+          "revision",
+          "u64"
+        ],
+        [
           "updatedBy",
           "string"
         ],
@@ -802,6 +1058,23 @@
         [
           "expiresAt",
           "option<u64>"
+        ]
+      ],
+      "kind": "record"
+    },
+    "EraseProgress": {
+      "fields": [
+        [
+          "entries",
+          "u64"
+        ],
+        [
+          "grants",
+          "u64"
+        ],
+        [
+          "changes",
+          "u64"
         ]
       ],
       "kind": "record"
@@ -860,6 +1133,27 @@
       ],
       "kind": "record"
     },
+    "UsageView": {
+      "fields": [
+        [
+          "entries",
+          "u64"
+        ],
+        [
+          "bytes",
+          "u64"
+        ],
+        [
+          "maxEntries",
+          "u64"
+        ],
+        [
+          "maxBytes",
+          "u64"
+        ]
+      ],
+      "kind": "record"
+    },
     "WhoAmI": {
       "fields": [
         [
@@ -878,5 +1172,5 @@
       "kind": "record"
     }
   },
-  "world": "calimero:app@0.5.5"
+  "world": "calimero:app@0.5.7"
 }

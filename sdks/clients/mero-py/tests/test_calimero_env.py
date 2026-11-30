@@ -10,6 +10,7 @@ import pytest
 
 import calimero_client_py.client as client_module
 from calimero_client_py import Calimero, Client, CloudError
+from calimero_client_py.products.calimero import KvReleaseRefused
 from calimero_client_py.products.kv.client import KvClient
 
 from test_openapi_client import Native, answer
@@ -180,3 +181,61 @@ def test_a_mock_quote_is_refused_without_allow_unattested(node):  # noqa: F811
     with pytest.raises(CloudError) as e:
         Calimero.from_env({**env, "CALIMERO_ALLOW_UNATTESTED": "1"}).kv().whoami()
     assert e.value.args[1:3] == (413, "TOO_LARGE")
+
+
+LINEAGE = {"package": "confidential-kv", "signerId": "did:key:z", "floor": "0.3.0"}
+
+
+def instance_on(monkeypatch, version, lineage=None):
+    """A dev node whose store `kv-1` is at `version`, then answers every call `7`."""
+    release = {"package": "confidential-kv", "version": version}
+    record = {"appId": "kv-1", "release": release}
+    if lineage:
+        record["lineage"] = lineage
+    native = Keyed(
+        answer(200, record),
+        answer(200, {"index": 3, "result": "7", "events": []}),
+        answer(200, {"index": 4, "result": "7", "events": []}),
+    )
+
+    class Sealed:
+        def __new__(cls, *args):
+            return native
+
+    monkeypatch.setattr(client_module, "_SealedClient", Sealed)
+    return native
+
+
+def test_kv_refuses_a_release_older_than_min_version(monkeypatch):
+    native = instance_on(monkeypatch, "0.2.2")
+    kv = Calimero.from_env(DEV).kv(min_version="0.3.0")
+    with pytest.raises(KvReleaseRefused, match=r"0\.2\.2.*0\.3\.0") as refused:
+        kv.set("b", "k", "v")
+    assert refused.value.code == "RELEASE_TOO_OLD"
+    assert [r["path"] for r in native.sent] == ["/apps/kv-1"]
+
+
+def test_kv_pinned_refuses_an_instance_without_lineage(monkeypatch):
+    native = instance_on(monkeypatch, "0.3.0")
+    kv = Calimero.from_env(DEV).kv(pinned=True)
+    with pytest.raises(KvReleaseRefused) as refused:
+        kv.set("b", "k", "v")
+    assert refused.value.code == "NOT_PINNED"
+    assert [r["path"] for r in native.sent] == ["/apps/kv-1"]
+
+
+def test_kv_passes_a_new_enough_pinned_release_reading_the_instance_once(monkeypatch):
+    native = instance_on(monkeypatch, "0.3.0", LINEAGE)
+    kv = Calimero.from_env(DEV).kv(min_version="0.3.0", pinned=True)
+    assert kv.set("b", "k", "v") == "7"
+    assert kv.set("b", "k", "v") == "7"
+    assert [r["path"] for r in native.sent] == [
+        "/apps/kv-1",
+        "/apps/kv-1/intents",
+        "/apps/kv-1/intents",
+    ]
+
+
+def test_kv_rejects_a_min_version_that_is_not_a_version(made):
+    with pytest.raises(ValueError, match="min_version"):
+        Calimero.from_env(DEV).kv(min_version="new")
