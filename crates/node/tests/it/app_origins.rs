@@ -774,9 +774,18 @@ async fn a_site_grant_admits_the_instances_own_site_sessions_only() {
             .expect("the store's event reaches her stream")
             .unwrap();
     assert!(!kind.is_empty());
-    // It sees the instance it reaches, as a granted account does.
+    // It sees the instance it reaches, and of its grants only the one it came by.
+    let _ok = alice
+        .apps()
+        .access(
+            &store,
+            typed(json!([{ "kind": "org" }, { "kind": "site" }])),
+        )
+        .await
+        .unwrap();
     let record = wire(carol.apps().get(&store).await.unwrap());
     assert_eq!(record["appId"], store.as_str(), "{record}");
+    assert_eq!(record["grants"], json!([{ "kind": "site" }]), "{record}");
     let listed = wire(carol.apps().list(None, None).await.unwrap());
     let ids: Vec<&str> = listed["apps"]
         .as_array()
