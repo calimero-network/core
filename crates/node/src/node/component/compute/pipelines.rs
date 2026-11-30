@@ -861,13 +861,21 @@ impl Node {
                     };
                     found.map_or(Value::Null, |r| run_json(&r, files, items, hide))
                 }
-                None => json!({
-                    "runs": m
-                        .pipeline_runs_page(limit)
-                        .iter()
-                        .map(|r| run_json(r, files, false, hide))
-                        .collect::<Vec<_>>(),
-                }),
+                None => {
+                    // A pipeline key lists its pipelines' runs: filtered before the limit.
+                    let named = req.args["pipelines"].as_array();
+                    json!({
+                        "runs": m
+                            .pipeline_runs_page(named.map_or(limit, |_| usize::MAX))
+                            .iter()
+                            .filter(|r| {
+                                named.is_none_or(|n| n.iter().any(|p| *p == r.pipeline.as_str()))
+                            })
+                            .take(limit)
+                            .map(|r| run_json(r, files, false, hide))
+                            .collect::<Vec<_>>(),
+                    })
+                }
             });
             (result, applied)
         });

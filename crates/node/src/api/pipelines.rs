@@ -19,7 +19,9 @@ use calimero_pipeline::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{gate, may_handle_files, read_only_in, signed_in, typed_id, ApiResult, Principal};
+use super::{
+    may_handle_files, pipeline_gate, read_only_in, signed_in, typed_id, ApiResult, Principal,
+};
 use crate::app::Status;
 use crate::component::{
     idem_key, parse_hex32, CostCap, FanOut, PipelineStartEntry, PipelineState, RunInputRef,
@@ -47,6 +49,7 @@ const STILL_RUNNING: &str = "STILL_RUNNING";
 const KEY_REUSED: &str = "IDEMPOTENCY_KEY_REUSED";
 const BAD_KEY: &str = "BAD_IDEMPOTENCY_KEY";
 const BAD_APP_CALL: &str = "BAD_PIPELINE_CALL"; // an app's pipeline call of the wrong kind or shape
+const MAX_COST_REQUIRED: &str = "MAX_COST_REQUIRED"; // a start by no person without `maxCost`
 const MAX_IDEMPOTENCY_KEY_BYTES: usize = 256; // a CI job or request id fits; the key is only hashed
 
 /// An input that is a file id the app does not hold: a file is forgotten once nothing refers to
@@ -234,7 +237,7 @@ async fn runner(
     action: &str,
 ) -> Result<(AppRecord, Principal), ApiError> {
     let app = component_app(node, app_id).await?;
-    let p = gate(node, headers, &app, "*", true).await?;
+    let p = pipeline_gate(node, headers, &app, true).await?;
     let Some(account) = p.caller.account() else {
         return Err(ApiError::unauthenticated(&format!(
             "sign in to {action} a pipeline run"
@@ -242,6 +245,23 @@ async fn runner(
     };
     may_run(node, &app, account, p.sys_index).await?;
     Ok((app, p))
+}
+
+/// Refuses a pipeline key a pipeline it does not name.
+fn named(p: &Principal, pipeline: &str) -> Result<(), ApiError> {
+    if p.runs_pipeline(pipeline) {
+        return Ok(());
+    }
+    Err(ApiError::forbidden(
+        "this API key is not scoped to this pipeline",
+    ))
+}
+
+/// Whether the run `view` shows is one `p` reaches ([`named`] for a run that already is).
+fn shows(p: &Principal, view: &Value) -> bool {
+    view["pipeline"]
+        .as_str()
+        .is_some_and(|name| p.runs_pipeline(name))
 }
 
 pub(super) async fn component_app(
@@ -350,7 +370,8 @@ pub(super) async fn estimate_run(
     Json(body): Json<EstimateBody>,
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
-    let (app, _) = runner(&node, &headers, &app_id, "estimate").await?;
+    let (app, p) = runner(&node, &headers, &app_id, "estimate").await?;
+    named(&p, &name)?;
     let no_pipeline = || {
         ApiError::new(
             404,
@@ -415,6 +436,7 @@ pub(super) async fn start(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let app_id = node.canonical_app_id(&app_id);
     let (app, p) = runner(&node, &headers, &app_id, "start").await?;
+    named(&p, &name)?;
     node.require_upgraded_nodes().await?;
     let key = body.idempotency_key.clone();
     let launch = launch_of(&node, &app, name, body).await?;
@@ -504,6 +526,12 @@ async fn start_launch(
     key: Option<&str>,
     launch: Launch,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if launch.max_cost.is_none() && !matches!(caller, Caller::Account { .. }) {
+        return Err(ApiError::bad_request(
+            MAX_COST_REQUIRED,
+            "a pipeline run started by an API key or an app needs maxCost",
+        ));
+    }
     if key.is_some_and(|k| k.is_empty() || k.len() > MAX_IDEMPOTENCY_KEY_BYTES) {
         return Err(ApiError::bad_request(
             BAD_KEY,
@@ -770,6 +798,29 @@ async fn linked_app(
     Ok((app, sys_index))
 }
 
+/// The run `run` of `app` as its leader shows it now; `null` when it keeps none.
+async fn run_view(
+    node: &Node,
+    app: &AppRecord,
+    caller: &Caller,
+    run: &str,
+    files: bool,
+) -> Result<Value, ApiError> {
+    let answer = node
+        .view(&crate::node::ViewRequest {
+            app_id: app.app_id.clone(),
+            method: PIPELINE_VIEW.to_owned(),
+            args: json!({ "run": run, "files": files }),
+            caller: caller.clone(),
+            strong: true,
+            min_index: 0,
+            via: None,
+            action: None,
+        })
+        .await?;
+    Ok(answer.result)
+}
+
 /// The run `run` of `app` as `caller` sees it: only one `caller` itself started.
 async fn own_run(
     node: &Node,
@@ -777,19 +828,7 @@ async fn own_run(
     caller: &Caller,
     run: &str,
 ) -> Result<Value, ApiError> {
-    let seen = node
-        .view(&crate::node::ViewRequest {
-            app_id: app.app_id.clone(),
-            method: PIPELINE_VIEW.to_owned(),
-            args: json!({ "run": run, "files": true }),
-            caller: caller.clone(),
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-        })
-        .await?
-        .result;
+    let seen = run_view(node, app, caller, run, true).await?;
     if seen["caller"] != json!(caller) {
         return Err(ApiError::not_found("no such pipeline run"));
     }
@@ -883,7 +922,7 @@ pub(super) async fn retry(
         })
         .await?;
     let original = answer.result;
-    if original.is_null() {
+    if original.is_null() || !shows(&p, &original) {
         return Err(ApiError::not_found("no such pipeline run"));
     }
     if original["state"] == "running" {
@@ -934,14 +973,14 @@ pub(super) async fn get(
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
     let app = component_app(&node, &app_id).await?;
-    let p = gate(&node, &headers, &app, "*", false).await?;
+    let p = pipeline_gate(&node, &headers, &app, false).await?;
     let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
     let answer = node
         .view(&crate::node::ViewRequest {
             app_id,
             method: PIPELINE_VIEW.to_owned(),
             args: json!({ "run": run, "files": files }),
-            caller: p.caller,
+            caller: p.caller.clone(),
             strong: true,
             min_index: 0,
             via: None,
@@ -949,7 +988,7 @@ pub(super) async fn get(
         })
         .await?;
     match answer.result {
-        Value::Object(run) => Ok(Json(Value::Object(run))),
+        view if view.is_object() && shows(&p, &view) => Ok(Json(view)),
         _ => Err(ApiError::not_found("no such pipeline run")),
     }
 }
@@ -970,8 +1009,9 @@ pub(super) async fn list(
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
     let app = component_app(&node, &app_id).await?;
-    let p = gate(&node, &headers, &app, "*", false).await?;
+    let p = pipeline_gate(&node, &headers, &app, false).await?;
     let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
+    let pipelines = p.api_key.as_ref().and_then(|k| k.pipelines.clone());
     let limit = match q.limit {
         None => Value::Null,
         Some(l) => json!(l
@@ -982,7 +1022,7 @@ pub(super) async fn list(
         .view(&crate::node::ViewRequest {
             app_id,
             method: PIPELINE_VIEW.to_owned(),
-            args: json!({ "limit": limit, "files": files }),
+            args: json!({ "limit": limit, "files": files, "pipelines": pipelines }),
             caller: p.caller,
             strong: true,
             min_index: 0,
@@ -1001,6 +1041,12 @@ pub(super) async fn cancel(
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
     let (app, p) = runner(&node, &headers, &app_id, "cancel").await?;
+    if p.pipeline_key() {
+        let view = run_view(&node, &app, &p.caller, &run, false).await?;
+        if !shows(&p, &view) {
+            return Err(ApiError::not_found("no such pipeline run"));
+        }
+    }
     let a = node
         .cancel_pipeline_run(&app, &run, p.caller, p.sys_index)
         .await?;

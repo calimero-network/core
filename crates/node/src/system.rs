@@ -4594,6 +4594,7 @@ impl SystemState {
     ) -> Result<(), &'static str> {
         if record.apps.is_some()
             || record.methods.is_some()
+            || record.pipelines.is_some()
             || record.read_only
             || record.allow_confirm
         {
@@ -6890,6 +6891,9 @@ pub fn api_key_args(
     // the bytes it did before upgrade keys.
     if let (Some(scope), Some(obj)) = (&record.upgrades, args.as_object_mut()) {
         let _prev = obj.insert("upgrades".to_owned(), json!(scope));
+    }
+    if let (Some(pipelines), Some(obj)) = (&record.pipelines, args.as_object_mut()) {
+        let _prev = obj.insert("pipelines".to_owned(), json!(pipelines));
     }
     // Likewise `then`, stated only by a key made with follow-up calls.
     if let Some(obj) = args.as_object_mut().filter(|_| !then.is_empty()) {
