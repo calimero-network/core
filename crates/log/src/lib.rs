@@ -200,7 +200,7 @@ struct Spec<M> {
 /// The rows the entries in flight wrote, over the group's rows ([`Group::propose_pipelined`]).
 /// One persistent map that each entry built ahead adds its rows to and each entry the group
 /// applied takes its rows from, so a build reads it with no copy of the rest
-/// (https://github.com/calimero-network/core/issues/5630).
+/// ([Calls overlap their commits](https://calimero-network.github.io/core/protocol/write-path/#calls-overlap-their-commits)).
 #[derive(Default)]
 struct Ahead {
     /// Every row an entry in flight wrote, the latest write of each key.
@@ -2058,7 +2058,11 @@ mod ahead_rows {
         ahead.applied(1);
         assert_eq!(row(&ahead, "a"), Some(Some("2".into())));
         assert_eq!(row(&ahead, "b"), None, "applied: read from the database");
-        assert_eq!(row(&ahead, "c"), Some(None), "a delete in flight stays a delete");
+        assert_eq!(
+            row(&ahead, "c"),
+            Some(None),
+            "a delete in flight stays a delete"
+        );
         ahead.applied(2);
         assert!(ahead.rows.is_empty() && ahead.writer.is_empty() && ahead.entries.is_empty());
     }

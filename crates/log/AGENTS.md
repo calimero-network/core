@@ -44,8 +44,13 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   next proposal builds: the proposal lock is released once the entry is handed to Raft
   (`client_write_ff`), and the next proposal builds on a copy of the machine
   (`Machine::fork`, default `None`: no pipelining) with the entries in flight applied ahead of
-  the log, over the group's rows with their writes as an overlay (`GroupState::with_overlay`,
-  each entry's writes dropped once the group applied it). The builder gets `Basis::digest`,
+  the log, over the group's rows with their writes as an overlay (`GroupState::with_overlay`).
+  The overlay is one persistent map (`Ahead`, an `imbl::OrdMap`): each entry built ahead adds
+  its rows and each entry the group applied takes out the keys no later entry in flight wrote
+  again, so a build reads it with no copy of the rows in flight. Regressions (`lib.rs`,
+  `ahead_rows`):
+  `a_key_a_later_entry_in_flight_rewrote_outlives_the_earlier_ones_apply`,
+  `a_view_taken_earlier_is_unchanged_by_later_adds_and_applies`. The builder gets `Basis::digest`,
   the digest of the state it reads (`StateTx::digest`: the batch's base digest plus its
   writes so far), and must put it in the entry; the machine refuses the entry at apply on any
   other digest. An entry that took another index than predicted, failed, or answered
