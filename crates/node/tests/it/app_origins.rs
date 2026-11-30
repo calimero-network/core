@@ -774,9 +774,22 @@ async fn a_site_grant_admits_the_instances_own_site_sessions_only() {
             .expect("the store's event reaches her stream")
             .unwrap();
     assert!(!kind.is_empty());
+    // It sees the instance it reaches, as a granted account does.
+    let record = wire(carol.apps().get(&store).await.unwrap());
+    assert_eq!(record["appId"], store.as_str(), "{record}");
+    let listed = wire(carol.apps().list(None, None).await.unwrap());
+    let ids: Vec<&str> = listed["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["appId"].as_str())
+        .collect();
+    assert_eq!(ids, [store.as_str()], "{listed}");
 
     // A console session of another account is not a site session.
     let (bob, _bob_pk) = signed_up(&c, 1, "bob").await;
+    let e = bob.apps().get(&store).await.unwrap_err();
+    assert_eq!(status(&e), 404, "{e}");
     let e = bob
         .apps()
         .view(&store, "get", Some(get()), None, None)

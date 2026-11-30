@@ -2457,7 +2457,7 @@ mod tests {
         assert!(same_state(&nodes));
     }
 
-    /// A grant list holding a site grant needs its feature, on an instance made or changed.
+    /// A grant list holding a site grant needs its feature, on an instance made, changed or imported.
     #[test]
     fn a_site_grant_needs_its_feature() {
         let grants = json!([{ "kind": "org" }, { "kind": "site" }]);
@@ -2478,6 +2478,19 @@ mod tests {
         let plain = entry(json!({ "op": "setAccess", "app_id": "app",
             "grants": [{ "kind": "anyone" }], "actor": "alice" }));
         assert_eq!(plain.features(), [Feature::AccessGrants]);
+        let app = json!({ "appId": "a", "name": "a", "group": 2, "bundle": "b",
+            "owner": "alice", "org": "org", "replicas": [1], "createdAt": 0, "grants": grants });
+        let import = entry(
+            json!({ "op": "importHolder", "holder": { "kind": "org", "id": "org" },
+            "slice": { "holder": { "kind": "org", "id": "org" }, "accounts": [],
+                "apps": { "a": app }, "bundles": {}, "packages": {} },
+            "slice_sha256": "ab", "public_key": "cd", "seed": 1, "apps": [], "at": 1,
+            "proof": null }),
+        );
+        assert_eq!(
+            import.features(),
+            [Feature::BackupKeys, Feature::SiteGrants]
+        );
     }
 
     /// Between rc.15 and rc.16 the rc.15 features stay on: the floor is
