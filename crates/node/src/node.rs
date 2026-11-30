@@ -201,6 +201,8 @@ pub struct Config {
     /// longer than a client's own retry spacing can transiently reject a
     /// credential it just rotated.
     /// <https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh>
+    /// At most the shortest election timeout ([`max_sys_read_lease`]): a node does not start
+    /// with a longer one.
     pub sys_read_lease: Duration,
     /// How long a refresh token serves the refreshes that present it before
     /// one of them exchanges it in the system log
@@ -1170,6 +1172,7 @@ impl Node {
     /// Everything the cluster shares or keeps across releases is keyed by
     /// `cluster_key` (K_c, `cluster_key::resolve`), not by this release's K_r.
     pub async fn start(config: Config, cluster_key: [u8; 32]) -> eyre::Result<Arc<Self>> {
+        check_sys_read_lease(config.sys_read_lease, &config.raft)?;
         // Search indexes go to disk only on a data disk the TD encrypts: mero-tee's,
         // whose key's record merod was started with (`--kms-disk-evidence`).
         let search_root = config
@@ -4585,4 +4588,50 @@ pub struct OutboundLog {
     pub entries: Vec<calimero_outbound::AuditEntry>,
     /// A replica did not answer, so some of its runs' requests may be missing.
     pub partial: bool,
+}
+
+/// The longest access-check lease a node takes (`Config::sys_read_lease`): the shortest
+/// election timeout. Within the lease a revocation may lag on a node that has not applied it;
+/// capped there, it never lags longer than the cluster takes to notice a leader gone, and a
+/// value meant as seconds but given as milliseconds' thousands (`--sys-read-lease-ms 30000`)
+/// is refused instead of holding revocations off for half a minute.
+/// ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh))
+#[must_use]
+pub fn max_sys_read_lease(raft: &calimero_log::Config) -> Duration {
+    Duration::from_millis(raft.election_min_ms)
+}
+
+/// Refuse an access-check lease past [`max_sys_read_lease`].
+///
+/// # Errors
+/// The lease is longer than the shortest election timeout.
+pub fn check_sys_read_lease(lease: Duration, raft: &calimero_log::Config) -> eyre::Result<()> {
+    let max = max_sys_read_lease(raft);
+    if lease > max {
+        eyre::bail!(
+            "the access-check lease (--sys-read-lease-ms {}) is longer than the shortest election \
+             timeout ({} ms): within it a revocation may lag on a node that has not applied it, \
+             so it is capped there",
+            lease.as_millis(),
+            max.as_millis()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod sys_read_lease_tests {
+    use super::*;
+
+    /// A lease up to the shortest election timeout is taken; a longer one is refused, naming
+    /// both.
+    #[test]
+    fn an_access_check_lease_past_the_shortest_election_timeout_is_refused() {
+        let raft = calimero_log::Config::default();
+        let max = max_sys_read_lease(&raft);
+        check_sys_read_lease(Duration::ZERO, &raft).unwrap();
+        check_sys_read_lease(max, &raft).unwrap();
+        let e = check_sys_read_lease(max + Duration::from_millis(1), &raft).unwrap_err();
+        assert!(e.to_string().contains(&max.as_millis().to_string()), "{e}");
+    }
 }
