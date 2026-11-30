@@ -160,6 +160,7 @@ pub enum Event {
     Updated { key: String, value: String },
     Removed { key: String },
     Cleared,
+    Told { text: String },
 }
 
 /// The most entries one `entries` call lists.
@@ -215,6 +216,25 @@ impl Kv {
     pub fn set(&mut self, key: String, value: String) -> app::Result<()> {
         let event = self.upsert(&key, &value)?;
         env::emit(event, Audience::All)?;
+        Ok(())
+    }
+
+    /// Emits `Told { text }` to `to`: `all`, `caller`, `org`, `admins`, `team:<id>`
+    /// or `accounts:<a>,<b>`.
+    pub fn tell(&mut self, to: String, text: String) -> app::Result<()> {
+        let audience = match to.split_once(':') {
+            Some(("team", team)) => Audience::Team(team.to_owned()),
+            Some(("accounts", list)) => {
+                Audience::Accounts(list.split(',').map(str::to_owned).collect())
+            }
+            _ => match to.as_str() {
+                "caller" => Audience::Caller,
+                "org" => Audience::Org,
+                "admins" => Audience::OrgAdmins,
+                _ => Audience::All,
+            },
+        };
+        env::emit(Event::Told { text }, audience)?;
         Ok(())
     }
 
@@ -502,9 +522,11 @@ impl Kv {
         inputs: std::collections::BTreeMap<String, Vec<String>>,
         key: Option<String>,
         stall: Option<bool>,
+        max_cost: Option<u64>,
     ) -> app::Result<String> {
         let start = pipeline_runs::Start {
             inputs,
+            max_cost,
             idempotency_key: key,
             ..Default::default()
         };

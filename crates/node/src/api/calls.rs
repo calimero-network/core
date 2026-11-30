@@ -4,7 +4,7 @@
     clippy::wildcard_imports,
     reason = "the handlers moved here from `api.rs` read its items"
 )]
-use super::files::files_gate;
+use super::files::{files_gate_p, refuse_pipeline_key};
 use super::*;
 use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
@@ -79,13 +79,16 @@ fn component_answer(
         return e.into_response();
     }
     let account = caller.account();
+    let org = node
+        .sys(|s| s.apps.get(app_id).map(|a| a.org.clone()))
+        .and_then(|o| node.org_of(&o));
     let events: Vec<AppEvent> = node.sys(|s| {
         let Some(app) = s.apps.get(app_id) else {
             return Vec::new();
         };
         a.events
             .iter()
-            .filter(|e| s.receives(app, &e.audience, account, account))
+            .filter(|e| s.receives(app, &e.audience, account, account, org.as_ref()))
             .map(|e| AppEvent {
                 kind: e.kind.clone(),
                 data: e.data.clone(),
@@ -585,7 +588,8 @@ async fn app_run_logs(
     headers: HeaderMap,
     Path((app_id, run)): Path<(String, String)>,
 ) -> ApiResult<Json<RunLogs>> {
-    let (app, account) = files_gate(&node, &headers, &app_id, false).await?;
+    let (app, account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
+    refuse_pipeline_key(&p)?;
     let answer = node
         .view(&ViewRequest {
             app_id: app.app_id,

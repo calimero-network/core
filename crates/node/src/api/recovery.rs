@@ -392,21 +392,29 @@ async fn account_recovery_finish(
         // A sign-in: its activity entry comes from its session's opening.
         at: 0,
     };
+    let record = RefreshRecord {
+        opened_at: at,
+        ..session.record(&account, &passkey, None, None, String::new())
+    };
     let _ok = node
         .sys_write(&SystemCmd::FinishAccountRecovery {
             account: account.clone(),
             at,
             refresh: RefreshGrant {
                 hash: session.hash(),
-                record: RefreshRecord {
-                    opened_at: at,
-                    ..session.record(&account, &passkey, None, None, String::new())
-                },
+                record: record.clone(),
             },
             consent: super::consent_value(&consent)?,
             revoke_api_keys: true,
         })
         .await?;
+    // With sessions sharded: the account's earlier sessions, in the session
+    // groups, end with the recovery; the one it opened goes into its group.
+    // The old sessions end before the new one is put: a session group that does not take
+    // the revocation answers `503` (retried in the background), and the person signs in
+    // with the passkey the recovery registered.
+    let _revoked = node.revoke_sessions_everywhere(&account, at, None).await?;
+    node.put_session(&session.hash(), record).await?;
     Ok(session_answer(&account, &token, &session))
 }
 
@@ -430,7 +438,7 @@ async fn recovery_set(
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     node.sys_fresh().await;
-    if node.sys(|s| s.orgs.get(&org).and_then(|o| o.role(&actor))) != Some(OrgRole::Owner) {
+    if node.sys_with_org(&org, |_, o| o.and_then(|o| o.role(&actor))) != Some(OrgRole::Owner) {
         return Err(ApiError::forbidden(crate::system::OWNER_ONLY_RECOVERY));
     }
     if let Some(k) = &body.public_key {
@@ -519,8 +527,7 @@ async fn recovery_cancel(
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     node.sys_fresh().await;
-    let (role, pending) = node.sys(|s| {
-        let o = s.orgs.get(&org);
+    let (role, pending) = node.sys_with_org(&org, |_, o| {
         (
             o.and_then(|o| o.role(&actor)),
             o.and_then(|o| o.recovery.as_ref())

@@ -29,9 +29,9 @@ node.
 | 1 | The ~7 ms every request paid on 3 nodes | Docs 1, SQL 3 | **Fixed on master** (#5511); measured below |
 | 2 | Pipeline writes per app group | Docs 2, SQL 2 | Profiled below; design open |
 | 3 | The per-call cost on one node | Docs 3, SQL 5 | Profiled below (together with 2) |
-| 4 | Pre-initialized component instances | SQL 1 | Not started |
+| 4 | Pre-initialized component instances | SQL 1 | **Measured** on Docs (below): build-time pre-initialization has nothing to remove; instances made ahead would save ~12 µs of latency a request |
 | 5 | Share leadership rounds for strong app views | SQL 3 | Not started; `ReadRounds::round` is generic now |
-| 6 | A host function for HMAC-SHA256 | Docs 4 | Not started |
+| 6 | A host function for HMAC-SHA256 | Docs 4 | **Measured, not built** (below): no faster than guest code |
 | 7 | A binary log entry format (`ENTRY_FORMAT` 2), then a larger argument cap | SQL 4, SQL 6 | Not started |
 | 8 | Clients send to the leader the `421` names | SQL 6 | Not started |
 | 9 | The test harness copies an app's state per call | Docs 5 | Not started |
@@ -133,3 +133,57 @@ this machine) and by the machine's CPU rather than by the round trip.
 
 Items 4 to 15 keep their briefs' evidence (rc.38). Each gets a `request_latency`, `cluster_throughput`
 or `scale_load` run on master before it is built, recorded under its own heading here.
+
+## 3 and 4. The per-call cost on a real component (Confidential Docs)
+
+`cargo bench -p calimero-app-engine-wasmtime --bench run_phases -- --docs <mdma>/products/confidential-docs/docs`
+([benchmarking](../benchmarking.md) has the table) runs `bench.py`'s workloads through the engine on
+1,000 preloaded documents and reads `calimero_wasm_run_phase_seconds`' own observer. On master
+(28d5c36):
+
+- `store` + `instantiate` + `finish` is 24-30% of a Docs write or point read (25-30 µs of
+  80-110 µs), 52% of `whoami` (the smallest request), and 7-16% of a range, a count, an aggregate
+  or a 100-document read. On kv it is about half. The per-instance cost matters for small
+  requests; a Docs request is mostly its own work.
+- `instantiate` is 11-13 µs on Docs and runs 25 instructions of guest code (kv: 18 µs, 52
+  instructions). Neither component has a start function: a Rust wasip2 guest runs its
+  constructors at its first export call. So **a build-time snapshot of the start code
+  (calimero-network/core#5631, option B) would remove nothing** and is not built. What
+  `instantiate` costs is the pool slot, the memory image and linking: the pool reset of
+  calimero-network/core#5644 and fresh instances made ahead (option A, latency only) are what
+  remain.
+- Measured again after the pool reset (calimero-network/core#5644, master 0b1a5ab): `instantiate`
+  9.6-10.5 µs on Docs (kv 16), `finish` about halved, and the small calls' own `call` shorter too
+  (a slot reset no longer happens there). A Docs write or point read is 53-80 µs, of which
+  `store` + `instantiate` + `finish` is 23-32%; `whoami` is 21.8 µs, 73% of it per-instance;
+  kv `get` 76%. Fresh instances made ahead (option A) would take `store` + `instantiate`
+  (~12 µs on Docs) off each request's latency, about a fifth of a write and half of the smallest
+  requests; the CPU spent is the same.
+- `find100_hashed` (a policy that hashes `_id`) takes 4.2 ms against 0.45 ms for the same read
+  in the clear. Not the hashing: a hidden `_id` orders the answer by its hash, so the page has no
+  read cap and reads, decodes and masks all 1,000 matches to keep 100 (Confidential Docs'
+  `engine/mod.rs`, the `hidden_id` branch of `find`). That is the app's to change (a hash-ordered
+  index, or a cap once the order is known), not core's: calimero-network/mdma#1086.
+
+## 6. A host function for HMAC-SHA256: measured, not built
+
+A prototype `calimero:app/crypto@0.5.8` (`hmac-sha256` on `ring`, charged like every host
+call) against the same HMACs in guest code (`hmac` 0.12 and `sha2` 0.10 compiled to the guest, as
+Confidential Docs does), 1,000 MACs of a 32-byte key and a 44-byte message in one view, master
+28d5c36 on the 4-core VM:
+
+| 1,000 MACs | Time | Fuel |
+|---|---|---|
+| guest code | 0.85 ms | 13.2 M |
+| host, one call a MAC | 1.43-1.51 ms | 4.3 M |
+| host, one call for all 1,000 (`list<list<u8>>` in, 32 bytes a MAC out) | 0.80 ms | 4.7 M |
+| for scale: 1,000 calls of `context.app-id` | 0.31 ms | |
+
+A MAC in guest code is about 0.85 µs; natively, on this machine, 0.24-0.34 µs (`ring` and
+RustCrypto alike). A host call costs 0.3 µs before any work, and more with list arguments and a
+list answer (the answer is written through the guest's allocator), so a MAC a call is 70%
+slower than guest code and a batch of 1,000 is 6% faster, within this machine's spread. Docs'
+hashed reads are bound by the documents they read (item 3, above), not the hashing. So the host
+function is not built (calimero-network/core#5634, closed): it does not make the read it was for
+faster, and per call it is slower. It would be reconsidered for a hash whose guest cost is far above a host call's
+(a large message, a password hash) or after host calls themselves get cheaper.

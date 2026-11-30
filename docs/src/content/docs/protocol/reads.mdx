@@ -227,7 +227,11 @@ fewer rounds, so set it only to a bound the deployment accepts. The bound is two
 fail-closed: a just-written credential (a session or grant committed on another node) may be judged
 against the pre-write view and refused until it replicates here or the lease lapses, so a lease
 longer than a client's own retry spacing can transiently reject a credential it just rotated — the
-default zero keeps every credential judged the moment it commits.
+default zero keeps every credential judged the moment it commits. The lease is at most the shortest
+election timeout (`node::max_sys_read_lease`): a node does not start with a longer one, so a
+revocation never lags longer than the cluster takes to notice a lost leader, and a value meant in
+seconds but written in milliseconds is refused rather than taken.
+Regression: `an_access_check_lease_past_the_shortest_election_timeout_is_refused`.
 The owner, admin and read-only checks made after `gate` (`manages_app`, `may_handle_files`,
 `read_only_in`) read the app's record again from that state (`api::fresh_record`), never the one the
 handler read before the round, so a transfer or move committed elsewhere holds too.
