@@ -2344,6 +2344,27 @@ steps:
         assert_eq!(full["steps"]["a"]["outputs"], json!([]));
     }
 
+    #[test]
+    fn a_step_the_run_does_not_hand_out_shows_no_result() {
+        let p = calimero_pipeline::compile(SOURCE).unwrap();
+        let mut run = run_of(&p);
+        for name in ["a", "b"] {
+            let step = run.steps.get_mut(name).unwrap();
+            step.run_results = BTreeMap::from([(0, Bytes(b"\"kept\"".to_vec()))]);
+        }
+        let shown = |run: &PipelineRun, step: &str| {
+            let v = run_json(run, true, true, None);
+            (
+                v["steps"][step]["result"].clone(),
+                v["steps"][step]["results"].clone(),
+            )
+        };
+        assert_eq!(shown(&run, "a").0, json!("kept"), "an earlier run's view");
+        run.final_steps = Some(BTreeSet::from(["b".to_owned()]));
+        assert_eq!(shown(&run, "a"), (Value::Null, Value::Null));
+        assert_eq!(shown(&run, "b").0, json!("kept"));
+    }
+
     /// A secret param is shown as a keyed hash that changes with the key, the run and the value;
     /// the others as given, and the node's own read gets the value.
     #[test]

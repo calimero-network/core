@@ -48,7 +48,7 @@ impl World {
     }
 
     /// A call that starts `starts` and cancels `cancels`.
-    fn call(&mut self, starts: Vec<ComputeStart>, cancels: &[&str]) -> Applied {
+    pub(super) fn call(&mut self, starts: Vec<ComputeStart>, cancels: &[&str]) -> Applied {
         let mut cmd: ComponentCmd =
             serde_json::from_slice(&super::call(self.last, None, Vec::new())).unwrap();
         if let ComponentCmd::Call(c) = &mut cmd {
@@ -118,7 +118,7 @@ pub(super) fn job_key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
 }
 
-fn started(run: &str) -> ComputeStart {
+pub(super) fn started(run: &str) -> ComputeStart {
     ComputeStart {
         run: run.into(),
         method: "digest".into(),

@@ -3,7 +3,7 @@
 
 use ed25519_dalek::SigningKey;
 
-use super::runs::{job_key, leader, out, report, why, World, DIGEST, INPUT};
+use super::runs::{job_key, leader, out, report, started, why, World, DIGEST, INPUT};
 use super::*;
 use crate::app::rows;
 use crate::component::pipelines::{
@@ -1970,4 +1970,124 @@ fn a_held_file_is_in_no_list_but_still_counts_toward_the_apps_files() {
         before.hidden_files + 1,
         "and is still counted"
     );
+}
+
+fn upload_by(w: &mut World, n: u8, who: &str) {
+    w.last += 1;
+    let cmd = file_by(n, 0, None, Some(who));
+    let a = w.r.apply(w.last, &cmd);
+    assert!(a.status == Status::Ok, "{a:?}");
+}
+
+fn begin_with(w: &mut World, id: &str, inputs: &[u8], account: &str, names: &[&str]) -> Applied {
+    let final_steps = names.iter().map(|s| (*s).to_owned()).collect();
+    w.push(&ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
+        inputs: BTreeMap::from([("in".to_owned(), inputs.iter().map(|n| fid(*n)).collect())]),
+        caller: Caller::Account {
+            account: account.into(),
+        },
+        final_steps: Some(final_steps),
+        ..start_entry(id, &["a"])
+    })))
+}
+
+#[test]
+fn a_start_names_a_file_that_leaves_or_its_own_held_upload_and_no_other() {
+    let mut w = World::new();
+    upload_by(&mut w, 7, "alice");
+    upload_by(&mut w, 8, "bob");
+    let first = begin_with(&mut w, "p0", &[7, 8], "alice", &[]);
+    assert!(
+        first.status == Status::Ok,
+        "both were plain uploads: {first:?}"
+    );
+    assert!(held(&w, 7) && held(&w, 8));
+    let again = begin_with(&mut w, "p1", &[7], "alice", &[]);
+    assert!(
+        again.status == Status::Ok,
+        "alice reuses her own upload: {again:?}"
+    );
+    assert_eq!(
+        why(&begin_with(&mut w, "p2", &[8], "alice", &[])),
+        INPUT_NOT_HELD
+    );
+    assert_eq!(
+        why(&begin_with(&mut w, "p3", &[7], "bob", &[])),
+        INPUT_NOT_HELD
+    );
+}
+
+#[test]
+fn a_start_cannot_name_another_runs_held_output_but_can_name_a_final_one() {
+    let mut w = World::new();
+    let _a = begin_final(&mut w, "p5", &["a", "b"], &["b"]);
+    let _s = start_step(&mut w, "p5", "a");
+    let _r = run_done(&mut w, "p5.a.0", 1);
+    let _s = start_step(&mut w, "p5", "b");
+    let _r = run_done(&mut w, "p5.b.0", 2);
+    assert!(held(&w, 1) && !leaves(&w, 1));
+    assert_eq!(
+        why(&begin_with(&mut w, "p6", &[1], "alice", &["a"])),
+        INPUT_NOT_HELD
+    );
+    let ok = begin_with(&mut w, "p7", &[2], "alice", &["a"]);
+    assert!(ok.status == Status::Ok, "{ok:?}");
+}
+
+#[test]
+fn an_app_started_run_over_a_held_file_is_dropped() {
+    let mut w = World::new();
+    let _a = begin_final(&mut w, PIPE, &["a"], &["a"]);
+    assert!(held(&w, INPUT));
+    let _c = w.call(vec![started("r9")], &[]);
+    assert!(w.r.machine.run_record("r9").is_none());
+}
+
+#[test]
+fn a_late_final_of_a_run_whose_record_is_gone_is_held() {
+    let mut w = World::new();
+    let _a = begin_final(&mut w, PIPE, &["a"], &["a"]);
+    let _s = start_step(&mut w, PIPE, "a");
+    let k = job_key(1);
+    let _assigned = w.assign("p1.a.0", &k);
+    let late = done_with(&w, "p1.a.0", &k, 1);
+    let state = w.r.engine.group_state(5);
+    let mut tx = calimero_log::StateTx::new(&state);
+    tx.delete_hidden(rows::CPIPE, PIPE.as_bytes());
+    tx.commit().unwrap();
+    let r = w.finish(late);
+    assert!(r.status == Status::Ok, "{r:?}");
+    assert!(held(&w, 1) && !leaves(&w, 1));
+}
+
+#[test]
+fn a_run_dropped_over_an_unreadable_item_row_still_releases_its_final_outputs() {
+    let mut w = World::new();
+    make_final_entry(&mut w, "p2", "k1", 1, &["a"]);
+    assert!(leaves(&w, 1));
+    hit_under(&mut w, "p1", &["other"]);
+    tamper_item(&w, "p2", 0, None);
+    for i in 0..FINISHED_PIPELINE_RUNS_KEPT {
+        let id = format!("n{i}");
+        let _b = begin(&mut w, &id, &["a"]);
+        let _d = decide(&mut w, &id, "a", StepVerdict::Skipped);
+    }
+    assert!(w.r.machine.pipeline_run("p2").is_none());
+    assert!(
+        !leaves(&w, 1),
+        "the count came from the run's record, not its rows"
+    );
+}
+
+#[test]
+fn re_applying_a_file_keeps_its_hold_and_its_final_count() {
+    let mut w = World::new();
+    make_final_entry(&mut w, "p2", "k1", 1, &["a"]);
+    hit_under(&mut w, "p1", &["other"]);
+    let id = FileMark::fixture_id(1);
+    let before = w.r.machine.state.component.blobs.records[&id].clone();
+    w.last += 1;
+    let a = w.r.apply(w.last, &file_cmd(1, 99, None));
+    assert!(a.status == Status::Ok, "{a:?}");
+    assert_eq!(w.r.machine.state.component.blobs.records[&id], before);
 }

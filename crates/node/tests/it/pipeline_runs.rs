@@ -1527,6 +1527,83 @@ async fn only_a_runs_final_outputs_are_listed_and_exported() {
     }
 }
 
+/// What a start of `chain` over `docs` answers a client: its status and error code.
+async fn start_over(client: &Client, app: &str, docs: &[&str]) -> (u16, String) {
+    let req = Request::new(Method::POST, format!("apps/{app}/pipelines/chain/runs"))
+        .json(json!({ "inputs": { "docs": docs }, "params": {} }));
+    let resp = client.transport().send(req).await.unwrap();
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().await.unwrap();
+    (
+        status,
+        body["error"].as_str().unwrap_or_default().to_owned(),
+    )
+}
+
+/// A new run takes a file that may leave the app, or a held upload of its own, and nothing else:
+/// not another run's intermediate output, not another member's upload a run holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_takes_only_files_that_leave_or_the_callers_own_held_upload() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let bob = member(&mut rig, 1, "bob").await;
+    let mine = rig.upload(&vec![5u8; INPUT_LEN]).await;
+    let run = rig
+        .start_run("chain", json!({ "docs": [mine.clone()] }), json!({}))
+        .await;
+    let done = rig.ended(&run).await;
+    let a_out = output_ids(&done, "a")[0].clone();
+    let b_out = output_ids(&done, "b")[0].clone();
+    let theirs = bob.upload_bytes(&rig.app, vec![6u8; 1000]).await.unwrap();
+    let theirs = theirs["id"].as_str().unwrap().to_owned();
+    assert_eq!(start_over(&bob, &rig.app, &[&theirs]).await.0, 200);
+
+    let refused = |(status, code): (u16, String)| (status, code);
+    let gone = (410, "INPUT_EXPIRED".to_owned());
+    assert_eq!(
+        refused(start_over(&bob, &rig.app, &[&a_out]).await),
+        gone,
+        "another run's intermediate"
+    );
+    assert_eq!(
+        refused(start_over(&rig.alice, &rig.app, &[&a_out]).await),
+        gone,
+        "even its starter's"
+    );
+    assert_eq!(
+        refused(start_over(&rig.alice, &rig.app, &[&theirs]).await),
+        gone,
+        "another member's upload"
+    );
+    assert_eq!(
+        refused(start_over(&bob, &rig.app, &[&mine]).await),
+        gone,
+        "another member's upload, from the other side"
+    );
+    assert_eq!(
+        start_over(&bob, &rig.app, &[&theirs]).await.0,
+        200,
+        "one's own upload again"
+    );
+    assert_eq!(
+        start_over(&rig.alice, &rig.app, &[&mine]).await.0,
+        200,
+        "one's own upload again"
+    );
+    assert_eq!(
+        start_over(&bob, &rig.app, &[&b_out]).await.0,
+        200,
+        "a final output leaves"
+    );
+    let again = rig
+        .alice
+        .retry_pipeline_run(&rig.app, &run, json!({}))
+        .await;
+    assert!(
+        again.is_ok(),
+        "a retry over one's own upload works: {again:?}"
+    );
+}
+
 /// App code of the package cannot put a run's input or intermediate output behind a download:
 /// publishing one is refused, a final output still publishes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
