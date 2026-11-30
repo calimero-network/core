@@ -1002,6 +1002,44 @@ async fn status_of(client: &Client, path: String) -> u16 {
         .as_u16()
 }
 
+/// A pipeline key starts, retries and starts again over its own upload, though a run holds it; the
+/// person's upload a run holds is refused to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_names_its_own_upload_again_and_not_the_persons() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
+    let mine = mine["id"].as_str().unwrap().to_owned();
+    let start = |docs: &str| {
+        let body = json!({ "inputs": { "docs": [docs] }, "maxCost": AMPLE_COST.to_string() });
+        key.start_pipeline_run_with(&rig.app, "chain", body)
+    };
+    let first = start(&mine).await.unwrap();
+    let first = first["run"].as_str().unwrap().to_owned();
+    let _done = rig.ended(&first).await;
+    let again = start(&mine).await;
+    assert!(
+        again.is_ok(),
+        "a second start over its own upload: {again:?}"
+    );
+    let cost = json!({ "maxCost": AMPLE_COST.to_string() });
+    let retry = key.retry_pipeline_run(&rig.app, &first, cost).await;
+    assert!(retry.is_ok(), "a retry of the first run: {retry:?}");
+
+    let theirs = rig.upload(b"the person's").await;
+    let _held = rig
+        .start_run("chain", json!({ "docs": [theirs.clone()] }), json!({}))
+        .await;
+    let e = start(&theirs).await;
+    assert_eq!(
+        refused(e),
+        (410, "INPUT_EXPIRED".to_owned()),
+        "the person's"
+    );
+}
+
 /// A pipeline key starts a run only over files its pipelines already took in or made, or that
 /// it uploaded itself: a file id it merely knows is not a way to read someone else's file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

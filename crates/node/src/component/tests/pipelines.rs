@@ -2099,3 +2099,33 @@ fn re_applying_a_file_keeps_its_hold_and_its_final_count() {
         .add_output(&mut tx, &out(1), 99);
     assert_eq!(w.r.machine.state.component.blobs.records[&id], before);
 }
+
+fn begin_as(w: &mut World, id: &str, inputs: &[u8], caller: Caller) -> Applied {
+    w.push(&ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
+        inputs: BTreeMap::from([("in".to_owned(), inputs.iter().map(|n| fid(*n)).collect())]),
+        caller,
+        final_steps: Some(BTreeSet::new()),
+        ..start_entry(id, &["a"])
+    })))
+}
+
+#[test]
+fn a_pipeline_key_names_its_own_held_upload_again() {
+    let mut w = World::new();
+    let name = crate::node::key_uploader("a", "k1");
+    upload_by(&mut w, 7, &name);
+    let key = || Caller::ApiKey {
+        key: "k1".into(),
+        account: "a".into(),
+    };
+    let first = begin_as(&mut w, "p0", &[7], key());
+    assert!(first.status == Status::Ok, "{first:?}");
+    assert!(held(&w, 7));
+    let again = begin_as(&mut w, "p1", &[7], key());
+    assert!(again.status == Status::Ok, "{again:?}");
+    let other = Caller::ApiKey {
+        key: "k2".into(),
+        account: "a".into(),
+    };
+    assert_eq!(why(&begin_as(&mut w, "p2", &[7], other)), INPUT_NOT_HELD);
+}
