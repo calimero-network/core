@@ -1721,10 +1721,13 @@ async fn check_assertion_for(
     let app = claimed_app(node, &assertion.client_data_json)
         .await
         .filter(|a| any_app || bound == Some(a.package.as_str()));
-    let (owner, cred) = node
+    let (owner, cred, rp_id) = node
         .sys_until(|s| {
             s.account_of_credential(&assertion.credential_id)
-                .map(|(a, c)| (a.account_id.clone(), c.clone()))
+                .map(|(a, c)| {
+                    let rp_id = a.passkey_rp_ids.get(&c.id).cloned();
+                    (a.account_id.clone(), c.clone(), rp_id)
+                })
         })
         .await
         .ok_or_else(passkeys::unknown_here)?;
@@ -1734,6 +1737,12 @@ async fn check_assertion_for(
         ));
     }
     let rp = rp_with(base, app.as_ref());
+    // A passkey answers only under the rp-id it was registered under; none recorded: the cluster's.
+    if rp_id.as_ref().unwrap_or(&node.config.rp_id) != &rp.id {
+        return Err(ApiError::unauthenticated(
+            "this passkey was registered for another site",
+        ));
+    }
     let count = verify_assertion(&rp, challenge, &cred, assertion).map_err(|e| match e {
         calimero_identity::Error::Mismatch("signature counter") => sign_count_replayed(),
         e => ApiError::unauthenticated(&e.to_string()),
