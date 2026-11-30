@@ -91,6 +91,8 @@ struct StatsWire {
     blobs: Vec<(String, u64)>,
     #[serde(default)]
     files: Vec<(String, u64, String)>,
+    #[serde(default)]
+    hidden_files: u64,
 }
 
 impl From<StatsWire> for crate::app::StorageStats {
@@ -99,6 +101,7 @@ impl From<StatsWire> for crate::app::StorageStats {
             keys: w.keys,
             bytes: w.bytes,
             blob_bytes: w.blob_bytes,
+            hidden_files: w.hidden_files,
             blobs: w
                 .blobs
                 .into_iter()

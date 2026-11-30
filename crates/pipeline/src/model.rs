@@ -239,3 +239,27 @@ impl<'de> Deserialize<'de> for AllowFailures {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::compile;
+
+    fn finals(outputs: &str) -> Vec<String> {
+        let src = format!(
+            "apiVersion: compute.calimero.network/v1\nkind: Pipeline\nname: p\ninputs:\n  docs: {{ kind: files }}\nsteps:\n  a: {{ method: m, inputs: [inputs.docs] }}\n  b: {{ method: m, inputs: [a.outputs] }}\n{outputs}"
+        );
+        compile(&src).unwrap().final_steps().into_iter().collect()
+    }
+
+    #[test]
+    fn the_final_steps_are_the_steps_the_outputs_name() {
+        assert_eq!(finals("outputs: [b.outputs]\n"), ["b"]);
+        assert_eq!(finals("outputs: [a.outputs, b.outputs]\n"), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_pipeline_without_outputs_has_no_final_step() {
+        assert!(finals("").is_empty());
+        assert!(finals("outputs: []\n").is_empty());
+    }
+}

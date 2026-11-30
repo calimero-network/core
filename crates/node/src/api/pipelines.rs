@@ -612,9 +612,7 @@ async fn start_launch(
             .filter(|(_, p)| p.secret)
             .map(|(name, _)| name.clone())
             .collect(),
-        final_steps: node
-            .holds_run_files()
-            .then(|| launch.pipeline.final_steps()),
+        final_steps: Some(launch.pipeline.final_steps()),
         ts_ms: 0,
     };
     let a = node

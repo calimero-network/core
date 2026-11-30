@@ -2588,4 +2588,12 @@ mod tests {
         let names: std::collections::BTreeSet<&str> = FEATURES.iter().map(|f| f.name()).collect();
         assert_eq!(names.len(), FEATURES.len());
     }
+
+    #[test]
+    fn a_run_holds_its_files_only_from_the_version_that_brings_the_feature() {
+        let held = |v: Option<&str>| check(v, &[Feature::FinalOutputsOnly]).is_ok();
+        assert!(!held(None));
+        assert!(!held(Some("1.0.0-rc.39")));
+        assert!(held(Some("1.0.0-rc.40")));
+    }
 }

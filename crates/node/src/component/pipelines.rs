@@ -499,8 +499,9 @@ pub struct PipelineStartEntry {
     pub key: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub secret_params: BTreeSet<String>,
-    /// The steps whose outputs the run hands out; set only once `Feature::FinalOutputsOnly` is
-    /// logged. Every other file the run reads or makes is held.
+    /// The steps whose outputs the run hands out. The API names them; the leader keeps them only
+    /// once `Feature::FinalOutputsOnly` is logged, so the logged entry carries none below it.
+    /// Every other file the run reads or makes is held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_steps: Option<BTreeSet<String>>,
     pub ts_ms: u64,
@@ -683,9 +684,11 @@ impl AppMachine {
         put_json(tx, rows::CITEM, &item_key(run, step, index), item);
     }
 
-    /// Deletes the item rows of `pipeline` and answers the files they pinned.
-    fn drop_step_items(tx: &mut StateTx<'_>, pipeline: &PipelineRun) -> Vec<String> {
+    /// Deletes the item rows of `pipeline` and answers the files they pinned, and the ones among
+    /// them its final steps delivered.
+    fn drop_step_items(tx: &mut StateTx<'_>, pipeline: &PipelineRun) -> (Vec<String>, Vec<String>) {
         let mut files = Vec::new();
+        let mut finals = Vec::new();
         for (name, step) in &pipeline.steps {
             // Runs recorded in the earlier shape pinned their outputs from the record itself.
             files.extend(step.outputs().map(|o| o.id.clone()));
@@ -694,14 +697,26 @@ impl AppMachine {
                 let key = item_key(&pipeline.id, name, index);
                 let item = get_json::<ItemRow>(tx, rows::CITEM, &key);
                 found += u32::from(item.is_some());
-                files.extend(item.into_iter().flat_map(|i| i.outputs).map(|o| o.id));
+                let made: Vec<String> = item
+                    .into_iter()
+                    .flat_map(|i| i.outputs)
+                    .map(|o| o.id)
+                    .collect();
+                if pipeline
+                    .final_steps
+                    .as_ref()
+                    .is_some_and(|f| f.contains(name))
+                {
+                    finals.extend(made.iter().cloned());
+                }
+                files.extend(made);
                 tx.delete_hidden(rows::CITEM, key.as_bytes());
             }
             if found != step.finished {
                 tracing::warn!(run = %pipeline.id, step = %name, "a dropped step's item rows were missing or unreadable");
             }
         }
-        files
+        (files, finals)
     }
 
     /// The marks of `ids` as the app's sealed files hold them; none when one is not held.
@@ -1050,9 +1065,7 @@ impl AppMachine {
     ) {
         for (index, key, entry) in hits {
             self.pin_files(tx, entry.outputs.iter().map(|o| &o.id), 1, ts_ms);
-            if Self::hides_outputs(pipeline, step) {
-                self.hold_files(tx, entry.outputs.iter().map(|o| &o.id));
-            }
+            self.place_outputs(tx, pipeline, step, entry.outputs.iter().map(|o| &o.id));
             if let Some(state) = pipeline.steps.get_mut(step) {
                 state.finished += 1;
                 state.cached_count += 1;
@@ -1222,6 +1235,37 @@ impl AppMachine {
         }
     }
 
+    /// Settles the visibility of the files `step` of `pipeline` made: a final step's are counted
+    /// as the run's final outputs, every other step's held.
+    fn place_outputs<'a>(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        pipeline: &PipelineRun,
+        step: &str,
+        ids: impl Iterator<Item = &'a String> + Clone,
+    ) {
+        if pipeline.final_steps.is_none() {
+            return;
+        }
+        if Self::hides_outputs(pipeline, step) {
+            self.hold_files(tx, ids);
+        } else {
+            self.count_finals(tx, ids, 1);
+        }
+    }
+
+    /// Adds `delta` to the final-output count of each file `ids` names, once per occurrence.
+    fn count_finals<'a>(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        ids: impl Iterator<Item = &'a String>,
+        delta: i64,
+    ) {
+        for id in ids.filter_map(|id| parse_hex32(id)) {
+            self.state.component.blobs.count_final(tx, &id, delta);
+        }
+    }
+
     /// A compute run that belongs to a step has ended: keep its outputs and result by its index,
     /// count its items as failed if it did not finish done, and settle the step once every run it
     /// will have is final. `record` is the run as it now stands.
@@ -1256,6 +1300,8 @@ impl AppMachine {
             }
         }
         let Some(mut pipeline) = get_json::<PipelineRun>(tx, rows::CPIPE, &link.run) else {
+            // A run whose record is gone cannot say which files it hands out: none leave.
+            self.hold_files(tx, made.iter().map(|o| &o.id));
             return;
         };
         let spent = pipeline.cost.map_or(0, |cap| {
@@ -1276,10 +1322,15 @@ impl AppMachine {
         });
         pipeline.cost_so_far = pipeline.cost_so_far.saturating_add(spent);
         let Some(step) = pipeline.steps.get_mut(&link.step) else {
+            self.hold_files(tx, made.iter().map(|o| &o.id));
             return;
         };
         step.cost = step.cost.saturating_add(spent);
         if step.status != StepStatus::Running {
+            // A late final delivers nothing to the step: its files stay in the run.
+            if pipeline.final_steps.is_some() {
+                self.hold_files(tx, made.iter().map(|o| &o.id));
+            }
             if pipeline.cost.is_some() {
                 put_json(tx, rows::CPIPE, &pipeline.id, &pipeline);
             }
@@ -1295,9 +1346,7 @@ impl AppMachine {
             }
             None => {
                 self.pin_files(tx, made.iter().map(|o| &o.id), 1, ts_ms);
-                if Self::hides_outputs(&pipeline, &link.step) {
-                    self.hold_files(tx, made.iter().map(|o| &o.id));
-                }
+                self.place_outputs(tx, &pipeline, &link.step, made.iter().map(|o| &o.id));
                 if let Some(step) = pipeline.steps.get_mut(&link.step) {
                     let result = keep_result(step, result);
                     let item = ItemRow {
@@ -1430,8 +1479,9 @@ impl AppMachine {
             };
             if let Some(dropped) = get_json::<PipelineRun>(tx, rows::CPIPE, &old) {
                 Self::drop_step_proofs(tx, &dropped);
-                let outputs = Self::drop_step_items(tx, &dropped);
+                let (outputs, finals) = Self::drop_step_items(tx, &dropped);
                 self.pin_files(tx, &outputs, -1, ts_ms);
+                self.count_finals(tx, finals.iter(), -1);
                 let inputs: BTreeSet<&String> = dropped.inputs.values().flatten().collect();
                 self.pin_files(tx, inputs, -1, ts_ms);
                 if let Some(key) = &dropped.key {
@@ -1440,6 +1490,15 @@ impl AppMachine {
             }
             tx.delete_hidden(rows::CPIPE, old.as_bytes());
         }
+    }
+}
+
+/// Whether two start records agree on `finalSteps`: a retry across the cluster version that
+/// brings the feature carries one where the logged start had none, and is still the same start.
+fn both_or_either(known: &Option<BTreeSet<String>>, entry: &Option<BTreeSet<String>>) -> bool {
+    match (known, entry) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
     }
 }
 
@@ -1537,7 +1596,7 @@ fn same_start(known: &PipelineRun, entry: &PipelineStartEntry) -> bool {
         && known.limits == entry.limits
         && known.key == entry.key
         && known.secret_params == entry.secret_params
-        && known.final_steps == entry.final_steps
+        && both_or_either(&known.final_steps, &entry.final_steps)
         && known
             .steps
             .keys()

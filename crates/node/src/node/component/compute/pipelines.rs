@@ -1200,7 +1200,13 @@ impl Node {
                 let cmd = match req.method.as_str() {
                     "__pipeline_start" => {
                         serde_json::from_value::<PipelineStartEntry>(req.args.clone()).map(|e| {
-                            ComponentCmd::PipelineStart(Box::new(PipelineStartEntry { ts_ms, ..e }))
+                            let final_steps =
+                                e.final_steps.clone().filter(|_| self.holds_run_files());
+                            ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
+                                ts_ms,
+                                final_steps,
+                                ..e
+                            }))
                         })
                     }
                     _ => serde_json::from_value::<PipelineCancelEntry>(req.args.clone()).map(|e| {
