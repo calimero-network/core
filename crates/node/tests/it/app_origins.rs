@@ -571,10 +571,10 @@ async fn an_instance_moved_or_transferred_loses_its_origins() {
     assert_site_gone(&alice, &store, &dave).await;
 }
 
-/// A passkey signs in only under the relying party it was registered under: one made on an
-/// instance's site there alone, one made on the cluster's page on the cluster's page alone.
+/// A passkey made on an instance's site signs in there alone, not on the cluster's page nor on
+/// another site under the same rp-id; the cluster's own passkey does not answer on the site.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_passkey_signs_in_only_under_the_relying_party_it_was_registered_under() {
+async fn a_passkey_signs_in_only_on_the_site_it_was_registered_on() {
     let c = Cluster::start(3).await;
     into_catalog(&c, release(KV, "1.0.0")).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;

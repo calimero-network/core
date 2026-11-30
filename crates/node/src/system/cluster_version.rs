@@ -335,6 +335,8 @@ pub enum Feature {
     SignInApprovals,
     /// `passkeyRpIds` on a `CreateAccount`'s account: the rp-id its passkey was registered
     /// under on a registered origin, which sign-in holds it to. An earlier release drops it.
+    /// `passkeySites` on a `CreateAccount`'s account or an `ImportHolder`'s slice: the frontend
+    /// origin a passkey was registered on, which sign-in holds it to. An earlier release drops it.
     PasskeyScopes,
 }
 
@@ -1031,7 +1033,11 @@ impl SystemCmd {
                 if brings_lineage(slice) {
                     f.push(Feature::PinnedLineage);
                 }
-                if slice.accounts.iter().any(|a| a.passkey_rp_ids.is_some()) {
+                if slice
+                    .accounts
+                    .iter()
+                    .any(|a| a.passkey_sites.as_ref().is_some_and(|m| !m.is_empty()))
+                {
                     f.push(Feature::PasskeyScopes);
                 }
                 f
@@ -1050,7 +1056,7 @@ impl SystemCmd {
                 ..
             } => {
                 let mut f = Vec::new();
-                if !account.passkey_rp_ids.is_empty() {
+                if !account.passkey_sites.is_empty() {
                     f.push(Feature::PasskeyScopes);
                 }
                 if invite.as_ref().is_some_and(|i| i.clamp_grants) {
@@ -1362,7 +1368,7 @@ mod tests {
                 json!({ "op": "importHolder", "holder": { "kind": "org", "id": "org" },
                 "slice": { "holder": { "kind": "org", "id": "org" }, "accounts": [{
                     "accountId": "a", "name": "a", "createdAt": 1, "passkeys": [],
-                    "passkeyRpIds": records }], "apps": {}, "bundles": {}, "packages": {} },
+                    "passkeySites": records }], "apps": {}, "bundles": {}, "packages": {} },
                 "slice_sha256": "ab", "public_key": "cd", "seed": 1, "apps": [], "at": 1,
                 "proof": null }),
             )
@@ -1678,7 +1684,7 @@ mod tests {
                 "actor": "alice", "at_sign_in": 0 })),
             Feature::PasskeyScopes => entry(json!({ "op": "createAccount", "account": {
                 "accountId": "a", "name": "a", "createdAt": 1, "passkeys": [],
-                "passkeyRpIds": { "k": "site.example.com" } } })),
+                "passkeySites": { "k": "https://site.example.com" } } })),
             Feature::SessionHolders => entry(json!({ "op": "createRefresh", "hash": "h",
                 "record": { "account": "a", "session": "s", "expiresAt": 1, "holder": "BA" } })),
             Feature::AppOrigins => entry(json!({ "op": "addAppOrigin", "app_id": "app",

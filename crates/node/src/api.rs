@@ -690,6 +690,12 @@ async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
 /// The relying party for a ceremony that may come from `app`'s frontend
 /// origin: a served one as well as the cluster's own origins; a registered
 /// one alone, under its own rp-id.
+/// Whether a passkey registered on `site` (none: not on a package's frontend) answers a ceremony
+/// on `app`: a site's passkey on its own frontend alone, whose code may hold its key outright.
+fn site_admits(site: Option<&str>, app: Option<&AppOrigin>) -> bool {
+    site.is_none_or(|site| app.is_some_and(|a| a.origin == site))
+}
+
 fn rp_with(base: RelyingParty, app: Option<&AppOrigin>) -> RelyingParty {
     let mut rp = base;
     match app {
@@ -1721,12 +1727,12 @@ async fn check_assertion_for(
     let app = claimed_app(node, &assertion.client_data_json)
         .await
         .filter(|a| any_app || bound == Some(a.package.as_str()));
-    let (owner, cred, rp_id) = node
+    let (owner, cred, site) = node
         .sys_until(|s| {
             s.account_of_credential(&assertion.credential_id)
                 .map(|(a, c)| {
-                    let rp_id = a.passkey_rp_ids.get(&c.id).cloned();
-                    (a.account_id.clone(), c.clone(), rp_id)
+                    let site = a.passkey_sites.get(&c.id).cloned();
+                    (a.account_id.clone(), c.clone(), site)
                 })
         })
         .await
@@ -1736,13 +1742,12 @@ async fn check_assertion_for(
             "this passkey belongs to another account",
         ));
     }
-    let rp = rp_with(base, app.as_ref());
-    // A passkey answers only under the rp-id it was registered under; none recorded: the cluster's.
-    if rp_id.as_ref().unwrap_or(&node.config.rp_id) != &rp.id {
+    if !site_admits(site.as_deref(), app.as_ref()) {
         return Err(ApiError::unauthenticated(
             "this passkey was registered for another site",
         ));
     }
+    let rp = rp_with(base, app.as_ref());
     let count = verify_assertion(&rp, challenge, &cred, assertion).map_err(|e| match e {
         calimero_identity::Error::Mismatch("signature counter") => sign_count_replayed(),
         e => ApiError::unauthenticated(&e.to_string()),
@@ -3180,10 +3185,37 @@ mod tests {
     use calimero_sealed::SealedSession;
 
     use super::{
-        admit_pending, api_key_shaped, typed_id, Ceremonies, Pending, UnknownApiKeys,
-        MAX_ACCOUNT_CHALLENGES, MAX_CEREMONIES_PER_SESSION, MAX_CHALLENGES_PER_ACCOUNT,
-        MAX_PENDING_CHALLENGES, MAX_UNKNOWN_API_KEYS,
+        admit_pending, api_key_shaped, site_admits, typed_id, AppOrigin, Ceremonies, Pending,
+        UnknownApiKeys, MAX_ACCOUNT_CHALLENGES, MAX_CEREMONIES_PER_SESSION,
+        MAX_CHALLENGES_PER_ACCOUNT, MAX_PENDING_CHALLENGES, MAX_UNKNOWN_API_KEYS,
     };
+
+    /// A site's passkey answers on its own frontend alone; one made elsewhere (the cluster's, or
+    /// one stored before sites were recorded) answers wherever its rp-id does.
+    #[test]
+    fn a_sites_passkey_answers_on_its_own_frontend_alone() {
+        let at = |origin: &str, rp_id: Option<&str>| AppOrigin {
+            package: "p".into(),
+            origin: origin.into(),
+            rp_id: rp_id.map(Into::into),
+            registration: "r".into(),
+        };
+        let site = Some("https://a.example.com");
+        assert!(site_admits(
+            site,
+            Some(&at("https://a.example.com", Some("example.com")))
+        ));
+        for elsewhere in [
+            None,
+            Some(at("https://b.example.com", Some("example.com"))),
+            Some(at("http://x.apps.localhost", None)),
+        ] {
+            assert!(!site_admits(site, elsewhere.as_ref()), "{elsewhere:?}");
+        }
+        for anywhere in [None, Some(at("https://a.example.com", Some("example.com")))] {
+            assert!(site_admits(None, anywhere.as_ref()));
+        }
+    }
 
     /// Every key the node makes passes the shape check that refuses a token
     /// before its system read; nothing else of the `cal_` prefix does.

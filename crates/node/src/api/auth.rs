@@ -273,15 +273,15 @@ pub(super) struct RegisterFinish {
     holder_key: Option<String>,
 }
 
-/// The rp-id a passkey made on `app`'s registered origin is held to (none: the cluster's own).
+/// The site a passkey made on `app`, a package's frontend, is held to (none: the cluster's own).
 /// Recorded only once the cluster brings it, so every replica keeps it; until then, `409`.
-async fn site_rp_id(node: &Node, app: Option<&AppOrigin>) -> Result<Option<String>, ApiError> {
-    let Some(rp_id) = app.and_then(|a| a.rp_id.clone()) else {
+async fn site_of(node: &Node, app: Option<&AppOrigin>) -> Result<Option<String>, ApiError> {
+    let Some(app) = app else {
         return Ok(None);
     };
     node.require_features(&[crate::system::cluster_version::Feature::PasskeyScopes])
         .await?;
-    Ok(Some(rp_id))
+    Ok(Some(app.origin.clone()))
 }
 
 async fn register_finish(
@@ -322,9 +322,9 @@ async fn register_finish(
         &body.registration,
     )
     .map_err(|e| ApiError::bad_request("BAD_REGISTRATION", &e.to_string()))?;
-    let passkey_rp_ids = site_rp_id(&node, app.as_ref())
+    let passkey_sites = site_of(&node, app.as_ref())
         .await?
-        .map(|rp_id| (cred.id.clone(), rp_id))
+        .map(|site| (cred.id.clone(), site))
         .into_iter()
         .collect();
     let account = Account {
@@ -336,7 +336,7 @@ async fn register_finish(
         aliases: std::collections::BTreeMap::new(),
         // Set at apply, from the sign-up's time (`CreateAccount::at`).
         passkey_times: std::collections::BTreeMap::new(),
-        passkey_rp_ids,
+        passkey_sites,
     };
     // A registration carries no signature by the new key (attestation
     // `none`): the new passkey signs the account it creates, and the session

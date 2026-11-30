@@ -735,7 +735,7 @@ fn remove_passkey(
         .passkeys
         .retain(|credential| credential.id != credential_id);
     let _gone = record.passkey_times.remove(credential_id);
-    let _gone = record.passkey_rp_ids.remove(credential_id);
+    let _gone = record.passkey_sites.remove(credential_id);
     let _prev = state.credentials.remove(credential_id);
     let sessions: BTreeSet<String> = state
         .refresh

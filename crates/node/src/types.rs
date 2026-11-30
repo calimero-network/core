@@ -889,15 +889,11 @@ pub struct Account {
     /// write as they did.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub passkey_times: std::collections::BTreeMap<String, PasskeyTimes>,
-    /// The rp-id each passkey made on a registered origin was registered under, by credential
-    /// id (`Feature::PasskeyScopes`); a passkey absent here is the cluster's own.
+    /// The frontend origin each passkey made on a package's frontend was registered on, by
+    /// credential id (`Feature::PasskeyScopes`); it signs in there alone.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub passkey_rp_ids: std::collections::BTreeMap<String, String>,
+    pub passkey_sites: std::collections::BTreeMap<String, String>,
 }
-
-/// The rp-id [`Account::passkey_rp_ids`] records for a passkey whose relying party is unknown
-/// (imported from a slice written before it was kept): no relying party's, so it never signs in.
-pub const UNKNOWN_RP_ID: &str = "";
 
 /// How many activity entries (`system::SystemState::activity`) an account keeps: the oldest goes
 /// first.

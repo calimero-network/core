@@ -18248,9 +18248,9 @@ fn only_a_write_that_may_change_a_registry_moves_the_registries_epoch() {
 }
 
 /// A passkey removed takes its relying party with it: the credential id, used again, is the
-/// cluster's own.
+/// A passkey removed takes its site with it: the credential id, used again, is the cluster's own.
 #[test]
-fn a_removed_passkey_forgets_its_relying_party() {
+fn a_removed_passkey_forgets_its_site() {
     let mut m = instance_of_a_shared_bundle();
     let rp = calimero_identity::RelyingParty {
         id: "notes.example.com".into(),
@@ -18269,9 +18269,7 @@ fn a_removed_passkey_forgets_its_relying_party() {
     let alice = m.state.accounts.get_mut("alice").unwrap();
     for c in &creds {
         alice.passkeys.push(c.clone());
-        let _prev = alice
-            .passkey_rp_ids
-            .insert(c.id.clone(), "notes.example.com".into());
+        let _prev = alice.passkey_sites.insert(c.id.clone(), NOTES.into());
         let _prev = m.state.credentials.insert(c.id.clone(), "alice".into());
     }
     let _ok = m
@@ -18282,15 +18280,14 @@ fn a_removed_passkey_forgets_its_relying_party() {
             consent: Value::Null,
         })
         .unwrap();
-    let left: Vec<&String> = m.state.accounts["alice"].passkey_rp_ids.keys().collect();
+    let left: Vec<&String> = m.state.accounts["alice"].passkey_sites.keys().collect();
     assert_eq!(left, [&creds[1].id]);
 }
 
-/// An import keeps each passkey's relying party as its slice carries it. A slice written
-/// before they were kept brings cluster passkeys where no origin is registered, and
-/// passkeys of an unknown relying party, which never sign in, where one is.
+/// An import keeps each passkey's site as its slice carries it. A slice written before they
+/// were kept brings its passkeys as they were, whatever origins the cluster holds.
 #[test]
-fn an_import_carries_its_passkeys_relying_parties() {
+fn an_import_carries_its_passkeys_sites() {
     use super::{BackupHolder, ImportedApp};
     let old = lineage_fixture();
     let holder = BackupHolder::Org("org".into());
@@ -18309,13 +18306,13 @@ fn an_import_carries_its_passkeys_relying_parties() {
         .first_mut()
         .expect("the slice carries its people");
     account.passkeys.push(cred.clone());
-    account.passkey_rp_ids = Some(std::collections::BTreeMap::from([(
+    account.passkey_sites = Some(std::collections::BTreeMap::from([(
         cred.id.clone(),
-        "notes.example.com".to_owned(),
+        NOTES.to_owned(),
     )]));
     let id = account.account_id.clone();
     let mut legacy = slice.clone();
-    legacy.accounts[0].passkey_rp_ids = None;
+    legacy.accounts[0].passkey_sites = None;
     let import = |slice: &super::HolderSlice| SystemCmd::ImportHolder {
         holder: holder.clone(),
         slice: Box::new(slice.clone()),
@@ -18344,7 +18341,7 @@ fn an_import_carries_its_passkeys_relying_parties() {
         registration: "r".into(),
     };
     for (slice, origins, want) in [
-        (&slice, false, Some("notes.example.com")),
+        (&slice, false, Some(NOTES)),
         (&legacy, false, None),
         (&legacy, true, None),
     ] {
@@ -18360,7 +18357,7 @@ fn an_import_carries_its_passkeys_relying_parties() {
             let _prev = m.state.package_origins.insert(NOTES.into(), site.clone());
         }
         let _ok = m.run_unproven(import(slice)).unwrap();
-        let kept = m.state.accounts[&id].passkey_rp_ids.get(&cred.id);
+        let kept = m.state.accounts[&id].passkey_sites.get(&cred.id);
         assert_eq!(kept.map(String::as_str), want, "origins: {origins}");
     }
 }

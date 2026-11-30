@@ -975,26 +975,16 @@ fn check_imported_apps(
     Ok(())
 }
 
-/// The relying party each of `imported`'s passkeys was registered under, as its slice carries
-/// it. A slice from before it was kept names none: where no origin is registered here its
-/// passkeys are the cluster's, else each is unknown and never signs in, as nothing in the
-/// slice tells a site's account apart. Judged from the version that brings it.
-fn imported_rp_ids(state: &SystemState, imported: &SliceAccount) -> BTreeMap<String, String> {
-    if !state.cluster_brings(cluster_version::Feature::PasskeyScopes)
-        || (imported.passkey_rp_ids.is_none() && state.package_origins.is_empty())
-    {
+/// The site each of `imported`'s passkeys was registered on, as its slice carries it. A slice
+/// from before they were kept names none: it carries no origin a site's passkey is told by.
+fn imported_sites(imported: &SliceAccount) -> BTreeMap<String, String> {
+    let Some(known) = &imported.passkey_sites else {
         return BTreeMap::new();
-    }
+    };
     imported
         .passkeys
         .iter()
-        .filter_map(|c| {
-            let rp_id = match &imported.passkey_rp_ids {
-                Some(known) => known.get(&c.id)?.clone(),
-                None => crate::types::UNKNOWN_RP_ID.to_owned(),
-            };
-            Some((c.id.clone(), rp_id))
-        })
+        .filter_map(|c| Some((c.id.clone(), known.get(&c.id)?.clone())))
         .collect()
 }
 
@@ -1009,7 +999,7 @@ fn add_imported_accounts(state: &mut SystemState, incoming: &[&SliceAccount]) {
             passkey_labels: BTreeMap::new(),
             aliases: BTreeMap::new(),
             passkey_times: BTreeMap::new(),
-            passkey_rp_ids: imported_rp_ids(state, imported),
+            passkey_sites: imported_sites(imported),
         };
         for credential in &imported.passkeys {
             let _prev = state
