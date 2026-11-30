@@ -260,6 +260,13 @@ takes another index than predicted, one is refused, the leader changes), the sta
 applies on is not the one it ran on, so that call is refused, and so is every one after it; `Node::call`
 runs each again.
 No call is applied on a state it did not run on.
+A call built ahead of the log reaches nothing outside its app: a run that would call another app
+synchronously or send an outbound request is stopped at that point, its build answers a reply, and
+the call is built again on the applied state once the calls in flight have their answers
+(`calimero_log::Basis::ahead`, `RunExtras::ahead`). Those effects are not undone with a refused
+entry, so they are made only from a state the log holds. At most 32 calls are in flight on an app
+(`calimero_log::MAX_PIPELINE_DEPTH`).
+
 A reply built ahead of the log (an idempotent replay, a refusal) may rest on calls not committed yet:
 it waits for them, then builds again on the applied state.
 Timers, actions, uploads and every other entry still build on the applied state, after the calls in

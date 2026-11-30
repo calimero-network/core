@@ -176,6 +176,12 @@ pub struct Basis {
     /// The digest of the state the build reads ([`StateTx::digest`]): the group's applied
     /// state, or that state with the entries in flight applied ahead of the log.
     pub digest: [u8; 32],
+    /// Whether the build reads the entries in flight applied ahead of the log (a state that
+    /// may never exist, should one of them take another index or fail). A build with an
+    /// effect outside the group (another app's call, an outbound request) answers a
+    /// [`Proposal::Reply`] instead, which is built again on the applied state once the
+    /// entries in flight have their answers.
+    pub ahead: bool,
 }
 
 /// The machine as the entries in flight leave it ([`Group::propose_pipelined`]).
@@ -211,7 +217,19 @@ impl Pipeline {
         let mut rx = self.inflight.subscribe();
         let _done = rx.wait_for(|n| *n == 0).await;
     }
+
+    /// Wait until fewer than [`MAX_PIPELINE_DEPTH`] entries are in flight.
+    async fn room(&self) {
+        let mut rx = self.inflight.subscribe();
+        let _room = rx.wait_for(|n| *n < MAX_PIPELINE_DEPTH).await;
+    }
 }
+
+/// The most entries [`Group::propose_pipelined`] keeps in flight on one group: the next
+/// proposal waits for one of them to answer. Each in flight keeps its writes in the overlay
+/// the next build reads through, so the depth bounds that memory and the work a broken chain
+/// throws away.
+pub const MAX_PIPELINE_DEPTH: usize = 32;
 
 /// The proposal a staged build's read step answered, running its run step if it asked for one.
 fn finish<M, P>(
@@ -817,6 +835,7 @@ impl<M: Machine> Group<M> {
         F: FnMut(Stage<'_, M, P>, Basis) -> Staged<P>,
     {
         let guard = self.propose_lock.lock().await;
+        self.pipeline.room().await;
         let leadership = self.led_term().await?;
         self.catch_up(leadership).await?;
         let mut spec = self
@@ -842,12 +861,20 @@ impl<M: Machine> Group<M> {
                 let basis = Basis {
                     leadership,
                     digest: s.digest.to_bytes(),
+                    ahead: true,
                 };
                 let staged = build(Stage::Read(&s.machine, s.last), basis);
                 (finish(staged, |stage| build(stage, basis))?, s.last)
             }
             None => self.build_with_digest(&mut |stage, digest| {
-                build(stage, Basis { leadership, digest })
+                build(
+                    stage,
+                    Basis {
+                        leadership,
+                        digest,
+                        ahead: false,
+                    },
+                )
             })?,
         };
         if spec.is_some() && matches!(proposal, Proposal::Reply(_)) {
@@ -857,7 +884,14 @@ impl<M: Machine> Group<M> {
             self.pipeline.drained().await;
             self.pipeline.broken.store(false, Ordering::Release);
             (proposal, built_at) = self.build_with_digest(&mut |stage, digest| {
-                build(stage, Basis { leadership, digest })
+                build(
+                    stage,
+                    Basis {
+                        leadership,
+                        digest,
+                        ahead: false,
+                    },
+                )
             })?;
         }
         let cmd = match proposal {
@@ -873,7 +907,14 @@ impl<M: Machine> Group<M> {
                     });
                 }
                 match self.build_with_digest(&mut |stage, digest| {
-                    build(stage, Basis { leadership, digest })
+                    build(
+                        stage,
+                        Basis {
+                            leadership,
+                            digest,
+                            ahead: false,
+                        },
+                    )
                 })? {
                     (Proposal::Append(cmd), _) => cmd,
                     (Proposal::Reply(output), applied) => {
