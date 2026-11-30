@@ -137,6 +137,8 @@ pub fn node_config(id: u64, peers: &BTreeMap<u64, String>, dir: &std::path::Path
         refresh_rotate_after: Duration::ZERO,
         // Tests sign up many accounts on one node; a test of the pace sets its own.
         sign_ups_per_minute: 100_000,
+        sealed_handshakes_per_second: None,
+        max_inflight_requests: 0,
         tee_release: None,
         tee_profile: None,
         peer_measurements: calimero_client::Measurements::None,

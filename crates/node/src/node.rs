@@ -210,6 +210,14 @@ pub struct Config {
     /// Accounts this node creates per minute, a minute's worth at once
     /// (`api::SIGN_UPS_PER_MINUTE` by default; merod's `--sign-ups-per-minute`).
     pub sign_ups_per_minute: u32,
+    /// Anonymous sealed handshakes this node answers per second (`None`:
+    /// `calimero_sealed::server::HANDSHAKES_PER_SECOND`; merod's
+    /// `--sealed-handshakes-per-second`).
+    pub sealed_handshakes_per_second: Option<u32>,
+    /// Client requests this node serves at once; past it a request is answered
+    /// `503` at once rather than queued (0: no bound; merod's
+    /// `--max-inflight-requests`, default `api::MAX_INFLIGHT_REQUESTS`).
+    pub max_inflight_requests: usize,
     /// The mero-tee release and image profile this node runs (TDX only); its
     /// attestation names them so clients can fetch the signed measurements.
     /// On TDX, `run` refuses to start unless the TD's own registers match
@@ -596,6 +604,9 @@ pub struct Node {
     pub config: Config,
     pub engine: Arc<Engine>,
     pub system: Arc<Group<SystemMachine>>,
+    /// The client requests this node serves at once (`Config::max_inflight_requests`;
+    /// `None`: no bound), taken by `api::admit`.
+    pub(crate) inflight: Option<Arc<tokio::sync::Semaphore>>,
     apps: RwLock<HashMap<GroupId, Arc<Group<AppMachine>>>>,
     /// Runs the apps whose bundle is a `calimero:app` component (one wasmtime
     /// engine for all of them); compiled artifacts cached under
@@ -1157,10 +1168,13 @@ impl Node {
         let system = engine
             .start_group(SYSTEM_GROUP, SystemMachine::new(config.cluster.clone()))
             .await?;
+        let inflight = (config.max_inflight_requests > 0)
+            .then(|| Arc::new(tokio::sync::Semaphore::new(config.max_inflight_requests)));
         let sealed = Arc::new(calimero_sealed::SealedTransport::generate(
             &calimero_sealed::SealedOptions {
                 required: config.sealed_required,
                 unsealed_paths: vec!["/attestation".into(), "/health".into()],
+                handshakes_per_second: config.sealed_handshakes_per_second,
             },
         ));
         // Compiled components live in the node's data directory, which the host can
@@ -1194,6 +1208,7 @@ impl Node {
             config,
             engine: Arc::clone(&engine),
             system,
+            inflight,
             apps: RwLock::new(HashMap::new()),
             wasm,
             compute_wasm,
