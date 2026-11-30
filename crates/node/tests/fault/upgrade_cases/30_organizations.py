@@ -501,7 +501,7 @@ class StateCaps(DeepCase):
         org = new_org(pola, "Bounded Org")
         teams = [team_id(pola.raw("post", f"orgs/{org}/teams", {"name": n, "join": "invite"})) for n in ("a", "b")]
         # The quotas are written once the cluster version brings them (`409 FEATURE_NOT_ACTIVE` before).
-        until("the cluster version takes the state bounds", lambda: signed_ops(w, "post", "ops/quotas", self.BOUNDS),
+        until("the cluster version takes the state bounds", lambda: signed_ops(w, "POST", "ops/quotas", self.BOUNDS),
               timeout=120)
         try:
             refused("QUOTA_EXCEEDED", lambda: pola.raw("post", f"orgs/{org}/teams", {"name": "c", "join": "invite"}),
@@ -511,7 +511,7 @@ class StateCaps(DeepCase):
                     lambda: pola.raw("post", f"orgs/{org}/teams/{teams[0]}", {"metadata": {"about": "y" * 15_000}}),
                     "team metadata past maxMetadataBytesPerOrg")
         finally:
-            signed_ops(w, "post", "ops/quotas", self.DEFAULTS)
+            signed_ops(w, "POST", "ops/quotas", self.DEFAULTS)
         return {"org": org, "teams": sorted(teams)}
 
     def check(self, w, s):
