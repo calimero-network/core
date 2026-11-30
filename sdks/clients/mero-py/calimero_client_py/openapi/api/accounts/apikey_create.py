@@ -111,9 +111,10 @@ def sync_detailed(
 
      Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `pipelines` (1 to 64 names, with
     `apps`: `400 BAD_PIPELINE_SCOPE`) makes a pipeline key, which runs those pipelines of those apps,
-    calls no app method (`methods` may name only `__blob`, to upload the files a run takes in: it then
-    reads only the files its pipelines' runs took in or made, and deletes none) and is `403
-    PIPELINE_KEY_ONLY` off the pipeline and method routes (cluster version 1.0.0-rc.40, else `409
+    calls no app method (`methods` may name only `__blob`, to upload the files a run takes in, at most
+    1000 files and 1 GiB per key, `429 KEY_UPLOAD_LIMIT`: it then reads only the files its pipelines'
+    runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is
+    `403 PIPELINE_KEY_ONLY` off the pipeline and method routes (cluster version 1.0.0-rc.40, else `409
     FEATURE_NOT_ACTIVE`); `upgrades` makes an upgrade key, which signs upgrades of one app in place of a
     passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its
     upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with
@@ -164,9 +165,10 @@ def sync(
 
      Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `pipelines` (1 to 64 names, with
     `apps`: `400 BAD_PIPELINE_SCOPE`) makes a pipeline key, which runs those pipelines of those apps,
-    calls no app method (`methods` may name only `__blob`, to upload the files a run takes in: it then
-    reads only the files its pipelines' runs took in or made, and deletes none) and is `403
-    PIPELINE_KEY_ONLY` off the pipeline and method routes (cluster version 1.0.0-rc.40, else `409
+    calls no app method (`methods` may name only `__blob`, to upload the files a run takes in, at most
+    1000 files and 1 GiB per key, `429 KEY_UPLOAD_LIMIT`: it then reads only the files its pipelines'
+    runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is
+    `403 PIPELINE_KEY_ONLY` off the pipeline and method routes (cluster version 1.0.0-rc.40, else `409
     FEATURE_NOT_ACTIVE`); `upgrades` makes an upgrade key, which signs upgrades of one app in place of a
     passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its
     upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with
@@ -212,9 +214,10 @@ async def asyncio_detailed(
 
      Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `pipelines` (1 to 64 names, with
     `apps`: `400 BAD_PIPELINE_SCOPE`) makes a pipeline key, which runs those pipelines of those apps,
-    calls no app method (`methods` may name only `__blob`, to upload the files a run takes in: it then
-    reads only the files its pipelines' runs took in or made, and deletes none) and is `403
-    PIPELINE_KEY_ONLY` off the pipeline and method routes (cluster version 1.0.0-rc.40, else `409
+    calls no app method (`methods` may name only `__blob`, to upload the files a run takes in, at most
+    1000 files and 1 GiB per key, `429 KEY_UPLOAD_LIMIT`: it then reads only the files its pipelines'
+    runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is
+    `403 PIPELINE_KEY_ONLY` off the pipeline and method routes (cluster version 1.0.0-rc.40, else `409
     FEATURE_NOT_ACTIVE`); `upgrades` makes an upgrade key, which signs upgrades of one app in place of a
     passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its
     upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with
@@ -263,9 +266,10 @@ async def asyncio(
 
      Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `pipelines` (1 to 64 names, with
     `apps`: `400 BAD_PIPELINE_SCOPE`) makes a pipeline key, which runs those pipelines of those apps,
-    calls no app method (`methods` may name only `__blob`, to upload the files a run takes in: it then
-    reads only the files its pipelines' runs took in or made, and deletes none) and is `403
-    PIPELINE_KEY_ONLY` off the pipeline and method routes (cluster version 1.0.0-rc.40, else `409
+    calls no app method (`methods` may name only `__blob`, to upload the files a run takes in, at most
+    1000 files and 1 GiB per key, `429 KEY_UPLOAD_LIMIT`: it then reads only the files its pipelines'
+    runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is
+    `403 PIPELINE_KEY_ONLY` off the pipeline and method routes (cluster version 1.0.0-rc.40, else `409
     FEATURE_NOT_ACTIVE`); `upgrades` makes an upgrade key, which signs upgrades of one app in place of a
     passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its
     upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with
