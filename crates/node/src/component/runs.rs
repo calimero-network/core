@@ -82,7 +82,7 @@ impl RunState {
 }
 
 /// What a run may use, copied from the method's ABI when it starts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunCaps {
     pub fuel: u64,

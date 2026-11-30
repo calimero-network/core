@@ -15,10 +15,12 @@ use calimero_sealed::wrap::{wrap_export, ExportWrap};
 use serde::{Deserialize, Serialize};
 
 use super::files::{files_gate_p, reach_file, reach_segment};
+use super::pipeline_access::private_files;
 use super::{parse_blob_id, ApiResult};
 use crate::error::ApiError;
 use crate::files::unwrap_key;
 use crate::node::Node;
+use crate::types::Caller;
 
 const MAX_EXPORTS_PER_MINUTE: f64 = 30.0; // exports one account may ask of one node per minute
 const MAX_TRACKED_ACCOUNTS: usize = 4096; // accounts whose bucket is kept at once
@@ -82,8 +84,9 @@ async fn sealed_file(
     node: &Node,
     app: &crate::types::AppRecord,
     raw: &[u8; 32],
+    who: &Caller,
 ) -> Result<(u64, crate::component::blobs::FileSeal), ApiError> {
-    match node.file_record_strong(app, raw).await {
+    let record = match node.file_record_strong(app, raw).await {
         // A run's log an earlier release kept may hold user data: it leaves the node no more.
         Some(Some((_, seal))) if seal.log || !seal.leaves() => {
             Err(ApiError::not_found("no such file in this app"))
@@ -91,7 +94,11 @@ async fn sealed_file(
         Some(Some(record)) => Ok(record),
         Some(None) => Err(ApiError::not_found("no such file in this app")),
         None => Err(ApiError::unavailable("the app's leader did not answer")),
+    }?;
+    if record.1.private && !private_files(node, app, who).await?.may(raw) {
+        return Err(ApiError::not_found("no such file in this app"));
     }
+    Ok(record)
 }
 
 /// Wrap the file's data key to `recipient`; answer what the client needs to fetch and open it.
@@ -112,7 +119,7 @@ pub async fn export(
             "too many exports; try again in a minute",
         ));
     }
-    let (size, seal) = sealed_file(&node, &app, &raw).await?;
+    let (size, seal) = sealed_file(&node, &app, &raw, &p.caller).await?;
     let opening = node
         .wrap_key_of(&app.app_id, &seal)
         .ok_or_else(|| ApiError::new(410, FILE_LOST, crate::component::blobs::LOST_IN_RESTORE))?;
@@ -150,7 +157,7 @@ pub async fn segment(
     let (app, _account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
     let raw = parse_blob_id(&id)?;
     reach_segment(&node, &app, &p, &raw).await?;
-    let (_, seal) = sealed_file(&node, &app, &raw).await?;
+    let (_, seal) = sealed_file(&node, &app, &raw, &p.caller).await?;
     let hash = k
         .parse::<usize>()
         .ok()

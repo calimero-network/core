@@ -20,13 +20,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::files::key_files;
+use super::pipeline_access::{owns, reads_view, shown};
 use super::{
     may_handle_files, pipeline_gate, read_only_in, signed_in, typed_id, ApiResult, Principal,
 };
 use crate::app::Status;
 use crate::component::{
-    idem_key, parse_hex32, CostCap, FanOut, PipelineStartEntry, PipelineState, Retention,
-    RunInputRef, StepStatus, INPUT_NOT_HELD, KEY_TAKEN, TOO_MANY_PIPELINE_RUNS,
+    idem_key, parse_hex32, CostCap, FanOut, PipelineReadersEntry, PipelineStartEntry,
+    PipelineState, Retention, RunInputRef, StepStatus, INPUT_NOT_HELD, KEY_TAKEN, NO_SUCH_RUN,
+    TOO_MANY_PIPELINE_RUNS,
 };
 use crate::error::ApiError;
 use crate::node::{Node, PIPELINE_VIEW};
@@ -35,6 +37,7 @@ use crate::system::cluster_version::Feature;
 use crate::types::{AppRecord, Caller, Executor};
 
 const MAX_PARAM_STRING_BYTES: usize = 4096; // a string param's value
+const MAX_ID_BYTES: usize = 64; // a run id or an account id in a reader route's path
 
 /// The refusal for a pipeline the app's release does not register.
 pub const NO_SUCH_PIPELINE: &str = "NO_SUCH_PIPELINE";
@@ -966,6 +969,11 @@ pub(super) async fn retry(
     if original.is_null() || !shows(&p, &original) {
         return Err(ApiError::not_found("no such pipeline run"));
     }
+    if !reads_view(&node, &app, &p.caller, &original) {
+        return Err(ApiError::forbidden(
+            "only a run's starter, its organization's owners and those granted it retry it",
+        ));
+    }
     if original["state"] == "running" {
         return Err(ApiError::new(
             409,
@@ -1024,12 +1032,11 @@ pub(super) async fn get(
     let app_id = node.canonical_app_id(&app_id);
     let app = component_app(&node, &app_id).await?;
     let p = pipeline_gate(&node, &headers, &app, false).await?;
-    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
     let answer = node
         .view(&crate::node::ViewRequest {
             app_id,
             method: PIPELINE_VIEW.to_owned(),
-            args: json!({ "run": run, "files": files }),
+            args: json!({ "run": run, "files": true }),
             caller: p.caller.clone(),
             strong: true,
             min_index: 0,
@@ -1038,7 +1045,9 @@ pub(super) async fn get(
         })
         .await?;
     match answer.result {
-        view if view.is_object() && shows(&p, &view) => Ok(Json(view)),
+        view if view.is_object() && shows(&p, &view) => {
+            Ok(Json(shown(&node, &app, &p.caller, view)))
+        }
         _ => Err(ApiError::not_found("no such pipeline run")),
     }
 }
@@ -1060,7 +1069,6 @@ pub(super) async fn list(
     let app_id = node.canonical_app_id(&app_id);
     let app = component_app(&node, &app_id).await?;
     let p = pipeline_gate(&node, &headers, &app, false).await?;
-    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
     let pipelines = p.api_key.as_ref().and_then(|k| k.pipelines.clone());
     let limit = match q.limit {
         None => Value::Null,
@@ -1072,7 +1080,7 @@ pub(super) async fn list(
         .view(&crate::node::ViewRequest {
             app_id,
             method: PIPELINE_VIEW.to_owned(),
-            args: json!({ "limit": limit, "files": files, "pipelines": pipelines }),
+            args: json!({ "limit": limit, "files": true, "pipelines": pipelines }),
             caller: p.caller.clone(),
             strong: true,
             min_index: 0,
@@ -1082,6 +1090,11 @@ pub(super) async fn list(
         .await?;
     let mut result = answer.result;
     keep_shown(&p, &mut result);
+    if let Some(runs) = result["runs"].as_array_mut() {
+        for run in runs {
+            *run = shown(&node, &app, &p.caller, run.take());
+        }
+    }
     Ok(Json(result))
 }
 
@@ -1191,6 +1204,9 @@ pub(crate) struct PipelineRunView {
     /// The params declared `secret`: each shown in `params` as `{ hmacSha256 }`, never its value.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     secret_params: BTreeSet<String>,
+    /// The accounts the owner let read the run besides its starter, seen by its readers.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    readers: BTreeSet<String>,
 }
 
 /// The cost cap of a [`PipelineRunView`], its figures decimal strings.
@@ -1257,6 +1273,79 @@ pub(crate) struct PipelineOutputView {
 #[allow(dead_code)] // read only as a schema and by tests
 pub(crate) struct PipelineRunList {
     runs: Vec<PipelineRunView>,
+}
+
+/// `PUT` and `DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}`: the owner of the app's
+/// organization lets the account read the run, or takes that back.
+async fn set_reader(
+    node: &Arc<Node>,
+    headers: &HeaderMap,
+    (app_id, run, account): (String, String, String),
+    grant: bool,
+) -> ApiResult {
+    let app_id = node.canonical_app_id(&app_id);
+    let app = component_app(node, &app_id).await?;
+    let p = pipeline_gate(node, headers, &app, true).await?;
+    let Some(owner) = p.caller.account() else {
+        return Err(ApiError::unauthenticated("sign in to share a pipeline run"));
+    };
+    if !owns(node, &app, owner) {
+        return Err(ApiError::forbidden(
+            "only the owners of the app's organization share a pipeline run",
+        ));
+    }
+    if run.len() > MAX_ID_BYTES || account.len() > MAX_ID_BYTES {
+        return Err(ApiError::bad_request(
+            "BAD_READER",
+            &format!("a run id and an account id are at most {MAX_ID_BYTES} bytes"),
+        ));
+    }
+    node.require_features(&[Feature::PipelineRunReaders])
+        .await?;
+    if grant && !node.sys(|s| s.accounts.contains_key(&account)) {
+        return Err(ApiError::not_found("no such account"));
+    }
+    let entry = PipelineReadersEntry {
+        run: run.clone(),
+        account: account.clone(),
+        grant,
+    };
+    let a = node.set_pipeline_reader(&app, entry, p.caller).await?;
+    if a.status != Status::Ok {
+        let why = a.error.as_str().unwrap_or_default();
+        let code = if why == NO_SUCH_RUN { 404 } else { 409 };
+        return Err(ApiError::new(code, "READERS_REFUSED", why));
+    }
+    Ok(Json(json!(PipelineReaderSet {
+        run,
+        account,
+        grant
+    })))
+}
+
+pub(super) async fn grant_reader(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(path): Path<(String, String, String)>,
+) -> ApiResult {
+    set_reader(&node, &headers, path, true).await
+}
+
+pub(super) async fn revoke_reader(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(path): Path<(String, String, String)>,
+) -> ApiResult {
+    set_reader(&node, &headers, path, false).await
+}
+
+/// What `PUT` and `DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}` answer: whether the
+/// account reads the run now.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct PipelineReaderSet {
+    run: String,
+    account: String,
+    grant: bool,
 }
 
 /// What `POST /apps/{app}/pipeline-runs/{run}/cancel` answers: the run cancelled.

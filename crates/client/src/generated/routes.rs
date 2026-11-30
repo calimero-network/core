@@ -692,6 +692,27 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Let an account read a pipeline run.
+    ///
+    /// `PUT /apps/{app}/pipeline-runs/{run}/readers/{account}` (`pipelines_grant_reader`). Who: signed in (a session or an API key).
+    pub async fn pipelines_grant_reader(
+        self,
+        app: &str,
+        run: &str,
+        account: &str,
+    ) -> Result<PipelineReaderSet> {
+        let req = Request::new(
+            Method::PUT,
+            format!(
+                "apps/{}/pipeline-runs/{}/readers/{}",
+                route::segment(app),
+                route::segment(run),
+                route::segment(account)
+            ),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// An app's pipeline runs.
     ///
     /// `GET /apps/{app}/pipeline-runs` (`pipelines_list`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
@@ -735,6 +756,27 @@ impl Apps<'_> {
         )
         .json(body);
         route::json(self.client.transport(), req, None, None, true).await
+    }
+
+    /// Take an account's read of a pipeline run back.
+    ///
+    /// `DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}` (`pipelines_revoke_reader`). Who: signed in (a session or an API key).
+    pub async fn pipelines_revoke_reader(
+        self,
+        app: &str,
+        run: &str,
+        account: &str,
+    ) -> Result<PipelineReaderSet> {
+        let req = Request::new(
+            Method::DELETE,
+            format!(
+                "apps/{}/pipeline-runs/{}/readers/{}",
+                route::segment(app),
+                route::segment(run),
+                route::segment(account)
+            ),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
     }
 
     /// Start a pipeline run.

@@ -694,6 +694,7 @@ async fn internal_storage(
         "hiddenFiles": stats.hidden_files,
         "blobs": stats.blobs.iter().map(|(id, s)| (hex::encode(id), *s)).collect::<Vec<_>>(),
         "files": stats.files.iter().map(|(id, s, h)| (hex::encode(id), *s, hex::encode(h))).collect::<Vec<_>>(),
+        "privateFiles": stats.private_files.iter().map(|(id, s, h)| (hex::encode(id), *s, hex::encode(h))).collect::<Vec<_>>(),
     })))
 }
 

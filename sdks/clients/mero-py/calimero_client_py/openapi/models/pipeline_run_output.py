@@ -14,7 +14,7 @@ T = TypeVar("T", bound="PipelineRunOutput")
 
 @_attrs_define
 class PipelineRunOutput:
-    """A file a pipeline step made: its size and hash only to those who handle the app's files.
+    """A file a pipeline step made: its size and hash only to those who read the run in full.
 
     Attributes:
         id (str):

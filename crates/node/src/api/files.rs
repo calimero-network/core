@@ -4,6 +4,7 @@
     clippy::wildcard_imports,
     reason = "the handlers moved here from `api.rs` read its items"
 )]
+use super::pipeline_access::private_files;
 use super::*;
 use crate::system::cluster_version::Feature::MeteredBlobs;
 use std::collections::{HashMap, HashSet};
@@ -196,6 +197,7 @@ async fn refuse_full_app(
     let stats = node.storage_stats(app).await?;
     if stats.blobs.len()
         + stats.files.len()
+        + stats.private_files.len()
         + usize::try_from(stats.hidden_files).unwrap_or(usize::MAX)
         >= MAX_COMPONENT_BLOBS
     {
@@ -523,7 +525,12 @@ async fn files_list(
     let (app, _account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
     let held = key_files(&node, &app, &p).await?;
     let stats = node.storage_stats_strong(&app).await?;
-    let files = (stats.files.iter())
+    let private = private_files(&node, &app, &p.caller).await?;
+    let readable = stats
+        .private_files
+        .iter()
+        .filter(|(id, ..)| private.may(id));
+    let files = (stats.files.iter().chain(readable))
         .filter(|(id, ..)| held.as_ref().is_none_or(|h| h.contains(id)))
         .map(|(id, size, h)| file_json(id, *size, h))
         .collect();
@@ -540,7 +547,12 @@ async fn file_info(
     let raw = parse_blob_id(&id)?;
     reach_file(&node, &app, &p, &raw).await?;
     let stats = node.storage_stats_strong(&app).await?;
-    let (_, size, sha256) = (stats.files.iter().find(|(f, ..)| *f == raw))
+    let private = private_files(&node, &app, &p.caller).await?;
+    let readable = stats
+        .private_files
+        .iter()
+        .filter(|(id, ..)| private.may(id));
+    let (_, size, sha256) = (stats.files.iter().chain(readable).find(|(f, ..)| *f == raw))
         .ok_or_else(|| ApiError::not_found("no such file in this app"))?;
     Ok(Json(file_json(&raw, *size, sha256)))
 }

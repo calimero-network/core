@@ -381,6 +381,7 @@ What happens to the run:
   the outputs named in the pipeline's `outputs` for the days the app's managers set (1 to 90, 7 by default; `meroctl cloud compute pipeline settings`; a pipeline without `outputs` hands out none), and the other
   steps' outputs only while the step cache keeps them (7 days).
   Download the outputs you need, or have a call keep them.
+  A run's outputs, results and error text are readable by the member who started it, the owners of the app's organization and the accounts an owner granted that run to; every other member sees only its status, timing and step states ([Pipeline run access](/protocol/compute-actions/#pipeline-run-access)).
 - A step run whose method, arguments and input contents match an earlier
   successful run in the app is answered from the **step cache**, at no cost.
   `meroctl cloud compute pipeline retry docs <run> --limit count.fuel=80000000000` starts a

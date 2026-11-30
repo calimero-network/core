@@ -93,6 +93,18 @@ struct StatsWire {
     files: Vec<(String, u64, String)>,
     #[serde(default)]
     hidden_files: u64,
+    #[serde(default)]
+    private_files: Vec<(String, u64, String)>,
+}
+
+/// A peer's `(id, size, sha256)` rows of sealed files, hex-decoded.
+fn file_rows(rows: Vec<(String, u64, String)>) -> Vec<([u8; 32], u64, [u8; 32])> {
+    rows.into_iter()
+        .filter_map(|(id, size, sha256)| {
+            let id = hex::decode(id).ok()?.try_into().ok()?;
+            Some((id, size, hex::decode(sha256).ok()?.try_into().ok()?))
+        })
+        .collect()
 }
 
 impl From<StatsWire> for crate::app::StorageStats {
@@ -110,14 +122,8 @@ impl From<StatsWire> for crate::app::StorageStats {
                     Some((raw, size))
                 })
                 .collect(),
-            files: w
-                .files
-                .into_iter()
-                .filter_map(|(id, size, sha256)| {
-                    let id = hex::decode(id).ok()?.try_into().ok()?;
-                    Some((id, size, hex::decode(sha256).ok()?.try_into().ok()?))
-                })
-                .collect(),
+            files: file_rows(w.files),
+            private_files: file_rows(w.private_files),
         }
     }
 }
@@ -415,13 +421,14 @@ pub struct CallRequest {
 /// request: they change what the app is (its bundle, its blob marks), so
 /// authority over them is the API's (`run_upgrade`, the blob routes), never
 /// the app's or a caller's.
-pub const HOST_METHODS: [&str; 9] = [
+pub const HOST_METHODS: [&str; 10] = [
     "__upgrade",
     "__blob",
     "__blob_forget",
     "__blob_revoke",
     "__pipeline_start",
     "__pipeline_cancel",
+    "__pipeline_readers",
     "__secret_set",
     "__secret_clear",
     "__pipeline_settings",
@@ -5633,7 +5640,7 @@ impl Node {
             && req.host
             && matches!(
                 req.method.as_str(),
-                "__pipeline_start" | "__pipeline_cancel"
+                "__pipeline_start" | "__pipeline_cancel" | "__pipeline_readers"
             )
         {
             return self.component_pipeline_cmd(g, req).await;

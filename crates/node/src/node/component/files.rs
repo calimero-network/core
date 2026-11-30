@@ -1595,6 +1595,7 @@ mod tests {
             log: false,
             held: false,
             final_refs: 0,
+            private: false,
             uploader: None,
             scope: None,
         };

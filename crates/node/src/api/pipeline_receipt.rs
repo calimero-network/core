@@ -15,7 +15,8 @@ use calimero_client::receipt::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{may_handle_files, pipeline_gate, ApiResult};
+use super::pipeline_access::reads;
+use super::{pipeline_gate, ApiResult};
 use crate::attest::AttestationDoc;
 use crate::component::{PipelineRun, PipelineState, RunInputRef, StepState};
 use crate::error::ApiError;
@@ -139,8 +140,8 @@ pub fn build_receipt(
     }
 }
 
-/// The signed receipt of a pipeline run that has ended. Only those who may handle the app's files
-/// read it: it names every file's size and hash.
+/// The signed receipt of a pipeline run that has ended. Only those who read the run in full read
+/// it: it names every file's size and hash.
 pub(super) async fn receipt(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -160,11 +161,6 @@ pub(super) async fn receipt(
     let app_id = node.canonical_app_id(&app_id);
     let app = super::pipelines::component_app(&node, &app_id).await?;
     let p = pipeline_gate(&node, &headers, &app, false).await?;
-    if !node.sys(|s| may_handle_files(s, &app, p.caller.account())) {
-        return Err(ApiError::forbidden(
-            "only those who handle the app's files read a receipt",
-        ));
-    }
     let answer = node
         .view(&crate::node::ViewRequest {
             app_id: app_id.clone(),
@@ -189,6 +185,12 @@ pub(super) async fn receipt(
         serde_json::from_value(answer.result).map_err(|e| ApiError::internal(&e.to_string()))?;
     if !p.runs_pipeline(&source.run.pipeline) {
         return Err(ApiError::not_found("no such pipeline run"));
+    }
+    let (started_by, readers) = (&source.run.caller, &source.run.readers);
+    if !reads(&node, &app, &p.caller, started_by, readers) {
+        return Err(ApiError::forbidden(
+            "only a run's starter, its organization's owners and those granted it read its receipt",
+        ));
     }
     if source.run.state == PipelineState::Running {
         return Err(ApiError::new(

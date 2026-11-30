@@ -104,6 +104,7 @@ impl BlobRecord {
                 log: false,
                 held: false,
                 final_refs: 0,
+                private: false,
                 uploader: None,
                 scope: mark.scope.clone(),
             }),
@@ -142,6 +143,11 @@ pub struct FileSeal {
     /// file may still leave: a run's final output is not hidden by another run's use of it.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub final_refs: u32,
+    /// Set when the file is a final output of a pipeline run that started under
+    /// `Feature::FinalOutputsOnly`: only the readers of a live run that names it, and the
+    /// organization's owners, list, describe or export it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     /// The account that uploaded the file, as the authenticated upload route saw it; none for a
     /// file a call or a run made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -370,6 +376,18 @@ impl BlobTable {
             self.put(tx, *id, record);
         }
         true
+    }
+
+    /// Keeps the sealed file `id` to the readers of the pipeline run that made it, for good.
+    pub fn restrict(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32]) {
+        let Some(mut record) = self.records.get(id).cloned() else {
+            return;
+        };
+        match record.file.as_mut() {
+            Some(seal) if !seal.private => seal.private = true,
+            _ => return,
+        }
+        self.put(tx, *id, record);
     }
 
     /// [`Self::add_file`] for the module log of a run attempt.
@@ -750,6 +768,7 @@ mod tests {
                 log: false,
                 held: false,
                 final_refs: 0,
+                private: false,
                 uploader: None,
                 scope: None,
             }),

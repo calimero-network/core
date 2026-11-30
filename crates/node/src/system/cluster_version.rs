@@ -329,10 +329,14 @@ pub enum Feature {
     /// release ignores both and would read such a file with the app's file key, which opens
     /// nothing. An app's entry, not a system one: the leader writes both from the logged version.
     RunScopedFiles,
+    /// `pipelineReaders` in an app's log: the app's owner lets an account read one pipeline run
+    /// besides its starter. An app's entry, not a system one: the node reads the logged version
+    /// before the grant, and an earlier release cannot decode the command.
+    PipelineRunReaders,
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 70] = [
+pub const FEATURES: [Feature; 71] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -403,6 +407,7 @@ pub const FEATURES: [Feature; 70] = [
     Feature::FinalOutputsOnly,
     Feature::FileRetention,
     Feature::RunScopedFiles,
+    Feature::PipelineRunReaders,
 ];
 
 impl Feature {
@@ -480,14 +485,16 @@ impl Feature {
             Self::FinalOutputsOnly => "finalOutputsOnly",
             Self::FileRetention => "fileRetention",
             Self::RunScopedFiles => "runScopedFiles",
+            Self::PipelineRunReaders => "pipelineRunReaders",
         }
     }
 
     /// Whether a system entry carries it ([`SystemCmd::features`] names it). `HeldTeamGrants`,
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
-    /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention` and `RunScopedFiles` shape an
-    /// app's entry, which the node writes by the logged version: no system entry names them.
+    /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles`
+    /// and `PipelineRunReaders` shape an app's entry, which the node writes by the logged version:
+    /// no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
         !matches!(
@@ -505,6 +512,7 @@ impl Feature {
                 | Self::FinalOutputsOnly
                 | Self::FileRetention
                 | Self::RunScopedFiles
+                | Self::PipelineRunReaders
         )
     }
 
@@ -581,7 +589,8 @@ impl Feature {
             | Self::PipelineKeyScope
             | Self::FinalOutputsOnly
             | Self::FileRetention
-            | Self::RunScopedFiles => "1.0.0-rc.40",
+            | Self::RunScopedFiles
+            | Self::PipelineRunReaders => "1.0.0-rc.40",
         }
     }
 }
@@ -1647,7 +1656,8 @@ mod tests {
             | Feature::AppReadLease
             | Feature::FinalOutputsOnly
             | Feature::FileRetention
-            | Feature::RunScopedFiles => unreachable!("no system entry names {feature:?}"),
+            | Feature::RunScopedFiles
+            | Feature::PipelineRunReaders => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big",

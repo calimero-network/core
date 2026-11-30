@@ -89,6 +89,7 @@ mod orgs;
 mod origins;
 mod packages;
 mod passkeys;
+mod pipeline_access;
 mod pipeline_events;
 pub(crate) mod pipeline_receipt;
 pub(crate) mod pipelines;

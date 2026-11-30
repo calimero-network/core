@@ -366,6 +366,14 @@ export function createRoutes(api: RouteClient) {
       pipelinesGet: (args: operations['pipelines_get']['parameters']['path'], options?: MethodOptions): Promise<operations['pipelines_get']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/pipeline-runs/{run}","pathParams":["app","run"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_get']['responses'][200]['content']['application/json']>,
       /**
+       * Let an account read a pipeline run.
+       *
+       * `PUT /apps/{app}/pipeline-runs/{run}/readers/{account}` (`pipelines_grant_reader`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      pipelinesGrantReader: (args: operations['pipelines_grant_reader']['parameters']['path'], options?: MethodOptions): Promise<operations['pipelines_grant_reader']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/apps/{app}/pipeline-runs/{run}/readers/{account}","pathParams":["app","run","account"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_grant_reader']['responses'][200]['content']['application/json']>,
+      /**
        * An app's pipeline runs.
        *
        * `GET /apps/{app}/pipeline-runs` (`pipelines_list`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
@@ -382,6 +390,14 @@ export function createRoutes(api: RouteClient) {
        */
       pipelinesRetry: (args: operations['pipelines_retry']['parameters']['path'] & operations['pipelines_retry']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['pipelines_retry']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/apps/{app}/pipeline-runs/{run}/retry","pathParams":["app","run"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_retry']['responses'][200]['content']['application/json']>,
+      /**
+       * Take an account's read of a pipeline run back.
+       *
+       * `DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}` (`pipelines_revoke_reader`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      pipelinesRevokeReader: (args: operations['pipelines_revoke_reader']['parameters']['path'], options?: MethodOptions): Promise<operations['pipelines_revoke_reader']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"DELETE","path":"/apps/{app}/pipeline-runs/{run}/readers/{account}","pathParams":["app","run","account"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_revoke_reader']['responses'][200]['content']['application/json']>,
       /**
        * Start a pipeline run.
        *
