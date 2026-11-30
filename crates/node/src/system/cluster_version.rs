@@ -1002,6 +1002,22 @@ impl SystemCmd {
                 ..
             } => vec![Feature::SessionHolders],
             Self::RedeemInvite { .. } => Vec::new(),
+            // Node-written seed and invite routing directory; hard cutover,
+            // never gated.
+            Self::SeedTenant { .. }
+            | Self::RestoreTenant { .. }
+            | Self::SyncTenantMarks { .. }
+            | Self::SyncTenantRoot { .. }
+            | Self::MirrorTenant { .. }
+            | Self::ReleaseApp { .. }
+            | Self::NoteRunOutcome { .. }
+            | Self::PutSession { .. }
+            | Self::NoteSignIn { .. }
+            | Self::MarkGroupsFormed { .. }
+            | Self::FoundGroup { .. }
+            | Self::RevokeShardSessions { .. }
+            | Self::BindInvite { .. }
+            | Self::UnbindInvite { .. } => Vec::new(),
             Self::CreateInvite { invite, .. } => {
                 invite_features(invite.all_apps, invite.capabilities.is_some())
             }
@@ -1038,6 +1054,7 @@ impl SystemCmd {
                 app,
                 unit_offer,
                 offers_only,
+                ..
             } => {
                 let mut f = Vec::new();
                 if !app.components.is_app() {
@@ -1338,6 +1355,10 @@ mod tests {
                 accounts_in_app_team: false,
                 all_apps_rows: false,
                 org_quotas: false,
+                app: None,
+                source: None,
+                accounts: Vec::new(),
+                payer: None,
             },
             Feature::MoveAccountsAppTeam => SystemCmd::MoveApp {
                 app_id: "app".into(),
@@ -1349,6 +1370,10 @@ mod tests {
                 accounts_in_app_team: true,
                 all_apps_rows: false,
                 org_quotas: false,
+                app: None,
+                source: None,
+                accounts: Vec::new(),
+                payer: None,
             },
             Feature::MoveOrgQuotas => SystemCmd::MoveApp {
                 app_id: "app".into(),
@@ -1360,6 +1385,10 @@ mod tests {
                 accounts_in_app_team: false,
                 all_apps_rows: false,
                 org_quotas: true,
+                app: None,
+                source: None,
+                accounts: Vec::new(),
+                payer: None,
             },
             Feature::PublishedRunByRelease => SystemCmd::StartUpgradeRun {
                 org: "org".into(),
@@ -1373,6 +1402,7 @@ mod tests {
                 consent: Value::Null,
                 by_release: true,
                 owner_approves: false,
+                published: None,
             },
             Feature::AppTeamJoin => SystemCmd::ScopeApps {
                 org: "org".into(),

@@ -258,7 +258,21 @@ fn admit_raft(
             "a Raft message names another node than the one that sent it",
         ));
     }
-    if group != crate::node::SYSTEM_GROUP {
+    if crate::system::shard::is_tenant_group(group) || crate::system::shard::is_session_group(group)
+    {
+        // A tenant system group (its id is in the dedicated high range) is
+        // placed on the system voters, so its members are the system group's.
+        // Admit a fellow system member by that authoritative list — known
+        // before the tenant group's own Raft membership has synced, as an app
+        // group admits by its `replicas` — with no lock on the app-group path.
+        let status = node.system.status();
+        let member = status.voters.contains(&caller.node) || status.learners.contains(&caller.node);
+        if !member {
+            return Err(ApiError::forbidden(
+                "the calling node is not a member of that tenant group",
+            ));
+        }
+    } else if group != crate::node::SYSTEM_GROUP {
         // Every heartbeat of every app group comes through here: an index
         // probe and a cached decision, no scan of the apps and no clone.
         let (approved, replica) = node
@@ -371,12 +385,27 @@ async fn internal_system(
     // Any node of the cluster may propose; what it proposes is judged where
     // it applies (`system::authorize` and each command's own checks).
     let _caller = peer(&node, &headers, key).await?;
-    // Only the leader answers; a follower refuses rather than forwarding again.
+    // Route to the command's shard, as the local propose path does, so a
+    // tenant-scoped command forwarded here from another node's propose lands on
+    // this node's tenant group, not the root group (which would refuse it as the
+    // wrong shard)
+    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    let shard = node.shard_of(&cmd);
     let bytes = serde_json::to_vec(&cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
-    match node.system.write(bytes).await {
-        Ok((_i, out)) => crate::system::output(&out)
-            .map(Json)
-            .map_err(|e| crate::node::rejected(&e)),
+    // Only the leader answers; a follower refuses rather than forwarding again.
+    match node.system_shard(&shard).write(bytes).await {
+        Ok((index, out)) => {
+            // This node leads the tenant group: mirror what the command changed
+            // to root before answering, as the local propose path does.
+            if let crate::system::shard::ShardId::Tenant(org) = &shard {
+                if !crate::node::keeps_shards_in_step(&cmd) {
+                    node.mirror_tenant(org, index).await;
+                }
+            }
+            crate::system::output(&out)
+                .map(Json)
+                .map_err(|e| crate::node::rejected(&e))
+        }
         Err(e) => Err(ApiError::unavailable(&e.to_string())),
     }
 }
@@ -914,6 +943,51 @@ async fn internal_system_index(
 }
 
 #[derive(Deserialize)]
+struct SessionIndexBody {
+    shard: u32,
+}
+
+/// A session group's leader's applied index, once it confirmed it leads
+/// (`Node::session_group_fresh`), as `internal/system/index` answers root's.
+async fn internal_session_index(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(body): Json<SessionIndexBody>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    let g = node
+        .hosted_session(body.shard)
+        .ok_or_else(|| ApiError::not_found("no such session group here"))?;
+    let index = g
+        .read_strong(|_, applied| applied)
+        .await
+        .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+    Ok(Json(json!({ "index": index })))
+}
+
+#[derive(Deserialize)]
+struct TenantIndexBody {
+    org: String,
+}
+
+/// An organization's tenant group leader's applied index, once it confirmed it leads
+/// (`Node::tenant_group_fresh`), as `internal/session/index` answers a session group's.
+async fn internal_tenant_index(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(body): Json<TenantIndexBody>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    let index = node
+        .tenant_read_index(&body.org)
+        .await
+        .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+    Ok(Json(json!({ "index": index })))
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AppIndexBody {
     app_id: String,
@@ -1064,6 +1138,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/raft-batch", post(internal_raft_batch))
         .route("/internal/system", post(internal_system))
         .route("/internal/system/index", post(internal_system_index))
+        .route("/internal/session/index", post(internal_session_index))
+        .route("/internal/tenant/index", post(internal_tenant_index))
         .route("/internal/app/index", post(internal_app_index))
         .route("/internal/clock", post(internal_clock))
         .route("/internal/runtime", post(internal_runtime))

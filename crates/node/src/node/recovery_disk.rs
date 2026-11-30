@@ -287,7 +287,7 @@ impl Node {
                 if self.sys(|s| s.governance().app_upgrades) != crate::system::Authority::Operator {
                     continue;
                 }
-                (Kind::System, self.sys(serde_json::to_vec)?)
+                (Kind::System, serde_json::to_vec(&self.sys_with_sessions())?)
             } else {
                 let slice = self.sys(|s| s.holder_slice(&key.holder));
                 if slice.apps.is_empty() && slice.org.is_none() {

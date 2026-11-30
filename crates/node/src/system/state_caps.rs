@@ -153,7 +153,7 @@ pub fn org_metadata_bytes(org: &Org) -> u64 {
 }
 
 /// A metadata value's size as JSON; `null` (no metadata) is 0.
-fn json_bytes(v: &Value) -> u64 {
+pub(crate) fn json_bytes(v: &Value) -> u64 {
     if v.is_null() {
         return 0;
     }
@@ -189,7 +189,7 @@ mod tests {
     /// A machine at cluster `version` where `alice` owns `org` and `org2`, with bounds small
     /// enough to reach.
     fn machine(version: &str) -> SystemMachine {
-        let mut m = SystemMachine::new("c".into());
+        let mut m = SystemMachine::every_shard("c");
         m.state.cluster_version = Some(version.to_owned());
         for org in ["org", "org2"] {
             let o = new_org(org.into(), org.into(), "alice".into(), None, false);
