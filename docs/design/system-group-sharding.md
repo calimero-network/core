@@ -1037,7 +1037,14 @@ the system voters; while they converge:
   a group root records is never its founder, so a new voter hosting a group
   before its members added it cannot found a second, empty group under the same
   id (the split brain the rolling-replacement test exposed). A group the first
-  voter could not initialize yet is retried on a later reconcile.
+  voter could not initialize yet is retried on a later reconcile. The membership it is
+  founded with is root's first `FoundGroup` for it (`SystemState::founding`), so every
+  founder uses the same voters; a group still unformed after `founding_grace` (four
+  longest election timeouts: its preferred founder is down) is founded by any of them,
+  and openraft takes one membership initialized on several nodes as one group. The
+  `MarkGroupsFormed` write is made again on every pass until it lands. Regression:
+  `cluster::a_new_organization_is_usable_while_the_voter_that_would_found_its_group_is_down`
+  (the organization's writes `503`ed until the founder came back, before).
 - A node that leads such a group keeps tending it even after it left the system
   voters, so it hands the group on before it goes.
 - `DELETE /ops/nodes/{id}` answers `503` (retry) while a hosted tenant or session

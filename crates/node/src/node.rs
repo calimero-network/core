@@ -3520,9 +3520,10 @@ impl Node {
 
     /// Host an organization's tenant system group, forming it when this node is
     /// its initializer. Tenant groups are hosted by the system voters and
-    /// mirror the system group's membership; the lowest-id voter forms the
-    /// group and the others host their own replica on their next reconcile,
-    /// Raft bringing them in (openraft treats an already-formed group as done).
+    /// mirror the system group's membership; the voter at `group % voters` forms the
+    /// group (any of root's recorded founding voters once it waited
+    /// `Node::founding_grace`), and the others host their own replica on their next
+    /// reconcile, Raft bringing them in (openraft treats an already-formed group as done).
     /// A later slice spreads a tenant group's voters across zones instead of
     /// pinning them to the system voters
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
