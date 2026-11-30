@@ -406,9 +406,10 @@ account it creates (`register/finish` answers `412`). That `412` names the
 origin's rpId, as the new passkey belongs to it, and the confirmation is taken
 from that origin only.
 
-A passkey made on a package's frontend is held to that site, a registered origin, a deployment's host, or the package's own hosts the cluster serves: the account records it (`passkeySites`, cluster version `passkeyScopes`; below it a sign-up there is refused `409`), and every sign-in, step-up and consent page checks it, so the passkey answers on that site alone and never on the cluster's own pages, whatever rpId it was made under.
+A passkey made on a package's frontend is held to that site: the account records it (`passkeySites`, cluster version `passkeyScopes`; below it a sign-up there is refused `409`), and every sign-in, step-up and consent page checks it, so the passkey answers on that site alone and never on the cluster's own pages, whatever rpId it was made under.
+A site is named so that no later unit reusing its name matches: a registered origin by its registration (registered anew, it is a new site), the package's own hosts by the package and its publisher's key, and a deployment's host by the deployment, its creation time, the package it serves and that package's publisher.
 The frontend's code may hold such a key outright (a software authenticator signs whatever origin and rpId it is told), so the site, not the rpId, is what binds it.
-A passkey without a record (the cluster's, or one stored before sites were recorded) answers wherever its rpId does, as before.
+A passkey without a record, the cluster's own, answers on the cluster's origins and the hosts it serves, never on a registered origin.
 A holder slice carries the records; one written before them restores its passkeys without records, as nothing in it tells a site's passkey apart.
 
 **Removal** ends it: from the next request every session opened on the

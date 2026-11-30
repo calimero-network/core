@@ -629,8 +629,8 @@ pub(crate) struct AppOrigin {
     pub(crate) rp_id: Option<String>,
     /// A registered origin's registration (`SessionClaims::registration`).
     pub(crate) registration: String,
-    /// The deployment whose host under the apps domain this is.
-    pub(crate) deployment: Option<String>,
+    /// The site a passkey made here is held to ([`crate::types::Account::passkey_sites`]).
+    pub(crate) site: String,
 }
 
 impl AppOrigin {
@@ -639,28 +639,31 @@ impl AppOrigin {
     fn registered(&self) -> Option<String> {
         self.rp_id.as_ref().map(|_| self.origin.clone())
     }
+}
 
-    /// The site a passkey made here is held to ([`crate::types::Account::passkey_sites`]): a
-    /// registered origin, a deployment's host, else the package's own hosts, which are one site.
-    pub(crate) fn site(&self) -> String {
-        match (self.registered(), &self.deployment) {
-            (Some(origin), _) => origin,
-            (None, Some(d)) => format!("deployment:{d}"),
-            (None, None) => format!("package:{}", self.package),
+/// The site of a frontend served under the apps domain: the package's own hosts, or one
+/// deployment's, each named by what no later unit reusing its name reproduces.
+fn served_site(s: &SystemState, site: &crate::app_host::Site) -> Option<String> {
+    let signer = &s.packages.get(&site.package)?.signer_id;
+    Some(match &site.deployment {
+        None => format!("package:{}:{signer}", site.package),
+        Some(id) => {
+            let created = s.deployments.get(id)?.created_at;
+            format!("deployment:{id}:{created}:{}:{signer}", site.package)
         }
-    }
+    })
 }
 
 /// The package frontend `origin` is, if any: a served one first, else a
 /// registered one whose rp-id cannot answer for the cluster's passkeys.
 pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
-    if let Some(site) = node.app_origin_site(origin) {
+    if let Some(served) = node.app_origin_site(origin) {
         return Some(AppOrigin {
-            package: site.package,
+            site: node.sys(|s| served_site(s, &served))?,
+            package: served.package,
             origin: origin.to_owned(),
             rp_id: None,
             registration: String::new(),
-            deployment: site.deployment,
         });
     }
     let held = node.sys(|s| s.package_origins.get(origin).cloned())?;
@@ -668,11 +671,11 @@ pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
         return None;
     }
     Some(AppOrigin {
+        site: format!("origin:{}:{origin}", held.registration),
         package: held.package,
         origin: origin.to_owned(),
         rp_id: Some(held.rp_id),
         registration: held.registration,
-        deployment: None,
     })
 }
 
@@ -701,10 +704,13 @@ async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
     app_origin(node, &origin)
 }
 
-/// Whether a passkey registered on `site` (none: not on a package's frontend) answers a ceremony
-/// on `app`: a site's passkey on its own frontend alone, whose code may hold its key outright.
+/// Whether a passkey registered on `site` (none: the cluster's) answers a ceremony on `app`: a
+/// site's on its own site alone, whose code may hold its key; the cluster's off registered origins.
 fn site_admits(site: Option<&str>, app: Option<&AppOrigin>) -> bool {
-    site.is_none_or(|site| app.is_some_and(|a| a.site() == site))
+    match site {
+        Some(site) => app.is_some_and(|a| a.site == site),
+        None => app.is_none_or(|a| a.rp_id.is_none()),
+    }
 }
 
 /// The relying party for a ceremony that may come from `app`'s frontend
@@ -3199,57 +3205,83 @@ mod tests {
     use calimero_sealed::SealedSession;
 
     use super::{
-        admit_pending, api_key_shaped, site_admits, typed_id, AppOrigin, Ceremonies, Pending,
-        UnknownApiKeys, MAX_ACCOUNT_CHALLENGES, MAX_CEREMONIES_PER_SESSION,
+        admit_pending, api_key_shaped, served_site, site_admits, typed_id, AppOrigin, Ceremonies,
+        Pending, SystemState, UnknownApiKeys, MAX_ACCOUNT_CHALLENGES, MAX_CEREMONIES_PER_SESSION,
         MAX_CHALLENGES_PER_ACCOUNT, MAX_PENDING_CHALLENGES, MAX_UNKNOWN_API_KEYS,
     };
 
     /// A site's passkey answers on its own frontend alone; one made elsewhere (the cluster's, or
-    /// one stored before sites were recorded) answers wherever its rp-id does.
+    /// A site's passkey answers on its own site alone; the cluster's anywhere but a registered
+    /// origin, whose rp-id is its own.
     #[test]
-    fn a_sites_passkey_answers_on_its_own_frontend_alone() {
-        let at = |origin: &str, rp_id: Option<&str>| AppOrigin {
+    fn a_sites_passkey_answers_on_its_own_site_alone() {
+        let at = |site: &str, rp_id: Option<&str>| AppOrigin {
             package: "p".into(),
-            origin: origin.into(),
+            origin: "https://a.example.com".into(),
             rp_id: rp_id.map(Into::into),
             registration: "r".into(),
-            deployment: None,
+            site: site.into(),
         };
-        let site = Some("https://a.example.com");
-        assert!(site_admits(
-            site,
-            Some(&at("https://a.example.com", Some("example.com")))
-        ));
-        for elsewhere in [
-            None,
-            Some(at("https://b.example.com", Some("example.com"))),
-            Some(at("http://x.apps.localhost", None)),
-        ] {
-            assert!(!site_admits(site, elsewhere.as_ref()), "{elsewhere:?}");
+        let mine = at("deployment:d:1:p:s", None);
+        assert!(site_admits(Some("deployment:d:1:p:s"), Some(&mine)));
+        for elsewhere in [None, Some(at("deployment:d:2:p:s", None))] {
+            assert!(!site_admits(Some("deployment:d:1:p:s"), elsewhere.as_ref()));
         }
-        let served = Some("package:p");
-        for host in ["http://x.apps.localhost", "http://y.apps.localhost"] {
-            assert!(site_admits(served, Some(&at(host, None))), "{host}");
-        }
+        assert!(site_admits(None, None));
+        assert!(site_admits(None, Some(&mine)));
         assert!(!site_admits(
-            served,
-            Some(&at("https://a.example.com", Some("example.com")))
+            None,
+            Some(&at("origin:r:https://a.example.com", Some("a.example.com")))
         ));
-        let deployed = |d: &str| AppOrigin {
-            deployment: Some(d.into()),
-            ..at("http://d.apps.localhost", None)
+    }
+
+    /// A served site is named by what a unit reusing its name cannot reproduce: the package's
+    /// publisher, and a deployment's creation and the package it serves.
+    #[test]
+    fn a_served_site_is_not_the_site_of_a_unit_reusing_its_name() {
+        let mut s = SystemState::default();
+        let package = |s: &mut SystemState, name: &str, signer: &str| {
+            let record = serde_json::from_value(serde_json::json!({
+                "name": name, "signerId": signer, "owner": "a", "versions": {} }))
+            .unwrap();
+            let _prev = s.packages.insert(name.into(), record);
         };
-        assert!(site_admits(Some("deployment:a"), Some(&deployed("a"))));
-        for other in [deployed("b"), at("http://x.apps.localhost", None)] {
-            assert!(
-                !site_admits(Some("deployment:a"), Some(&other)),
-                "{other:?}"
-            );
-        }
-        assert!(!site_admits(served, Some(&deployed("a"))));
-        for anywhere in [None, Some(at("https://a.example.com", Some("example.com")))] {
-            assert!(site_admits(None, anywhere.as_ref()));
-        }
+        package(&mut s, "p", "did:key:one");
+        package(&mut s, "q", "did:key:one");
+        let deployment = |created: u64| {
+            serde_json::from_value(serde_json::json!({ "id": "d", "name": "d",
+                "owner": { "account": "a" }, "apps": {}, "createdBy": "a",
+                "createdAt": created }))
+            .unwrap()
+        };
+        let _prev = s.deployments.insert("d".into(), deployment(1));
+        let site = |s: &SystemState, package: &str, deployment: Option<&str>| {
+            served_site(
+                s,
+                &crate::app_host::Site {
+                    package: package.into(),
+                    deployment: deployment.map(Into::into),
+                },
+            )
+            .unwrap()
+        };
+        let own = site(&s, "p", None);
+        let deployed = site(&s, "p", Some("d"));
+        assert_ne!(own, deployed);
+        assert_ne!(deployed, site(&s, "q", Some("d")), "another package");
+        package(&mut s, "p", "did:key:two");
+        assert_ne!(
+            own,
+            site(&s, "p", None),
+            "the name freed and taken by another publisher"
+        );
+        package(&mut s, "p", "did:key:one");
+        let _prev = s.deployments.insert("d".into(), deployment(2));
+        assert_ne!(
+            deployed,
+            site(&s, "p", Some("d")),
+            "the deployment made anew"
+        );
     }
 
     /// Every key the node makes passes the shape check that refuses a token
