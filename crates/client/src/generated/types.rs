@@ -1201,6 +1201,15 @@ pub struct PipelineCancelled {
     pub extra: Map<String, Value>,
 }
 
+/// What `POST /apps/{app}/pipeline-runs/{run}/export` answers: every file the run's steps made, each as a file export answers it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelineRunExport {
+    pub files: Vec<FileExport>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineRunList {

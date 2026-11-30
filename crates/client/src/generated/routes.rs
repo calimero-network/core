@@ -299,6 +299,30 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Export a pipeline run's outputs.
+    ///
+    /// `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`). Who: signed in (a session or an API key).
+    pub async fn exports_export_run(
+        self,
+        app: &str,
+        run: &str,
+        recipient: &str,
+    ) -> Result<PipelineRunExport> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "recipient", &recipient)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/pipeline-runs/{}/export",
+                route::segment(app),
+                route::segment(run)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// One segment of a sealed file.
     ///
     /// `GET /apps/{app}/files/{id}/segments/{k}` (`exports_segment`). Who: signed in (a session or an API key).

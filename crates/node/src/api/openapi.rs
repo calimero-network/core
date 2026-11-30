@@ -996,6 +996,12 @@ fn components() -> Vec<Component> {
         )
         .of::<super::pipelines::PipelineCancelled>(),
         component(
+            "PipelineRunExport",
+            "What `POST /apps/{app}/pipeline-runs/{run}/export` answers: every file the run's steps made, each as a file export answers it.",
+            "{ files: #FileExport[] }",
+        )
+        .of::<super::exports::PipelineRunExport>(),
+        component(
             "PipelineRunList",
             "`GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.",
             "{ runs: #PipelineRunView[] }",
@@ -2941,6 +2947,11 @@ fn operations() -> Vec<Op> {
             .query::<super::pipeline_receipt::ReceiptQuery>("{ version?: uint }")
             .ok("#SignedPipelineReceipt")
             .errors(&[(400, "BAD_VERSION"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RUN_NOT_ENDED")]),
+        post("/apps/{app}/pipeline-runs/{run}/export", "exports::export_run", SignedIn, "Export a pipeline run's outputs")
+            .about("The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.")
+            .json::<super::exports::ExportBody>("{ recipient: string }")
+            .ok("#PipelineRunExport")
+            .errors(&[(400, "BAD_RECIPIENT"), (400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RUN_NOT_ENDED"), (429, "TOO_MANY_EXPORTS")]),
         post("/apps/{app}/pipeline-runs/{run}/cancel", "pipelines::cancel", SignedIn, "Cancel a pipeline run")
             .about("The owner and the organization's members. Its pending steps end cancelled and its running steps' runs stop.")
             .ok("#PipelineCancelled")
