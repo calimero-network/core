@@ -2780,7 +2780,7 @@ fn an_input_the_app_stored_a_reference_to_survives_the_key_and_keeps_the_file_ke
 }
 
 #[test]
-fn a_file_entry_cannot_claim_a_run_key() {
+fn a_file_entry_naming_no_prepared_run_is_refused() {
     let mut w = World::new();
     let claimed = FileMark {
         scope: Some("first".into()),
@@ -2792,8 +2792,11 @@ fn a_file_entry_cannot_claim_a_run_key() {
         key: None,
         uploader: None,
     });
-    assert_eq!(a.status, Status::Ok, "{a:?}");
-    assert_eq!(scope_of(&w, 5), None);
+    assert_eq!(why(&a), crate::component::run_keys::NOT_YOUR_PREPARED_RUN);
+    assert!(
+        !has_file(&w, 5),
+        "nothing was stored under a key nobody holds"
+    );
 }
 
 #[test]

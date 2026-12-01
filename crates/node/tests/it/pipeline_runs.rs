@@ -4714,7 +4714,7 @@ async fn a_prepared_run_takes_its_uploads_and_starts_under_its_own_id() {
     let run = prepared["run"].as_str().unwrap().to_owned();
     let (status, up) = upload_into(&rig, &rig.alice, &run, &vec![5u8; 4096]).await;
     assert_eq!(status, 200, "{up}");
-    let file = up["file"]["id"].as_str().unwrap().to_owned();
+    let file = up["id"].as_str().unwrap().to_owned();
     let (status, started) = start_prepared(&rig, &rig.alice, &run, &file).await;
     assert_eq!(status, 200, "{started}");
     assert_eq!(
@@ -4737,7 +4737,7 @@ async fn a_backup_taken_after_the_upload_and_before_the_start_cannot_read_the_in
     let run = prepared["run"].as_str().unwrap().to_owned();
     let (status, up) = upload_into(&rig, &rig.alice, &run, &vec![5u8; 4096]).await;
     assert_eq!(status, 200, "{up}");
-    let file = up["file"]["id"].as_str().unwrap().to_owned();
+    let file = up["id"].as_str().unwrap().to_owned();
 
     let leader = rig.leader();
     let _written = leader.backup().await.unwrap();
@@ -4761,7 +4761,7 @@ async fn an_unstarted_prepared_run_expires_and_cannot_start() {
     let run = prepared["run"].as_str().unwrap().to_owned();
     let (status, up) = upload_into(&rig, &rig.alice, &run, &vec![5u8; 4096]).await;
     assert_eq!(status, 200, "{up}");
-    let file = up["file"]["id"].as_str().unwrap().to_owned();
+    let file = up["id"].as_str().unwrap().to_owned();
     let alive = || {
         rig.leader()
             .hosted(&rig.app)
@@ -4809,7 +4809,7 @@ async fn another_caller_cannot_upload_into_or_start_someone_elses_prepared_run()
     let run = prepared["run"].as_str().unwrap().to_owned();
     let (status, up) = upload_into(&rig, &rig.alice, &run, &vec![5u8; 4096]).await;
     assert_eq!(status, 200, "{up}");
-    let file = up["file"]["id"].as_str().unwrap().to_owned();
+    let file = up["id"].as_str().unwrap().to_owned();
 
     let (status, refused) = upload_into(&rig, &bob, &run, &vec![6u8; 4096]).await;
     assert_eq!(
@@ -4841,7 +4841,7 @@ async fn another_member_cannot_list_export_or_name_a_prepared_upload() {
     let run = prepared["run"].as_str().unwrap().to_owned();
     let (status, up) = upload_into(&rig, &rig.alice, &run, &vec![5u8; 4096]).await;
     assert_eq!(status, 200, "{up}");
-    let file = up["file"]["id"].as_str().unwrap().to_owned();
+    let file = up["id"].as_str().unwrap().to_owned();
 
     let listed = bob.apps().files_list(&rig.app).await.unwrap();
     assert!(
@@ -4940,7 +4940,7 @@ async fn an_upload_session_for_a_prepared_run_takes_its_parts_and_starts() {
     .json(json!({}));
     let (status, done) = answer(&rig, &rig.alice, complete).await;
     assert_eq!(status, 200, "{done}");
-    let file = done["file"]["id"].as_str().unwrap().to_owned();
+    let file = done["id"].as_str().unwrap().to_owned();
 
     let leader = rig.leader();
     let _written = leader.backup().await.unwrap();
