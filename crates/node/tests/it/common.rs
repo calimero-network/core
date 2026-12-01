@@ -555,6 +555,7 @@ fn mpk_build(
             .map(|(name, yaml)| artifact(name, yaml.as_bytes()))
             .collect(),
         files,
+        recipes: Vec::new(),
         signature: None,
     };
     if named_service {

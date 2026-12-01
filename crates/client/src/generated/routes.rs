@@ -4024,6 +4024,21 @@ impl Packages<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// A release's recipes.
+    ///
+    /// `GET /packages/{package}/{version}/recipes` (`package_recipes`). Who: signed in (a session or an API key).
+    pub async fn recipes(self, package: &str, version: &str) -> Result<ReleaseRecipes> {
+        let req = Request::new(
+            Method::GET,
+            format!(
+                "packages/{}/{}/recipes",
+                route::segment(package),
+                route::segment(version)
+            ),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Uninstall a package.
     ///
     /// `DELETE /packages/{package}` (`package_uninstall`). Who: an account holder (a passkey session not bound to an app's frontend).

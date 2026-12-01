@@ -616,6 +616,8 @@ from .release_pipeline_modules_additional_property import (
     ReleasePipelineModulesAdditionalProperty,
 )
 from .release_pipelines import ReleasePipelines
+from .release_recipe import ReleaseRecipe
+from .release_recipes import ReleaseRecipes
 from .rename_org_body import RenameOrgBody
 from .replica_attestation_type_0 import ReplicaAttestationType0
 from .replica_attestation_type_1 import ReplicaAttestationType1
@@ -1366,6 +1368,8 @@ __all__ = (
     "ReleasePipelineModules",
     "ReleasePipelineModulesAdditionalProperty",
     "ReleasePipelines",
+    "ReleaseRecipe",
+    "ReleaseRecipes",
     "RenameOrgBody",
     "ReplicaAttestationType0",
     "ReplicaAttestationType1",

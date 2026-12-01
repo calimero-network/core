@@ -1747,6 +1747,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /packages/{package}/{version}/pipelines`.
     /// - Remark: Generated from `#/paths//packages/{package}/{version}/pipelines/get(package_pipelines)`.
     func packagePipelines(_ input: Operations.PackagePipelines.Input) async throws -> Operations.PackagePipelines.Output
+    /// A release's recipes
+    ///
+    /// The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /packages/{package}/{version}/recipes`.
+    /// - Remark: Generated from `#/paths//packages/{package}/{version}/recipes/get(package_recipes)`.
+    func packageRecipes(_ input: Operations.PackageRecipes.Input) async throws -> Operations.PackageRecipes.Output
     /// Validate a pipeline
     ///
     /// Every problem of `source`; with `package` and `version` (both, a release the caller sees) also against that release's methods, modules and the cluster's pools. Writes nothing.
@@ -5258,6 +5267,23 @@ extension APIProtocol {
         headers: Operations.PackagePipelines.Input.Headers = .init()
     ) async throws -> Operations.PackagePipelines.Output {
         try await packagePipelines(Operations.PackagePipelines.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// A release's recipes
+    ///
+    /// The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /packages/{package}/{version}/recipes`.
+    /// - Remark: Generated from `#/paths//packages/{package}/{version}/recipes/get(package_recipes)`.
+    public func packageRecipes(
+        path: Operations.PackageRecipes.Input.Path,
+        headers: Operations.PackageRecipes.Input.Headers = .init()
+    ) async throws -> Operations.PackageRecipes.Output {
+        try await packageRecipes(Operations.PackageRecipes.Input(
             path: path,
             headers: headers
         ))
@@ -9128,6 +9154,51 @@ public enum Components {
             /// - Parameters:
             ///   - additionalProperties: A container of undocumented properties.
             public init(additionalProperties: [String: Components.Schemas.ReleasePipeline] = .init()) {
+                self.additionalProperties = additionalProperties
+            }
+            public init(from decoder: any Decoder) throws {
+                additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+            }
+            public func encode(to encoder: any Encoder) throws {
+                try encoder.encodeAdditionalProperties(additionalProperties)
+            }
+        }
+        /// A recipe: the SHA-256 of its source (lowercase hex) and the source.
+        ///
+        /// - Remark: Generated from `#/components/schemas/ReleaseRecipe`.
+        public struct ReleaseRecipe: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/ReleaseRecipe/hash`.
+            public var hash: Swift.String
+            /// - Remark: Generated from `#/components/schemas/ReleaseRecipe/source`.
+            public var source: Swift.String
+            /// Creates a new `ReleaseRecipe`.
+            ///
+            /// - Parameters:
+            ///   - hash:
+            ///   - source:
+            public init(
+                hash: Swift.String,
+                source: Swift.String
+            ) {
+                self.hash = hash
+                self.source = source
+            }
+            public enum CodingKeys: String, CodingKey {
+                case hash
+                case source
+            }
+        }
+        /// `GET /packages/{package}/{version}/recipes`: the release's recipes by name.
+        ///
+        /// - Remark: Generated from `#/components/schemas/ReleaseRecipes`.
+        public struct ReleaseRecipes: Codable, Hashable, Sendable {
+            /// A container of undocumented properties.
+            public var additionalProperties: [String: Components.Schemas.ReleaseRecipe]
+            /// Creates a new `ReleaseRecipes`.
+            ///
+            /// - Parameters:
+            ///   - additionalProperties: A container of undocumented properties.
+            public init(additionalProperties: [String: Components.Schemas.ReleaseRecipe] = .init()) {
                 self.additionalProperties = additionalProperties
             }
             public init(from decoder: any Decoder) throws {
@@ -51032,6 +51103,145 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.PackagePipelines.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// A release's recipes
+    ///
+    /// The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /packages/{package}/{version}/recipes`.
+    /// - Remark: Generated from `#/paths//packages/{package}/{version}/recipes/get(package_recipes)`.
+    public enum PackageRecipes {
+        public static let id: Swift.String = "package_recipes"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/packages/{package}/{version}/recipes/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/{version}/recipes/GET/path/package`.
+                public var package: Swift.String
+                /// - Remark: Generated from `#/paths/packages/{package}/{version}/recipes/GET/path/version`.
+                public var version: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - package:
+                ///   - version:
+                public init(
+                    package: Swift.String,
+                    version: Swift.String
+                ) {
+                    self.package = package
+                    self.version = version
+                }
+            }
+            public var path: Operations.PackageRecipes.Input.Path
+            /// - Remark: Generated from `#/paths/packages/{package}/{version}/recipes/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PackageRecipes.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PackageRecipes.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PackageRecipes.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.PackageRecipes.Input.Path,
+                headers: Operations.PackageRecipes.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/{version}/recipes/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/packages/{package}/{version}/recipes/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.ReleaseRecipes)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.ReleaseRecipes {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PackageRecipes.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PackageRecipes.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//packages/{package}/{version}/recipes/get(package_recipes)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PackageRecipes.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PackageRecipes.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):

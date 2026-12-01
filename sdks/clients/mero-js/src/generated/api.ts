@@ -4406,6 +4406,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/packages/{package}/{version}/recipes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A release's recipes
+         * @description The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.
+         *
+         *     **Who:** signed in (a session or an API key).
+         */
+        get: operations["package_recipes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/pipelines/validate": {
         parameters: {
             query?: never;
@@ -5392,6 +5414,15 @@ export interface components {
         /** @description `GET /packages/{package}/{version}/pipelines`: the release's pipelines by name. */
         ReleasePipelines: {
             [key: string]: components["schemas"]["ReleasePipeline"];
+        };
+        /** @description A recipe: the SHA-256 of its source (lowercase hex) and the source. */
+        ReleaseRecipe: {
+            hash: string;
+            source: string;
+        };
+        /** @description `GET /packages/{package}/{version}/recipes`: the release's recipes by name. */
+        ReleaseRecipes: {
+            [key: string]: components["schemas"]["ReleaseRecipe"];
         };
         /** @description What `POST /ops/apps/{app}/replicas` answers: the app group's status after, and whether the set was already the one asked for. */
         ReplicasSet: {
@@ -23588,6 +23619,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReleasePipelines"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    package_recipes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                package: string;
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseRecipes"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
