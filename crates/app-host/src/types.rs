@@ -235,6 +235,9 @@ pub struct Outcome {
     pub new_files: Vec<NewFile>,
     /// Compute outputs the run published as plain blobs; empty unless the status is `Ok`.
     pub published: Vec<PublishedFile>,
+    /// Files the run asked to make public or made private, in order; empty unless the status
+    /// is `Ok`.
+    pub public_changes: Vec<crate::files::PublicChange>,
     /// The runs the run started and the active ones it asked to cancel; empty unless the status
     /// is `Ok`.
     pub compute_starts: Vec<StartedRun>,
@@ -255,6 +258,7 @@ impl fmt::Debug for Outcome {
             .field("http", &self.http)
             .field("new_files", &self.new_files)
             .field("published", &self.published)
+            .field("public_changes", &self.public_changes)
             .field("compute_starts", &self.compute_starts)
             .field("compute_cancels", &self.compute_cancels)
             .field("usage", &self.usage)
@@ -359,6 +363,7 @@ mod tests {
             http: Vec::new(),
             new_files: Vec::new(),
             published: Vec::new(),
+            public_changes: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             usage: Usage::default(),

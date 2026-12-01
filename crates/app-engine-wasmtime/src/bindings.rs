@@ -409,8 +409,19 @@ impl files::Host for StoreData {
         Ok(info.map(|info| types::BlobInfo {
             size: info.size,
             sha256: info.sha256,
-            mime: String::new(),
+            mime: info.content_type,
         }))
+    }
+
+    fn create_typed(
+        &mut self,
+        content_type: String,
+    ) -> Result<std::result::Result<Resource<files::Writer>, String>> {
+        let writer = self
+            .host
+            .files_create_typed(&content_type)
+            .map_err(denied)?;
+        Ok(writer.map(|id| Resource::new_own(id.0)))
     }
 }
 
@@ -489,6 +500,14 @@ impl runs::Host for StoreData {
         self.host
             .files_grant_export(&id, ttl_seconds)
             .map_err(denied)
+    }
+
+    fn request_public(&mut self, id: String) -> Result<std::result::Result<(), String>> {
+        self.host.files_request_public(&id).map_err(denied)
+    }
+
+    fn make_private(&mut self, id: String) -> Result<std::result::Result<(), String>> {
+        self.host.files_make_private(&id).map_err(denied)
     }
 }
 
@@ -677,6 +696,12 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         charged!(i, "grant-export", |d, id: String, ttl: u32| {
             runs::Host::grant_export(d, id, ttl)
         });
+        charged!(i, "request-public", |d, id: String| {
+            runs::Host::request_public(d, id)
+        });
+        charged!(i, "make-private", |d, id: String| runs::Host::make_private(
+            d, id
+        ));
     }
     {
         let mut i = calimero(linker, "xcall")?;

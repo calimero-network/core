@@ -61,6 +61,7 @@ impl FileWrite for CountingWriter {
             size: self.0,
             sha256: Vec::new(),
             segments: Vec::new(),
+            content_type: None,
         })
     }
 }
@@ -1019,6 +1020,7 @@ impl Files for SealedNames {
         (id == "sealed-name").then(|| FileInfo {
             size: 6,
             sha256: Vec::new(),
+            content_type: String::new(),
         })
     }
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {

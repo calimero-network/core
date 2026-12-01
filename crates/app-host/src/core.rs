@@ -1514,10 +1514,10 @@ impl HostCore {
             status
         };
         let ok = status == Status::Ok;
-        let (new_files, published) = if ok {
+        let (new_files, published, public_changes) = if ok {
             self.files.into_outputs()
         } else {
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), Vec::new())
         };
         let (compute_starts, compute_cancels) = if ok {
             (self.starts, self.cancels)
@@ -1539,6 +1539,7 @@ impl HostCore {
             http: self.http_log,
             new_files,
             published,
+            public_changes,
             compute_starts,
             compute_cancels,
             usage: Usage {

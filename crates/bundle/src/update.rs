@@ -86,10 +86,14 @@ pub struct Release {
     /// instance is pinned (the node reads it from the record).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
-    /// Its manifest declares `files.grants: export`: its runs may let a caller export one of
-    /// the instance's sealed files.
+    /// Its manifest declares `files.grants` `export`: its runs may let a caller export one of
+    /// the instance's files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub grants_exports: bool,
+    /// Its manifest declares `files.grants` `public`: its runs may ask that one of the
+    /// instance's files be readable by anyone, which a person then approves.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grants_public: bool,
 }
 
 impl Release {
@@ -121,9 +125,10 @@ impl Release {
                     .unwrap_or_default()
             }),
             pinned: manifest.lineage == Some(crate::Lineage::Pinned),
-            grants_exports: manifest
-                .files
-                .is_some_and(|f| f.grants == crate::FileGrants::Export),
+            grants_exports: (manifest.files.as_ref())
+                .is_some_and(|f| f.declares(crate::FileGrants::Export)),
+            grants_public: (manifest.files.as_ref())
+                .is_some_and(|f| f.declares(crate::FileGrants::Public)),
         }
     }
 
@@ -295,11 +300,19 @@ pub enum Reason {
         member: Option<String>,
         package: String,
     },
-    /// It moves into a release declaring `files.grants: export` from one that does not: its
+    /// It moves into a release declaring `files.grants` `export` from one that does not: its
     /// runs may then let a caller other than the owner and the organization's members export
-    /// one of its sealed files.
+    /// one of its files.
     #[serde(rename_all = "camelCase")]
     GrantsFileExports {
+        member: Option<String>,
+        package: String,
+    },
+    /// It moves into a release declaring `files.grants` `public` from one that does not: its
+    /// runs may then ask that one of its files be readable by anyone (a person still approves
+    /// each request).
+    #[serde(rename_all = "camelCase")]
+    GrantsPublicFiles {
         member: Option<String>,
         package: String,
     },
@@ -367,6 +380,12 @@ pub fn classify(before: &Unit, after: &Unit) -> Classification {
         }
         if to.grants_exports && !was.get(path).is_some_and(|f| f.grants_exports) {
             reasons.push(Reason::GrantsFileExports {
+                member: member(path),
+                package: to.package.clone(),
+            });
+        }
+        if to.grants_public && !was.get(path).is_some_and(|f| f.grants_public) {
+            reasons.push(Reason::GrantsPublicFiles {
                 member: member(path),
                 package: to.package.clone(),
             });
@@ -583,6 +602,24 @@ mod tests {
         assert_eq!(again.class, Class::Green, "{again:?}");
         let back = classify(&grants(local_unit("1.0.0")), &local_unit("1.1.0"));
         assert_eq!(back.class, Class::Green, "{back:?}");
+    }
+
+    /// A release that newly declares `files.grants` `public` is red, beside one that already
+    /// grants exports: its runs may ask for a file to be public, a new way out.
+    #[test]
+    fn moving_into_a_release_that_asks_for_public_files_is_red() {
+        let public = |mut u: Unit| {
+            u.app.grants_exports = true;
+            u.app.grants_public = true;
+            u
+        };
+        let mut exports = local_unit("1.0.0");
+        exports.app.grants_exports = true;
+        let c = classify(&exports, &public(local_unit("1.1.0")));
+        assert_eq!(c.class, Class::Red);
+        assert_eq!(codes(&c), ["grantsPublicFiles"]);
+        let again = classify(&public(local_unit("1.0.0")), &public(local_unit("1.1.0")));
+        assert_eq!(again.class, Class::Green, "{again:?}");
     }
 
     /// Moving into a release declaring `lineage: pinned` from one that does not is red: the
