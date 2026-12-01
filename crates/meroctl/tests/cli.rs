@@ -483,31 +483,7 @@ fn scenario(root: &Path, url: &str) {
         .to_string()
         .contains("0a0b"));
 
-    // blob: upload, list, info, download, delete.
-    let file = write("note.txt", b"hello blob");
-    let up = alice.run(&["blob", "upload", path(&file), "--instance", "notes"]);
-    let blob = s(up.get("blobId").or_else(|| up.get("id")).unwrap());
-    assert!(alice
-        .run(&["blob", "list", "--instance", "notes"])
-        .to_string()
-        .contains(&blob));
-    assert!(alice
-        .run(&["blob", "info", &blob, "--instance", "notes"])
-        .is_object());
-    let out = root.join("note.out");
-    let _ = alice.run(&[
-        "blob",
-        "download",
-        &blob,
-        "--instance",
-        "notes",
-        "--output",
-        path(&out),
-    ]);
-    assert_eq!(std::fs::read(&out).unwrap(), b"hello blob");
-    let _ = alice.run(&["blob", "delete", &blob, "--instance", "notes"]);
-
-    // file: upload a sealed file, then download its plaintext through a key made for the call.
+    // file: upload a file, then download it.
     let sealed = write("sealed.txt", b"hello sealed file");
     let up = alice.run(&["file", "upload", path(&sealed), "--instance", "notes"]);
     let id = s(up.get("id").unwrap());

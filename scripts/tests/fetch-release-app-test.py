@@ -77,7 +77,16 @@ def no_release_has_a_bundle():
     return code == 1 and "no published release has kv-store-test-fixture.mpk" in err
 
 
+def a_component_on_another_wit_minor_is_a_cutover():
+    ours = f.wit_minor(f.WIT.read_text())
+    major, minor = ours.split(".")
+    older = f"calimero:app/storage@{major}.{int(minor) - 1}.3".encode()
+    same = f"calimero:app/storage@{ours}.0".encode()
+    return f.imported_minors(b"x" + older + b"y") != {ours} and f.imported_minors(same) == {ours}
+
+
 CASES = [
+    ("a component on another calimero:app minor is a cutover", a_component_on_another_wit_minor_is_a_cutover),
     ("a release still uploading is skipped", skips_release_still_uploading),
     ("the newest release is taken once its bundle is up", takes_newest_once_uploaded),
     ("main uses the newest release that has the bundle", main_uses_the_complete_release),

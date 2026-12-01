@@ -417,17 +417,11 @@ impl Kv {
         let Some(blob) = self.files.get(&name)? else {
             return Ok(None);
         };
-        Ok(blob.info().map(|i| FileOut {
+        Ok(calimero_sdk::files::info(&blob).map(|i| FileOut {
             id: blob.id(),
             size: i.size.to_string(),
-            mime: i.mime,
+            mime: i.content_type,
         }))
-    }
-
-    /// A download grant for the blob named `name`, valid `ttl` seconds.
-    #[app::view]
-    pub fn share(&self, name: String, ttl: u32) -> app::Result<Option<String>> {
-        Ok(self.files.get(&name)?.map(|b| b.grant(ttl)))
     }
 
     /// Sends `setFromApp { key, value }` to app `app`.

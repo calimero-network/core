@@ -10,6 +10,11 @@ against the hash its own manifest names, then writes into OUT:
     kv.wasm                     its component (the manifest's `wasm.path`)
     release.txt                 the release it came from
 
+A release whose component imports another `calimero:app` minor than this tree's world (a WIT
+cutover, `[[cutover]] wit` in crates/node/api-deprecations.toml) cannot run on this tree's node:
+then only `cutover.txt` is written, naming both, and the workflow skips the scenario until a
+release on this minor is published.
+
 The release is `--version`, else the newest published release that has the bundle: a release
 is published minutes before its assets finish uploading, so one without it is skipped.
 A token in GH_TOKEN or GITHUB_TOKEN is used for the API when set.
@@ -24,6 +29,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
 import tarfile
 import urllib.request
@@ -34,6 +40,7 @@ ASSET = "kv-store-test-fixture.mpk"
 API = f"https://api.github.com/repos/{REPO}"
 MAX_BUNDLE_BYTES = 64 * 1024 * 1024  # the fixture is about 0.2 MB packed
 MAX_MEMBER_BYTES = 64 * 1024 * 1024
+WIT = Path(__file__).resolve().parent.parent / "crates/app-wit/wit/calimero-app.wit"
 
 
 def fail(message: str) -> None:
@@ -81,6 +88,18 @@ def member(archive: tarfile.TarFile, name: str) -> bytes:
     raise AssertionError  # unreachable: fail exits
 
 
+def wit_minor(text: str) -> str | None:
+    """`major.minor` of this tree's `package calimero:app@X.Y.Z;`."""
+    m = re.search(r"^\s*package\s+calimero:app@(\d+)\.(\d+)\.\d+\s*;", text, re.MULTILINE)
+    return f"{m[1]}.{m[2]}" if m else None
+
+
+def imported_minors(component: bytes) -> set[str]:
+    """`major.minor` of every `calimero:app/<interface>@X.Y.Z` the component names."""
+    found = re.findall(rb"calimero:app/[a-z-]+@(\d+)\.(\d+)\.\d+", component)
+    return {f"{a.decode()}.{b.decode()}" for a, b in found}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--out", required=True, type=Path)
@@ -107,6 +126,13 @@ def main() -> None:
         fail(f"release {tag}: the component does not match the hash its manifest names")
 
     args.out.mkdir(parents=True, exist_ok=True)
+    ours = wit_minor(WIT.read_text())
+    theirs = imported_minors(wasm)
+    if ours and theirs and theirs != {ours}:
+        note = f"{tag} imports calimero:app {', '.join(sorted(theirs))}; this tree's world is {ours}"
+        (args.out / "cutover.txt").write_text(note + "\n")
+        print(f"{ASSET}: a WIT cutover ({note}): the scenario waits for a release on {ours}")
+        return
     (args.out / ASSET).write_bytes(mpk)
     (args.out / "kv.wasm").write_bytes(wasm)
     (args.out / "release.txt").write_text(f"{tag}\n")

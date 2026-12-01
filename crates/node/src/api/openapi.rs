@@ -847,7 +847,7 @@ fn components() -> Vec<Component> {
         .of::<super::apps::AppSecrets>(),
         component(
             "AppStorage",
-            "`GET /apps/{app}/storage`: keys, bytes, blobs, and when it last committed a write (Unix seconds; `null` before its first).",
+            "`GET /apps/{app}/storage`: keys, bytes, files (`blobs`, `blobBytes`), and when it last committed a write (Unix seconds; `null` before its first).",
             "{ keys: uint, bytes: uint, blobs: uint, blobBytes: uint, lastWriteAt: uint | null }",
         )
         .of::<super::apps::AppStorage>(),
@@ -1205,24 +1205,6 @@ fn components() -> Vec<Component> {
             "{ pending: uint, deadLetters: #DeadLetter[] }",
         )
         .of::<crate::component::XcallsReport>(),
-        component(
-            "BlobList",
-            "`GET /apps/{app}/blobs`.",
-            "{ blobs: #BlobView[] }",
-        )
-        .of::<super::files::BlobList>(),
-        component(
-            "BlobStored",
-            "A blob stored, and the index of the app's log entry that holds it.",
-            "{ blobId: string, id: string, size: uint, index: uint }",
-        )
-        .of::<super::files::BlobStored>(),
-        component(
-            "BlobView",
-            "A blob of an app: its id (base58 `blobId` and hex `id`) and size.",
-            "{ blobId: string, id: string, size: uint }",
-        )
-        .of::<super::files::BlobView>(),
         component(
             "FileList",
             "`GET /apps/{app}/files`.",
@@ -2596,7 +2578,7 @@ fn operations() -> Vec<Op> {
             .ok("{}")
             .errors(&[(404, "NOT_FOUND"), (413, "TOO_LARGE")]),
         get("/apps/{app}/storage", "app_storage", AppAccess, "What an app stores")
-            .about("Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).")
+            .about("Keys and bytes held, the files held (`blobs`) and their bytes (`blobBytes`), and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).")
             .ok("#AppStorage"),
         get("/apps/{app}/usage", "app_usage", SignedIn, "An app's runs per day")
             .about("The owner or an organization admin: `today` and the 30 `days` before it, figures as decimal strings; `wallMs` is information only.")
@@ -2821,31 +2803,6 @@ fn operations() -> Vec<Op> {
             .ok("{}")
             .step_up()
             .errors(&[(404, "NOT_FOUND"), (403, "FORBIDDEN"), (404, "NOT_ATTACHED"), (409, "FEATURE_NOT_ACTIVE")]),
-        post("/apps/{app}/blobs", "blob_upload", AppAccess, "Upload a blob")
-            .about("A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.")
-            .query::<super::BlobUploadQuery>("{ sealed?: bool }")
-            .raw("*/*", "the blob; its `Content-Type` is the type it is stored and served with")
-            .ok("#BlobStored")
-            .errors(&[(400, "USE_FILES_API"), (413, "TOO_LARGE"), (429, "QUOTA_EXCEEDED")]),
-        get("/apps/{app}/blobs", "blob_list", AppAccess, "List an app's blobs")
-            .about("Plain blobs only.")
-            .ok("#BlobList"),
-        get("/apps/{app}/blobs/{id}", "blob_download", AppAccess, "Download a blob")
-            .about("`{id}` is base58 or hex; `grant` is a link the app made (`BlobRef::grant`).")
-            .query::<super::BlobGrant>("{ grant?: string }")
-            .any_bytes("the blob: a component app's under the MIME type it was stored with, otherwise `application/octet-stream`")
-            .errors(&[(404, "NOT_FOUND"), (503, "UNAVAILABLE")]),
-        delete("/apps/{app}/blobs/{id}", "blob_delete", AppAccess, "Forget a blob")
-            .about("The owner or an organization admin.")
-            .ok("#Logged")
-            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
-        get("/apps/{app}/blobs/{id}/info", "blob_info", AppAccess, "A blob's size")
-            .ok("#BlobView")
-            .errors(&[(404, "NOT_FOUND"), (409, "NOT_SUPPORTED")]),
-        post("/apps/{app}/blobs/{id}/revoke", "blob_revoke", AppAccess, "Invalidate a blob's grants")
-            .about("The grants made so far for a published blob; the owner or an organization admin.")
-            .ok("#Logged")
-            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/files", "files_upload", SignedIn, "Upload a file")
             .about("Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).")
             .raw("application/octet-stream", "the file")
@@ -3571,7 +3528,7 @@ const TAGS: &[(&str, &str)] = &[
     ),
     (
         "Apps",
-        "App instances: calls, views, events, upgrades, blobs and files.",
+        "App instances: calls, views, events, upgrades and files.",
     ),
     (
         "Organizations",

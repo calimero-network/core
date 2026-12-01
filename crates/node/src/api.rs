@@ -141,7 +141,7 @@ use {
         ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody,
         DeploymentTransferBody, OfferBody,
     },
-    files::{BeginUpload, BlobGrant, BlobUploadQuery},
+    files::BeginUpload,
     ops::{BackupQuery, NodeBody, PoolsBody, PricesBody, ReplicaBody},
     orgs::{
         AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgQuery, OrgSettingsBody, RenameOrgBody,

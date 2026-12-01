@@ -109,3 +109,51 @@ why = "the export answer carries no wrapped data key, and a job assignment's inp
 route = "GET /job/runs/{app}/{run}/{attempt}/outputs/{i}/key"
 pr = 5688
 why = "a job node's outputs are their bytes, so it has no output key to hand over; a leader of an earlier release cannot read this release's job nodes, and clusters are recreated, not rolled"
+
+# Files are an app's only bytes: plain blobs, published compute outputs, their grants and the
+# cross-app delete protocol are gone (calimero:app 0.6.0 drops the `blobs` interface and
+# `runs.publish`). Clusters are recreated, not rolled.
+[[cutover]]
+route = "POST /apps/{app}/blobs"
+pr = PR_B
+why = "plain blobs are gone: upload a file with POST /apps/{app}/files"
+
+[[cutover]]
+route = "GET /apps/{app}/blobs"
+pr = PR_B
+why = "plain blobs are gone: GET /apps/{app}/files lists an app's files"
+
+[[cutover]]
+route = "GET /apps/{app}/blobs/{id}"
+pr = PR_B
+why = "plain blobs and their download grants are gone: a file leaves through an export, an export grant or an approved public read"
+
+[[cutover]]
+route = "DELETE /apps/{app}/blobs/{id}"
+pr = PR_B
+why = "plain blobs are gone; a file has no delete and is forgotten once nothing refers to it"
+
+[[cutover]]
+route = "GET /apps/{app}/blobs/{id}/info"
+pr = PR_B
+why = "plain blobs are gone: GET /apps/{app}/files/{id} answers a file"
+
+[[cutover]]
+route = "POST /apps/{app}/blobs/{id}/revoke"
+pr = PR_B
+why = "published blobs and their grants are gone"
+
+[[cutover]]
+route = "POST /internal/blob/delete"
+pr = PR_B
+why = "no app's bytes are deleted across apps any more: a file's segments go with each node's sweep"
+
+[[cutover]]
+route = "POST /internal/blob/pin"
+pr = PR_B
+why = "no app's bytes are deleted across apps any more, so nothing pins them on a leader"
+
+[[cutover]]
+wit = "0.6.0"
+pr = PR_B
+why = "calimero:app 0.6.0 drops the blobs interface and runs.publish: a component built on 0.5 is refused and rebuilt with the 0.6 SDK"

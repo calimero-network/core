@@ -523,6 +523,10 @@ jobs:
         if: ${{ !cancelled() && matrix.shard == 2 }}
         run: |
           export PREVIOUS_RELEASE_DIR="$PWD/target/previous-release"
+          if [ -f "$PREVIOUS_RELEASE_DIR/cutover.txt" ]; then
+            echo "::notice::the previous release's app is skipped across a WIT cutover: $(cat "$PREVIOUS_RELEASE_DIR/cutover.txt")"
+            exit 0
+          fi
           SCENARIO_FILES=crates/node/tests/previous-release/kv-store.json \
             cargo test --workspace --test scenarios -- --test-threads 1
 

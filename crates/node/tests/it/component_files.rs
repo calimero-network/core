@@ -138,8 +138,7 @@ impl Fixture {
         let found = (0..self.c.nodes.len())
             .filter(|i| self.c.nodes[*i].is_some())
             .find_map(|i| self.mark(i, id))
-            .and_then(|r| r.file)
-            .map(|f| f.segments);
+            .map(|r| r.file.segments);
         let mut seen = self.seen.lock().unwrap();
         match found {
             Some(segments) => {
@@ -355,7 +354,7 @@ async fn a_file_is_stored_as_its_content_addressed_segments() {
         // The TD's disk is encrypted, so a segment is the file's own bytes.
         assert!(f.stored(i, &id) == plain, "node {i}");
         let record = f.mark(i, &id).unwrap();
-        let mark = record.file.as_ref().unwrap();
+        let mark = &record.file;
         assert_eq!(record.size, LEN as u64);
         assert_eq!(hex::encode(&mark.sha256.0), sha);
     }
@@ -722,44 +721,6 @@ async fn a_push_of_three_segments_to_two_replicas_holds_two_segments_at_most() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_plain_blob_with_a_segments_hash_never_takes_the_segment_with_it() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let (id, _sha, _index) = f.put(20 * MIB, 71).await;
-    let segment = f.segments_of(&id)[0].clone();
-    let bytes = (f.node(f.leader()).engine.get_segment(&segment))
-        .unwrap()
-        .unwrap();
-    // The same bytes as a plain blob have the segment's hash as their id.
-    let blob = f.clients[0]
-        .apps()
-        .blob_upload(&f.app, bytes, None)
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(blob["id"].as_str().unwrap(), segment);
-    let _deleted = f.clients[0]
-        .apps()
-        .blob_delete(&f.app, &segment)
-        .await
-        .unwrap();
-    f.until("the blob is deleted everywhere", || {
-        (0..3).all(|i| f.node(i).engine.get_blob(&segment).unwrap().is_none())
-    })
-    .await;
-    for i in f.holders(&id) {
-        assert!(f.node(i).engine.get_segment(&segment).unwrap().is_some());
-    }
-    assert!(
-        f.node(f.leader())
-            .engine
-            .get_segment(&segment)
-            .unwrap()
-            .is_some(),
-        "the segment went with the blob"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn segments_no_app_lists_are_swept_after_the_grace_and_everything_else_stays() {
     let f = start_with(Cluster::start_with(3, more_time).await).await;
     let (id, _sha, _index) = f.put(20 * MIB, 72).await;
@@ -770,15 +731,6 @@ async fn segments_no_app_lists_are_swept_after_the_grace_and_everything_else_sta
     for i in 0..3 {
         f.node(i).engine.put_segment(&orphan_hash, &orphan).unwrap();
     }
-    // A plain blob as old as the orphans.
-    let plain = f.clients[0]
-        .apps()
-        .blob_upload(&f.app, stream(3_000, 4), None)
-        .await
-        .map(wire)
-        .unwrap();
-    let plain = plain["id"].as_str().unwrap().to_owned();
-
     let first = std::time::Instant::now();
     for i in 0..3 {
         f.node(i).sweep_segments_at(first);
@@ -804,12 +756,6 @@ async fn segments_no_app_lists_are_swept_after_the_grace_and_everything_else_sta
     for h in &listed {
         assert!(f.node(f.leader()).engine.get_segment(h).unwrap().is_some());
     }
-    assert!(f
-        .node(f.leader())
-        .engine
-        .get_blob(&plain)
-        .unwrap()
-        .is_some());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -985,7 +931,7 @@ async fn the_blob_routes_refuse_a_name_that_is_not_a_hash() {
     let leader = f.leader();
     let peer = (0..3).find(|i| *i != leader).unwrap();
     let segment = f.segments_of(&id)[0].clone();
-    for route in ["internal/blob/delete", "internal/blob/get"] {
+    for route in ["internal/blob/get"] {
         for name in [format!("seg.{segment}"), segment.to_uppercase()] {
             let body = serde_json::to_vec(&json!({ "hash": name })).unwrap();
             let status = as_node(&f, peer, leader, Method::POST, route, body).await;
@@ -1262,7 +1208,6 @@ async fn a_snapshot_install_carries_the_marks() {
         .mark(lagging, &id)
         .expect("the mark came with the snapshot");
     assert_eq!(mark.size, 70_000);
-    assert!(mark.file.is_some());
     assert_eq!(f.mark(leader, &id), Some(mark));
     // The bytes were pushed while it was down: it fetches them.
     let read = f.read_on(lagging, &id, index).await.unwrap();
@@ -1315,63 +1260,6 @@ async fn blobs_info_answers_for_a_file_and_blobs_grant_refuses_it() {
         .await
         .unwrap();
     assert_eq!(none.result, Value::Null);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_blob_routes_refuse_a_file_id() {
-    let f = start().await;
-    let (id, _sha, _index) = f.put(100_000, 15).await;
-    let alice = &f.clients[0];
-    let refused = |e: calimero_client::Error, what: &str| {
-        assert_eq!(e.code(), Some("NOT_SUPPORTED"), "{what}: {e}");
-    };
-    refused(
-        alice
-            .apps()
-            .blob_download(&f.app, &id, None)
-            .await
-            .unwrap_err(),
-        "download",
-    );
-    // Another node's route answers the same.
-    refused(
-        f.clients[2]
-            .apps()
-            .blob_download(&f.app, &id, None)
-            .await
-            .unwrap_err(),
-        "download",
-    );
-    refused(
-        alice.apps().blob_delete(&f.app, &id).await.unwrap_err(),
-        "delete",
-    );
-    // The preimage of the id, uploaded as a blob, would claim the file's id.
-    let mut preimage = b"calimero.file.segments.v2\0".to_vec();
-    let hashes = f.segments_of(&id);
-    preimage.extend_from_slice(&u32::try_from(hashes.len()).unwrap().to_be_bytes());
-    for h in &hashes {
-        preimage.extend_from_slice(&hex::decode(h).unwrap());
-    }
-    assert_eq!(sha256_hex(&preimage), id);
-    refused(
-        alice
-            .apps()
-            .blob_upload(&f.app, preimage, None)
-            .await
-            .unwrap_err(),
-        "upload",
-    );
-    // The owner sees the file in the file listing and not in the blob listing.
-    let listed = alice.apps().files_list(&f.app).await.map(wire).unwrap();
-    assert_eq!(listed["files"].as_array().unwrap().len(), 1, "{listed}");
-    assert_eq!(
-        alice.apps().blob_list(&f.app).await.map(wire).unwrap()["blobs"],
-        json!([])
-    );
-    for i in 0..3 {
-        assert!(f.mark(i, &id).is_some_and(|r| r.file.is_some()), "node {i}");
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1452,21 +1340,6 @@ impl Fixture {
         sent.map_err(Box::new)
     }
 
-    /// Uploads `stream(len, seed)` as a plain blob through node `via`.
-    async fn blob_upload(
-        &self,
-        via: usize,
-        len: usize,
-        seed: u64,
-    ) -> Result<Value, Box<calimero_client::Error>> {
-        self.clients[via]
-            .apps()
-            .blob_upload(&self.app, stream(len, seed), None)
-            .await
-            .map(wire)
-            .map_err(Box::new)
-    }
-
     /// Who the app's files are charged to: alice's personal organization, where
     /// the app went as it named none, asked of the first node that answers (a
     /// test may stop one, or delete the app).
@@ -1506,11 +1379,7 @@ impl Fixture {
         (0..3)
             .map(|i| {
                 let g = self.node(i).hosted(&self.app).unwrap();
-                g.read_local(|m, _| {
-                    (m.state.component.blobs.records.values())
-                        .filter(|r| r.file.is_some())
-                        .count()
-                })
+                g.read_local(|m, _| m.state.component.blobs.records.len())
             })
             .sum()
     }
@@ -1553,7 +1422,7 @@ async fn an_uploaded_file_is_read_by_the_app_and_stored_as_its_bytes() {
     assert!(f.holders(&id).len() >= 2, "held by {:?}", f.holders(&id));
     for i in f.holders(&id) {
         assert!(f.stored(i, &id) == plain, "node {i}");
-        assert!(f.mark(i, &id).is_some_and(|r| r.file.is_some()));
+        assert!(f.mark(i, &id).is_some());
     }
 
     let listed = f.clients[0]
@@ -1603,18 +1472,6 @@ async fn an_uploaded_file_answers_its_uploader_through_every_node_and_a_made_fil
     let (made, ..) = f.put(5_000, 2).await;
     assert_eq!(who(made).await, Value::Null);
     assert_eq!(who("ab".repeat(32)).await, Value::Null);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_file_is_not_downloadable() {
-    let f = start().await;
-    let up = f.upload(0, 1000, 1).await.unwrap();
-    let e = f.clients[0]
-        .apps()
-        .blob_download(&f.app, up["id"].as_str().unwrap(), None)
-        .await
-        .unwrap_err();
-    assert_eq!(status(e), (409, "NOT_SUPPORTED".to_owned()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2011,15 +1868,10 @@ async fn the_info_of_a_file_is_its_size_and_hash_for_those_who_list_files_and_un
         .await
         .unwrap_err();
     assert_eq!(status(e), (404, "NOT_FOUND".to_owned()));
-    // Downloading it stays refused to everyone.
-    for c in [&o.member, &f.clients[0]] {
-        let e = c.apps().blob_download(&o.app, id, None).await.unwrap_err();
-        assert_eq!(status(e), (409, "NOT_SUPPORTED".to_owned()));
-    }
 }
 
-/// A replica restarted after an upload committed has not applied it yet; what blob info and the
-/// blob list read must still hold the upload, as the leader has it.
+/// A replica restarted after an upload committed has not applied it yet; what the file list reads
+/// must still hold the upload, as the leader has it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_info_and_the_list_of_an_upload_are_read_from_the_leader() {
     let mut f = start_with(
@@ -2036,29 +1888,19 @@ async fn the_info_and_the_list_of_an_upload_are_read_from_the_leader() {
     let follower = (leader + 1) % 3;
     f.c.stop(follower).await;
     let owner = &f.clients[leader];
-    let plain = owner
-        .apps()
-        .blob_upload(&f.app, stream(2_000, 7), None)
-        .await
-        .map(wire)
-        .unwrap();
     let file = owner.upload_bytes(&f.app, stream(4_000, 9)).await.unwrap();
-    let (plain, file) = (plain["id"].as_str().unwrap(), file["id"].as_str().unwrap());
+    let file = file["id"].as_str().unwrap();
     f.c.restart(follower, |_| {}).await;
     hosted_after_restart(&f, follower).await;
 
     let app = f.node(follower).sys(|s| s.apps[&f.app].clone());
-    let (plain, file) = (hex_id(plain), hex_id(file));
+    let file = hex_id(file);
     let local = f.node(follower).storage_stats(&app).await.unwrap();
     assert!(
-        local.blobs.iter().all(|(id, _)| *id != plain),
-        "the replica already applied the blob"
+        local.files.iter().all(|(id, ..)| *id != file),
+        "the replica already applied the upload"
     );
     let stats = f.node(follower).storage_stats_strong(&app).await.unwrap();
-    assert!(
-        stats.blobs.iter().any(|(id, _)| *id == plain),
-        "blob unseen"
-    );
     assert!(
         stats.files.iter().any(|(id, ..)| *id == file),
         "file unseen"
@@ -2084,7 +1926,7 @@ fn slow_raft(cfg: &mut calimero_node::Config) {
 
 fn listed(stats: &Value, id: &[u8; 32]) -> bool {
     let id = hex::encode(id);
-    stats["blobs"]
+    stats["files"]
         .as_array()
         .unwrap()
         .iter()
@@ -2098,10 +1940,8 @@ async fn internal_storage_answers_strongly_only_as_the_leader() {
     let follower = (leader + 1) % 3;
     f.c.stop(follower).await;
     let up = f.clients[leader]
-        .apps()
-        .blob_upload(&f.app, stream(2_000, 7), None)
+        .upload_bytes(&f.app, stream(2_000, 7))
         .await
-        .map(wire)
         .unwrap();
     let id = hex_id(up["id"].as_str().unwrap());
     f.c.restart(follower, |_| {}).await;
@@ -2120,7 +1960,10 @@ async fn internal_storage_answers_strongly_only_as_the_leader() {
         .peer_post(&addr(follower), "internal/storage", &ask(None))
         .await
         .unwrap();
-    assert!(!listed(&local, &id), "the replica already applied the blob");
+    assert!(
+        !listed(&local, &id),
+        "the replica already applied the upload"
+    );
     let refused = from
         .peer_post(&addr(follower), "internal/storage", &ask(Some(true)))
         .await;
@@ -2165,17 +2008,15 @@ async fn a_node_that_hosts_no_replica_reads_the_upload_from_the_leader() {
     );
     f.c.stop(first).await;
     let up = f.clients[leader]
-        .apps()
-        .blob_upload(&f.app, stream(2_000, 7), None)
+        .upload_bytes(&f.app, stream(2_000, 7))
         .await
-        .map(wire)
         .unwrap();
     let id = hex_id(up["id"].as_str().unwrap());
     f.c.restart(first, |_| {}).await;
     hosted_after_restart(&f, first).await;
 
     let stats = f.node(outsider).storage_stats_strong(&app).await.unwrap();
-    assert!(stats.blobs.iter().any(|(b, _)| *b == id), "blob unseen");
+    assert!(stats.files.iter().any(|(b, ..)| *b == id), "upload unseen");
 }
 
 fn hex_id(id: &str) -> [u8; 32] {
@@ -2640,7 +2481,7 @@ async fn a_session_is_refused_past_the_file_cap_and_a_single_request_past_one_pa
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn files_are_listed_and_described_under_files_and_leave_the_blob_listing() {
+async fn files_are_listed_and_described_under_files() {
     let f = start().await;
     let plain = stream(5_000, 81);
     let file = f.clients[0]
@@ -2651,12 +2492,6 @@ async fn files_are_listed_and_described_under_files_and_leave_the_blob_listing()
     let mut keys: Vec<_> = file.as_object().unwrap().keys().cloned().collect();
     keys.sort();
     assert_eq!(keys, ["blobId", "id", "index", "sha256", "size"]);
-    let blob = f.clients[0]
-        .apps()
-        .blob_upload(&f.app, vec![9; 300], None)
-        .await
-        .map(wire)
-        .unwrap();
 
     let listed = f.clients[1]
         .apps()
@@ -2675,43 +2510,6 @@ async fn files_are_listed_and_described_under_files_and_leave_the_blob_listing()
         .unwrap();
     assert_eq!(info["size"], json!(5_000));
     assert_eq!(info["sha256"], json!(sha256_hex(&plain)));
-
-    let blobs = f.clients[0]
-        .apps()
-        .blob_list(&f.app)
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(blobs["blobs"].as_array().unwrap().len(), 1, "{blobs}");
-    assert_eq!(blobs["blobs"][0]["id"], blob["id"]);
-    let e = f.clients[0].apps().blob_info(&f.app, id).await.unwrap_err();
-    assert_eq!(status(e), (409, "NOT_SUPPORTED".to_owned()));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_sealed_query_is_refused_and_stores_nothing() {
-    let f = start().await;
-    let bytes = stream(5_000, 82);
-    let e = f.clients[0]
-        .apps()
-        .blob_upload(&f.app, bytes, Some(true))
-        .await
-        .unwrap_err();
-    assert_eq!(status(e), (400, "USE_FILES_API".to_owned()));
-    let blobs = f.clients[0]
-        .apps()
-        .blob_list(&f.app)
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(blobs["blobs"], json!([]));
-    let files = f.clients[0]
-        .apps()
-        .files_list(&f.app)
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(files["files"], json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2977,16 +2775,10 @@ async fn a_stranger_on_a_public_app_cannot_export_or_fetch_segments() {
 async fn exporting_a_file_the_app_does_not_hold_answers_404() {
     let f = start().await;
     let alice = &f.clients[0];
-    let blob = alice
-        .apps()
-        .blob_upload(&f.app, vec![7; 100], None)
-        .await
-        .map(wire)
-        .unwrap();
     let up = f.upload(0, 5_000, 34).await.unwrap();
     let real = up["id"].as_str().unwrap();
     let missing = "11".repeat(32);
-    for id in [missing.as_str(), blob["id"].as_str().unwrap()] {
+    for id in [missing.as_str()] {
         let e = alice.export_file(&f.app, id).await.unwrap_err();
         assert_eq!(status(e), (404, "NOT_FOUND".to_owned()), "{id}");
         let e = alice
@@ -3031,46 +2823,4 @@ async fn exports_are_rate_limited() {
     let (n, refusal) = refused.expect("a loop of exports is stopped");
     assert_eq!(refusal, (429, "TOO_MANY_EXPORTS".to_owned()));
     assert!((20..=45).contains(&n), "stopped after {n}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_uploaded_blob_is_charged_to_the_payer_and_its_delete_gives_it_back() {
-    let f = start().await;
-    let up = f.blob_upload(1, 6_000, 31).await.unwrap();
-    f.until_charged(6_000).await;
-    // The same bytes again: the app holds one blob, charged once.
-    let _again = f.blob_upload(2, 6_000, 31).await.unwrap();
-    let _more = f.blob_upload(0, 2_000, 32).await.unwrap();
-    f.until_charged(8_000).await;
-
-    let id = up["id"].as_str().unwrap();
-    let _logged = f.clients[0].apps().blob_delete(&f.app, id).await.unwrap();
-    f.until_charged(2_000).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_blob_upload_past_the_quota_is_refused_and_stores_nothing() {
-    let f = start().await;
-    f.set_file_quota(10_000).await;
-    let before = f.blob_counts();
-    let e = f.blob_upload(1, 20_000, 33).await.unwrap_err();
-    assert_eq!(status(*e), (429, "QUOTA_EXCEEDED".to_owned()));
-    assert_eq!(f.blob_counts(), before, "a refused upload stored bytes");
-    f.until_charged(0).await;
-
-    let _ok = f.blob_upload(0, 6_000, 34).await.unwrap();
-    let e = f.blob_upload(2, 6_000, 35).await.unwrap_err();
-    assert_eq!(status(*e), (429, "QUOTA_EXCEEDED".to_owned()));
-    f.until_charged(6_000).await;
-    let listed = f.clients[0]
-        .apps()
-        .blob_list(&f.app)
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(
-        listed["blobs"].as_array().map(Vec::len),
-        Some(1),
-        "{listed}"
-    );
 }

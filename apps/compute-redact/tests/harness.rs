@@ -173,42 +173,6 @@ fn a_job_is_seen_by_its_submitter_and_admins_only() {
 }
 
 #[test]
-fn a_job_is_shared_by_its_submitter_or_an_admin_only() {
-    let mut t = app_with_policy();
-    let id = submit_own(&mut t, "bob", b"name\nJane\n");
-    let id = id.as_str().unwrap().to_owned();
-
-    for who in ["cy", "gus"] {
-        let r = t.as_(who).call("share", json!({ "job": id }));
-        assert_eq!(code(r), "NotFound", "{who}");
-    }
-    // The harness runs no compute, so the job never finishes: the submitter and an admin get as
-    // far as the job's state.
-    for who in ["bob", "ada"] {
-        let r = t.as_(who).call("share", json!({ "job": id }));
-        assert_eq!(code(r), "NotDone", "{who}");
-    }
-}
-
-#[test]
-fn a_link_is_for_the_submitter_or_an_admin_and_a_published_part() {
-    let mut t = app_with_policy();
-    let id = submit_own(&mut t, "bob", b"name\nJane\n");
-    let args = json!({ "job": id, "part": 0, "ttlSecs": 600 });
-
-    let r = t.as_("cy").call("link", args.clone());
-    assert_eq!(code(r), "NotFound");
-    for who in ["bob", "ada"] {
-        let r = t.as_(who).call("link", args.clone());
-        assert_eq!(code(r), "NotPublished", "{who}");
-    }
-    let r = t
-        .as_("bob")
-        .call("link", json!({ "job": id, "part": 0, "ttlSecs": 0 }));
-    assert_eq!(code(r), "BadTtl");
-}
-
-#[test]
 fn the_compute_component_imports_only_what_a_job_node_allows() {
     let engine = WasmtimeEngine::for_compute().expect("compute engine");
     engine

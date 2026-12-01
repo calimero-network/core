@@ -172,7 +172,7 @@ pub enum ContextCmd {
         context: String,
         metadata: String,
     },
-    /// Keys, bytes and blobs the instance holds.
+    /// Keys, bytes and files the instance holds.
     Storage {
         #[arg(value_name = "INSTANCE")]
         context: String,

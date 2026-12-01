@@ -3882,12 +3882,12 @@ mod tests {
             id_seq: 0,
         };
         assert_eq!(
-            new_file_bytes(&ComponentCmd::ComputeFinal(Box::new(entry)), &[]),
+            new_file_bytes(&ComponentCmd::ComputeFinal(Box::new(entry))),
             Some(4),
             "the outputs were charged before the entry"
         );
         let attempt = ComponentCmd::Barrier;
-        assert_eq!(new_file_bytes(&attempt, &[]), Some(0));
+        assert_eq!(new_file_bytes(&attempt), Some(0));
     }
 
     fn big_final(result_bytes: usize, outputs: usize) -> ComponentCmd {
@@ -3925,38 +3925,9 @@ mod tests {
     }
 
     #[test]
-    fn a_published_blob_is_charged_once_and_only_when_the_run_made_its_bytes() {
-        let publish = |id: &str, source: &str| crate::component::PublishedMark {
-            source: source.to_owned(),
-            id: id.to_owned(),
-            size: 7,
-        };
-        let cmd = ComponentCmd::Call(Box::new(crate::component::CallEntry {
-            base_digest: None,
-            outcome: Outcome {
-                published: vec![
-                    publish("aa", "s1"),
-                    publish("aa", "s2"),
-                    publish("bb", "s3"),
-                ],
-                ..Outcome::default()
-            },
-            ..serde_json::from_value(json!({
-                "method": "m", "args": null,
-                "caller": { "kind": "account", "account": "a" }, "tsMs": 0, "baseIndex": 0,
-                "idTerm": 0, "idSeq": 0, "outcome": { "status": "ok" }
-            }))
-            .unwrap()
-        }));
-        let blobs: Vec<Blob> = vec![Blob::plain("aa".into(), vec![1])];
-        assert_eq!(new_file_bytes(&cmd, &blobs), Some(7), "bb was already held");
-        assert_eq!(marked_blobs(&cmd, &blobs).len(), 1);
-    }
-
-    #[test]
     fn an_oversized_final_loses_only_its_result_methods_outcome() {
         let mut cmd = big_final(2 * calimero_log::MAX_ENTRY_BYTES, 3);
-        assert_eq!(new_file_bytes(&cmd, &[]), Some(10), "the result's file");
+        assert_eq!(new_file_bytes(&cmd), Some(10), "the result's file");
         let (bytes, replaced) = entry_bytes(&mut cmd);
         assert!(replaced && bytes.len() <= calimero_log::MAX_ENTRY_BYTES);
         let ComponentCmd::ComputeFinal(entry) = &cmd else {
@@ -3964,18 +3935,14 @@ mod tests {
         };
         assert_eq!(entry.outputs.len(), 3, "the outputs stay");
         assert!(entry.result.diff.is_empty() && entry.result.files.is_empty());
-        assert_eq!(
-            new_file_bytes(&cmd, &[]),
-            Some(0),
-            "nothing is left to charge"
-        );
-        let blobs: Vec<Blob> = [0usize, 9_999]
-            .iter()
-            .map(|i| Blob::plain(format!("{i:064x}"), vec![1]))
-            .collect();
+        assert_eq!(new_file_bytes(&cmd), Some(0), "nothing is left to charge");
+        let blobs = vec![Blob {
+            id: "cd".repeat(32),
+            bytes: Some(vec![1].into()),
+        }];
         assert!(
             marked_blobs(&cmd, &blobs).is_empty(),
-            "no blob is left to store"
+            "no segment is left to store"
         );
     }
 
@@ -3988,7 +3955,7 @@ mod tests {
             second.size = 1;
             entry.result.files.push(second);
         }
-        assert_eq!(new_file_bytes(&cmd, &[]), None);
+        assert_eq!(new_file_bytes(&cmd), None);
     }
 
     #[test]

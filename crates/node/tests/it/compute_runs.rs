@@ -236,9 +236,9 @@ impl Rig {
     }
 
     /// The segments of file `id` as the leader records them, or as a test saw them before the
-    /// record was forgotten; none for a plain blob.
+    /// record was forgotten.
     fn segments(&self, id: &str) -> Vec<String> {
-        let found = self.blob(id).and_then(|r| r.file).map(|f| f.segments);
+        let found = self.blob(id).map(|r| r.file.segments);
         let mut seen = self.seen.lock().unwrap();
         match found {
             Some(segments) => {
@@ -257,15 +257,14 @@ impl Rig {
             .all(|h| node.engine.get_segment(h).unwrap().is_some())
     }
 
-    /// Whether any node stores the plain blob `id` or any segment of the file `id`.
+    /// Whether any node stores any segment of the file `id`.
     fn holds_bytes(&self, id: &str) -> bool {
         let segments = self.segments(id);
         (0..3).any(|i| {
             let node = &self.c.nodes[i].as_ref().unwrap().node;
-            node.engine.get_blob(id).unwrap().is_some()
-                || segments
-                    .iter()
-                    .any(|h| node.engine.get_segment(h).unwrap().is_some())
+            segments
+                .iter()
+                .any(|h| node.engine.get_segment(h).unwrap().is_some())
         })
     }
 
@@ -1517,7 +1516,6 @@ async fn an_output_the_result_method_stores_is_kept_past_the_idle_time_and_a_run
     assert_eq!(outcome["status"], "done", "{outcome}");
     let output = rig.record(&run).final_.unwrap().outputs[0].id.clone();
     let record = rig.blob(&output).expect("the final registered the output");
-    assert!(record.file.is_some(), "a sealed file");
     assert_eq!(record.refs, 1, "the result method stored its reference");
 
     rig.pass_the_idle_time().await;
@@ -1899,456 +1897,10 @@ async fn a_queued_run_says_why_it_waits_and_proceeds_once_its_pool_has_a_job_nod
     assert!(ended["queue"].is_null(), "{ended}");
 }
 
-impl Rig {
-    /// A finished `digest` run over a 100 kB input: its output id and the plaintext it wrote.
-    async fn finished_output(&self) -> (String, Vec<u8>) {
-        let plain = input()[..100_000].to_vec();
-        let file = self.upload(&plain).await;
-        let run = self.begin("startDigest", json!({ "inputs": [file] })).await;
-        let outcome = self.outcome(&run).await;
-        assert_eq!(outcome["status"], "done", "{outcome}");
-        let output = self.record(&run).final_.unwrap().outputs[0].id.clone();
-        let seed = noise_seed(&self.leader().app_file_key(&self.app), &run);
-        (output, expected_output(&plain, seed))
-    }
-
-    async fn publish(&self, id: &str) -> String {
-        let r = self
-            .alice
-            .apps()
-            .call(
-                &self.app,
-                "publish",
-                Some(json!({ "output": id })),
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        r.result.as_str().unwrap().to_owned()
-    }
-
-    async fn grant(&self, id: &str) -> String {
-        let r = self
-            .alice
-            .apps()
-            .call(
-                &self.app,
-                "share",
-                Some(json!({ "id": id, "ttl": 600 })),
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        r.result.as_str().unwrap().to_owned()
-    }
-}
-
-/// A run's output is not downloadable as a blob until it is published, and once published it is the
-/// exact plaintext the run wrote.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_published_output_downloads_as_exactly_the_plaintext_the_run_wrote() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let charged = rig.charged().await;
-
-    let refused = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &output, None)
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code(), Some("NOT_SUPPORTED"), "{refused}");
-
-    let blob = rig.publish(&output).await;
-    assert_eq!(blob, sha256_hex(&expected));
-    let record = rig.blob(&blob).expect("the app holds the plain blob");
-    assert!(record.file.is_none() && record.charged && record.refs == 1);
-    assert_eq!(rig.charged().await, charged + expected.len() as u64);
-
-    let grant = rig.grant(&blob).await;
-    let bytes = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&grant))
-        .await
-        .unwrap();
-    assert_eq!(bytes, expected);
-    let again = rig.publish(&output).await;
-    assert_eq!(again, blob, "publishing twice answers the same blob");
-    assert_eq!(rig.charged().await, charged + expected.len() as u64);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_published_blob_downloads_only_through_a_grant_a_logged_call_made() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let blob = rig.publish(&output).await;
-
-    let e = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &blob, None)
-        .await
-        .unwrap_err();
-    assert_eq!(
-        e.code(),
-        Some("NOT_FOUND"),
-        "the owner needs a grant too: {e}"
-    );
-    let peeked = rig
-        .alice
-        .apps()
-        .view(
-            &rig.app,
-            "shareView",
-            Some(json!({ "id": blob, "ttl": 600 })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await;
-    assert!(peeked.is_err(), "a view mints no grant for it");
-
-    let grant = rig.grant(&blob).await;
-    let bytes = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&grant))
-        .await;
-    assert_eq!(bytes.unwrap(), expected);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_revoked_grant_is_refused_on_every_replica_and_after_a_leader_change() {
-    let mut rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let blob = rig.publish(&output).await;
-    let old = rig.grant(&blob).await;
-
-    rig.alice.apps().blob_revoke(&rig.app, &blob).await.unwrap();
-    for i in 0..3 {
-        let e = rig
-            .c
-            .client(i)
-            .apps()
-            .blob_download(&rig.app, &blob, Some(&old))
-            .await
-            .unwrap_err();
-        assert_eq!(e.code(), Some("NOT_FOUND"), "node {i}: {e}");
-    }
-    let fresh = rig.grant(&blob).await;
-    let bytes = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&fresh))
-        .await;
-    assert_eq!(bytes.unwrap(), expected);
-
-    let was = rig.c.app_leader(&rig.app).unwrap();
-    rig.c.stop(was).await;
-    rig.until("another node leads", || {
-        rig.c.app_leader(&rig.app).is_some()
-    })
-    .await;
-    let new = rig.c.client(usize::from(was == 0));
-    let e = new
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&old))
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
-    let bytes = new
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&fresh))
-        .await;
-    assert_eq!(bytes.unwrap(), expected);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_revoked_grant_stays_revoked_after_the_blob_is_deleted_and_published_again() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let blob = rig.publish(&output).await;
-    let revoked = rig.grant(&blob).await;
-    rig.alice.apps().blob_revoke(&rig.app, &blob).await.unwrap();
-    let live = rig.grant(&blob).await;
-
-    rig.alice.apps().blob_delete(&rig.app, &blob).await.unwrap();
-    assert_eq!(rig.publish(&output).await, blob);
-    for (name, old) in [("revoked", &revoked), ("deleted", &live)] {
-        let e = rig
-            .alice
-            .apps()
-            .blob_download(&rig.app, &blob, Some(old))
-            .await
-            .unwrap_err();
-        assert_eq!(e.code(), Some("NOT_FOUND"), "{name} grant: {e}");
-    }
-    let fresh = rig.grant(&blob).await;
-    let bytes = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&fresh))
-        .await;
-    assert_eq!(bytes.unwrap(), expected);
-}
-
-impl Rig {
-    /// Deletes a published blob and waits for its queued collection to be logged, so a later
-    /// publish of the same bytes meets no collection but the one a test starts.
-    async fn delete_and_settle(&self, blob: &str) {
-        self.alice
-            .apps()
-            .blob_delete(&self.app, blob)
-            .await
-            .unwrap();
-        self.until("the collection of the deleted blob is logged", || {
-            self.leader()
-                .hosted(&self.app)
-                .unwrap()
-                .read_local(|m, _| m.state.component.head.collect.is_empty())
-        })
-        .await;
-    }
-
-    async fn assert_downloads_after_publishing_again(&self, blob: &str, expected: &[u8]) {
-        let fresh = self.grant(blob).await;
-        let bytes = self
-            .alice
-            .apps()
-            .blob_download(&self.app, blob, Some(&fresh))
-            .await;
-        assert_eq!(bytes.unwrap(), expected);
-    }
-}
-
-fn raw_id(id: &str) -> [u8; 32] {
-    <[u8; 32]>::try_from(hex::decode(id).unwrap()).unwrap()
-}
-
-/// A logged entry pins the ids it stores until it commits: a blob collection that runs between a
-/// publish's push and its commit must not delete the bytes the entry is about to register.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_collection_between_a_publishes_push_and_its_commit_leaves_the_bytes() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let blob = rig.publish(&output).await;
-    rig.delete_and_settle(&blob).await;
-
-    let (reached, resume) = rig.leader().hold_next_file_push();
-    let collect = async {
-        reached.notified().await;
-        rig.leader().collect_blob(&raw_id(&blob)).await;
-        resume.notify_one();
-    };
-    let (again, ()) = tokio::join!(rig.publish(&output), collect);
-    assert_eq!(again, blob);
-    rig.assert_downloads_after_publishing_again(&blob, &expected)
-        .await;
-}
-
-/// A peer asked to delete a blob's bytes while a publish of the same content is between its push and
-/// its commit keeps them: the leader's pin counts as in use.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_peer_asked_to_delete_between_a_publishes_push_and_its_commit_keeps_the_bytes() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, _expected) = rig.finished_output().await;
-    let blob = rig.publish(&output).await;
-    rig.delete_and_settle(&blob).await;
-
-    let leader = rig.c.app_leader(&rig.app).unwrap();
-    let (reached, resume) = rig.leader().hold_next_file_push();
-    let ask = async {
-        reached.notified().await;
-        for i in (0..3).filter(|i| *i != leader) {
-            let _refused = rig
-                .leader()
-                .peer_post(
-                    &rig.c.urls[i],
-                    "internal/blob/delete",
-                    &json!({ "hash": blob }),
-                )
-                .await;
-        }
-        resume.notify_one();
-    };
-    let (again, ()) = tokio::join!(rig.publish(&output), ask);
-    assert_eq!(again, blob);
-    for i in 0..3 {
-        let node = &rig.c.nodes[i].as_ref().unwrap().node;
-        assert!(
-            node.engine.get_blob(&blob).unwrap().is_some(),
-            "node {i} lost the bytes"
-        );
-    }
-}
-
-/// A peer's delete that finished its checks before a publish stored the same bytes gives up when the
-/// put lands (`BlobGuards::put`), so the published blob still downloads.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_peers_delete_that_checked_before_a_publish_stored_its_bytes_keeps_them() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let blob = rig.publish(&output).await;
-    rig.delete_and_settle(&blob).await;
-
-    let leader = rig.c.app_leader(&rig.app).unwrap();
-    let peer = (0..3).find(|i| *i != leader).unwrap();
-    let (reached, resume) = rig.c.nodes[peer]
-        .as_ref()
-        .unwrap()
-        .node
-        .hold_next_deletion();
-    let body = json!({ "hash": blob });
-    let ask = rig
-        .leader()
-        .peer_post(&rig.c.urls[peer], "internal/blob/delete", &body);
-    let publish_again = async {
-        reached.notified().await;
-        let again = rig.publish(&output).await;
-        resume.notify_one();
-        again
-    };
-    let (_answer, again) = tokio::join!(ask, publish_again);
-    assert_eq!(again, blob);
-    let node = &rig.c.nodes[peer].as_ref().unwrap().node;
-    assert!(
-        node.engine.get_blob(&blob).unwrap().is_some(),
-        "the peer lost the bytes a publish stored after its check"
-    );
-    rig.assert_downloads_after_publishing_again(&blob, &expected)
-        .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn the_owner_takes_a_published_blob_down_and_its_charge_is_released() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, _expected) = rig.finished_output().await;
-    let charged = rig.charged().await;
-    let blob = rig.publish(&output).await;
-    let grant = rig.grant(&blob).await;
-    assert!(rig.charged().await > charged);
-
-    rig.alice.apps().blob_delete(&rig.app, &blob).await.unwrap();
-    assert!(rig.blob(&blob).is_none());
-    let e = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&grant))
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
-    rig.until("the bytes are collected and the quota released", || {
-        let now = tokio::runtime::Handle::current();
-        !rig.holds_bytes(&blob)
-            && tokio::task::block_in_place(|| now.block_on(rig.charged())) == charged
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_publish_apply_refuses_keeps_no_charge_and_no_bytes() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let charged = rig.charged().await;
-    let blob = sha256_hex(&expected);
-
-    rig.leader().forge_next_publish();
-    let e = rig
-        .alice
-        .apps()
-        .call(
-            &rig.app,
-            "publish",
-            Some(json!({ "output": output })),
-            None,
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("APP_ERROR"), "{e:?}");
-    assert!(rig.blob(&blob).is_none());
-    rig.until("the bytes are discarded and the charge refunded", || {
-        let now = tokio::runtime::Handle::current();
-        !rig.holds_bytes(&blob)
-            && tokio::task::block_in_place(|| now.block_on(rig.charged())) == charged
-    })
-    .await;
-}
-
-/// Only an output of this app's done runs publishes: an uploaded file, an unknown id or another app's
-/// output is refused.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn only_an_output_of_this_apps_done_runs_publishes() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, _expected) = rig.finished_output().await;
-    let uploaded = rig.upload(&input()[..1000]).await;
-    let other = rig
-        .alice
-        .apps()
-        .create(typed(
-            json!({ "name": "compute2", "package": "com.test.compute", "version": "1.0.0" }),
-        ))
-        .await
-        .map(|a| a.app_id)
-        .unwrap();
-    for (what, app, id) in [
-        ("an uploaded file", rig.app.as_str(), uploaded.as_str()),
-        ("an unknown id", rig.app.as_str(), &"ab".repeat(32)),
-        ("another app's output", other.as_str(), output.as_str()),
-    ] {
-        let e = rig
-            .alice
-            .apps()
-            .call(app, "publish", Some(json!({ "output": id })), None, None)
-            .await
-            .unwrap_err();
-        assert!(
-            format!("{e:?}").contains("NOT_A_RUN_OUTPUT"),
-            "{what}: {e:?}"
-        );
-    }
-    assert!(rig.blob(&uploaded).is_some_and(|r| r.file.is_some()));
-    let e = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &uploaded, None)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("NOT_SUPPORTED"), "{e}");
-}
-
-/// A published output stays downloadable through its grant after the app's leader stops and another
-/// node leads.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_published_blob_survives_a_leader_change() {
-    let mut rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let blob = rig.publish(&output).await;
-    let grant = rig.grant(&blob).await;
-    let old = rig.c.app_leader(&rig.app).unwrap();
-    rig.c.stop(old).await;
-    let client = usize::from(old == 0);
-    rig.until("another node leads", || {
-        rig.c.app_leader(&rig.app).is_some()
-    })
-    .await;
-    let new = rig.c.client(client);
-    let bytes = new
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&grant))
-        .await
-        .unwrap();
-    assert_eq!(bytes, expected);
-}
-
-/// What is stored and then recorded: a plain upload, a run's output published, a sealed file
-/// sent as one request, or one sent through an upload session.
+/// What is stored and then recorded: a file sent as one request, or one sent through an upload
+/// session.
 #[derive(Clone, Copy, Debug)]
 enum Kind {
-    Plain,
-    Published,
     File,
     Session,
 }
@@ -2360,16 +1912,14 @@ enum Via {
     Follower,
 }
 
-/// One case of the store-and-delete matrix: a rig, a client on each node, and the blob.
+/// One case of the store-and-forget matrix: a rig, a client on each node, and the file.
 struct Case<'a> {
     rig: &'a Rig,
     kind: Kind,
     clients: Vec<Client>,
     leader: usize,
     follower: usize,
-    /// A run's finished output to publish; unused for a plain upload.
-    output: String,
-    /// The bytes of a plain blob, a published output, or a sealed file's plaintext.
+    /// The file's bytes.
     expected: Vec<u8>,
 }
 
@@ -2381,129 +1931,13 @@ impl Case<'_> {
         }
     }
 
-    fn node_ref(&self, i: usize) -> &Node {
-        &self.rig.c.nodes[i].as_ref().unwrap().node
-    }
-
-    /// Stores the blob through node `i` and records it; returns its id.
+    /// Stores the file through node `i` and records it; returns its id.
     async fn put(&self, i: usize) -> String {
-        match self.kind {
-            Kind::Plain => {
-                let up = self.clients[i]
-                    .apps()
-                    .blob_upload(&self.rig.app, self.expected.clone(), None)
-                    .await
-                    .map(wire)
-                    .unwrap();
-                up["id"].as_str().unwrap().to_owned()
-            }
-            Kind::File | Kind::Session => {
-                let up = self.clients[i]
-                    .upload_bytes(&self.rig.app, self.expected.clone())
-                    .await
-                    .unwrap();
-                up["id"].as_str().unwrap().to_owned()
-            }
-            Kind::Published => {
-                let r = self.clients[i]
-                    .apps()
-                    .call(
-                        &self.rig.app,
-                        "publish",
-                        Some(json!({ "output": self.output })),
-                        None,
-                        None,
-                    )
-                    .await
-                    .unwrap();
-                r.result.as_str().unwrap().to_owned()
-            }
-        }
-    }
-
-    /// The node whose next push of bytes a test holds: the receiving node for a plain upload,
-    /// the leader for a publish (its entry stores the bytes).
-    fn pushing_node(&self, up: usize) -> usize {
-        match self.kind {
-            Kind::Plain | Kind::File | Kind::Session => up,
-            Kind::Published => self.leader,
-        }
-    }
-
-    /// The owner's delete through node `i`, then until the leader's queue of collections is empty.
-    async fn delete(&self, i: usize, id: &str) {
-        self.clients[i]
-            .apps()
-            .blob_delete(&self.rig.app, id)
+        let up = self.clients[i]
+            .upload_bytes(&self.rig.app, self.expected.clone())
             .await
             .unwrap();
-        self.rig
-            .until("the collection of the deleted blob is logged", || {
-                self.rig
-                    .leader()
-                    .hosted(&self.rig.app)
-                    .unwrap()
-                    .read_local(|m, _| m.state.component.head.collect.is_empty())
-            })
-            .await;
-    }
-
-    fn nodes_with_bytes(&self, id: &str) -> usize {
-        (0..self.clients.len())
-            .filter(|i| self.node_ref(*i).engine.get_blob(id).unwrap().is_some())
-            .count()
-    }
-
-    async fn assert_downloads_from_a_majority(&self, id: &str) {
-        let bytes = match self.kind {
-            Kind::Plain => self.clients[self.leader]
-                .apps()
-                .blob_download(&self.rig.app, id, None)
-                .await
-                .unwrap(),
-            Kind::File | Kind::Session => unreachable!("files are read by runs"),
-            Kind::Published => {
-                let grant = self.rig.grant(id).await;
-                self.rig
-                    .alice
-                    .apps()
-                    .blob_download(&self.rig.app, id, Some(&grant))
-                    .await
-                    .unwrap()
-            }
-        };
-        assert_eq!(bytes, self.expected, "the download differs");
-        let held = self.nodes_with_bytes(id);
-        assert!(held * 2 > self.clients.len(), "bytes on {held} nodes only");
-    }
-
-    /// A collection on node `del` runs while a store through node `up` has pushed its bytes and
-    /// not committed.
-    async fn collect_during_store(&self, up: usize, del: usize, id: &str) {
-        let (reached, resume) = self.node_ref(self.pushing_node(up)).hold_next_file_push();
-        let collect = async {
-            reached.notified().await;
-            self.node_ref(del).collect_blob(&raw_id(id)).await;
-            resume.notify_one();
-        };
-        let (again, ()) = tokio::join!(self.put(up), collect);
-        assert_eq!(again, id, "the id changed");
-    }
-
-    /// A store through node `up` runs while a collection on node `del` is between its check
-    /// and its delete.
-    async fn store_during_collect(&self, up: usize, del: usize, id: &str) {
-        let (reached, resume) = self.node_ref(del).hold_next_deletion();
-        let raw = raw_id(id);
-        let collect = self.node_ref(del).collect_blob(&raw);
-        let store = async {
-            reached.notified().await;
-            let again = self.put(up).await;
-            resume.notify_one();
-            again
-        };
-        let ((), again) = tokio::join!(collect, store);
-        assert_eq!(again, id, "the id changed");
+        up["id"].as_str().unwrap().to_owned()
     }
 
     /// A run reads file `id` and writes an output of the plaintext XOR its stream; the segments
@@ -2551,9 +1985,10 @@ impl Case<'_> {
             .await;
     }
 
-    /// Files have no delete and no plain-blob id: one is forgotten after its idle time and its
-    /// segments go with the sweep after its grace; storing the bytes again brings them back.
-    async fn run_file(&self, up: usize, del: usize, baseline: u64) {
+    /// Files have no delete: one is forgotten after its idle time and its segments go with the
+    /// sweep after its grace; storing the bytes again brings them back.
+    async fn run(&self, up: Via, del: Via, baseline: u64) {
+        let (up, del) = (self.node(up), self.node(del));
         let id = self.put(up).await;
         self.assert_file_reads_from_a_majority(&id).await;
         let old = self.rig.segments(&id);
@@ -2591,44 +2026,11 @@ impl Case<'_> {
         })
         .await;
     }
-
-    async fn run(&self, up: Via, del: Via, baseline: u64) {
-        let (up, del) = (self.node(up), self.node(del));
-        if matches!(self.kind, Kind::File | Kind::Session) {
-            return self.run_file(up, del, baseline).await;
-        }
-        let id = self.put(up).await;
-        self.assert_downloads_from_a_majority(&id).await;
-
-        self.delete(del, &id).await;
-        self.collect_during_store(up, del, &id).await;
-        self.assert_downloads_from_a_majority(&id).await;
-
-        self.delete(del, &id).await;
-        self.store_during_collect(up, del, &id).await;
-        self.assert_downloads_from_a_majority(&id).await;
-
-        self.delete(del, &id).await;
-        self.rig
-            .until("the bytes are gone on every node", || {
-                self.nodes_with_bytes(&id) == 0
-            })
-            .await;
-        crate::harness::poll::eventually(WAIT, "the quota charge is released", || async {
-            let charged = self.rig.charged().await;
-            if charged == baseline {
-                Ok(())
-            } else {
-                Err(charged)
-            }
-        })
-        .await;
-    }
 }
 
-// The store-and-delete matrix, one test per case: a case starts a cluster of its own, so
+// The store-and-forget matrix, one test per case: a case starts a cluster of its own, so
 // nextest runs them in parallel. Each name says the kind stored, the node the store goes
-// through (`up`) and the node the delete goes through (`del`).
+// through (`up`) and the node the forgetting entry goes through (`del`).
 macro_rules! blob_matrix {
     ($($name:ident: $kind:ident, $up:ident, $del:ident;)*) => {$(
         #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -2639,14 +2041,6 @@ macro_rules! blob_matrix {
 }
 
 blob_matrix! {
-    a_blob_stored_again_after_a_delete_survives_up_leader_del_leader: Plain, Leader, Leader;
-    a_blob_stored_again_after_a_delete_survives_up_leader_del_follower: Plain, Leader, Follower;
-    a_blob_stored_again_after_a_delete_survives_up_follower_del_leader: Plain, Follower, Leader;
-    a_blob_stored_again_after_a_delete_survives_up_follower_del_follower: Plain, Follower, Follower;
-    a_published_output_stored_again_after_a_delete_survives_up_leader_del_leader: Published, Leader, Leader;
-    a_published_output_stored_again_after_a_delete_survives_up_leader_del_follower: Published, Leader, Follower;
-    a_published_output_stored_again_after_a_delete_survives_up_follower_del_leader: Published, Follower, Leader;
-    a_published_output_stored_again_after_a_delete_survives_up_follower_del_follower: Published, Follower, Follower;
     a_file_stored_again_after_a_delete_survives_up_leader_del_leader: File, Leader, Leader;
     a_file_stored_again_after_a_delete_survives_up_leader_del_follower: File, Leader, Follower;
     a_file_stored_again_after_a_delete_survives_up_follower_del_leader: File, Follower, Leader;
@@ -2657,20 +2051,14 @@ blob_matrix! {
     a_session_file_stored_again_after_a_delete_survives_up_follower_del_follower: Session, Follower, Follower;
 }
 
-/// Stores a blob of `kind` through the leader or a follower (`up`), deletes it through either
-/// (`del`), and stores it again: the bytes survive, whichever nodes each step went through.
+/// Stores a file of `kind` through the leader or a follower (`up`), lets an entry through either
+/// (`del`) forget it, and stores it again: the bytes come back, whichever nodes each step went
+/// through.
 async fn blob_stored_again_after_a_delete(kind: Kind, up: Via, del: Via) {
-    let label = format!("kind={kind:?} up={up:?} del={del:?}");
-    let jobs: &[u64] = match kind {
-        Kind::Plain => &[],
-        Kind::Published | Kind::File | Kind::Session => &[JOB_A],
-    };
-    let mut rig = Rig::start(jobs).await;
-    let (output, expected) = match kind {
-        Kind::Plain => (String::new(), format!("plain {label}").into_bytes()),
-        Kind::Published => rig.finished_output().await,
-        Kind::File => (String::new(), input()),
-        Kind::Session => (String::new(), vec![7; SESSION_LEN]),
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let expected = match kind {
+        Kind::File => input(),
+        Kind::Session => vec![7; SESSION_LEN],
     };
     let baseline = rig.charged().await;
     let leader = rig.c.app_leader(&rig.app).unwrap();
@@ -2687,7 +2075,6 @@ async fn blob_stored_again_after_a_delete(kind: Kind, up: Via, del: Via) {
         clients,
         leader,
         follower,
-        output,
         expected,
     };
     case.run(up, del, baseline).await;

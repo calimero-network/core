@@ -153,13 +153,13 @@ impl Files {
         read_all(&id)
     }
 
-    /// What `blobs.info` answers for the id: a file answers like any blob, with no content type.
+    /// What `files.info` answers for the id: its size, hash and content type.
     #[app::view]
     pub fn blob_info(&self, id: BlobRef) -> app::Result<Option<InfoOut>> {
-        Ok(id.info().map(|i| InfoOut {
+        Ok(calimero_sdk::files::info(&id).map(|i| InfoOut {
             size: i.size.to_string(),
             sha256: hex(&i.sha256),
-            mime: i.mime,
+            mime: i.content_type,
         }))
     }
 
@@ -183,12 +183,6 @@ impl Files {
     /// Makes the file `id` private again.
     pub fn make_private(&mut self, id: BlobRef) -> app::Result<()> {
         calimero_sdk::files::make_private(&id)
-    }
-
-    /// Asks for a download grant of the id; a sealed file is refused.
-    #[app::view]
-    pub fn share_file(&self, id: BlobRef) -> app::Result<String> {
-        Ok(id.grant(60))
     }
 
     /// Writes a file and `pad` bytes of state: past the log's entry cap the entry is replaced.
