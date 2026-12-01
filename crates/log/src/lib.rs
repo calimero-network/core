@@ -41,8 +41,11 @@ pub mod types;
 pub use digest::{Comparison, DigestAt, Digests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
 pub use machine::{
-    read_snapshot_file, read_snapshot_rows, Applied, Machine, PortableRow, Shared, SNAPSHOT_FORMAT,
+    filter_snapshot_file, read_snapshot_file, read_snapshot_rows, Applied, Machine, PortableRow,
+    Shared, SNAPSHOT_FORMAT,
 };
+#[cfg(any(test, feature = "testing"))]
+pub use machine::{hidden_state_row, write_snapshot_file};
 use network::Batcher;
 pub use network::{
     BoxFuture, RpcRequest, RpcResponse, Transport, HEARTBEAT_BATCH_WINDOW, MAX_HEARTBEATS_PER_BATCH,
@@ -189,15 +192,56 @@ pub struct Basis {
 /// The machine as the entries in flight leave it ([`Group::propose_pipelined`]).
 struct Spec<M> {
     machine: M,
-    /// Each one's writes, by the index it was predicted to take, oldest first: those of an
-    /// entry the group has applied are dropped, since the database holds them.
-    writes: std::collections::VecDeque<(u64, store::Overlay)>,
+    /// The rows the entries in flight wrote.
+    ahead: Ahead,
     /// The state's digest after them.
     digest: StateDigest,
     /// The index the last of them was predicted to take.
     last: u64,
     /// The term they were proposed in.
     term: u64,
+}
+
+/// The rows the entries in flight wrote, over the group's rows ([`Group::propose_pipelined`]).
+/// One persistent map that each entry built ahead adds its rows to and each entry the group
+/// applied takes its rows from, so a build reads it with no copy of the rest
+/// ([Calls overlap their commits](https://calimero-network.github.io/core/protocol/write-path/#calls-overlap-their-commits)).
+#[derive(Default)]
+struct Ahead {
+    /// Every row an entry in flight wrote, the latest write of each key.
+    rows: store::Overlay,
+    /// Which entry (by the index it was predicted to take) wrote each key in `rows` last.
+    writer: HashMap<Vec<u8>, u64>,
+    /// Each entry's keys, by that index, oldest first.
+    entries: std::collections::VecDeque<(u64, Vec<Vec<u8>>)>,
+}
+
+impl Ahead {
+    /// Take out the rows of the entries the group applied (at or below `applied`): the
+    /// database holds them. A key a later entry in flight wrote again keeps that entry's row.
+    fn applied(&mut self, applied: u64) {
+        while self.entries.front().is_some_and(|(i, _)| *i <= applied) {
+            let Some((index, keys)) = self.entries.pop_front() else {
+                break;
+            };
+            for key in keys {
+                if self.writer.get(&key) == Some(&index) {
+                    let _gone = self.writer.remove(&key);
+                    let _row = self.rows.remove(&key);
+                }
+            }
+        }
+    }
+
+    /// Add the rows the entry predicted to take `index` wrote.
+    fn add(&mut self, index: u64, rows: store::Staged) {
+        let keys = rows.keys().cloned().collect();
+        for (key, row) in rows {
+            let _was = self.writer.insert(key.clone(), index);
+            let _was = self.rows.insert(key, row);
+        }
+        self.entries.push_back((index, keys));
+    }
 }
 
 /// What the entries in flight share with the tasks awaiting them.
@@ -311,6 +355,30 @@ struct Reopen {
     /// Set once the engine stops or removes the group: no restart after that.
     closed: AtomicBool,
     restarts: AtomicU64,
+    /// Whether this group's leader serves strong reads from a lease
+    /// ([`Group::set_read_lease`]).
+    read_lease: AtomicBool,
+}
+
+/// A leader's read lease ([`Group::read_strong`]): until `until`, no other leader can have
+/// been elected, so this node, still leader of `term` with membership `membership`, serves a
+/// strong read at its commit index without a majority round.
+#[derive(Clone, Copy, Debug)]
+struct Lease {
+    term: u64,
+    membership: Option<u64>,
+    until: tokio::time::Instant,
+}
+
+/// How long a read lease lasts after the majority round that confirmed leadership began:
+/// the shortest election timeout less a margin for clock-rate differences and timer slack
+/// (a tenth of it, at least 50 ms). A follower that answered the round refuses to vote for
+/// the longest election timeout after (openraft's leader lease), so no other leader can be
+/// elected before the lease ends.
+/// ([Strong views](https://calimero-network.github.io/core/protocol/reads/))
+fn lease_len(config: &openraft::Config) -> Duration {
+    let min = Duration::from_millis(config.election_timeout_min);
+    min.saturating_sub((min / 10).max(Duration::from_millis(50)))
 }
 
 trait RpcTarget: Send + Sync {
@@ -347,6 +415,8 @@ pub struct Group<M: Machine> {
     /// leave it, while any is in flight.
     spec: std::sync::Mutex<Option<Spec<M>>>,
     pipeline: Arc<Pipeline>,
+    /// This leader's read lease, while it has one ([`Lease`]).
+    lease: std::sync::Mutex<Option<Lease>>,
     /// The term this node last caught up in ([`Group::propose_led`]): it applied
     /// its whole log once after taking the lead in that term. 0: never.
     caught_up: std::sync::atomic::AtomicU64,
@@ -433,6 +503,14 @@ impl<M: Machine> Group<M> {
     /// Start the group's Raft core again, on what the disk holds: the stopped
     /// core's applied state was read again from the disk when it stopped
     /// ([`machine::reload`]), and the new core takes the log from there.
+    /// Tests only (feature `testing`): stop this group's Raft core and start a new one, as
+    /// [`supervise`] does after a fault. `true` once the new core runs.
+    #[cfg(feature = "testing")]
+    pub async fn restart_for_test(&self) -> bool {
+        let _stopped = self.raft().shutdown().await;
+        self.restart().await.is_ok()
+    }
+
     async fn restart(&self) -> eyre::Result<()> {
         let _n = self.reopen.restarts.fetch_add(1, Ordering::AcqRel);
         let old = self.raft();
@@ -483,6 +561,11 @@ impl<M: Machine> Group<M> {
             let _stopped = raft.shutdown().await;
             return Ok(());
         }
+        // A new core holds no lease.
+        *self
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         // A new core is a new leadership: catch up again before proposing.
         self.caught_up.store(0, Ordering::Release);
         Ok(())
@@ -517,8 +600,12 @@ impl<M: Machine> Group<M> {
             tokio::time::Instant::now() + Duration::from_millis(config.election_timeout_max);
         loop {
             let round = tokio::time::Instant::now();
+            let before = self.leadership_now().await;
             match self.raft().ensure_linearizable(ReadPolicy::ReadIndex).await {
-                Ok(read) => return Ok(read.index()),
+                Ok(read) => {
+                    self.renew_lease(before, round + lease_len(&config)).await;
+                    return Ok(read.index());
+                }
                 Err(RaftError::APIError(LinearizableReadError::ForwardToLeader(f))) => {
                     return forward(f.leader_id, f.leader_node)
                 }
@@ -530,6 +617,98 @@ impl<M: Machine> Group<M> {
                 Err(e) => return Err(WriteError::Unavailable(e.to_string())),
             }
         }
+    }
+
+    /// Have this group's leader serve strong reads from a lease, without a majority round,
+    /// for a while after each round ([`Group::read_strong`]), and its Raft core refuse to vote
+    /// for the longest election timeout after it starts. Off by default: the lease assumes
+    /// this node's monotonic clock runs at the followers' rate, which the caller vouches for
+    /// (the node checks its clock source). Every replica of a group must set it alike: the
+    /// vote hold is what keeps another leader from being elected inside a lease.
+    /// ([Strong views](https://calimero-network.github.io/core/protocol/reads/))
+    pub fn set_read_lease(&self, on: bool) {
+        self.reopen.read_lease.store(on, Ordering::Release);
+        if !on {
+            *self
+                .lease
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+    }
+
+    /// This node's leadership as its Raft core holds it now: whether it leads, its term, its
+    /// commit index and the log index of its effective membership. Asks the local core, no
+    /// round to the followers.
+    async fn leadership_now(&self) -> Option<(bool, u64, u64, Option<u64>)> {
+        self.raft()
+            .with_raft_state(|st| {
+                (
+                    st.server_state == ServerState::Leader,
+                    st.vote_ref().leader_id().get_term(),
+                    st.committed.map_or(0, |l| l.index),
+                    st.membership_state.effective().log_id().map(|l| l.index),
+                )
+            })
+            .await
+            .ok()
+    }
+
+    /// After a majority round that began while this node was `before` and confirmed it
+    /// leads: a lease until `until`, if leases are on and it still leads the same term with
+    /// the same membership.
+    async fn renew_lease(
+        &self,
+        before: Option<(bool, u64, u64, Option<u64>)>,
+        until: tokio::time::Instant,
+    ) {
+        if !self.reopen.read_lease.load(Ordering::Acquire) {
+            return;
+        }
+        let (Some((true, term, _, membership)), Some((true, term_now, _, membership_now))) =
+            (before, self.leadership_now().await)
+        else {
+            return;
+        };
+        if term != term_now || membership != membership_now {
+            return;
+        }
+        let mut lease = self
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if lease.is_none_or(|l| l.until < until) {
+            *lease = Some(Lease {
+                term,
+                membership,
+                until,
+            });
+        }
+    }
+
+    /// The read index a strong read may use without a majority round: this leader's commit
+    /// index, while its lease holds, it still leads the lease's term and its membership is
+    /// the lease's. `None` otherwise (the lease is dropped when the term or membership moved).
+    async fn leased_read_index(&self) -> Option<u64> {
+        if !self.reopen.read_lease.load(Ordering::Acquire) {
+            return None;
+        }
+        let lease = (*self
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
+        if tokio::time::Instant::now() >= lease.until {
+            return None;
+        }
+        let (leads, term, committed, membership) = self.leadership_now().await?;
+        if !leads || term != lease.term || membership != lease.membership {
+            *self
+                .lease
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            return None;
+        }
+        // Checked again after asking the core, which may have waited.
+        (tokio::time::Instant::now() < lease.until).then_some(committed)
     }
 
     /// Whether this node leads, without a majority round when its metrics
@@ -928,24 +1107,17 @@ impl<M: Machine> Group<M> {
         index: u64,
         cmd: &[u8],
     ) -> Option<(Spec<M>, Vec<u8>)> {
-        let (machine, mut writes, base) = match on {
-            Some(s) => (s.machine, s.writes, s.digest),
+        let (machine, mut ahead, base) = match on {
+            Some(s) => (s.machine, s.ahead, s.digest),
             None => {
                 let st = machine::read_applied(&self.shared).ok()?;
                 let copy = st.machine.fork(self.state.with_overlay(Arc::default()))?;
-                (copy, std::collections::VecDeque::new(), st.digest)
+                (copy, Ahead::default(), st.digest)
             }
         };
         // The database holds what the group applied already.
-        let applied = self.applied();
-        while writes.front().is_some_and(|(i, _)| *i <= applied) {
-            let _gone = writes.pop_front();
-        }
-        let mut overlay = store::Overlay::new();
-        for (_, w) in &writes {
-            overlay.extend(w.iter().map(|(k, v)| (k.clone(), v.clone())));
-        }
-        let view = self.state.with_overlay(Arc::new(overlay.clone()));
+        ahead.applied(self.applied());
+        let view = self.state.with_overlay(Arc::new(ahead.rows.clone()));
         let mut machine = machine.fork(view.clone())?;
         let mut tx = StateTx::at(&view, base);
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -956,15 +1128,13 @@ impl<M: Machine> Group<M> {
         if failed {
             return None;
         }
-        overlay.extend(staged.iter().map(|(k, v)| (k.clone(), v.clone())));
-        writes.push_back((index, staged));
-        let overlay = Arc::new(overlay);
+        ahead.add(index, staged);
         // The copy reads its own writes from now on.
-        let machine = machine.fork(self.state.with_overlay(Arc::clone(&overlay)))?;
+        let machine = machine.fork(self.state.with_overlay(Arc::new(ahead.rows.clone())))?;
         Some((
             Spec {
                 machine,
-                writes,
+                ahead,
                 digest,
                 last: index,
                 term: 0,
@@ -1025,6 +1195,12 @@ impl<M: Machine> Group<M> {
     /// the voters (a move took the leader off, and they are electing one) waits up to
     /// [`ELECTION_WAIT`] for one first: then it answers if it won, or names the winner.
     pub async fn read_strong<R>(&self, f: impl FnOnce(&M, u64) -> R) -> Result<R, WriteError> {
+        if let Some(index) = self.leased_read_index().await {
+            let wait = Duration::from_millis(self.raft().config().election_timeout_max);
+            if self.wait_applied(index, wait).await {
+                return Ok(self.read_local(f));
+            }
+        }
         let _read = match self.confirm_leader().await {
             Err(WriteError::NotLeader { .. }) if self.electing() => {
                 let node = self.node;
@@ -1823,6 +1999,7 @@ impl Engine {
                 applied_tx,
                 closed: AtomicBool::new(false),
                 restarts: AtomicU64::new(0),
+                read_lease: AtomicBool::new(false),
             },
             shared,
             state,
@@ -1833,6 +2010,7 @@ impl Engine {
                 inflight: watch::channel(0).0,
                 broken: AtomicBool::new(false),
             }),
+            lease: std::sync::Mutex::new(None),
             caught_up: std::sync::atomic::AtomicU64::new(0),
             receiving: Arc::new(Mutex::new(None)),
         });
@@ -2126,5 +2304,57 @@ mod snapshot_cadence {
     fn a_zero_scale_does_not_panic() {
         assert!(!snapshot_due(20, 0, 999, 20, 0));
         assert!(snapshot_due(20 * MAX_SNAPSHOT_SCALE, 0, 999, 20, 0));
+    }
+}
+
+#[cfg(test)]
+mod ahead_rows {
+    use std::collections::BTreeMap;
+
+    use super::Ahead;
+
+    fn rows(pairs: &[(&str, Option<&str>)]) -> BTreeMap<Vec<u8>, Option<Vec<u8>>> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.as_bytes().to_vec(), v.map(|v| v.as_bytes().to_vec())))
+            .collect()
+    }
+
+    fn row(ahead: &Ahead, key: &str) -> Option<Option<String>> {
+        ahead
+            .rows
+            .get(key.as_bytes())
+            .map(|v| v.as_ref().map(|v| String::from_utf8(v.clone()).unwrap()))
+    }
+
+    /// An applied entry's rows leave the overlay, but a key a later entry in flight wrote
+    /// again keeps that entry's row: the database does not hold it yet.
+    #[test]
+    fn a_key_a_later_entry_in_flight_rewrote_outlives_the_earlier_ones_apply() {
+        let mut ahead = Ahead::default();
+        ahead.add(1, rows(&[("a", Some("1")), ("b", Some("1"))]));
+        ahead.add(2, rows(&[("a", Some("2")), ("c", None)]));
+        ahead.applied(1);
+        assert_eq!(row(&ahead, "a"), Some(Some("2".into())));
+        assert_eq!(row(&ahead, "b"), None, "applied: read from the database");
+        assert_eq!(
+            row(&ahead, "c"),
+            Some(None),
+            "a delete in flight stays a delete"
+        );
+        ahead.applied(2);
+        assert!(ahead.rows.is_empty() && ahead.writer.is_empty() && ahead.entries.is_empty());
+    }
+
+    /// A view taken before an entry is added or applied keeps reading what it read.
+    #[test]
+    fn a_view_taken_earlier_is_unchanged_by_later_adds_and_applies() {
+        let mut ahead = Ahead::default();
+        ahead.add(1, rows(&[("a", Some("1"))]));
+        let view = ahead.rows.clone();
+        ahead.add(2, rows(&[("a", Some("2"))]));
+        ahead.applied(2);
+        assert_eq!(view.get(b"a".as_slice()), Some(&Some(b"1".to_vec())));
+        assert!(ahead.rows.is_empty());
     }
 }

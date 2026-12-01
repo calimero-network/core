@@ -520,12 +520,18 @@ async fn forged_credentials_memberships_and_redemptions_are_refused() {
         .unwrap()
         .to_owned();
     let invite_key = calimero_node::proof::invite_key(&token);
-    assert!(
-        running(&c, 0)
-            .node
-            .sys_org(&org, |s| s.invites.contains_key(&invite_key)),
-        "the log keeps the token's public key"
-    );
+    // Node 0 reads its own replica of the organization's tenant group, which applies the
+    // invite once the tenant's leader replicates it to it.
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the log keeps the token's public key",
+        || {
+            running(&c, 0)
+                .node
+                .sys_org(&org, |s| s.invites.contains_key(&invite_key))
+        },
+    )
+    .await;
     let before = credentials_and_members(&c, &alice, &org).await;
     assert_eq!(before[0].0, 1);
 
@@ -1111,7 +1117,12 @@ async fn sessions_signed_by_an_unapproved_node_reach_nothing() {
     let fresh = alice.refresh().await.unwrap();
     // A sign-in node 3 may not serve is refused before its challenge is spent:
     // the same ceremony then finishes on an approved node.
-    let begin = on3.auth().login_begin(None, None).await.map(wire).unwrap();
+    let begin = on3
+        .auth()
+        .login_begin(None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     let challenge =
         calimero_identity::from_b64url(begin["options"]["challenge"].as_str().unwrap()).unwrap();
     let finish = json!({

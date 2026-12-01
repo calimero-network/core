@@ -27,7 +27,7 @@ turned them on, for its hosts or for any host an app declares.
 | Egress is on for the app: neither its organization nor the instance turned it off. Off overrides every approval | The organization's owner or an admin ([Egress off](#egress-off)) |
 | The run is a call that writes: not a view, an `init`, a migration, or a call by a read-only member | The node |
 | One request per run; `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; `https` on port 443 to a DNS name that resolves only to public addresses; no fragment; no redirect followed; no proxy | The node |
-| Request body ≤ 64 KiB, URL ≤ 2 KiB, ≤ 8 headers of ≤ 1 KiB, response body ≤ 1 MiB (a longer one is refused, not cut), 10 s for the whole request | The node (`calimero_primitives::outbound`) |
+| Request body ≤ 256 KiB, URL ≤ 2 KiB, ≤ 8 headers of ≤ 1 KiB, response body ≤ 1 MiB (a longer one is refused, not cut), 10 s for the whole request (an action's declared wall clock, up to 300 s) | The node (`calimero_primitives::outbound`) |
 | `Host`, `Cookie`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Proxy-*` and `X-Forwarded-*` headers are refused | The node |
 
 A refusal is an `AppError` with code `Fetch` and a `message` field. A refusal
@@ -435,7 +435,7 @@ Protocol detail:
 For work that needs several requests, or a request that should not hold up the
 call, an `#[app::action]` runs outside the log on the leader: it fetches with
 `ctx.fetch`, reads the app with `ctx.view` and writes through `ctx.call` to an
-`#[app::allow(action)]` method. A call or timer starts one with
+`#[app::allow(action)]` method. A call, timer or delivered xcall starts one with
 `env::start_action(method, &args)`
 ([Timers and actions](/build/guides/timers-and-actions/)).
 

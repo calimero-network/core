@@ -25,7 +25,7 @@ pub mod transport;
 pub mod visitor;
 
 pub use attest::{AttestationDoc, HttpAttestor, Measurements, Policy};
-pub use files::ExportedFile;
+pub use files::{ExportedFile, RunExport};
 pub use generated::{routes, types};
 pub use route::OperatorSigner;
 pub use transport::{Body, Credential, Request, Transport};
@@ -400,7 +400,7 @@ impl Client {
         passkey: &mut dyn Passkey,
         origin: Option<&str>,
     ) -> Result<Session> {
-        let begin = self.auth().login_begin(origin, None).await?;
+        let begin = self.auth().login_begin(origin, None, None).await?;
         let challenge =
             calimero_identity::from_b64url(begin.options["challenge"].as_str().unwrap_or_default())
                 .map_err(|e| eyre::eyre!("{e}"))?;

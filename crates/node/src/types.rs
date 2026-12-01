@@ -1083,6 +1083,26 @@ pub struct SignedFollowUp {
     pub args_hash: String,
 }
 
+/// A step-up a sign-in's passkey approves with it (`then` in `session / __sign_in`), logged
+/// as its own command carrying the sign-in's consent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum SignInFollowUp {
+    /// `SetOutboundApproval` of exactly `prefixes` on `org`; `new_org` names the organization
+    /// the sign-in creates under that id.
+    #[serde(rename_all = "camelCase")]
+    ApproveOutbound {
+        #[serde(default)]
+        org: OrgId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_org: Option<String>,
+        package: String,
+        prefixes: Vec<String>,
+        #[serde(default)]
+        replace: bool,
+    },
+}
+
 /// What an upgrade key ([`ApiKeyRecord::upgrades`]) may do: upgrade `app`
 /// to a release of `package` signed by `signer`, proving each upgrade with
 /// the Ed25519 key its secret stands for (`proof::api_key_public`), so a

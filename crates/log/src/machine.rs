@@ -248,7 +248,7 @@ fn take_u32(buf: &mut &[u8]) -> eyre::Result<usize> {
 /// each frame sealed and bound to its group, snapshot, position and whether it
 /// is the last, so a frame cannot be moved, dropped or cut off unnoticed.
 struct FrameWriter<'a> {
-    db: &'a Db,
+    frames: &'a crate::store::Sealer,
     group: GroupId,
     id: String,
     out: BufWriter<std::fs::File>,
@@ -293,8 +293,7 @@ impl FrameWriter<'_> {
         let mut plain = self.rows.to_be_bytes().to_vec();
         plain.append(&mut self.buf);
         let sealed = self
-            .db
-            .snapshot_sealer
+            .frames
             .seal(&frame_aad(self.group, &self.id, self.n, last), &plain)?;
         self.out.write_all(&[u8::from(last)])?;
         self.out
@@ -779,7 +778,7 @@ impl<M: Machine> StateMachine<M> {
         let mut out = BufWriter::new(std::fs::File::create(&path)?);
         out.write_all(&first_line())?;
         let mut w = FrameWriter {
-            db: &self.db,
+            frames: &self.db.snapshot_sealer,
             group: self.group,
             id: id.clone(),
             out,
@@ -1289,6 +1288,98 @@ pub fn read_snapshot_file(
     )
 }
 
+/// Copy the snapshot file `src` (snapshot `src_id`) to `dst` as snapshot `dst_id`, without the rows
+/// `drop_row` answers `true` for: a backup of a state that holds rows no backup may carry.
+/// Frames are bound to their snapshot id, so the file is written again; each kept row stays
+/// sealed as it was.
+pub fn filter_snapshot_file(
+    storage_key: &[u8; 32],
+    group: GroupId,
+    src_id: &str,
+    src: &std::path::Path,
+    dst_id: &str,
+    dst: &std::path::Path,
+    mut drop_row: impl FnMut(&PortableRow) -> bool,
+) -> eyre::Result<()> {
+    let keys = crate::store::SnapshotKeys::new(storage_key);
+    let hider = ring::hmac::Key::new(
+        ring::hmac::HMAC_SHA256,
+        &crate::store::derive(storage_key, HIDDEN_KEYS_LABEL),
+    );
+    let mut out = BufWriter::new(std::fs::File::create(dst)?);
+    out.write_all(&first_line())?;
+    let mut w = FrameWriter {
+        frames: &keys.frames,
+        group,
+        id: dst_id.to_owned(),
+        out,
+        buf: Vec::new(),
+        rows: 0,
+        n: 0,
+    };
+    read_frames(
+        &keys.frames,
+        group,
+        src_id,
+        std::fs::File::open(src)?,
+        |k, sealed| {
+            let plain = keys.open_row(group, k, sealed)?;
+            if drop_row(&portable_row(&hider, group, k, &plain)) {
+                return Ok(());
+            }
+            w.row(k, sealed)
+        },
+    )?;
+    w.finish()
+}
+
+/// A snapshot file of `rows` (machine key, plain value) as a build writes one. Tests only.
+#[cfg(any(test, feature = "testing"))]
+pub fn write_snapshot_file(
+    storage_key: &[u8; 32],
+    group: GroupId,
+    id: &str,
+    path: &std::path::Path,
+    rows: &[(Vec<u8>, Vec<u8>)],
+) -> eyre::Result<()> {
+    let keys = crate::store::SnapshotKeys::new(storage_key);
+    let mut out = BufWriter::new(std::fs::File::create(path)?);
+    out.write_all(&first_line())?;
+    let mut w = FrameWriter {
+        frames: &keys.frames,
+        group,
+        id: id.to_owned(),
+        out,
+        buf: Vec::new(),
+        rows: 0,
+        n: 0,
+    };
+    for (k, v) in rows {
+        w.row(k, &keys.seal_row(group, k, v)?)?;
+    }
+    w.finish()
+}
+
+/// The state row a machine's hidden `key` of `tag` is stored as. Tests only.
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub fn hidden_state_row(
+    storage_key: &[u8; 32],
+    group: GroupId,
+    tag: u8,
+    key: &[u8],
+    value: &[u8],
+) -> (Vec<u8>, Vec<u8>) {
+    let hider = ring::hmac::Key::new(
+        ring::hmac::HMAC_SHA256,
+        &crate::store::derive(storage_key, HIDDEN_KEYS_LABEL),
+    );
+    (
+        crate::store::hide(&hider, group, tag, key),
+        crate::store::wrap_hidden(key, value),
+    )
+}
+
 /// A state row as any cluster can take it: a hidden row ([`crate::store::hide`])
 /// by the key it hides, so another cluster's key can hide it again; any other
 /// row by its machine key.
@@ -1658,5 +1749,70 @@ mod large_rows {
             .unwrap_err();
             assert!(e.to_string().contains("hard cutover"), "{e}");
         }
+    }
+
+    /// A filtered copy has the rows that are not dropped, opens under its own snapshot id only,
+    /// and holds neither the dropped hidden row's key nor its value.
+    #[test]
+    fn a_filtered_copy_lacks_the_dropped_rows_and_opens_under_its_own_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = [7_u8; 32];
+        let db = Db::open(dir.path(), &key).unwrap();
+        let hide_row = |tag: u8, inner: &[u8], value: &[u8]| {
+            (
+                crate::store::hide(&db.hider, 4, tag, inner),
+                crate::store::wrap_hidden(inner, value),
+            )
+        };
+        let rows = [
+            (b"plain".to_vec(), b"1".to_vec()),
+            hide_row(b'k', b"run-1", b"SECRET-KEY"),
+            hide_row(b'b', b"blob-1", b"record"),
+        ];
+        let path = dir.path().join("src.snap");
+        let mut w = FrameWriter {
+            frames: &db.snapshot_sealer,
+            group: 4,
+            id: "src".into(),
+            out: BufWriter::new(std::fs::File::create(&path).unwrap()),
+            buf: Vec::new(),
+            rows: 0,
+            n: 0,
+        };
+        w.out.write_all(&first_line()).unwrap();
+        for (k, v) in &rows {
+            w.row(k, &db.seal_state(4, k, v).unwrap()).unwrap();
+        }
+        w.finish().unwrap();
+
+        let out = dir.path().join("dst.snap");
+        filter_snapshot_file(&key, 4, "src", &path, "dst", &out, |r| {
+            matches!(r, PortableRow::Hidden { tag: b'k', .. })
+        })
+        .unwrap();
+
+        let mut kept = Vec::new();
+        read_snapshot_rows(&key, 4, "dst", &out, |r| {
+            kept.push(r);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            kept,
+            vec![
+                PortableRow::Plain {
+                    key: b"plain".to_vec(),
+                    value: b"1".to_vec()
+                },
+                PortableRow::Hidden {
+                    tag: b'b',
+                    key: b"blob-1".to_vec(),
+                    value: b"record".to_vec()
+                },
+            ]
+        );
+        let bytes = std::fs::read(&out).unwrap();
+        assert!(!bytes.windows(10).any(|w| w == b"SECRET-KEY"));
+        assert!(read_snapshot_rows(&key, 4, "src", &out, |_| Ok(())).is_err());
     }
 }

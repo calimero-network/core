@@ -32,6 +32,7 @@ mod component;
 pub mod digests;
 pub(crate) mod disk;
 mod job;
+pub(crate) mod read_index;
 pub(crate) mod recovery_disk;
 pub(crate) mod restore;
 mod restore_points;
@@ -42,6 +43,7 @@ pub use restore_points::{
 mod runtime;
 mod segments;
 
+pub use read_index::{LeaderIndexCounts, MAX_READ_INDEXES, NO_BATCH_FOR};
 pub use segments::{SegmentPin, SEGMENT_GRACE, SWEEP_EVERY};
 
 /// How often a node deletes the compiled components no app uses any more
@@ -91,6 +93,8 @@ struct StatsWire {
     blobs: Vec<(String, u64)>,
     #[serde(default)]
     files: Vec<(String, u64, String)>,
+    #[serde(default)]
+    hidden_files: u64,
 }
 
 impl From<StatsWire> for crate::app::StorageStats {
@@ -99,6 +103,7 @@ impl From<StatsWire> for crate::app::StorageStats {
             keys: w.keys,
             bytes: w.bytes,
             blob_bytes: w.blob_bytes,
+            hidden_files: w.hidden_files,
             blobs: w
                 .blobs
                 .into_iter()
@@ -204,6 +209,13 @@ pub struct Config {
     /// At most the shortest election timeout ([`max_sys_read_lease`]): a node does not start
     /// with a longer one.
     pub sys_read_lease: Duration,
+    /// Whether an app's leader serves strong reads from a read lease, without a majority round
+    /// per read (`calimero_log::Group::set_read_lease`): `Some(on)` as set, `None` (auto)
+    /// only while every registered node's clock source is the CPU's own counter (`tsc`, which
+    /// a TDX guest's host cannot slow), as each answers `internal/clock`: the lease assumes
+    /// the leader's clock and every follower's run at one rate.
+    /// <https://calimero-network.github.io/core/protocol/reads/#strong-views-use-a-lease>
+    pub app_read_lease: Option<bool>,
     /// How long a refresh token serves the refreshes that present it before
     /// one of them exchanges it in the system log
     /// (`api::REFRESH_ROTATE_AFTER` in production). Zero: every refresh
@@ -405,7 +417,7 @@ pub struct CallRequest {
 /// request: they change what the app is (its bundle, its blob marks), so
 /// authority over them is the API's (`run_upgrade`, the blob routes), never
 /// the app's or a caller's.
-pub const HOST_METHODS: [&str; 8] = [
+pub const HOST_METHODS: [&str; 9] = [
     "__upgrade",
     "__blob",
     "__blob_forget",
@@ -414,11 +426,15 @@ pub const HOST_METHODS: [&str; 8] = [
     "__pipeline_cancel",
     "__secret_set",
     "__secret_clear",
+    "__pipeline_settings",
 ];
 
 /// The reserved view of an instance's own secrets, answered by its leader: what each holds
 /// (fingerprint, who set it and when), never a value.
 pub const SECRETS_VIEW: &str = "__secrets";
+
+/// The reserved view of an instance's pipeline settings (`{ resultDays }`), answered by its leader.
+pub const PIPELINE_SETTINGS_VIEW: &str = "__pipeline_settings";
 
 /// Whether a method name is reserved: the node's commands and the runtime's
 /// own exports (`__calimero_*`) are not methods a client, an xcall or a
@@ -621,6 +637,9 @@ pub struct Node {
     /// Each organization's tenant read-index rounds, shared by the callers that arrive
     /// together and leased as root's are (`ReadRounds`), by organization.
     tenant_reads: Mutex<HashMap<crate::types::OrgId, Arc<ReadRounds>>>,
+    /// This node's read-index requests to other groups' leaders, sent together per leader
+    /// (`read_index`).
+    leader_indexes: read_index::LeaderIndexes,
     /// When this node first found each system-family group it hosts unformed
     /// (`Node::initialize_on_system_voters`, `founding_grace`).
     founding_seen: Mutex<HashMap<GroupId, tokio::time::Instant>>,
@@ -628,9 +647,10 @@ pub struct Node {
     /// organization's pending invites and used proofs from its tenant group's
     /// backup, written back (`RestoreTenant`) once its tenant group is seeded.
     pub(crate) tenant_restores: Mutex<BTreeMap<crate::types::OrgId, TenantRestore>>,
-    /// Per organization, the root index at which this node found its tenant's
-    /// replica of root's registries matching root's (`Node::sync_tenant`): at
-    /// that index they are not scanned again.
+    /// Per organization, root's registries epoch (`SystemMachine::registries_epoch`)
+    /// at which this node found its tenant's replica of root's registries
+    /// matching root's (`Node::sync_tenant`): until an entry that may change a
+    /// registry applies, they are not scanned again.
     registries_checked: Mutex<HashMap<crate::types::OrgId, u64>>,
     /// The client requests this node serves at once (`Config::max_inflight_requests`;
     /// `None`: no bound), taken by `api::admit`.
@@ -684,14 +704,16 @@ pub struct Node {
     /// Component app groups whose timer ticks are being run now (one round per
     /// app at a time).
     ticking: Mutex<HashSet<GroupId>>,
+    /// When this node last asked each app it leads whether a sweep is due (app clock).
+    swept: Mutex<HashMap<GroupId, u64>>,
     /// What each peer's replicas last said its apps used today, for the fuel cap
     /// (`component::USAGE_REFRESH`).
     peer_usage: Mutex<component::PeerUsage>,
     /// Outbox messages this node failed to deliver as a source's leader: per
     /// (source app, seq), the attempts and the app time of the next one.
     xcall_retry: Mutex<HashMap<(String, u64), (u32, u64)>>,
-    /// Actions this node is running as their app's leader, by (app, action key).
-    actions_running: Mutex<HashSet<(String, String)>>,
+    /// Actions this node is running as their app's leader, and each owner's long-action time.
+    actions_running: Mutex<crate::component::action::Runner>,
     /// When an action that timed out may run again, app time.
     action_retry: Mutex<HashMap<(String, String), u64>>,
     /// The action worker pool: at most `MAX_ACTION_WORKERS` runs at once.
@@ -801,6 +823,13 @@ pub struct Node {
     pub checkpoints: Option<Arc<crate::rollback::Checkpoints>>,
     /// The system group's read-index rounds, shared by concurrent `sys_fresh`.
     sys_reads: ReadRounds,
+    /// The operator's choice of the app groups' read lease (`Config::app_read_lease`):
+    /// `None` is `auto`, on only while every node's clock is one its host cannot slow
+    /// (`Node::clocks_trusted`).
+    app_read_lease: Option<bool>,
+    /// Each registered node's answer to `internal/clock` (its clock source is `tsc`), and
+    /// when it was asked: what `auto` decides the read lease by.
+    clock_sources: Mutex<HashMap<NodeId, (bool, tokio::time::Instant)>>,
     /// Each app group's read-index rounds: strong views that arrive together share one
     /// leadership confirmation (`Node::app_round`).
     app_reads: Mutex<HashMap<GroupId, Arc<ReadRounds>>>,
@@ -867,6 +896,34 @@ impl ReadRounds {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             (round, index, Some(tokio::time::Instant::now()));
         index
+    }
+}
+
+/// A system-family group's read index as its leader answers a peer
+/// (`internal/system/index`, `internal/session/index`, `internal/tenant/index`): its applied
+/// index once it confirmed it leads, from a round of `rounds` begun after the request arrived,
+/// so the peers asking at the same moment and this node's own access checks share one
+/// confirmation instead of each running one. As fresh as a round of its own: any round begun
+/// after the request arrived names an index at or past every write committed before it
+/// ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)).
+///
+/// A node whose metrics say it does not lead answers from a round of its own (`NotLeader` at
+/// once, naming the leader) before it joins the rounds: its own callers' round may be forwarding
+/// to the peer asking here, which would wait on this one in turn, as `internal/app/index` does.
+/// A shared round no leader answered is tried once on its own, for the reason it gives.
+async fn led_read_index(g: &Group<SystemMachine>, rounds: &ReadRounds) -> Result<u64, WriteError> {
+    if !g.status().is_leader {
+        return g.read_strong(|_, applied| applied).await;
+    }
+    let shared = rounds
+        .round(
+            Duration::ZERO,
+            Box::pin(async { g.read_strong(|_, applied| applied).await.ok() }),
+        )
+        .await;
+    match shared {
+        Some(index) => Ok(index),
+        None => g.read_strong(|_, applied| applied).await,
     }
 }
 
@@ -1042,6 +1099,9 @@ pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// How long [`Node::sys_caught_up`] waits before another read-index round when no system
 /// leader answered one.
 pub const SYS_FRESH_RETRY: Duration = Duration::from_millis(100);
+
+/// How often a node asks each other node for its clock source (`Node::clocks_trusted`).
+pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
 
 /// How long a system write may take, election and forwarding included, before
 /// it answers `503 UNAVAILABLE`. A system group that cannot commit (too few
@@ -1285,6 +1345,8 @@ impl Node {
         #[cfg(feature = "testing")]
         let compiler = compiler.for_node(&config.public_url);
         let sign_up_limit = crate::api::SignUpLimit::new(config.sign_ups_per_minute);
+        let app_read_lease = config.app_read_lease;
+        info!(lease = ?app_read_lease, own_clock_tsc = trusted_clock(), "app groups' read lease (None: auto)");
         let node = Arc::new(Self {
             cluster_secret: cluster_secret(&cluster_key, &config.cluster),
             cluster_key,
@@ -1300,6 +1362,7 @@ impl Node {
                 .map(|_| ReadRounds::default())
                 .collect(),
             tenant_reads: Mutex::default(),
+            leader_indexes: read_index::LeaderIndexes::default(),
             founding_seen: Mutex::default(),
             inflight,
             apps: RwLock::new(HashMap::new()),
@@ -1327,9 +1390,10 @@ impl Node {
             clock,
             id_seqs: Mutex::new(HashMap::new()),
             ticking: Mutex::new(HashSet::new()),
+            swept: Mutex::new(HashMap::new()),
             peer_usage: Mutex::default(),
             xcall_retry: Mutex::new(HashMap::new()),
-            actions_running: Mutex::new(HashSet::new()),
+            actions_running: Mutex::new(crate::component::action::Runner::default()),
             action_retry: Mutex::new(HashMap::new()),
             action_slots: Arc::new(tokio::sync::Semaphore::new(
                 crate::component::action::MAX_ACTION_WORKERS,
@@ -1373,6 +1437,8 @@ impl Node {
             compute: component::ComputeState::default(),
             runs_kick: Arc::new(tokio::sync::Notify::new()),
             sys_reads: ReadRounds::default(),
+            app_read_lease,
+            clock_sources: Mutex::default(),
             app_reads: Mutex::default(),
             sys_rounds: std::sync::atomic::AtomicU64::new(0),
             app_read_rounds: std::sync::atomic::AtomicU64::new(0),
@@ -1541,6 +1607,24 @@ impl Node {
         path: &str,
         body: &(impl Serialize + ?Sized),
     ) -> eyre::Result<Value> {
+        let (status, v) = self.peer_post_answer(addr, path, body).await?;
+        if !status.is_success() {
+            let err: ApiError = serde_json::from_value(v.clone())
+                .unwrap_or_else(|_| ApiError::unavailable(&format!("peer answered {status}")));
+            return Err(err.into());
+        }
+        Ok(v)
+    }
+
+    /// [`Self::peer_post`] answering the status and body as the peer sent them, refusals
+    /// included (a body that is not JSON reads as `null`), for a caller that tells a route
+    /// the peer lacks (`404`) from one it refused.
+    pub(crate) async fn peer_post_answer(
+        &self,
+        addr: &str,
+        path: &str,
+        body: &(impl Serialize + ?Sized),
+    ) -> eyre::Result<(reqwest::StatusCode, Value)> {
         let peer = self.connected(addr).await?;
         let url = calimero_sealed::client::resolve_path(&addr.parse()?, path)?;
         let req = self
@@ -1553,12 +1637,7 @@ impl Node {
         let resp = peer.execute(req).await?;
         let status = resp.status();
         let v: Value = resp.json().await.unwrap_or(Value::Null);
-        if !status.is_success() {
-            let err: ApiError = serde_json::from_value(v.clone())
-                .unwrap_or_else(|_| ApiError::unavailable(&format!("peer answered {status}")));
-            return Err(err.into());
-        }
-        Ok(v)
+        Ok((status, v))
     }
 
     /// A raw-body request to a peer's internal route; the refusal a peer answers is the error.
@@ -1975,11 +2054,10 @@ impl Node {
                     Ok(i) => Some(i),
                     Err(WriteError::NotLeader {
                         leader: Some((id, addr)),
-                    }) if id != self.config.node_id && !addr.is_empty() => self
-                        .peer_forward(&addr, "internal/session/index", &json!({ "shard": k }))
-                        .await
-                        .ok()
-                        .and_then(|v| v["index"].as_u64()),
+                    }) if id != self.config.node_id && !addr.is_empty() => {
+                        self.leader_index(&addr, read_index::IndexOf::Session { shard: k })
+                            .await
+                    }
                     Err(_) => None,
                 }
             };
@@ -1995,12 +2073,42 @@ impl Node {
     }
 
     /// This node's applied index of organization `org`'s tenant group, once it confirmed it
-    /// leads that group: what `internal/tenant/index` answers a peer.
+    /// leads that group: what `internal/tenant/index` answers a peer, from a round shared
+    /// with the others asking at the same moment ([`led_read_index`]).
     pub(crate) async fn tenant_read_index(&self, org: &str) -> Result<u64, WriteError> {
         let g = self
             .hosted_tenant(org)
             .ok_or_else(|| WriteError::Unavailable("no such tenant group here".into()))?;
-        g.read_strong(|_, applied| applied).await
+        led_read_index(&g, &self.tenant_round(org)).await
+    }
+
+    /// This node's applied index of session group `k`, once it confirmed it leads that
+    /// group: what `internal/session/index` answers a peer, from a round shared with the
+    /// others asking at the same moment ([`led_read_index`]).
+    pub(crate) async fn session_read_index(&self, k: u32) -> Result<u64, WriteError> {
+        let (Some(g), Some(rounds)) = (self.hosted_session(k), self.session_reads.get(k as usize))
+        else {
+            return Err(WriteError::Unavailable("no such session group here".into()));
+        };
+        led_read_index(&g, rounds).await
+    }
+
+    /// This node's applied index of the root system group, once it confirmed it leads it:
+    /// what `internal/system/index` answers a peer, from a round shared with this node's
+    /// own access checks and the other peers asking at the same moment ([`led_read_index`]).
+    pub(crate) async fn system_read_index(&self) -> Result<u64, WriteError> {
+        led_read_index(&self.system, &self.sys_reads).await
+    }
+
+    /// The read-index rounds of organization `org`'s tenant group on this node.
+    fn tenant_round(&self, org: &str) -> Arc<ReadRounds> {
+        Arc::clone(
+            self.tenant_reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(org.to_owned())
+                .or_default(),
+        )
     }
 
     /// A read-index round on organization `org`'s tenant group: its leader's applied index once
@@ -2048,13 +2156,7 @@ impl Node {
         let Some(g) = self.hosted_tenant(org) else {
             return false;
         };
-        let rounds = Arc::clone(
-            self.tenant_reads
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .entry(org.to_owned())
-                .or_default(),
-        );
+        let rounds = self.tenant_round(org);
         let deadline = tokio::time::Instant::now() + self.config.read_wait;
         loop {
             let read = async {
@@ -2062,11 +2164,15 @@ impl Node {
                     Ok(i) => Some(i),
                     Err(WriteError::NotLeader {
                         leader: Some((id, addr)),
-                    }) if id != self.config.node_id && !addr.is_empty() => self
-                        .peer_forward(&addr, "internal/tenant/index", &json!({ "org": org }))
+                    }) if id != self.config.node_id && !addr.is_empty() => {
+                        self.leader_index(
+                            &addr,
+                            read_index::IndexOf::Tenant {
+                                org: org.to_owned(),
+                            },
+                        )
                         .await
-                        .ok()
-                        .and_then(|v| v["index"].as_u64()),
+                    }
                     Err(_) => None,
                 }
             };
@@ -2459,6 +2565,7 @@ impl Node {
         &self,
         k: u32,
         named: &std::collections::BTreeSet<String>,
+        deadline: tokio::time::Instant,
     ) -> Option<u64> {
         use crate::system::tenant_sync;
         let g = self.hosted_session(k)?;
@@ -2469,10 +2576,13 @@ impl Node {
                 crate::system::tenant_marks_lag(&format!("session:{k}"), &m.state, root)
             })
         });
+        // Within the caller's deadline: the write this sync serves waits on the
+        // same group, so a group that cannot apply must not hold it twice as long
+        // (`refresh::sign_out_everywhere_is_not_answered_while_a_session_group_has_not_taken_it`).
         if let Some(cmd) = lag {
-            let _synced = Box::pin(self.sys_propose(&with_session(cmd, k))).await;
+            let _synced =
+                Box::pin(self.sys_propose_until(&with_session(cmd, k), true, deadline)).await;
         }
-        let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
         loop {
             let (base, through, records) = g.read_local(|m, _| {
                 self.system.read_local(|root, index| {
@@ -2493,7 +2603,10 @@ impl Node {
                 records,
                 session: Some(k),
             };
-            if Box::pin(self.sys_propose(&cmd)).await.is_ok() {
+            if Box::pin(self.sys_propose_until(&cmd, true, deadline))
+                .await
+                .is_ok()
+            {
                 return Some(through);
             }
             if tokio::time::Instant::now() >= deadline {
@@ -2593,13 +2706,16 @@ impl Node {
         self.require_features(&cmd.features()).await?;
         // Authority first: a caller who may not act learns that (or that the subject is
         // missing), never how full the state is.
-        let synced = self.sys_prejudge(cmd).await?;
+        // One deadline for the whole write: its syncs, its prejudge's and the propose all
+        // wait within it, so a group that cannot commit answers in `SYSTEM_WRITE_TIMEOUT`.
+        let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
+        let synced = self.sys_prejudge(cmd, deadline).await?;
         // A write past a bound on the system state is refused before it is logged; apply
         // judges it again ([Quotas](https://calimero-network.github.io/core/protocol/limits/#quotas)).
         self.sys(|s| s.check_state_caps(cmd)).map_err(rejected)?;
         // The prejudge brought the routed group's replica of root in step
         // already: the propose does not again.
-        let out = self.sys_propose_with(cmd, !synced).await?;
+        let out = self.sys_propose_until(cmd, !synced, deadline).await?;
         // A sign-in applied on its session group: root takes its account's half.
         if let SystemCmd::CreateRefresh { record, .. } = cmd {
             let _noted = Box::pin(self.sys_propose(&SystemCmd::NoteSignIn {
@@ -2617,7 +2733,11 @@ impl Node {
     /// another node) may not have applied here yet. A replica that cannot
     /// catch up proposes it, and `apply` judges it.
     /// Spec: <https://calimero-network.github.io/core/protocol/system-group/#judged-before-it-is-proposed>
-    async fn sys_prejudge(&self, cmd: &SystemCmd) -> Result<bool, ApiError> {
+    async fn sys_prejudge(
+        &self,
+        cmd: &SystemCmd,
+        deadline: tokio::time::Instant,
+    ) -> Result<bool, ApiError> {
         // Judged on the shard that will apply it: an organization's commands apply on its tenant group, whose membership and
         // invites root's copy does not hold.
         let routed = self.shard_of(cmd);
@@ -2627,7 +2747,6 @@ impl Node {
         // A new organization's tenant may not be seeded here yet: wait for it as
         // the propose does, and leave a command it still cannot judge to `apply`.
         if let crate::system::shard::ShardId::Tenant(org) = &routed {
-            let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
             self.await_tenant_ready(org, deadline).await;
             let ready = self
                 .hosted_tenant(org)
@@ -2652,7 +2771,6 @@ impl Node {
         // it names, root as of now), and judge once this node's replica took it.
         if let crate::system::shard::ShardId::Tenant(org) = &routed {
             if !keeps_shards_in_step(cmd) {
-                let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
                 let named = self.sys(|s| tenant_accounts(cmd, s));
                 if let Some(through) = self.sync_tenant(org, deadline, &named, true).await {
                     self.await_tenant_through(org, through).await;
@@ -2664,12 +2782,14 @@ impl Node {
         if let crate::system::shard::ShardId::Session(k) = &routed {
             if !keeps_shards_in_step(cmd) {
                 let named = self.sys(|s| session_accounts(cmd, s));
-                if let (Some(through), Some(g)) =
-                    (self.sync_session(*k, &named).await, self.hosted_session(*k))
-                {
-                    let deadline = tokio::time::Instant::now() + self.config.read_wait;
+                if let (Some(through), Some(g)) = (
+                    self.sync_session(*k, &named, deadline).await,
+                    self.hosted_session(*k),
+                ) {
+                    let applied_by =
+                        deadline.min(tokio::time::Instant::now() + self.config.read_wait);
                     while g.read_local(|m, _| m.state.root_through) < through
-                        && tokio::time::Instant::now() < deadline
+                        && tokio::time::Instant::now() < applied_by
                     {
                         tokio::time::sleep(Duration::from_millis(20)).await;
                     }
@@ -2712,20 +2832,25 @@ impl Node {
     }
 
     pub(crate) async fn sys_propose(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
-        self.sys_propose_with(cmd, true).await
+        let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
+        self.sys_propose_until(cmd, true, deadline).await
     }
 
     /// [`Node::sys_propose`], bringing the routed tenant or session group's
-    /// replica of root in step first only when `sync` (the prejudge did not).
-    async fn sys_propose_with(&self, cmd: &SystemCmd, sync: bool) -> Result<Value, ApiError> {
+    /// replica of root in step first only when `sync` (the prejudge did not), all of it
+    /// by `deadline`: long enough to ride out a system leader election, and never longer
+    /// than the caller's `SYSTEM_WRITE_TIMEOUT` in all, syncs included. Bounded by the
+    /// deadline, not by a count of tries, which a leaderless group used up in about 7.5 s
+    /// (`a_system_write_waits_for_a_leader_until_its_deadline`).
+    async fn sys_propose_until(
+        &self,
+        cmd: &SystemCmd,
+        sync: bool,
+        deadline: tokio::time::Instant,
+    ) -> Result<Value, ApiError> {
         let bytes =
             crate::system::encode_cmd(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
         let shard = self.shard_of(cmd);
-        // Long enough to ride out a system leader election, and never longer
-        // than `SYSTEM_WRITE_TIMEOUT` in all: bounded by the deadline, not by a
-        // count of tries, which a leaderless group used up in about 7.5 s
-        // (`a_system_write_waits_for_a_leader_until_its_deadline`).
-        let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
         // A command bound for a tenant group must find it formed and seeded with
         // its org: an organization's first command can arrive before the node
         // has opened and seeded the tenant group its `CreateOrg` allocated (that
@@ -2738,7 +2863,7 @@ impl Node {
             self.host_session_now(*k).await;
             if sync && !keeps_shards_in_step(cmd) {
                 let named = self.sys(|s| session_accounts(cmd, s));
-                let _through = self.sync_session(*k, &named).await;
+                let _through = self.sync_session(*k, &named, deadline).await;
             }
         }
         if let crate::system::shard::ShardId::Tenant(org) = &shard {
@@ -2999,11 +3124,9 @@ impl Node {
             Ok(i) => Some(i),
             Err(WriteError::NotLeader {
                 leader: Some((id, addr)),
-            }) if id != self.config.node_id && !addr.is_empty() => self
-                .peer_forward(&addr, "internal/system/index", &json!({}))
-                .await
-                .ok()
-                .and_then(|v| v["index"].as_u64()),
+            }) if id != self.config.node_id && !addr.is_empty() => {
+                self.leader_index(&addr, read_index::IndexOf::Root).await
+            }
             Err(_) => None,
         }
     }
@@ -3530,6 +3653,7 @@ impl Node {
         }
         let machine = AppMachine::new(app.app_id.clone());
         let g = self.engine.start_group(app.group, machine).await?;
+        g.set_read_lease(self.app_read_lease_now());
         let _prev = self
             .apps
             .write()
@@ -3807,7 +3931,101 @@ impl Node {
     }
 
     /// Bring hosted groups in line with the system state.
+    /// Whether this node's app groups serve strong reads from a lease now: the operator allows
+    /// it (`Config::app_read_lease`; `auto` while every node's clock is trusted,
+    /// `Node::clocks_trusted`) and the logged cluster version brings `Feature::AppReadLease`, so
+    /// every node answers `internal/clock`.
+    fn app_read_lease_now(&self) -> bool {
+        self.app_read_lease.unwrap_or_else(|| self.clocks_trusted())
+            && self.sys(|s| {
+                crate::system::cluster_version::check(
+                    s.cluster_version.as_deref(),
+                    &[crate::system::cluster_version::Feature::AppReadLease],
+                )
+                .is_ok()
+            })
+    }
+
+    /// Whether every registered node, this one included, runs on a clock its host cannot slow
+    /// (`tsc`), as each last answered `internal/clock`. A lease rests on the rate of every
+    /// voter's clock: the leader's, which times the lease, and each follower's, which times its
+    /// refusal to vote; one node on a host-set clock (`kvm-clock`) keeps leases off.
+    fn clocks_trusted(&self) -> bool {
+        if !trusted_clock() {
+            return false;
+        }
+        let me = self.config.node_id;
+        let nodes: Vec<NodeId> = self.sys(|s| s.nodes.keys().copied().collect());
+        let known = self
+            .clock_sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        nodes
+            .iter()
+            .filter(|id| **id != me)
+            .all(|id| known.get(id).is_some_and(|(tsc, _)| *tsc))
+    }
+
+    /// Ask each registered node whose answer is older than `CLOCK_ASK_EVERY` for its clock
+    /// source (`internal/clock`), all at once; one that does not answer counts as untrusted.
+    async fn ask_clock_sources(&self) {
+        let me = self.config.node_id;
+        let now = tokio::time::Instant::now();
+        let due: Vec<(NodeId, String)> = {
+            let known = self
+                .clock_sources
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.sys(|s| {
+                s.nodes
+                    .iter()
+                    .filter(|(id, _)| **id != me)
+                    .filter(|(id, _)| {
+                        known
+                            .get(id)
+                            .is_none_or(|(_, at)| now.duration_since(*at) >= CLOCK_ASK_EVERY)
+                    })
+                    .map(|(id, n)| (*id, n.addr.clone()))
+                    .collect()
+            })
+        };
+        let answers =
+            futures_util::future::join_all(due.into_iter().map(|(id, addr)| async move {
+                let tsc = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    self.peer_post(&addr, "internal/clock", &json!({})),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .is_some_and(|v| v["tsc"].as_bool() == Some(true));
+                (id, tsc)
+            }))
+            .await;
+        let mut known = self
+            .clock_sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (id, tsc) in answers {
+            let _prev = known.insert(id, (tsc, now));
+        }
+    }
+
     pub async fn reconcile(&self) {
+        // App groups take the read lease once the cluster version brings it (and drop it if
+        // the operator, or a node's clock, no longer allows it).
+        if self.app_read_lease.is_none() {
+            self.ask_clock_sources().await;
+        }
+        let lease = self.app_read_lease_now();
+        let groups: Vec<Arc<Group<AppMachine>>> = self
+            .apps
+            .read()
+            .map(|a| a.values().cloned().collect())
+            .unwrap_or_default();
+        for g in groups {
+            g.set_read_lease(lease);
+        }
         // The cluster's first leader fixes its governance and registers the
         // configured peers, with genesis. Every later node joins only through
         // the operator's signed `/ops/nodes` (`RegisterNode` carries the
@@ -4176,39 +4394,42 @@ impl Node {
             let _caught_up = self.sys_fresh().await;
         }
         loop {
-            // Root's registries change only by root's entries: a replica that
-            // matched them at root's current index needs them scanned no more
-            // (only the accounts the command names).
+            // Root's registries change only by root's entries that may change
+            // one: a replica that matched them at root's current registries
+            // epoch needs them scanned no more (only the accounts the command
+            // names), however many sign-ins and sign-ups root applied since.
             let checked = self
                 .registries_checked
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(org)
                 .copied();
-            let (base, through, records) = g.read_local(|m, _| {
+            let (base, through, epoch, records) = g.read_local(|m, _| {
                 self.system.read_local(|root, index| {
+                    let epoch = root.registries_epoch();
                     (
                         m.state.root_through,
                         index,
+                        epoch,
                         tenant_sync::root_diff(
                             &m.state,
                             &root.state,
                             org,
                             named,
-                            checked != Some(index),
+                            checked != Some(epoch),
                         ),
                     )
                 })
             });
-            let mark = |through: u64| {
+            let mark = || {
                 let _prev = self
                     .registries_checked
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(org.to_owned(), through);
+                    .insert(org.to_owned(), epoch);
             };
             if records.is_empty() {
-                mark(through);
+                mark();
                 return None;
             }
             let mut base = base;
@@ -4228,7 +4449,7 @@ impl Node {
                 base = base.max(through);
             }
             if synced {
-                mark(through);
+                mark();
                 return Some(through);
             }
             if tokio::time::Instant::now() >= deadline {
@@ -4606,12 +4827,14 @@ impl Node {
     /// still gets a client, whose refusal (`AWAITING_APPROVAL`, `NOT_APPROVED`)
     /// the app can show. Every client asks the egress switch before each request
     /// (`SystemState::egress_off`) and refuses with `EGRESS_OFF` while it is off.
+    /// Each request waits at most `timeout`.
     fn outbound_for(
         &self,
         app_id: &str,
         bundle: &str,
         sent: Arc<std::sync::atomic::AtomicU64>,
         own: &crate::component::InstanceSecrets,
+        timeout: Duration,
     ) -> Option<Arc<dyn calimero_outbound::OutboundHost>> {
         let service = self.config.outbound.as_ref()?;
         // The release the app runs, when its record names one for this bundle: releases may
@@ -4658,6 +4881,7 @@ impl Node {
             app_id.to_owned(),
             sent,
             Arc::clone(&self.outbound_audit),
+            timeout,
         )?;
         // The egress switch, asked before each request on this node's system state, so one
         // turned off refuses the next request of a run already going, over every approval.
@@ -5497,6 +5721,9 @@ impl Node {
         {
             return self.component_secret_cmd(g, req).await;
         }
+        if executor == Some(Kind::Component) && req.host && req.method == "__pipeline_settings" {
+            return self.component_pipeline_settings_cmd(g, req).await;
+        }
         if executor == Some(Kind::Component)
             && req.host
             && matches!(
@@ -5840,13 +6067,14 @@ impl Node {
         }
         if !matches!(
             req.method.as_str(),
-            component::RUN_VIEW | component::PIPELINE_VIEW
+            component::RUN_VIEW | component::PIPELINE_VIEW | PIPELINE_SETTINGS_VIEW
         ) {
             app.require_app_component()?;
         }
         if req.method != component::RUN_VIEW
             && req.method != component::PIPELINE_VIEW
             && req.method != SECRETS_VIEW
+            && req.method != PIPELINE_SETTINGS_VIEW
         {
             self.abi_gate(
                 &app,
@@ -6391,6 +6619,14 @@ pub struct OutboundLog {
     pub partial: bool,
 }
 
+/// Whether this node's clock source is the CPU's own time-stamp counter (`tsc`): under TDX the
+/// host cannot change its rate, while a paravirtual clock (`kvm-clock`) is the host's to set.
+/// The read lease (`Config::app_read_lease`) is on by default only then.
+pub(crate) fn trusted_clock() -> bool {
+    std::fs::read_to_string("/sys/devices/system/clocksource/clocksource0/current_clocksource")
+        .is_ok_and(|s| s.trim() == "tsc")
+}
+
 /// Whether `cmd` is one the node writes to keep root and the tenant groups in
 /// step (`system::tenant_sync`): never synced or mirrored around itself.
 pub(crate) const fn keeps_shards_in_step(cmd: &SystemCmd) -> bool {
@@ -6508,5 +6744,24 @@ mod sys_read_lease_tests {
         check_sys_read_lease(max, &raft).unwrap();
         let e = check_sys_read_lease(max + Duration::from_millis(1), &raft).unwrap_err();
         assert!(e.to_string().contains(&max.as_millis().to_string()), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod stats_wire_tests {
+    use super::StatsWire;
+    use crate::app::StorageStats;
+    use serde_json::json;
+
+    #[test]
+    fn a_stats_reply_from_an_earlier_release_has_no_hidden_files() {
+        let old = json!({ "keys": 1, "bytes": 2, "blobBytes": 3, "blobs": [], "files": [] });
+        let stats: StorageStats = serde_json::from_value::<StatsWire>(old).unwrap().into();
+        assert_eq!(stats.hidden_files, 0);
+        let new = json!({
+            "keys": 1, "bytes": 2, "blobBytes": 3, "blobs": [], "files": [], "hiddenFiles": 4
+        });
+        let stats: StorageStats = serde_json::from_value::<StatsWire>(new).unwrap().into();
+        assert_eq!(stats.hidden_files, 4);
     }
 }

@@ -194,7 +194,11 @@ async fn refuse_full_app(
 ) -> Result<(), ApiError> {
     use crate::component::blobs::{MAX_APP_BLOB_BYTES, MAX_COMPONENT_BLOBS};
     let stats = node.storage_stats(app).await?;
-    if stats.blobs.len() + stats.files.len() >= MAX_COMPONENT_BLOBS {
+    if stats.blobs.len()
+        + stats.files.len()
+        + usize::try_from(stats.hidden_files).unwrap_or(usize::MAX)
+        >= MAX_COMPONENT_BLOBS
+    {
         return Err(ApiError::new(
             429,
             "QUOTA_EXCEEDED",
@@ -713,4 +717,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/apps/{app}/files/{id}", get(file_info))
         .route("/apps/{app}/files/{id}/export", post(exports::export))
         .route("/apps/{app}/files/{id}/segments/{k}", get(exports::segment))
+        .route(
+            "/apps/{app}/pipeline-runs/{run}/export",
+            post(exports::export_run),
+        )
 }

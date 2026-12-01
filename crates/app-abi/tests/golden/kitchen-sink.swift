@@ -287,6 +287,58 @@ public struct KitchenSinkClient: Sendable {
         }
     }
 
+    /// The app type `Json`.
+    public enum Json: Codable, Sendable, Equatable {
+        /// `Null`.
+        case null
+        /// `Text`.
+        case text(String)
+        /// `List`.
+        case list([Json])
+        /// `Object`.
+        case object([String: Json])
+
+        public init(from decoder: Decoder) throws {
+            if (try? decoder.singleValueContainer().decodeNil()) == true {
+                self = .null
+                return
+            }
+            do {
+                let v0 = try decoder.singleValueContainer().decode(String.self)
+                self = .text(v0)
+                return
+            } catch {}
+            do {
+                let v0 = try decoder.singleValueContainer().decode([Json].self)
+                self = .list(v0)
+                return
+            } catch {}
+            do {
+                let v0 = try decoder.singleValueContainer().decode([String: Json].self)
+                self = .object(v0)
+                return
+            } catch {}
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Json: no variant fits"))
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            switch self {
+            case .null:
+                var single = encoder.singleValueContainer()
+                try single.encodeNil()
+            case .text(let v0):
+                var single = encoder.singleValueContainer()
+                try single.encode(v0)
+            case .list(let v0):
+                var single = encoder.singleValueContainer()
+                try single.encode(v0)
+            case .object(let v0):
+                var single = encoder.singleValueContainer()
+                try single.encode(v0)
+            }
+        }
+    }
+
     /// The app type `Marker`.
     public struct Marker: Codable, Sendable, Equatable {
         public init() {}
@@ -740,6 +792,7 @@ public struct KitchenSinkClient: Sendable {
         tree: Tree,
         expr: Expr,
         choice: Choice<Item>,
+        json: Json,
         stale: Bool = false,
         minIndex: Int = 0
     ) async throws -> Tree {
@@ -754,6 +807,7 @@ public struct KitchenSinkClient: Sendable {
         args.add("tree", tree)
         args.add("expr", expr)
         args.add("choice", choice)
+        args.add("json", json)
         let result = try await invokeView("shapes", args, stale: stale, minIndex: minIndex, as: Tree.self)
         return result
     }

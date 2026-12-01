@@ -439,6 +439,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /apps/{app}/pipeline-runs/{run}/events`.
     /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/events/get(pipeline_events_events)`.
     func pipelineEventsEvents(_ input: Operations.PipelineEventsEvents.Input) async throws -> Operations.PipelineEventsEvents.Output
+    /// Export a pipeline run's outputs
+    ///
+    /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/{run}/export`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)`.
+    func exportsExportRun(_ input: Operations.ExportsExportRun.Input) async throws -> Operations.ExportsExportRun.Output
     /// A pipeline run's receipt
     ///
     /// The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
@@ -457,6 +466,24 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/{run}/retry`.
     /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/retry/post(pipelines_retry)`.
     func pipelinesRetry(_ input: Operations.PipelinesRetry.Input) async throws -> Operations.PipelinesRetry.Output
+    /// An app's pipeline settings
+    ///
+    /// `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/pipeline-settings`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/get(app_pipeline_settings)`.
+    func appPipelineSettings(_ input: Operations.AppPipelineSettings.Input) async throws -> Operations.AppPipelineSettings.Output
+    /// Set how long an app's pipeline results are kept
+    ///
+    /// Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /apps/{app}/pipeline-settings`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/put(app_pipeline_settings_set)`.
+    func appPipelineSettingsSet(_ input: Operations.AppPipelineSettingsSet.Input) async throws -> Operations.AppPipelineSettingsSet.Output
     /// Estimate a pipeline run
     ///
     /// The owner and the organization's members. Runs, fuel and cost of a run of a pipeline the app's release registers, for `inputs` (file ids, only counted) or `counts`, not both; numbers as decimal strings.
@@ -830,7 +857,7 @@ public protocol APIProtocol: Sendable {
     func me(_ input: Operations.Me.Input) async throws -> Operations.Me.Output
     /// Start a sign-in
     ///
-    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -2626,6 +2653,25 @@ extension APIProtocol {
             headers: headers
         ))
     }
+    /// Export a pipeline run's outputs
+    ///
+    /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/{run}/export`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)`.
+    public func exportsExportRun(
+        path: Operations.ExportsExportRun.Input.Path,
+        headers: Operations.ExportsExportRun.Input.Headers = .init(),
+        body: Operations.ExportsExportRun.Input.Body
+    ) async throws -> Operations.ExportsExportRun.Output {
+        try await exportsExportRun(Operations.ExportsExportRun.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
     /// A pipeline run's receipt
     ///
     /// The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
@@ -2659,6 +2705,42 @@ extension APIProtocol {
         body: Operations.PipelinesRetry.Input.Body
     ) async throws -> Operations.PipelinesRetry.Output {
         try await pipelinesRetry(Operations.PipelinesRetry.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// An app's pipeline settings
+    ///
+    /// `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/pipeline-settings`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/get(app_pipeline_settings)`.
+    public func appPipelineSettings(
+        path: Operations.AppPipelineSettings.Input.Path,
+        headers: Operations.AppPipelineSettings.Input.Headers = .init()
+    ) async throws -> Operations.AppPipelineSettings.Output {
+        try await appPipelineSettings(Operations.AppPipelineSettings.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Set how long an app's pipeline results are kept
+    ///
+    /// Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /apps/{app}/pipeline-settings`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/put(app_pipeline_settings_set)`.
+    public func appPipelineSettingsSet(
+        path: Operations.AppPipelineSettingsSet.Input.Path,
+        headers: Operations.AppPipelineSettingsSet.Input.Headers = .init(),
+        body: Operations.AppPipelineSettingsSet.Input.Body
+    ) async throws -> Operations.AppPipelineSettingsSet.Output {
+        try await appPipelineSettingsSet(Operations.AppPipelineSettingsSet.Input(
             path: path,
             headers: headers,
             body: body
@@ -3377,7 +3459,7 @@ extension APIProtocol {
     }
     /// Start a sign-in
     ///
-    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -8012,6 +8094,31 @@ public enum Components {
                 case run
             }
         }
+        /// What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files of the run's final steps, each as a file export answers it, and the ids of those the app no longer holds (`missing`).
+        ///
+        /// - Remark: Generated from `#/components/schemas/PipelineRunExport`.
+        public struct PipelineRunExport: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PipelineRunExport/files`.
+            public var files: [Components.Schemas.FileExport]
+            /// - Remark: Generated from `#/components/schemas/PipelineRunExport/missing`.
+            public var missing: [Swift.String]?
+            /// Creates a new `PipelineRunExport`.
+            ///
+            /// - Parameters:
+            ///   - files:
+            ///   - missing:
+            public init(
+                files: [Components.Schemas.FileExport],
+                missing: [Swift.String]? = nil
+            ) {
+                self.files = files
+                self.missing = missing
+            }
+            public enum CodingKeys: String, CodingKey {
+                case files
+                case missing
+            }
+        }
         /// `GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineRunList`.
@@ -9091,6 +9198,48 @@ public enum Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case logs
+            }
+        }
+        /// `GET /apps/{app}/pipeline-settings`: the days a pipeline run's final outputs are held after it ends.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PipelineSettings`.
+        public struct PipelineSettings: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PipelineSettings/resultDays`.
+            public var resultDays: Swift.Int64
+            /// Creates a new `PipelineSettings`.
+            ///
+            /// - Parameters:
+            ///   - resultDays:
+            public init(resultDays: Swift.Int64) {
+                self.resultDays = resultDays
+            }
+            public enum CodingKeys: String, CodingKey {
+                case resultDays
+            }
+        }
+        /// What `PUT /apps/{app}/pipeline-settings` answers: the days and the app log's entry.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PipelineSettingsSet`.
+        public struct PipelineSettingsSet: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PipelineSettingsSet/resultDays`.
+            public var resultDays: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/PipelineSettingsSet/index`.
+            public var index: Swift.Int64
+            /// Creates a new `PipelineSettingsSet`.
+            ///
+            /// - Parameters:
+            ///   - resultDays:
+            ///   - index:
+            public init(
+                resultDays: Swift.Int64,
+                index: Swift.Int64
+            ) {
+                self.resultDays = resultDays
+                self.index = index
+            }
+            public enum CodingKeys: String, CodingKey {
+                case resultDays
+                case index
             }
         }
         /// What `DELETE /apps/{app}/secrets/{name}` answers: the app log's entry.
@@ -13292,7 +13441,7 @@ public enum Components {
                 case clientDataJson
             }
         }
-        /// A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`.
+        /// A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`. `then`: what each step-up a sign-in approved with it answered, in order.
         ///
         /// - Remark: Generated from `#/components/schemas/Session`.
         public struct Session: Codable, Hashable, Sendable {
@@ -13304,6 +13453,49 @@ public enum Components {
             public var expiresAt: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/Session/refreshToken`.
             public var refreshToken: Swift.String
+            /// - Remark: Generated from `#/components/schemas/Session/ThenPayload`.
+            public struct ThenPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/Session/ThenPayload/index`.
+                public var index: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/Session/ThenPayload/org`.
+                public var org: Swift.String
+                /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                ///
+                /// - Remark: Generated from `#/components/schemas/Session/ThenPayload/result`.
+                public var result: OpenAPIRuntime.OpenAPIValueContainer?
+                /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                ///
+                /// - Remark: Generated from `#/components/schemas/Session/ThenPayload/error`.
+                public var error: OpenAPIRuntime.OpenAPIValueContainer?
+                /// Creates a new `ThenPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - index:
+                ///   - org:
+                ///   - result: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                ///   - error: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                public init(
+                    index: Swift.Int64,
+                    org: Swift.String,
+                    result: OpenAPIRuntime.OpenAPIValueContainer? = nil,
+                    error: OpenAPIRuntime.OpenAPIValueContainer? = nil
+                ) {
+                    self.index = index
+                    self.org = org
+                    self.result = result
+                    self.error = error
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case index
+                    case org
+                    case result
+                    case error
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/Session/then`.
+            public typealias ThenPayload = [Components.Schemas.Session.ThenPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/Session/then`.
+            public var then: Components.Schemas.Session.ThenPayload?
             /// Creates a new `Session`.
             ///
             /// - Parameters:
@@ -13311,22 +13503,26 @@ public enum Components {
             ///   - sessionToken:
             ///   - expiresAt:
             ///   - refreshToken:
+            ///   - then:
             public init(
                 accountId: Swift.String,
                 sessionToken: Swift.String,
                 expiresAt: Swift.Int64,
-                refreshToken: Swift.String
+                refreshToken: Swift.String,
+                then: Components.Schemas.Session.ThenPayload? = nil
             ) {
                 self.accountId = accountId
                 self.sessionToken = sessionToken
                 self.expiresAt = expiresAt
                 self.refreshToken = refreshToken
+                self.then = then
             }
             public enum CodingKeys: String, CodingKey {
                 case accountId
                 case sessionToken
                 case expiresAt
                 case refreshToken
+                case then
             }
         }
         /// A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X25519 public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers.
@@ -28539,6 +28735,179 @@ public enum Operations {
             }
         }
     }
+    /// Export a pipeline run's outputs
+    ///
+    /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/{run}/export`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)`.
+    public enum ExportsExportRun {
+        public static let id: Swift.String = "exports_export_run"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/path/run`.
+                public var run: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - run:
+                public init(
+                    app: Swift.String,
+                    run: Swift.String
+                ) {
+                    self.app = app
+                    self.run = run
+                }
+            }
+            public var path: Operations.ExportsExportRun.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportsExportRun.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportsExportRun.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ExportsExportRun.Input.Headers
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody/json/recipient`.
+                    public var recipient: Swift.String
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - recipient:
+                    public init(recipient: Swift.String) {
+                        self.recipient = recipient
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case recipient
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.recipient = try container.decode(
+                            Swift.String.self,
+                            forKey: .recipient
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "recipient"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody/content/application\/json`.
+                case json(Operations.ExportsExportRun.Input.Body.JsonPayload)
+            }
+            public var body: Operations.ExportsExportRun.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.ExportsExportRun.Input.Path,
+                headers: Operations.ExportsExportRun.Input.Headers = .init(),
+                body: Operations.ExportsExportRun.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PipelineRunExport)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PipelineRunExport {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ExportsExportRun.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ExportsExportRun.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ExportsExportRun.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ExportsExportRun.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// A pipeline run's receipt
     ///
     /// The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
@@ -28895,6 +29264,302 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.PipelinesRetry.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// An app's pipeline settings
+    ///
+    /// `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/pipeline-settings`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/get(app_pipeline_settings)`.
+    public enum AppPipelineSettings {
+        public static let id: Swift.String = "app_pipeline_settings"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/GET/path/app`.
+                public var app: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                public init(app: Swift.String) {
+                    self.app = app
+                }
+            }
+            public var path: Operations.AppPipelineSettings.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppPipelineSettings.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppPipelineSettings.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.AppPipelineSettings.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.AppPipelineSettings.Input.Path,
+                headers: Operations.AppPipelineSettings.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PipelineSettings)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PipelineSettings {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AppPipelineSettings.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AppPipelineSettings.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/get(app_pipeline_settings)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.AppPipelineSettings.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.AppPipelineSettings.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Set how long an app's pipeline results are kept
+    ///
+    /// Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /apps/{app}/pipeline-settings`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/put(app_pipeline_settings_set)`.
+    public enum AppPipelineSettingsSet {
+        public static let id: Swift.String = "app_pipeline_settings_set"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/path/app`.
+                public var app: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                public init(app: Swift.String) {
+                    self.app = app
+                }
+            }
+            public var path: Operations.AppPipelineSettingsSet.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppPipelineSettingsSet.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppPipelineSettingsSet.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.AppPipelineSettingsSet.Input.Headers
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/requestBody/json/resultDays`.
+                    public var resultDays: Swift.Int64
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - resultDays:
+                    ///   - confirm:
+                    public init(
+                        resultDays: Swift.Int64,
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.resultDays = resultDays
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case resultDays
+                        case confirm
+                    }
+                }
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/requestBody/content/application\/json`.
+                case json(Operations.AppPipelineSettingsSet.Input.Body.JsonPayload)
+            }
+            public var body: Operations.AppPipelineSettingsSet.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.AppPipelineSettingsSet.Input.Path,
+                headers: Operations.AppPipelineSettingsSet.Input.Headers = .init(),
+                body: Operations.AppPipelineSettingsSet.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PipelineSettingsSet)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PipelineSettingsSet {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AppPipelineSettingsSet.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AppPipelineSettingsSet.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/put(app_pipeline_settings_set)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.AppPipelineSettingsSet.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.AppPipelineSettingsSet.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):
@@ -35364,7 +36029,7 @@ public enum Operations {
     }
     /// Start a sign-in
     ///
-    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -35393,21 +36058,85 @@ public enum Operations {
                     public var origin: Swift.String?
                     /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/holderKey`.
                     public var holderKey: Swift.String?
+                    /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload`.
+                    public struct ThenPayloadPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound`.
+                        public struct ApproveOutboundPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound/org`.
+                            public var org: Swift.String?
+                            /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound/newOrg`.
+                            public var newOrg: Swift.String?
+                            /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound/package`.
+                            public var package: Swift.String
+                            /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound/prefixes`.
+                            public var prefixes: [Swift.String]
+                            /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound/replace`.
+                            public var replace: Swift.Bool?
+                            /// Creates a new `ApproveOutboundPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - org:
+                            ///   - newOrg:
+                            ///   - package:
+                            ///   - prefixes:
+                            ///   - replace:
+                            public init(
+                                org: Swift.String? = nil,
+                                newOrg: Swift.String? = nil,
+                                package: Swift.String,
+                                prefixes: [Swift.String],
+                                replace: Swift.Bool? = nil
+                            ) {
+                                self.org = org
+                                self.newOrg = newOrg
+                                self.package = package
+                                self.prefixes = prefixes
+                                self.replace = replace
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case org
+                                case newOrg
+                                case package
+                                case prefixes
+                                case replace
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound`.
+                        public var approveOutbound: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayloadPayload.ApproveOutboundPayload
+                        /// Creates a new `ThenPayloadPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - approveOutbound:
+                        public init(approveOutbound: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayloadPayload.ApproveOutboundPayload) {
+                            self.approveOutbound = approveOutbound
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case approveOutbound
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/then`.
+                    public typealias ThenPayload = [Operations.LoginBegin.Input.Body.JsonPayload.ThenPayloadPayload]
+                    /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/then`.
+                    public var then: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayload?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - origin:
                     ///   - holderKey:
+                    ///   - then:
                     public init(
                         origin: Swift.String? = nil,
-                        holderKey: Swift.String? = nil
+                        holderKey: Swift.String? = nil,
+                        then: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayload? = nil
                     ) {
                         self.origin = origin
                         self.holderKey = holderKey
+                        self.then = then
                     }
                     public enum CodingKeys: String, CodingKey {
                         case origin
                         case holderKey
+                        case then
                     }
                 }
                 /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/content/application\/json`.

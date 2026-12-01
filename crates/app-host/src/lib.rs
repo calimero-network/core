@@ -24,8 +24,8 @@ mod types;
 mod xcall;
 
 pub use abi::{
-    Abi, ComputeCaps, MethodAbi, MethodKind, MAX_COMPUTE_FUEL, MAX_COMPUTE_MEMORY_MIB,
-    MAX_COMPUTE_WALL_SECS, SUPPORTED_ABI_VERSIONS,
+    Abi, ComputeCaps, MethodAbi, MethodKind, DEFAULT_ACTION_WALL_SECS, MAX_ACTION_WALL_SECS,
+    MAX_COMPUTE_FUEL, MAX_COMPUTE_MEMORY_MIB, MAX_COMPUTE_WALL_SECS, SUPPORTED_ABI_VERSIONS,
 };
 pub use action::{
     subcall_key, ActionHost, ActionStart, HttpExchange, HttpHost, HttpRequest, HttpResponse,
@@ -74,8 +74,7 @@ pub use state::{stored_key, KeyValue, StateView, GENERATION};
 pub use types::{
     Audience, BlobInfo, Budget, Caller, ComputeCtx, Directory, Event, HostDenied,
     InvalidInvocation, Invocation, InvocationKind, OrgRole, Outcome, Status, TimerCtx, TrapKind,
-    Usage, Write, Xcall, ACTION_WALL_CLOCK, CALL_WALL_CLOCK, DEFAULT_FUEL, DEFAULT_MEMORY_PAGES,
-    WALL_CLOCK_EXCEEDED,
+    Usage, Write, Xcall, CALL_WALL_CLOCK, DEFAULT_FUEL, DEFAULT_MEMORY_PAGES, WALL_CLOCK_EXCEEDED,
 };
 pub use xcall::{
     sync_xcall_key, SyncXcall, XcallHost, XcallKind, XcallRequest, MAX_SYNC_XCALLS,

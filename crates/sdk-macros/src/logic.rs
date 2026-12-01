@@ -24,6 +24,8 @@ const WORLD: &str = "calimero:app@0.5.7";
 const COMPUTE_WORLD: &str = "calimero:app/compute@0.5.7";
 /// The ABI version this SDK writes; a field nodes must enforce raises it.
 const ABI_VERSION: u64 = 1;
+/// Most wall time an action may declare, as the host reads it.
+const MAX_ACTION_WALL_SECS: u32 = 300;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -48,6 +50,8 @@ struct Attrs {
     init: bool,
     view: bool,
     action: bool,
+    /// `action(wall_secs = N)`: the action's wall clock, when not the host's default.
+    action_wall_secs: Option<u32>,
     /// `allow(action)`: called only by the app's own actions.
     action_only: bool,
     confirm: bool,
@@ -176,6 +180,26 @@ fn compute_attr(attr: &Attribute) -> syn::Result<ComputeAttr> {
     })
 }
 
+fn action_wall_secs(attr: &Attribute) -> syn::Result<u32> {
+    let mut wall_secs = None;
+    attr.parse_nested_meta(|meta| {
+        if !meta.path.is_ident("wall_secs") {
+            return Err(meta.error("expected `wall_secs = N`"));
+        }
+        let lit: syn::LitInt = meta.value()?.parse()?;
+        let secs: u32 = lit.base10_parse()?;
+        if !(1..=MAX_ACTION_WALL_SECS).contains(&secs) {
+            return Err(syn::Error::new(
+                lit.span(),
+                format!("`wall_secs` is in 1..={MAX_ACTION_WALL_SECS}"),
+            ));
+        }
+        wall_secs = Some(secs);
+        Ok(())
+    })?;
+    wall_secs.ok_or_else(|| syn::Error::new_spanned(attr, "expected `wall_secs = N`"))
+}
+
 fn parse_attrs(f: &mut ImplItemFn) -> syn::Result<Attrs> {
     let mut attrs = Attrs::default();
     let mut kept = Vec::new();
@@ -187,7 +211,12 @@ fn parse_attrs(f: &mut ImplItemFn) -> syn::Result<Attrs> {
         match name.as_str() {
             "init" => attrs.init = true,
             "view" => attrs.view = true,
-            "action" => attrs.action = true,
+            "action" => {
+                attrs.action = true;
+                if matches!(attr.meta, syn::Meta::List(_)) {
+                    attrs.action_wall_secs = Some(action_wall_secs(&attr)?);
+                }
+            }
             "confirm" => attrs.confirm = true,
             "public" => {
                 attrs.public = true;
@@ -446,6 +475,9 @@ fn abi_entry(m: &Method) -> Value {
     }
     if m.attrs.compute_result {
         let _ = entry.insert("computeResult".into(), true.into());
+    }
+    if let Some(wall_secs) = m.attrs.action_wall_secs {
+        let _ = entry.insert("action".into(), json!({ "wallSecs": wall_secs }));
     }
     if let Some(every) = &m.attrs.every {
         let _ = entry.insert("every".into(), every.clone().into());
@@ -983,6 +1015,34 @@ mod tests {
         let out = out.replace(r#"\""#, "\"");
         assert!(out.contains(digest), "{out}");
         assert!(out.contains(result), "{out}");
+    }
+
+    #[test]
+    fn an_action_declares_its_wall_clock_in_the_abi() {
+        let item: ItemImpl = parse_quote! {
+            impl S {
+                #[app::action(wall_secs = 120)]
+                pub fn ask(ctx: &mut ActionCtx) -> Result<()> { Ok(()) }
+                #[app::action]
+                pub fn ping(ctx: &mut ActionCtx) -> Result<()> { Ok(()) }
+            }
+        };
+        let out = expand(item).unwrap().to_string().replace(r#"\""#, "\"");
+        let ask = r#""ask":{"action":{"wallSecs":120},"allowSystem":false,"confirm":false,"kind":"action","#;
+        let ping = r#""ping":{"allowSystem":false,"confirm":false,"kind":"action","#;
+        assert!(out.contains(ask), "{out}");
+        assert!(out.contains(ping), "{out}");
+
+        for bad in [
+            quote::quote!(#[app::action(wall_secs = 0)]),
+            quote::quote!(#[app::action(wall_secs = 301)]),
+            quote::quote!(#[app::action(fuel = 1)]),
+        ] {
+            let msg = refused(parse_quote! {
+                impl S { #bad pub fn m(ctx: &mut ActionCtx) -> Result<()> { Ok(()) } }
+            });
+            assert!(msg.contains("wall_secs"), "{msg}");
+        }
     }
 
     #[test]

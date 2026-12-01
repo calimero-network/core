@@ -12,7 +12,10 @@
 //!   `api::REFRESH_ROTATE_AFTER`), then on a cluster that keeps young tokens
 //!   (the production default). Each row reports the entries the system log
 //!   appended per second: the system group is one Raft group per cluster, so
-//!   that rate, not the refreshes, is what bounds the cluster's active users.
+//!   that rate, not the refreshes, is what bounds the cluster's active users;
+//! - authenticated reads, 64 sessions reading their own account back to back
+//!   (`GET /auth/me`): no write, only the access check every request with a
+//!   session makes (root's read-index round and its session group's).
 //!
 //! Two apps at about twice one app's rate means the limit is per app (each
 //! app's group proposes one call at a time, `calimero_log::Group::propose`);
@@ -221,11 +224,36 @@ fn system_log(c: &Cluster) -> (u64, usize) {
         .unwrap_or((0, 0))
 }
 
+/// What each session of [`sessions_back_to_back`] does in a loop.
+#[derive(Clone, Copy)]
+enum SessionLoad {
+    /// Exchange its refresh token (`POST /auth/refresh`).
+    Refresh,
+    /// Read its own account (`GET /auth/me`): a credentialed request that
+    /// writes nothing, the access check every call of an app makes first.
+    Me,
+}
+
 /// `sessions` sessions of one account, signed in round the three nodes, each
 /// refreshing back to back on its node for `secs` after the warm-up: the
 /// refreshes per second, and the entries the system log took meanwhile.
 async fn refreshes(c: &Cluster, name: &'static str, sessions: usize, secs: Duration) -> Row {
-    let (_owner, mut pk) = signed_up(c, 0, "refresher").await;
+    sessions_back_to_back(c, name, sessions, secs, SessionLoad::Refresh).await
+}
+
+/// [`refreshes`] with any [`SessionLoad`]: each session doing it back to back.
+async fn sessions_back_to_back(
+    c: &Cluster,
+    name: &'static str,
+    sessions: usize,
+    secs: Duration,
+    load: SessionLoad,
+) -> Row {
+    let who = match load {
+        SessionLoad::Refresh => "refresher",
+        SessionLoad::Me => "reader",
+    };
+    let (_owner, mut pk) = signed_up(c, 0, who).await;
     let mut clients = Vec::new();
     for s in 0..sessions {
         clients.push(signed_in(c, &mut pk, s % 3).await);
@@ -241,7 +269,10 @@ async fn refreshes(c: &Cluster, name: &'static str, sessions: usize, secs: Durat
             let mut errors = 0;
             while !stop.load(Ordering::Relaxed) {
                 let start = Instant::now();
-                let ok = client.refresh().await.is_ok();
+                let ok = match load {
+                    SessionLoad::Refresh => client.refresh().await.is_ok(),
+                    SessionLoad::Me => client.auth().me().await.is_ok(),
+                };
                 let took = start.elapsed();
                 if !measuring.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
                     continue;
@@ -586,6 +617,16 @@ async fn main() {
             "session refreshes, 64 sessions, young tokens kept",
             WIDE,
             secs,
+        )
+        .await,
+    );
+    rows.push(
+        sessions_back_to_back(
+            &kept,
+            "authenticated reads (GET /auth/me), 64 sessions",
+            WIDE,
+            secs,
+            SessionLoad::Me,
         )
         .await,
     );

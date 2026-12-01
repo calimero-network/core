@@ -41,7 +41,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
 
 /// Largest request body, in bytes.
-pub const MAX_REQUEST_BODY: usize = 64 * 1024;
+pub const MAX_REQUEST_BODY: usize = 256 * 1024;
 
 /// Largest URL, in bytes.
 pub const MAX_URL: usize = 2048;

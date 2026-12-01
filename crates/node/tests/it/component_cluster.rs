@@ -480,7 +480,11 @@ async fn clients_refuse_unattested_nodes_and_plain_requests() {
         },
     )
     .unwrap();
-    let e = strict.auth().login_begin(None, None).await.unwrap_err();
+    let e = strict
+        .auth()
+        .login_begin(None, None, None)
+        .await
+        .unwrap_err();
     assert!(e.to_string().contains("mock quote refused"), "{e}");
 
     // A plain (unsealed) request is refused; attestation and health are served.
@@ -5502,6 +5506,50 @@ async fn views_search_a_components_tables_as_they_change() {
     assert_eq!(sorted(r.result), ["2", "3"]);
 }
 
+/// A delivered xcall starts an action of its target, as any logged run may. The action runs
+/// as the sending app, and when it fails the target's `onActionFailed` hears, as that app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_delivered_xcall_starts_an_action_whose_failure_its_target_hears() {
+    let c = Cluster::start(3).await;
+    let (alice, _a) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let mut apps = Vec::new();
+    for name in ["source", "target"] {
+        let app = alice
+            .apps()
+            .create(typed(json!({ "name": name, "bundle": &bundle })))
+            .await
+            .map(|a| a.app_id)
+            .unwrap();
+        apps.push(app);
+    }
+    let (source, target) = (&apps[0], &apps[1]);
+    let _r = alice
+        .apps()
+        .call(
+            source,
+            "relayStart",
+            Some(json!({ "app": target, "method": "explode" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let failures = eventually(&alice, target, "actionFailures", json!({}), |f| {
+        f["explode"].is_string()
+    })
+    .await;
+    let failure = failures["explode"].as_str().unwrap();
+    assert!(failure.starts_with("a."), "{failure}");
+    assert!(failure.contains("BeatFailed"), "the action ran: {failure}");
+    assert!(failure.ends_with(&format!("|app:{source}")), "{failure}");
+}
+
 /// A component's xcalls wait in its outbox and are delivered after the entry
 /// commits, in order, as `Caller::App(source)` to a method that allows it; one that can
 /// never be delivered (a missing target, another organization's app) is dead-lettered and
@@ -6241,7 +6289,8 @@ pub(crate) async fn eventually(
 /// through its app's `allow(action)` view, calls out over `wasi:http` only to a prefix the signed manifest
 /// declares and the owner approved (with a secret its manifest binds to a header, which
 /// the node attaches and redacts), and
-/// writes through a keyed call to an `allow(action)` method no client can call. One that
+/// writes through a keyed call to an `allow(action)` method no client can call. Its request
+/// waits as long as the action's declared wall clock (10 s by default). One that
 /// fails (a refused request, an app error) fails for good and `onActionFailed` hears
 /// ([Actions](https://calimero-network.github.io/core/protocol/execution/#actions-component-apps)).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -6361,6 +6410,28 @@ async fn actions_run_on_the_leader_and_reach_only_declared_approved_hosts() {
     assert!(!got.contains("s3cret-value"), "{got}");
     assert!(
         got.contains(r#""authorization":"Bearer [redacted]""#),
+        "{got}"
+    );
+    assert!(got.contains(r#""timeoutMs":10000"#), "{got}");
+
+    // `#[app::action(wall_secs = 120)]`: its request gets the 120 s too.
+    let _r = alice
+        .apps()
+        .call(
+            &app,
+            "longEnrich",
+            Some(json!({ "key": "long" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let got = eventually(&alice, &app, "enrichment", json!({ "key": "long" }), |v| {
+        v.is_string()
+    })
+    .await;
+    assert!(
+        got.as_str().unwrap().contains(r#""timeoutMs":120000"#),
         "{got}"
     );
 

@@ -873,6 +873,7 @@ dependencies = [
  "eyre",
  "futures-util",
  "hex",
+ "imbl",
  "openraft",
  "ring",
  "rocksdb",

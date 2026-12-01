@@ -186,6 +186,33 @@ A credential that cannot be valid costs no round (`api::credential`, D4): an API
 token its issuer did not sign; a missing key waits (`sys_until`) only when the round did not catch
 up.
 
+### Rounds of several groups
+
+(`Node::leader_index`, `node/read_index.rs`; `led_read_index`; `internal/read-index`.)
+
+With the control plane sharded, a request's access check takes a read index of root and of its
+session group (`api::credential` runs the two rounds at once), or of root and its organization's
+tenant group (`Node::org_fresh_from`). Each group has its own `ReadRounds` on each node.
+A node that does not lead a group asks its leader. Every round of every group used to be its own
+sealed request (`internal/system/index`, `internal/session/index`, `internal/tenant/index`). Now a
+round's request is queued for the leader's address. While no request to that leader is in flight,
+the queue goes at once as one `internal/read-index` naming every group in it, at most
+`MAX_READ_INDEXES`. Requests that arrive while one is in flight go together as the next.
+A queue of one still goes by the group's own route.
+A peer without `internal/read-index` (a release before it, through a rollout) answers `404`. The
+queue is then asked group by group, and so is that peer for `NO_BATCH_FOR`.
+The leader answers each group from a round of that group begun after the request arrived, so each
+index is as fresh as a request of its own would have named.
+A group's leader also shares its rounds with the peers asking it (`led_read_index`, behind the
+three per-group routes and `internal/read-index`), as `internal/app/index` does. Peers that ask
+together, and this node's own callers, take one confirmation.
+A node whose metrics say it does not lead answers from a round of its own before joining
+(`NotLeader` at once), so two nodes never wait on each other's rounds.
+`Node::leader_index_counts` counts the requests, the groups they asked for, and the groups no index
+came back for.
+Regressions: `read_indexes::a_follower_asks_one_leader_about_several_groups_in_one_request`,
+`read_indexes::a_peer_without_the_route_is_asked_group_by_group`.
+
 ### Strong views share their rounds
 
 (`Node::app_read_round`, `Node::app_round`, `ReadRounds::round`.)
@@ -198,13 +225,54 @@ the system group's: a view takes the answer of a round begun after it arrived, n
 under way (that round could predate a write the view must see), so it stays linearizable.
 A leader answering `internal/app/index` shares its rounds the same way, across the replicas
 asking.
-No lease: every view waits for a round of its own or one it joined.
+Without a lease (below), every view waits for a round of its own or one it joined.
 `Node::app_read_rounds` counts the rounds; with 32 strong views sent together, through the leader
 or through a follower, they are fewer than 32 (`strong_reads::strong_views_sent_together_share_read_index_rounds`;
 32 without the sharing).
 Strong views of one kv app on 3 nodes (one 4-core machine, `request_latency --readers`): 3,425–3,468
 views/s through the leader at 64 readers before, 5,507–5,527 after; 2,915–3,008 through a follower
 before, 5,043–5,148 after; one reader unchanged.
+
+### Strong views use a lease
+
+(`calimero_log::Group::set_read_lease`, `Group::read_strong`, `Config::app_read_lease`,
+`--app-read-lease`.)
+
+A leader that confirmed its leadership with a majority at time T serves strong reads with no
+further round until T + lease: it reads at its own commit index (taken from its Raft core then, so
+every write committed before the read arrived is in it) once it applied that far.
+The lease is the shortest election timeout less a margin (a tenth of it, at least 50 ms), measured
+from before the round began on the leader's monotonic clock.
+It holds because openraft's followers refuse to vote while they heard from their leader within the
+longest election timeout (its leader lease), so no other leader can be elected before T + lease,
+and a leader cut off stops serving from its lease before a new one can commit anything.
+It is dropped at once on a new term, on losing the lead or on a membership change.
+Two things it rests on, and how each is kept:
+
+- **A restarted follower still refuses.** openraft 0.9 reloads a follower's stored vote with the time
+  it loaded it, so a follower that restarts refuses to vote for the longest election timeout as a
+  running one does (`a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run`
+  guards that behaviour across openraft upgrades).
+- **Clocks run at one rate.** Only the rate matters, not the time of day, and of every voter's clock:
+  the leader's times its lease, each follower's times its refusal to vote. A TDX guest whose clock
+  source is the CPU's own counter (`tsc`) runs at a rate its host cannot change; one on a
+  paravirtual clock (`kvm-clock`) runs at the host's. So `--app-read-lease auto` (the default) turns
+  leases on only while every registered node reports `tsc`
+  (`/sys/devices/system/clocksource/clocksource0/current_clocksource`, asked through
+  `internal/clock` every minute; a node that does not answer counts as not `tsc`); `on` and `off`
+  decide for the operator.
+
+It turns on once the logged cluster version brings `appReadLease` (every node then answers
+`internal/clock`; `Node::app_read_lease_now`, applied as each app group starts and on every
+reconcile).
+Only app groups use it: the system family keeps a round per read (the access check's own
+`--sys-read-lease-ms` is a separate, unbounded trade-off).
+A follower's strong view still asks the leader for a read index, which a leader with a lease
+answers at once.
+Regressions (`crates/log/tests/lease.rs`): `a_cut_off_leader_serves_strong_reads_only_while_its_lease_holds`
+(and refuses at once with leases off), `a_deposed_leader_never_answers_with_a_value_a_new_leader_overwrote`
+(red with a lease ten times the election timeout: the old leader answered the overwritten value),
+`a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run`.
 
 ### Access is judged fresh
 
