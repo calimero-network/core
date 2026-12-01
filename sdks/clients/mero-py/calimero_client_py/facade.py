@@ -71,6 +71,8 @@ from .openapi.api.apps import app_origin_add as _app_origin_add
 from .openapi.api.apps import app_origin_remove as _app_origin_remove
 from .openapi.api.apps import app_origins as _app_origins
 from .openapi.api.apps import app_outbound_log as _app_outbound_log
+from .openapi.api.apps import app_pipeline_settings as _app_pipeline_settings
+from .openapi.api.apps import app_pipeline_settings_set as _app_pipeline_settings_set
 from .openapi.api.apps import app_policy as _app_policy
 from .openapi.api.apps import app_policy_set as _app_policy_set
 from .openapi.api.apps import app_run as _app_run
@@ -302,6 +304,7 @@ from .openapi.models import AppMethodBody
 from .openapi.models import AppMoveBody
 from .openapi.models import AppOriginAddBody
 from .openapi.models import AppOriginRemoveBody
+from .openapi.models import AppPipelineSettingsSetBody
 from .openapi.models import AppSecretSetBody
 from .openapi.models import AppSetEgressBody
 from .openapi.models import AppTransferBody
@@ -628,6 +631,19 @@ _PIPELINE_RECEIPT_RECEIPT = Operation(
     "pipeline_receipt_receipt",
     body="none",
     answer="json",
+)
+_APP_PIPELINE_SETTINGS = Operation(
+    _app_pipeline_settings,
+    "app_pipeline_settings",
+    body="none",
+    answer="json",
+)
+_APP_PIPELINE_SETTINGS_SET = Operation(
+    _app_pipeline_settings_set,
+    "app_pipeline_settings_set",
+    body=AppPipelineSettingsSetBody,
+    answer="json",
+    confirm=True,
 )
 _PIPELINES_CANCEL = Operation(
     _pipelines_cancel,
@@ -1635,6 +1651,42 @@ class Apps(Group):
             ),
             {"version": version},
             None,
+        )
+
+    def pipeline_settings(self, *, app):
+        """An app's pipeline settings (`GET /apps/{app}/pipeline-settings`, `app_pipeline_settings`).
+
+        `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+
+        Returns: PipelineSettings
+        """
+        return self._run(_APP_PIPELINE_SETTINGS, (app,), {}, None)
+
+    def pipeline_settings_set(self, *, app, result_days, confirm=None):
+        """Set how long an app's pipeline results are kept (`PUT /apps/{app}/pipeline-settings`, `app_pipeline_settings_set`).
+
+        Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            app: path
+            result_days: body `resultDays`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: PipelineSettingsSet
+        """
+        return self._run(
+            _APP_PIPELINE_SETTINGS_SET,
+            (app,),
+            {},
+            {"resultDays": result_days},
+            confirm=confirm,
         )
 
     def pipelines_cancel(self, *, app, run):

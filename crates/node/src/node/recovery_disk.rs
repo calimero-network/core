@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use eyre::Result as EyreResult;
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 use super::Node;
 use crate::recovery_disk::{self as disk, Kind, NodeSigner, Subject};
@@ -83,10 +84,24 @@ pub fn segments_of_row(row: &calimero_log::PortableRow) -> EyreResult<Vec<String
         {
             let record = serde_json::from_slice::<BlobRecord>(value)
                 .map_err(|e| eyre::eyre!("blob record {} does not read: {e}", hex::encode(key)))?;
-            Ok(record.file.map(|f| f.segments).unwrap_or_default())
+            Ok(record
+                .file
+                .filter(|f| f.scope.is_none())
+                .map(|f| f.segments)
+                .unwrap_or_default())
         }
         _ => Ok(Vec::new()),
     }
+}
+
+/// Whether a recovery file carries `row`: every row but a run scope, so a restored run-scoped
+/// file reads as lost, as its bytes are not on the disk either.
+#[must_use]
+pub fn on_disk(row: &calimero_log::PortableRow) -> bool {
+    !matches!(
+        row,
+        calimero_log::PortableRow::Hidden { tag, .. } if *tag == crate::app::rows::CRUNSCOPE
+    )
 }
 
 /// What the writer keeps between passes.
@@ -145,6 +160,7 @@ impl Node {
             job_key: None,
             cluster_identity: None,
             interval: None,
+            scratch: None,
         };
         let v = serde_json::to_value(doc)?;
         let _set = self.recovery.attestation.set(v.clone());
@@ -234,7 +250,10 @@ impl Node {
             subject.index = index;
             let meta = disk::AppMeta {
                 record: serde_json::to_value(&app)?,
-                file_key: hex::encode(crate::backup::file_key(&self.cluster_key, &app_id)),
+                file_key: hex::encode(Zeroizing::new(crate::backup::file_key(
+                    &self.cluster_key,
+                    &app_id,
+                ))),
             };
             let cluster_key = self.cluster_key;
             let group = g.id();
@@ -246,7 +265,13 @@ impl Node {
                         group,
                         &snapshot_id,
                         &file,
-                        |r| disk::write_row(out, &r),
+                        |r| {
+                            if on_disk(&r) {
+                                disk::write_row(out, &r)
+                            } else {
+                                Ok(())
+                            }
+                        },
                     )
                 })
             })?;
@@ -261,6 +286,7 @@ impl Node {
                     .records
                     .values()
                     .filter_map(|r| r.file.as_ref())
+                    .filter(|f| f.scope.is_none())
                     .flat_map(|f| f.segments.clone())
                     .collect()
             });
@@ -458,5 +484,58 @@ mod segment_tests {
             open_segment(&[1; 32], &empty, &sealed_empty),
             Some(Vec::new())
         );
+    }
+
+    fn blob_row(scope: Option<&str>) -> calimero_log::PortableRow {
+        let record = crate::component::blobs::BlobRecord {
+            size: 1,
+            mime: String::new(),
+            refs: 0,
+            idle_since_ms: 0,
+            file: Some(crate::component::blobs::FileSeal {
+                sha256: calimero_log::Bytes(vec![9; 32]),
+                segments: vec![hex::encode([7; 32])],
+                output: false,
+                log: false,
+                held: false,
+                final_refs: 0,
+                uploader: None,
+                scope: scope.map(str::to_owned),
+                public: None,
+                content_type: None,
+            }),
+            charged: false,
+            epoch: 0,
+            metered: false,
+        };
+        calimero_log::PortableRow::Hidden {
+            tag: rows::CBLOB,
+            key: vec![1; 32],
+            value: serde_json::to_vec(&record).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_run_scope_is_not_written_to_a_recovery_file_and_every_other_row_is() {
+        let hidden = |tag| calimero_log::PortableRow::Hidden {
+            tag,
+            key: b"run-1".to_vec(),
+            value: b"v".to_vec(),
+        };
+        assert!(!on_disk(&hidden(rows::CRUNSCOPE)));
+        assert!(on_disk(&hidden(rows::CPIPE)));
+        assert!(on_disk(&hidden(rows::CBLOB)));
+        assert!(on_disk(&calimero_log::PortableRow::Plain {
+            key: b"h".to_vec(),
+            value: b"v".to_vec(),
+        }));
+    }
+
+    #[test]
+    fn a_run_scoped_file_has_no_segments_to_copy() {
+        assert_eq!(segments_of_row(&blob_row(None)).unwrap().len(), 1);
+        assert!(segments_of_row(&blob_row(Some("run-1")))
+            .unwrap()
+            .is_empty());
     }
 }

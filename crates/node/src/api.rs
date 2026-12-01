@@ -1687,6 +1687,7 @@ async fn attestation(
         job_key: None,
         cluster_identity: orchestrator.then(|| hex::encode(node.cluster_identity())),
         interval,
+        scratch: None,
     };
     Ok(Json(serde_json::to_value(doc).unwrap_or_default()))
 }

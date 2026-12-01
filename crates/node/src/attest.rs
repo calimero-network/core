@@ -760,6 +760,7 @@ mod tests {
             job_key: None,
             cluster_identity: None,
             interval: Some(proof),
+            scratch: None,
         };
         let policy = Policy {
             allow_mock: true,
@@ -843,6 +844,7 @@ mod tests {
                 job_key: None,
                 cluster_identity: None,
                 interval,
+                scratch: None,
             })
         }
 

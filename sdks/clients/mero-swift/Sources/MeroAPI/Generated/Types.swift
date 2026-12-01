@@ -493,6 +493,24 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/{run}/retry`.
     /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/retry/post(pipelines_retry)`.
     func pipelinesRetry(_ input: Operations.PipelinesRetry.Input) async throws -> Operations.PipelinesRetry.Output
+    /// An app's pipeline settings
+    ///
+    /// `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/pipeline-settings`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/get(app_pipeline_settings)`.
+    func appPipelineSettings(_ input: Operations.AppPipelineSettings.Input) async throws -> Operations.AppPipelineSettings.Output
+    /// Set how long an app's pipeline results are kept
+    ///
+    /// Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /apps/{app}/pipeline-settings`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/put(app_pipeline_settings_set)`.
+    func appPipelineSettingsSet(_ input: Operations.AppPipelineSettingsSet.Input) async throws -> Operations.AppPipelineSettingsSet.Output
     /// Estimate a pipeline run
     ///
     /// The owner and the organization's members. Runs, fuel and cost of a run of a pipeline the app's release registers, for `inputs` (file ids, only counted) or `counts`, not both; numbers as decimal strings.
@@ -2767,6 +2785,42 @@ extension APIProtocol {
         body: Operations.PipelinesRetry.Input.Body
     ) async throws -> Operations.PipelinesRetry.Output {
         try await pipelinesRetry(Operations.PipelinesRetry.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// An app's pipeline settings
+    ///
+    /// `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/pipeline-settings`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/get(app_pipeline_settings)`.
+    public func appPipelineSettings(
+        path: Operations.AppPipelineSettings.Input.Path,
+        headers: Operations.AppPipelineSettings.Input.Headers = .init()
+    ) async throws -> Operations.AppPipelineSettings.Output {
+        try await appPipelineSettings(Operations.AppPipelineSettings.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Set how long an app's pipeline results are kept
+    ///
+    /// Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /apps/{app}/pipeline-settings`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/put(app_pipeline_settings_set)`.
+    public func appPipelineSettingsSet(
+        path: Operations.AppPipelineSettingsSet.Input.Path,
+        headers: Operations.AppPipelineSettingsSet.Input.Headers = .init(),
+        body: Operations.AppPipelineSettingsSet.Input.Body
+    ) async throws -> Operations.AppPipelineSettingsSet.Output {
+        try await appPipelineSettingsSet(Operations.AppPipelineSettingsSet.Input(
             path: path,
             headers: headers,
             body: body
@@ -9202,6 +9256,48 @@ public enum Components {
                 case logs
             }
         }
+        /// `GET /apps/{app}/pipeline-settings`: the days a pipeline run's final outputs are held after it ends.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PipelineSettings`.
+        public struct PipelineSettings: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PipelineSettings/resultDays`.
+            public var resultDays: Swift.Int64
+            /// Creates a new `PipelineSettings`.
+            ///
+            /// - Parameters:
+            ///   - resultDays:
+            public init(resultDays: Swift.Int64) {
+                self.resultDays = resultDays
+            }
+            public enum CodingKeys: String, CodingKey {
+                case resultDays
+            }
+        }
+        /// What `PUT /apps/{app}/pipeline-settings` answers: the days and the app log's entry.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PipelineSettingsSet`.
+        public struct PipelineSettingsSet: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PipelineSettingsSet/resultDays`.
+            public var resultDays: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/PipelineSettingsSet/index`.
+            public var index: Swift.Int64
+            /// Creates a new `PipelineSettingsSet`.
+            ///
+            /// - Parameters:
+            ///   - resultDays:
+            ///   - index:
+            public init(
+                resultDays: Swift.Int64,
+                index: Swift.Int64
+            ) {
+                self.resultDays = resultDays
+                self.index = index
+            }
+            public enum CodingKeys: String, CodingKey {
+                case resultDays
+                case index
+            }
+        }
         /// What `DELETE /apps/{app}/secrets/{name}` answers: the app log's entry.
         ///
         /// - Remark: Generated from `#/components/schemas/SecretCleared`.
@@ -13884,7 +13980,7 @@ public enum Components {
                 case profile
             }
         }
-        /// A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` only from a job node, never from this API.
+        /// A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, or `memory`) only from a job node, never from this API.
         ///
         /// - Remark: Generated from `#/components/schemas/AttestationDoc`.
         public struct AttestationDoc: Codable, Hashable, Sendable {
@@ -13916,6 +14012,8 @@ public enum Components {
             public var clusterIdentity: Swift.String?
             /// - Remark: Generated from `#/components/schemas/AttestationDoc/interval`.
             public var interval: Components.Schemas.IntervalProof?
+            /// - Remark: Generated from `#/components/schemas/AttestationDoc/scratch`.
+            public var scratch: Swift.String?
             /// Creates a new `AttestationDoc`.
             ///
             /// - Parameters:
@@ -13933,6 +14031,7 @@ public enum Components {
             ///   - jobKey:
             ///   - clusterIdentity:
             ///   - interval:
+            ///   - scratch:
             public init(
                 quote: Swift.String,
                 transportKey: Swift.String,
@@ -13947,7 +14046,8 @@ public enum Components {
                 kms: Components.Schemas.KmsKeys? = nil,
                 jobKey: Swift.String? = nil,
                 clusterIdentity: Swift.String? = nil,
-                interval: Components.Schemas.IntervalProof? = nil
+                interval: Components.Schemas.IntervalProof? = nil,
+                scratch: Swift.String? = nil
             ) {
                 self.quote = quote
                 self.transportKey = transportKey
@@ -13963,6 +14063,7 @@ public enum Components {
                 self.jobKey = jobKey
                 self.clusterIdentity = clusterIdentity
                 self.interval = interval
+                self.scratch = scratch
             }
             public enum CodingKeys: String, CodingKey {
                 case quote
@@ -13979,6 +14080,7 @@ public enum Components {
                 case jobKey
                 case clusterIdentity
                 case interval
+                case scratch
             }
         }
         /// With `form=interval`: the node's interval key (Ed25519, hex) that its quote binds, the quote's own nonce (hex) and when it was made (Unix seconds), and that key's signature (hex) over the request's nonce, app hash and transport key.
@@ -29651,6 +29753,302 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.PipelinesRetry.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// An app's pipeline settings
+    ///
+    /// `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/pipeline-settings`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/get(app_pipeline_settings)`.
+    public enum AppPipelineSettings {
+        public static let id: Swift.String = "app_pipeline_settings"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/GET/path/app`.
+                public var app: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                public init(app: Swift.String) {
+                    self.app = app
+                }
+            }
+            public var path: Operations.AppPipelineSettings.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppPipelineSettings.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppPipelineSettings.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.AppPipelineSettings.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.AppPipelineSettings.Input.Path,
+                headers: Operations.AppPipelineSettings.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PipelineSettings)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PipelineSettings {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AppPipelineSettings.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AppPipelineSettings.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/get(app_pipeline_settings)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.AppPipelineSettings.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.AppPipelineSettings.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Set how long an app's pipeline results are kept
+    ///
+    /// Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /apps/{app}/pipeline-settings`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/put(app_pipeline_settings_set)`.
+    public enum AppPipelineSettingsSet {
+        public static let id: Swift.String = "app_pipeline_settings_set"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/path/app`.
+                public var app: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                public init(app: Swift.String) {
+                    self.app = app
+                }
+            }
+            public var path: Operations.AppPipelineSettingsSet.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppPipelineSettingsSet.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppPipelineSettingsSet.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.AppPipelineSettingsSet.Input.Headers
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/requestBody/json/resultDays`.
+                    public var resultDays: Swift.Int64
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - resultDays:
+                    ///   - confirm:
+                    public init(
+                        resultDays: Swift.Int64,
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.resultDays = resultDays
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case resultDays
+                        case confirm
+                    }
+                }
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/requestBody/content/application\/json`.
+                case json(Operations.AppPipelineSettingsSet.Input.Body.JsonPayload)
+            }
+            public var body: Operations.AppPipelineSettingsSet.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.AppPipelineSettingsSet.Input.Path,
+                headers: Operations.AppPipelineSettingsSet.Input.Headers = .init(),
+                body: Operations.AppPipelineSettingsSet.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-settings/PUT/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PipelineSettingsSet)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PipelineSettingsSet {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AppPipelineSettingsSet.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AppPipelineSettingsSet.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/put(app_pipeline_settings_set)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.AppPipelineSettingsSet.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.AppPipelineSettingsSet.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):
