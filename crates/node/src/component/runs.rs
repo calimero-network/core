@@ -250,7 +250,8 @@ pub enum FailedReason {
     Lost,
     /// Acquiring a place was refused for good before any attempt.
     Refused,
-    /// No report by the deadline.
+    /// No report by the deadline, or every attempt ran until its wall cap (each job node
+    /// signed what its attempt used, which is charged; the final carries none of it).
     Timeout,
     /// The outputs would pass the payer's stored-file quota.
     Quota,
@@ -269,6 +270,8 @@ impl From<FailReason> for FailedReason {
             FailReason::AppError => Self::AppError,
             FailReason::Integrity => Self::Integrity,
             FailReason::Cancelled => Self::Cancelled,
+            // Never a final's own reason (the leader ends such a run itself), but the same word.
+            FailReason::Timeout => Self::Timeout,
         }
     }
 }

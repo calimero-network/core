@@ -1687,12 +1687,16 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
     }
 }
 
+/// Every attempt of a run that outlasts its wall clock is retried; once they are spent the run
+/// ends `timeout` (each job node signed its attempt ran until the cap), not `lost`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_run_that_outlasts_its_wall_clock_is_retried_and_ends_lost_not_timed_out() {
+async fn a_run_that_outlasts_its_wall_clock_is_retried_and_ends_timed_out() {
     let rig = Rig::start(&[JOB_A]).await;
     let run = rig.begin("startRun", json!({ "method": "spin" })).await;
     let rec = until_ended(&rig, &run, 120).await;
-    assert_eq!(rec.final_.unwrap().outcome, failed(FailedReason::Lost));
+    let end = rec.final_.unwrap();
+    assert_eq!(end.outcome, failed(FailedReason::Timeout));
+    assert_eq!(end.usage, ReportUsage::default(), "a leader's final");
     assert_eq!(rec.attempts.len(), 3, "every attempt was spent");
 }
 
@@ -3051,5 +3055,24 @@ async fn a_run_whose_leader_changed_before_its_final_landed_is_billed_once() {
     let (signed, reports) = rig.signed(&run);
     assert_eq!(reports, 1);
     assert_eq!(rec.final_.unwrap().usage, signed);
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}
+
+/// Each attempt that runs until its wall cap is billed what its job node signed it used, once:
+/// three attempts, three signed reports, their sum billed, one compute call, and nothing
+/// unaccounted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn every_attempt_that_hits_its_wall_cap_is_billed_what_its_job_node_signed() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let run = rig.begin("startRun", json!({ "method": "spin" })).await;
+    let rec = until_ended(&rig, &run, 120).await;
+    assert_eq!(
+        rec.final_.as_ref().unwrap().outcome,
+        failed(FailedReason::Timeout)
+    );
+    let (signed, reports) = rig.signed(&run);
+    assert_eq!(reports, 3, "one signed report per attempt");
+    assert_ne!(signed.fuel, 0);
+    assert_ne!(signed.cpu_micros, 0);
     rig.billed_exactly(Billed::of(signed, 1, 0)).await;
 }

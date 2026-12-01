@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use calimero_app_engine_wasmtime::{ending_of, ComputeRun, Ending, Reason};
 use calimero_app_host::{
     ComputeCaps, FileError, FileInfo, FileRead, FileWrite, Files, NewFile, Outcome, Progress,
-    ReadError, Status, NO_SUCH_FILE,
+    ReadError, Status, TrapKind, NO_SUCH_FILE,
 };
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tracing::warn;
@@ -42,8 +42,19 @@ pub(super) enum Verdict {
 }
 
 /// Maps an outcome to what is reported, by what happened and never by its text. An input that
-/// does not open during a run, and a wall clock that ran out, are the node's: the attempt is lost.
+/// does not open during a run is the node's: the attempt is lost. A wall clock that ran out is
+/// reported as failed with `Timeout`, so the usage it signs is charged; its leader still retries
+/// it like a lost attempt.
 pub(super) fn classify(status: &Status) -> Verdict {
+    if matches!(
+        status,
+        Status::Trap {
+            kind: TrapKind::Timeout,
+            ..
+        }
+    ) {
+        return Verdict::Failed(FailReason::Timeout);
+    }
     match ending_of(status) {
         Ending::Done => Verdict::Done,
         Ending::Lost => Verdict::Lost,
@@ -542,7 +553,6 @@ fn remove_files(dir: &Path, keep_outputs: bool) {
 mod tests {
     use calimero_app_host::Abi;
     use calimero_app_host::Prepared;
-    use calimero_app_host::TrapKind;
 
     use super::*;
     use crate::job_wire::sample_assignment;
@@ -603,7 +613,7 @@ mod tests {
         let cases = [
             (TrapKind::OutOfFuel, Verdict::Failed(FailReason::Fuel)),
             (TrapKind::OutOfMemory, Verdict::Failed(FailReason::Memory)),
-            (TrapKind::Timeout, Verdict::Lost),
+            (TrapKind::Timeout, Verdict::Failed(FailReason::Timeout)),
             (TrapKind::Cancelled, Verdict::Failed(FailReason::Cancelled)),
             (TrapKind::Unavailable, Verdict::Lost),
             (TrapKind::StackOverflow, Verdict::Failed(FailReason::Trap)),

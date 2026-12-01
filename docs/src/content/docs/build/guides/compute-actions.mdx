@@ -276,7 +276,8 @@ The numbers are in [Limits](/protocol/limits/) and the chapter's [limits table](
 What to expect:
 
 - A run has at most 3 attempts.
-  A node that goes silent, or a wall clock that runs out, loses the attempt and the run restarts on another job node, then ends `failed` with reason `lost` when the attempts are spent.
+  A node that goes silent loses the attempt and the run restarts on another job node, then ends `failed` with reason `lost` when the attempts are spent.
+  A wall clock that runs out restarts the run on another job node too, but each such attempt is billed what it used; if the last attempt runs out as well, the run ends `failed` with reason `timeout`.
 - Running out of `fuel` or `memory` is the app's failure: the run ends `failed` at once with that reason, and no output is registered.
 - Your result method sees every ending: `status` and `reason` tell it which.
   The reasons are listed in [One run's life](/protocol/compute-actions/#one-runs-life).

@@ -280,7 +280,8 @@ pub enum ReportStatus {
 }
 
 /// Why a run failed: the app's own doing, never the node's (a node-local failure is a lost
-/// attempt and is not reported).
+/// attempt and is not reported), or `Timeout`, an attempt that ran until its wall cap, reported
+/// so that what it used is charged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FailReason {
@@ -290,6 +291,11 @@ pub enum FailReason {
     AppError,
     Integrity,
     Cancelled,
+    /// The attempt ran until its wall cap. The leader charges the usage it signs and treats the
+    /// attempt as lost (retried, `timeout` once every attempt is spent); it never ends a run
+    /// from such a report, so the report is never in a final entry. An earlier leader cannot
+    /// decode it and reads the attempt as lost, as before.
+    Timeout,
 }
 
 impl FailReason {
@@ -303,6 +309,7 @@ impl FailReason {
             Self::AppError => "app-error",
             Self::Integrity => "integrity",
             Self::Cancelled => "cancelled",
+            Self::Timeout => "timeout",
         }
     }
 }
@@ -710,6 +717,7 @@ mod tests {
             FailReason::AppError,
             FailReason::Integrity,
             FailReason::Cancelled,
+            FailReason::Timeout,
         ];
         let mut messages = Vec::new();
         for reason in reasons {

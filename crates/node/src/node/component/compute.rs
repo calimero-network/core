@@ -128,6 +128,9 @@ pub(super) struct Watch {
     /// the leader warned about it.
     no_capacity_since: Option<Duration>,
     warned_no_capacity: bool,
+    /// This attempt's job node signed that it ran until its wall cap: what it used is noted
+    /// for the meter, and the run ends `timeout`, not `lost`, if it was the last attempt.
+    wall_capped: bool,
 }
 
 impl Watch {
@@ -154,6 +157,7 @@ impl Watch {
             waiting_since: None,
             no_capacity_since: None,
             warned_no_capacity: false,
+            wall_capped: false,
         }
     }
 
@@ -1288,7 +1292,9 @@ impl Drive<'_> {
         self.lost(attempt, watch).await;
     }
 
-    /// The attempt is lost (not charged): another job node takes the next one, or the run ends.
+    /// The attempt is lost: another job node takes the next one, or the run ends. Charged only
+    /// when its job node signed what it used (an attempt that ran until its wall cap, noted in
+    /// the ledger by `finish`); the run then ends `timeout` rather than `lost`.
     async fn lost(&self, attempt: &Attempt, watch: &mut Watch) {
         self.node.forget_job(attempt.node);
         if self.rec.cancel_requested {
@@ -1296,7 +1302,12 @@ impl Drive<'_> {
         } else if self.rec.attempts.len() < usize::try_from(MAX_ATTEMPTS).unwrap_or(usize::MAX) {
             let _placed = self.assign(&[attempt.node], watch).await;
         } else {
-            let plan = FinalPlan::failed(self.rec, FailedReason::Lost);
+            let reason = if watch.wall_capped && watch.attempt == attempt.attempt {
+                FailedReason::Timeout
+            } else {
+                FailedReason::Lost
+            };
+            let plan = FinalPlan::failed(self.rec, reason);
             self.end(&plan, watch).await;
         }
     }
