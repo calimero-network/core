@@ -2023,22 +2023,19 @@ impl Node {
     }
 
     /// Bring root and every session group this node hosts up to its committed
-    /// state, each by a round of its own: what an account's session list reads,
-    /// so a session ended through another node a moment ago is not listed.
-    pub(crate) async fn sessions_fresh(&self) {
+    /// state (leased rounds, as every freshness call): what an account's session
+    /// list reads. `false` when any could not be reached.
+    pub(crate) async fn sessions_fresh(&self) -> bool {
         let groups: Vec<u32> = self
             .hosted_sessions_by_shard()
             .into_iter()
             .map(|(k, _)| k)
             .collect();
-        let _rounds = tokio::join!(
-            self.sys_fresh_with(Duration::ZERO),
-            futures_util::future::join_all(
-                groups
-                    .into_iter()
-                    .map(|k| self.session_group_fresh_with(k, Duration::ZERO)),
-            ),
+        let (root, sessions) = tokio::join!(
+            self.sys_fresh(),
+            futures_util::future::join_all(groups.into_iter().map(|k| self.session_group_fresh(k))),
         );
+        root && sessions.into_iter().all(|fresh| fresh)
     }
 
     /// Bring session `session`'s state up to its group's committed state
@@ -2165,6 +2162,24 @@ impl Node {
         }
         self.tenant_fresh_with(org, self.config.sys_read_lease)
             .await
+    }
+
+    /// Root, and organization `org`'s tenant group when given, caught up to their
+    /// leaders, or `503`: for a decision that fails open on a replica that lags (an
+    /// organization it lacks reads as unrestricted).
+    pub(crate) async fn require_fresh(&self, org: Option<&str>) -> Result<(), ApiError> {
+        let root = self.sys_fresh().await;
+        let tenant = match org {
+            Some(org) => self.org_fresh(org).await,
+            None => true,
+        };
+        if root && tenant {
+            Ok(())
+        } else {
+            Err(ApiError::unavailable(
+                "this node could not catch up with the cluster; try again",
+            ))
+        }
     }
 
     /// [`Node::sys_fresh_from`] and [`Node::org_fresh`] together: a request about

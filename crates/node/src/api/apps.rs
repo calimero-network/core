@@ -558,6 +558,8 @@ async fn create_instance(
     body: CreateAppBody,
     depth: usize,
 ) -> Result<Value, ApiError> {
+    // Release visibility, publisher and membership are read below: not from a lagging replica.
+    node.require_fresh(None).await?;
     let now = now_secs();
     let (bundle, compute_bundle, release) = match (&body.deployment, &body.unit_release) {
         // A unit's member: the release `unit_members` chose, nothing else.
@@ -629,10 +631,8 @@ async fn create_instance(
         (Some(org), 1..) => org.clone(),
         _ => instance_org(node, &owner, &body, release.as_ref()).await?,
     };
-    // An organization made a moment ago (or approvals changed) may not be in this replica yet,
-    // and an org it lacks reads as unrestricted: place the app on none it did not approve.
-    let _caught_up = node.sys_fresh().await;
-    let _org_fresh = node.org_fresh(&org).await;
+    // The organization's approvals, as of now: a replica without them reads as unrestricted.
+    node.require_fresh(Some(&org)).await?;
     // Past a release deadline the app's approver has not met, no new app;
     // `CreateApp` asks again at the same time.
     if let Some(stall) = node.sys(|s| {
@@ -1581,6 +1581,7 @@ async fn app_move(
         let refused = ApiError::forbidden(crate::system::ONLY_MANAGERS_MOVE);
         return Err(hidden_from(&node, &app, Some(&actor), refused));
     }
+    node.require_fresh(Some(&body.to_org)).await?;
     let to_org = node.org_of(&body.to_org);
     if !node.sys(|s| s.is_org_admin(to_org.as_ref(), &actor)) {
         return Err(ApiError::forbidden(crate::system::ONLY_ADMINS_MOVE_IN));
