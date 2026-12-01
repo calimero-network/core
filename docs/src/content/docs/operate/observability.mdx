@@ -150,8 +150,10 @@ directly, the same value as `org`. A transfer to another payer starts a new
 series from zero. No other label exists.
 
 **Cardinality.** `org` and `developer` each have one value per app at a time,
-so they add no series: a node exports at most 12 `calimero_app_*` series per
-app it runs or hosts (below), whatever the number of developers.
+so they add no series: a node exports at most 13 `calimero_app_*` series per
+app it runs or hosts (below), whatever the number of developers: 4 call kinds,
+CPU, memory, 4 compute (CPU, GiB-seconds, fuel, unaccounted attempts), outbound
+requests, state and blobs.
 
 **Where a run is counted.** On the node that ran the WASM, once:
 
@@ -172,7 +174,7 @@ not sum them).
 **Series per app.** A counter's series appears once it counts something, and
 `calimero_app_blob_bytes` once the app holds a blob, so an app that takes
 mutations and views costs 5 series on each node that runs or hosts it
-(`mutation`, `view`, CPU, memory, state bytes) and up to 12 with blobs,
+(`mutation`, `view`, CPU, memory, state bytes) and up to 13 with blobs,
 follow-ups, outbound requests and compute runs. An app's series leave the node's output once
 it is deleted or its replica moves off the node.
 
