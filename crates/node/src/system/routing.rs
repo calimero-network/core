@@ -139,7 +139,7 @@ mod tests {
             let _prev = state.apps.insert(a.app_id.clone(), a);
         }
         let mut m = SystemMachine::default();
-        m.restore(&serde_json::to_vec(&state).unwrap()).unwrap();
+        m.restore(&crate::stored::row(&state).unwrap()).unwrap();
         m
     }
 
@@ -210,7 +210,7 @@ mod tests {
         .unwrap();
         let group = engine.group_state(1);
         let mut tx = calimero_log::StateTx::new(&group);
-        let entry = serde_json::to_vec(&SystemCmd::RequireSessionProofs).unwrap();
+        let entry = crate::system::encode_cmd(&SystemCmd::RequireSessionProofs).unwrap();
         let _out = m.apply(5, &entry, &mut tx);
         assert!(m.app_of_group(2).is_none());
         assert_eq!(m.app_of_group(99).unwrap().app_id, "app-000000");
@@ -221,7 +221,7 @@ mod tests {
         assert_eq!(m.routing.builds.load(Ordering::Relaxed), 2);
 
         // A snapshot restored over it.
-        m.restore(&serde_json::to_vec(&machine(3).state).unwrap())
+        m.restore(&crate::stored::row(&machine(3).state).unwrap())
             .unwrap();
         assert_eq!(m.app_of_group(2).unwrap().app_id, "app-000000");
         assert!(m.app_of_group(99).is_none());

@@ -29,6 +29,7 @@ members = [
     "./crates/app-wit",
     "./crates/build-utils",
     "./crates/bundle",
+    "./crates/cbor",
     "./crates/git-hooks",
     "./crates/primitives",
     "./crates/search",
@@ -167,6 +168,7 @@ calimero-sdk = { path = "./crates/sdk" }
 calimero-sdk-macros = { path = "./crates/sdk-macros" }
 calimero-build-utils = { path = "./crates/build-utils" }
 calimero-bundle = { path = "./crates/bundle" }
+calimero-cbor = { path = "./crates/cbor" }
 calimero-outbound = { path = "./crates/outbound" }
 calimero-pipeline = { path = "./crates/pipeline" }
 calimero-primitives = { path = "./crates/primitives" }

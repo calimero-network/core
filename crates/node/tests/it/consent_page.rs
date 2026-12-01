@@ -98,6 +98,7 @@ fn release_of(
         lineage: None,
         services: None,
         pipelines: Vec::new(),
+        recipes: Vec::new(),
         signature: None,
     };
     let mut manifest = serde_json::to_value(&manifest).unwrap();
@@ -470,7 +471,7 @@ async fn an_app_asks_and_the_person_approves_on_the_nodes_page() {
     );
     let home = alice.get(&format!("apps/{app}")).await.unwrap()["org"].clone();
     assert!(home.is_string(), "{home}");
-    let expected = json!({
+    let mut expected = json!({
         "kind": "upgrade",
         "status": "pending",
         "decidedAt": null,
@@ -581,6 +582,9 @@ async fn an_app_asks_and_the_person_approves_on_the_nodes_page() {
             "minRuntimeVersion": { "from": "0.1.0", "to": "0.1.0" },
         },
     });
+    // Neither release's page connects anywhere else (`frontend.connect`); set apart
+    // from the literal above, which is at `json!`'s recursion limit.
+    expected["upgrade"]["frontend"]["connect"] = json!({ "added": [], "removed": [], "kept": [] });
     assert_eq!(
         snapshot,
         expected,
@@ -2255,6 +2259,44 @@ impl Server {
     async fn invites_until(&self, done: impl Fn(&Value) -> bool) -> Value {
         get_until(&self.alice, &format!("orgs/{}/invites", self.org), done).await
     }
+}
+
+/// A page approved through a node whose system group cannot catch up is refused (503): the
+/// facts it counted are judged as of now or not at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_approval_on_a_node_that_cannot_catch_up_is_refused() {
+    let mut s = Server::start().await;
+    let node = &s.c.nodes[1].as_ref().unwrap().node;
+    // The pages are on node 1: keep it from leading root, so holding it holds back no leader.
+    for _ in 0..30 {
+        if !node.system.status().is_leader {
+            break;
+        }
+        let _r = s.c.nodes[0]
+            .as_ref()
+            .unwrap()
+            .node
+            .system
+            .raft()
+            .trigger()
+            .elect()
+            .await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+    assert!(!node.system.status().is_leader, "node 1 still leads root");
+    let name = json!({ "org": s.org, "name": "hall" });
+    let made = ask(&s.alice_app, &s.back, "renameOrg", name).await.unwrap();
+    let page = Page::new(made["url"].as_str().unwrap());
+
+    let dir = node.config.data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+    let _dan = signed_up(&s.c, 0, "dan").await;
+    let (code, answer) = page.post("approve", json!({})).await;
+    assert_eq!(code, 503, "{answer}");
+
+    calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+    let ((code, done), _) = page.approve(&s.c, &mut s.alice_page).await;
+    assert_eq!(code, 200, "{done}");
 }
 
 /// A chat app's moderation, from its own frontend (package-bound sessions,

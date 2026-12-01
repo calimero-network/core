@@ -238,9 +238,8 @@ dependencies = [
 name = "calimero-app-host"
 version = "0.0.0"
 dependencies = [
- "base64",
  "calimero-app-wit",
- "ciborium",
+ "calimero-cbor",
  "hex",
  "rand 0.10.3",
  "rand_chacha 0.10.0",
@@ -282,6 +281,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "calimero-cbor"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "calimero-primitives"
 version = "0.0.0"
 dependencies = [
@@ -303,10 +310,10 @@ dependencies = [
  "calimero-app-engine-wasmtime",
  "calimero-app-host",
  "calimero-app-wit",
+ "calimero-cbor",
  "calimero-primitives",
  "calimero-sdk-macros",
  "calimero-search",
- "ciborium",
  "eyre",
  "hex",
  "rand 0.10.3",
@@ -334,8 +341,8 @@ dependencies = [
 name = "calimero-search"
 version = "0.0.0"
 dependencies = [
+ "calimero-cbor",
  "calimero-primitives",
- "ciborium",
  "eyre",
  "serde",
  "serde_json",
@@ -382,33 +389,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "ciborium"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42e69ffd6f0917f5c029256a24d0161db17cea3997d185db0d35926308770f0e"
-dependencies = [
- "ciborium-io",
- "ciborium-ll",
- "serde",
-]
-
-[[package]]
-name = "ciborium-io"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05afea1e0a06c9be33d539b876f1ce3692f4afea2cb41f740e7743225ed1c757"
-
-[[package]]
-name = "ciborium-ll"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57663b653d948a338bfb3eeba9bb2fd5fcfaecb9e199e87e1eda4d9e8b240fd9"
-dependencies = [
- "ciborium-io",
- "half",
 ]
 
 [[package]]
@@ -1087,17 +1067,6 @@ dependencies = [
  "hashbrown 0.16.1",
  "indexmap",
  "stable_deref_trait",
-]
-
-[[package]]
-name = "half"
-version = "2.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
-dependencies = [
- "cfg-if",
- "crunchy",
- "zerocopy",
 ]
 
 [[package]]

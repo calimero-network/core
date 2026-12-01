@@ -50,6 +50,7 @@ fn mpk(package: &str, version: &str, wasm: &[u8], key: &ed25519_dalek::SigningKe
         uses: None,
         services: None,
         pipelines: Vec::new(),
+        recipes: Vec::new(),
         signature: None,
     };
     let mut manifest = serde_json::to_value(&manifest).unwrap();

@@ -13,9 +13,8 @@ publish = false
 testing = ["dep:hex"]
 
 [dependencies]
-base64.workspace = true
 calimero-app-wit.workspace = true
-ciborium.workspace = true
+calimero-cbor.workspace = true
 hex = { workspace = true, optional = true }
 rand.workspace = true
 rand_chacha.workspace = true

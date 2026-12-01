@@ -417,6 +417,7 @@ fn manage_application_lets_a_member_upgrade_and_approve_outbound() {
         consent: serde_json::Value::Null,
         standings: Vec::new(),
         reads_version: None,
+        at_sign_in: None,
     };
     // An approval covers the whole organization, so a team-only grant
     // does not reach it.
@@ -540,6 +541,7 @@ fn check(g: &Governance) {
         consent: serde_json::Value::Null,
         standings: Vec::new(),
         reads_version: None,
+        at_sign_in: None,
     };
     let ops_outbound = m
         .run_authorized(outbound(ReleaseScope::Cluster, ""))
@@ -576,7 +578,7 @@ fn moving_a_team_to_the_top_survives_the_log() {
         close_drops_below: true,
     };
     let round = |cmd: &SystemCmd| -> SystemCmd {
-        serde_json::from_slice(&serde_json::to_vec(cmd).unwrap()).unwrap()
+        crate::system::decode_cmd(&crate::system::encode_cmd(cmd).unwrap()).unwrap()
     };
     assert!(matches!(
         round(&update(Some(None))),
@@ -1140,6 +1142,7 @@ fn an_outbound_approval_takes_the_newest_release_its_approver_reads() {
         consent: Value::Null,
         standings: Vec::new(),
         reads_version: None,
+        at_sign_in: None,
     };
     let mut old = SystemMachine {
         state: m.state.clone(),
@@ -1283,6 +1286,7 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
             installers: BTreeSet::new(),
             upgrades: UpgradeAuthority::Owner,
             lineage: calimero_bundle::Lineage::Free,
+            frontend_connect: Vec::new(),
             min_runtime_version: None,
             instance_org: None,
             guests: None,
@@ -1395,6 +1399,7 @@ fn a_compute_release_is_charged_each_parts_own_size() {
             installers: BTreeSet::new(),
             upgrades: UpgradeAuthority::Owner,
             lineage: calimero_bundle::Lineage::Free,
+            frontend_connect: Vec::new(),
             min_runtime_version: None,
             instance_org: None,
             guests: None,
@@ -1442,6 +1447,7 @@ fn a_release_whose_compute_component_an_app_still_uses_is_not_uninstalled() {
             installers: BTreeSet::new(),
             upgrades: UpgradeAuthority::Owner,
             lineage: calimero_bundle::Lineage::Free,
+            frontend_connect: Vec::new(),
             min_runtime_version: None,
             instance_org: None,
             guests: None,
@@ -2381,8 +2387,9 @@ fn a_sign_ins_refresh_token_needs_its_passkeys_assertion() {
         hash: hash.clone(),
         record: record.clone(),
         consent,
+        then: Vec::new(),
     };
-    let args = super::sign_in_args(&hash, &record);
+    let args = super::sign_in_args(&hash, &record, &[]);
     // Bob's passkey does not sign alice in, nor does a record naming bob's
     // passkey take alice's assertion.
     let c = consent(&mut bob, "session", "__sign_in", &args);
@@ -2395,6 +2402,7 @@ fn a_sign_ins_refresh_token_needs_its_passkeys_assertion() {
             hash: hash.clone(),
             record: bobs,
             consent: c,
+            then: Vec::new(),
         })
         .is_err());
     // An assertion over another token: refused.
@@ -2403,7 +2411,7 @@ fn a_sign_ins_refresh_token_needs_its_passkeys_assertion() {
         &mut alice,
         "session",
         "__sign_in",
-        &super::sign_in_args(&other_hash, &other),
+        &super::sign_in_args(&other_hash, &other, &[]),
     );
     assert!(m.run(create(c)).is_err());
     needs_consent(
@@ -2415,6 +2423,186 @@ fn a_sign_ins_refresh_token_needs_its_passkeys_assertion() {
         create,
     );
     assert_eq!(m.state.refresh[&hash].account, "alice");
+}
+
+const SIGN_IN_PREFIX: &str = "https://api.example.com/v1/"; // what package `p` declares
+
+/// `proven_cluster` with a package `p` whose release declares [`SIGN_IN_PREFIX`].
+fn cluster_with_outbound_package() -> (SystemMachine, Soft, Soft) {
+    let (mut m, alice, bob, _carol) = proven_cluster();
+    let _prev = m.state.packages.insert(
+        "p".into(),
+        serde_json::from_value(json!({
+            "name": "p", "signerId": "did:key:zP", "owner": "alice",
+            "versions": { "1.0.0": {
+                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "source": "upload",
+                "services": { "": "b1" }, "outbound": [SIGN_IN_PREFIX],
+                "installedBy": "alice", "installedAt": 0
+            } }
+        }))
+        .unwrap(),
+    );
+    (m, alice, bob)
+}
+
+/// A sign-in by `pk` for `account` whose passkey also approves `then`: its refresh token's
+/// command, and the consent the follow-ups reuse.
+fn sign_in_with(
+    pk: &mut Soft,
+    account: &str,
+    then: &[crate::types::SignInFollowUp],
+) -> (SystemCmd, Value) {
+    let (_token, hash, record) = refresh_token(account, &pk.credential_id(), "s1");
+    let args = super::sign_in_args(&hash, &record, then);
+    let c = consent(pk, "session", "__sign_in", &args);
+    let cmd = SystemCmd::CreateRefresh {
+        hash,
+        record,
+        consent: c.clone(),
+        then: then.to_vec(),
+    };
+    (cmd, c)
+}
+
+fn approve_at_sign_in(prefixes: &[&str]) -> crate::types::SignInFollowUp {
+    crate::types::SignInFollowUp::ApproveOutbound {
+        org: "org".into(),
+        new_org: None,
+        package: "p".into(),
+        prefixes: prefixes.iter().map(|p| (*p).to_owned()).collect(),
+        replace: false,
+    }
+}
+
+/// `SetOutboundApproval` of `prefixes` on `org` by `actor`, follow-up `at` of a sign-in.
+fn outbound_at_sign_in(prefixes: &[&str], actor: &str, consent: Value, at: usize) -> SystemCmd {
+    SystemCmd::SetOutboundApproval {
+        scope: ReleaseScope::Org { org: "org".into() },
+        package: "p".into(),
+        selection: calimero_primitives::outbound::OutboundSelection::Prefixes(
+            prefixes.iter().map(|p| (*p).to_owned()).collect(),
+        ),
+        replace: false,
+        actor: actor.into(),
+        consent,
+        standings: Vec::new(),
+        reads_version: None,
+        at_sign_in: Some(at),
+    }
+}
+
+/// One passkey assertion over a sign-in that states an outbound approval opens the session
+/// and approves exactly the prefixes it states, for the passkey's own account, once.
+#[test]
+fn one_sign_in_assertion_opens_the_session_and_approves_its_outbound_prefixes() {
+    let (mut m, mut alice, mut bob) = cluster_with_outbound_package();
+    let (sign_in, c) = sign_in_with(
+        &mut alice,
+        "alice",
+        &[approve_at_sign_in(&[SIGN_IN_PREFIX])],
+    );
+    let _ok = m.run(sign_in).unwrap();
+
+    let narrower = "https://api.example.com/v1/chat";
+    assert_eq!(
+        m.run(outbound_at_sign_in(&[narrower], "alice", c.clone(), 0)),
+        Err("the consent is for another change".into()),
+        "prefixes other than the signed ones"
+    );
+    assert_eq!(
+        m.run(outbound_at_sign_in(
+            &[SIGN_IN_PREFIX],
+            "alice",
+            c.clone(),
+            1
+        )),
+        Err("the consent is for another change".into()),
+        "a follow-up the sign-in did not state"
+    );
+    let (_, bobs) = sign_in_with(&mut bob, "bob", &[approve_at_sign_in(&[SIGN_IN_PREFIX])]);
+    assert!(
+        m.run(outbound_at_sign_in(&[SIGN_IN_PREFIX], "alice", bobs, 0))
+            .is_err(),
+        "another account's passkey"
+    );
+
+    let got = m
+        .run(outbound_at_sign_in(
+            &[SIGN_IN_PREFIX],
+            "alice",
+            c.clone(),
+            0,
+        ))
+        .unwrap();
+    assert_eq!(got["approval"]["prefixes"], json!([SIGN_IN_PREFIX]));
+    assert_eq!(
+        m.run(outbound_at_sign_in(&[SIGN_IN_PREFIX], "alice", c, 0)),
+        Err("that consent was used already".into()),
+        "the same assertion approves once"
+    );
+}
+
+/// A sign-in approves nothing it does not state, and its consent counts only as a
+/// sign-in's follow-up: a plain sign-in approves no prefix, a follow-up's command states
+/// which, and a sign-in logged without the `then` it signed opens no session.
+#[test]
+fn a_sign_in_consent_approves_only_the_follow_ups_it_states() {
+    let (mut m, mut alice, _bob) = cluster_with_outbound_package();
+    let (plain, c) = sign_in_with(&mut alice, "alice", &[]);
+    let _ok = m.run(plain).unwrap();
+    assert_eq!(
+        m.run(outbound_at_sign_in(&[SIGN_IN_PREFIX], "alice", c, 0)),
+        Err("the consent is for another change".into()),
+        "a sign-in with no then"
+    );
+
+    let (signed, c) = sign_in_with(
+        &mut alice,
+        "alice",
+        &[approve_at_sign_in(&[SIGN_IN_PREFIX])],
+    );
+    let mut not_at_sign_in = outbound_at_sign_in(&[SIGN_IN_PREFIX], "alice", c, 0);
+    if let SystemCmd::SetOutboundApproval { at_sign_in, .. } = &mut not_at_sign_in {
+        *at_sign_in = None;
+    }
+    assert_eq!(
+        m.run(not_at_sign_in),
+        Err("the consent is for another change".into()),
+        "a sign-in consent logged as the approval's own"
+    );
+    let SystemCmd::CreateRefresh {
+        hash,
+        record,
+        consent,
+        ..
+    } = signed
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        m.run(SystemCmd::CreateRefresh {
+            hash,
+            record,
+            consent,
+            then: Vec::new(),
+        }),
+        Err("the consent is for another change".into()),
+        "a session logged without the then its passkey signed"
+    );
+}
+
+/// A sign-in follow-up gives no authority the route would not: a member without
+/// organization-wide MANAGE_APPLICATION signs it and is refused where it applies.
+#[test]
+fn a_sign_in_follow_up_needs_manage_application_as_the_route_does() {
+    let (mut m, _alice, mut bob) = cluster_with_outbound_package();
+    let (sign_in, c) = sign_in_with(&mut bob, "bob", &[approve_at_sign_in(&[SIGN_IN_PREFIX])]);
+    let _ok = m.run(sign_in).unwrap();
+    assert_eq!(
+        m.run(outbound_at_sign_in(&[SIGN_IN_PREFIX], "bob", c, 0)),
+        Err("approving outbound hosts needs MANAGE_APPLICATION in the organization".into())
+    );
+    assert!(m.state.orgs["org"].outbound_approvals.is_empty());
 }
 
 /// Every sign-in's proof stayed in `used_proofs` for good, so
@@ -2433,12 +2621,13 @@ fn sign_in_proofs_are_forgotten_once_their_session_expires() {
             &mut alice,
             "session",
             "__sign_in",
-            &super::sign_in_args(&hash, &record),
+            &super::sign_in_args(&hash, &record, &[]),
         );
         let cmd = SystemCmd::CreateRefresh {
             hash,
             record,
             consent: c,
+            then: Vec::new(),
         };
         let used = super::authorize(&m.state, &cmd).unwrap().unwrap();
         let _ok = m.run(cmd.clone()).unwrap();
@@ -2577,13 +2766,14 @@ fn a_refresh_token_is_exchanged_with_its_own_key() {
         &mut alice,
         "session",
         "__sign_in",
-        &super::sign_in_args(&hash, &record),
+        &super::sign_in_args(&hash, &record, &[]),
     );
     let _ok = m
         .run(SystemCmd::CreateRefresh {
             hash: hash.clone(),
             record: record.clone(),
             consent: c,
+            then: Vec::new(),
         })
         .unwrap();
     let (next, next_hash, next_record) = refresh_token("alice", &alice.credential_id(), "s1");
@@ -2776,13 +2966,14 @@ fn passkey_and_session_times_come_from_their_entries() {
             &mut alice,
             "session",
             "__sign_in",
-            &super::sign_in_args(&hash, &record),
+            &super::sign_in_args(&hash, &record, &[]),
         );
         let _ok = m
             .run(SystemCmd::CreateRefresh {
                 hash: hash.clone(),
                 record,
                 consent: c,
+                then: Vec::new(),
             })
             .unwrap();
         (token, hash)
@@ -2931,13 +3122,14 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
                 alice,
                 "session",
                 "__sign_in",
-                &super::sign_in_args(&hash, &record),
+                &super::sign_in_args(&hash, &record, &[]),
             );
             let _ok = m
                 .run(SystemCmd::CreateRefresh {
                     hash,
                     record,
                     consent: c,
+                    then: Vec::new(),
                 })
                 .unwrap();
         };
@@ -7270,7 +7462,7 @@ fn finish_with(
             pk,
             "session",
             "__sign_in",
-            &super::sign_in_args(hash, record),
+            &super::sign_in_args(hash, record, &[]),
         ),
         revoke_api_keys: true,
     }
@@ -7451,13 +7643,14 @@ fn an_account_recovery_finishes_after_the_delay_with_the_new_passkey() {
         &mut alice,
         "session",
         "__sign_in",
-        &super::sign_in_args(&old_hash, &old),
+        &super::sign_in_args(&old_hash, &old, &[]),
     );
     let _ok = m
         .run(SystemCmd::CreateRefresh {
             hash: old_hash.clone(),
             record: old,
             consent: c,
+            then: Vec::new(),
         })
         .unwrap();
     let (code, key) = recovery_code();
@@ -7536,13 +7729,14 @@ fn an_account_recovery_finishes_after_the_delay_with_the_new_passkey() {
         &mut device,
         "session",
         "__sign_in",
-        &super::sign_in_args(&h5, &r5),
+        &super::sign_in_args(&h5, &r5, &[]),
     );
     let _ok = m
         .run(SystemCmd::CreateRefresh {
             hash: h5,
             record: r5,
             consent: c,
+            then: Vec::new(),
         })
         .unwrap();
 }
@@ -18054,4 +18248,198 @@ fn only_a_write_that_may_change_a_registry_moves_the_registries_epoch() {
         epoch,
         "a node registered kept the epoch"
     );
+}
+
+/// A passkey removed takes its site with it: the credential id, used again, is the cluster's own.
+#[test]
+fn a_removed_passkey_forgets_its_site() {
+    let mut m = instance_of_a_shared_bundle();
+    let rp = calimero_identity::RelyingParty {
+        id: "notes.example.com".into(),
+        origins: vec![NOTES.into()],
+        require_uv: false,
+    };
+    let mut creds = Vec::new();
+    for _ in 0..2 {
+        let challenge = calimero_identity::random::<32>();
+        let mut pk = Soft::new("notes.example.com", NOTES);
+        creds.push(
+            calimero_identity::verify_registration(&rp, &challenge, &pk.register(&challenge))
+                .unwrap(),
+        );
+    }
+    let alice = m.state.accounts.get_mut("alice").unwrap();
+    for c in &creds {
+        alice.passkeys.push(c.clone());
+        let _prev = alice.passkey_sites.insert(c.id.clone(), NOTES.into());
+        let _prev = m.state.credentials.insert(c.id.clone(), "alice".into());
+    }
+    let _ok = m
+        .run_unproven(SystemCmd::RemovePasskey {
+            account: "alice".into(),
+            credential_id: creds[0].id.clone(),
+            now: 1,
+            consent: Value::Null,
+        })
+        .unwrap();
+    let left: Vec<&String> = m.state.accounts["alice"].passkey_sites.keys().collect();
+    assert_eq!(left, [&creds[1].id]);
+}
+
+/// An import keeps each passkey's site as its slice carries it, and names the accounts whose
+/// sites this cluster does not hold. A slice written before they were kept brings its passkeys
+/// as they were, whatever origins the cluster holds.
+#[test]
+fn an_import_carries_its_passkeys_sites() {
+    use super::{BackupHolder, ImportedApp};
+    let old = lineage_fixture();
+    let holder = BackupHolder::Org("org".into());
+    let mut slice = old.state.holder_slice(&holder);
+    let rp = calimero_identity::RelyingParty {
+        id: "notes.example.com".into(),
+        origins: vec![NOTES.into()],
+        require_uv: false,
+    };
+    let challenge = calimero_identity::random::<32>();
+    let mut pk = Soft::new("notes.example.com", NOTES);
+    let cred =
+        calimero_identity::verify_registration(&rp, &challenge, &pk.register(&challenge)).unwrap();
+    let account = slice
+        .accounts
+        .first_mut()
+        .expect("the slice carries its people");
+    account.passkeys.push(cred.clone());
+    let site_name = format!("origin:r:{NOTES}");
+    account.passkey_sites = Some(std::collections::BTreeMap::from([(
+        cred.id.clone(),
+        site_name.clone(),
+    )]));
+    let id = account.account_id.clone();
+    let mut legacy = slice.clone();
+    legacy.accounts[0].passkey_sites = None;
+    let import = |slice: &super::HolderSlice| SystemCmd::ImportHolder {
+        holder: holder.clone(),
+        slice: Box::new(slice.clone()),
+        slice_sha256: "cd".repeat(32),
+        public_key: "ef".repeat(32),
+        seed: 1,
+        apps: vec![ImportedApp {
+            app_id: "kv".into(),
+            replicas: vec![1],
+            source: crate::types::RestoreSource {
+                name: "app-kv.rbak".into(),
+                sha256: "ab".repeat(32),
+                index: 9,
+            },
+        }],
+        at: 7,
+        proof: Value::Null,
+    };
+    let site = crate::origins::PackageOrigin {
+        package: "q".into(),
+        rp_id: "notes.example.com".into(),
+        added_by: "alice".into(),
+        added_at: 1,
+        served: false,
+        app: None,
+        registration: "r".into(),
+    };
+    let locked = json!([{ "account": id, "locked": 1, "kinds": ["origin"] }]);
+    for (slice, origins, want, answer) in [
+        (&slice, false, Some(site_name.as_str()), Some(&locked)),
+        (&slice, true, Some(site_name.as_str()), None),
+        (&legacy, false, None, None),
+        (&legacy, true, None, None),
+    ] {
+        let mut m = SystemMachine::default();
+        let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
+        register(&mut m, 1, "replica");
+        m.state.cluster_version = Some(
+            super::cluster_version::Feature::PasskeyScopes
+                .since()
+                .to_owned(),
+        );
+        if origins {
+            let _prev = m.state.package_origins.insert(NOTES.into(), site.clone());
+        }
+        let done = m.run_unproven(import(slice)).unwrap();
+        let kept = m.state.accounts[&id].passkey_sites.get(&cred.id);
+        assert_eq!(kept.map(String::as_str), want, "origins: {origins}");
+        assert_eq!(done.get("lockedPasskeys"), answer, "origins: {origins}");
+    }
+}
+
+/// A site grant admits the sessions opened under one of its own instance's origin
+/// registrations while it holds: no account, no package's own origin, no other instance's.
+#[test]
+fn a_site_grant_admits_its_own_instances_site_sessions_only() {
+    use crate::origins::SiteSession;
+    use crate::types::{Access, Grant};
+
+    let mut m = instance_of_a_shared_bundle();
+    let _ok = m.run_unproven(add_app_origin()).unwrap();
+    let mut other = m.state.apps["a"].clone();
+    other.app_id = "b".into();
+    other.access = Access::new(vec![Grant::Site]);
+    let _prev = m.state.apps.insert("b".into(), other);
+    let site = SiteSession {
+        origin: NOTES.into(),
+        package: Some("q".into()),
+        registration: "r".into(),
+    };
+    let reaches =
+        |m: &SystemMachine, site: &SiteSession| m.state.site_reaches(&m.state.apps["a"], site);
+    assert!(!reaches(&m, &site), "not granted yet");
+
+    m.state.apps.get_mut("a").unwrap().access = Access::new(vec![Grant::Site]);
+    assert!(reaches(&m, &site));
+    assert!(
+        !m.state.may_reach_self(&m.state.apps["a"], Some("bob")),
+        "no account"
+    );
+    assert!(
+        !m.state.site_reaches(&m.state.apps["b"], &site),
+        "another instance's"
+    );
+    for stale in [
+        SiteSession {
+            registration: "r2".into(),
+            ..site.clone()
+        },
+        SiteSession {
+            package: Some("p".into()),
+            ..site.clone()
+        },
+        SiteSession {
+            package: None,
+            ..site.clone()
+        },
+    ] {
+        assert!(!reaches(&m, &stale), "{stale:?}");
+    }
+
+    let _ok = m
+        .run_unproven(SystemCmd::RemoveAppOrigin {
+            app_id: "a".into(),
+            origin: NOTES.into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+        })
+        .unwrap();
+    assert!(!reaches(&m, &site), "the origin removed");
+}
+
+/// A grant list names its site grant once, as it does `anyone`.
+#[test]
+fn a_site_grant_is_listed_once() {
+    use crate::types::Grant;
+
+    let m = instance_of_a_shared_bundle();
+    let org = m.state.apps["a"].org.clone();
+    assert!(m.state.check_grants(&org, None, &[Grant::Site]).is_ok());
+    let refused = m
+        .state
+        .check_grants(&org, None, &[Grant::Site, Grant::Site])
+        .unwrap_err();
+    assert!(refused.message().contains("twice"), "{refused}");
 }

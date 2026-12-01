@@ -7,7 +7,7 @@
 //! it. Each sends through [`Client::transport`] and answers the operation's
 //! typed success answer, a refusal as [`crate::Error`]. Event streams are
 //! not here: [`Client::events`] and [`Client::presence_stream`] read them.
-//! Left out: GET /apps/{app}/events, GET /apps/{app}/pipeline-runs/{run}/events, GET /apps/{app}/presence/stream.
+//! Left out: GET /apps/{app}/actions/{id}/stream, GET /apps/{app}/events, GET /apps/{app}/pipeline-runs/{run}/events, GET /apps/{app}/presence/stream.
 
 use std::collections::BTreeMap;
 
@@ -293,6 +293,30 @@ impl Apps<'_> {
                 "apps/{}/files/{}/export",
                 route::segment(app),
                 route::segment(id)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Export a pipeline run's outputs.
+    ///
+    /// `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`). Who: signed in (a session or an API key).
+    pub async fn exports_export_run(
+        self,
+        app: &str,
+        run: &str,
+        recipient: &str,
+    ) -> Result<PipelineRunExport> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "recipient", &recipient)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/pipeline-runs/{}/export",
+                route::segment(app),
+                route::segment(run)
             ),
         )
         .json(body);
@@ -599,6 +623,39 @@ impl Apps<'_> {
             req = req.query("version", v.to_string());
         }
         route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// An app's pipeline settings.
+    ///
+    /// `GET /apps/{app}/pipeline-settings` (`app_pipeline_settings`). Who: signed in (a session or an API key).
+    pub async fn pipeline_settings(self, app: &str) -> Result<PipelineSettings> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/pipeline-settings", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Set how long an app's pipeline results are kept.
+    ///
+    /// `PUT /apps/{app}/pipeline-settings` (`app_pipeline_settings_set`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn pipeline_settings_set(
+        self,
+        app: &str,
+        result_days: u64,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<PipelineSettingsSet> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "resultDays", &result_days)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::PUT,
+            format!("apps/{}/pipeline-settings", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
     }
 
     /// Cancel a pipeline run.
@@ -1258,6 +1315,46 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, true).await
     }
 
+    /// Watch a subscribable view.
+    ///
+    /// `POST /apps/{app}/watches` (`watch_add`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
+    pub async fn watch_add(
+        self,
+        app: &str,
+        stream: &str,
+        view: &str,
+        args: Option<Value>,
+        interval_ms: Option<u64>,
+    ) -> Result<WatchAdded> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "stream", &stream)?;
+        route::put(&mut fields, "view", &view)?;
+        route::put_some(&mut fields, "args", args)?;
+        route::put_some(&mut fields, "intervalMs", interval_ms)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("apps/{}/watches", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Stop watching a view.
+    ///
+    /// `DELETE /apps/{app}/watches/{sub}` (`watch_remove`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
+    pub async fn watch_remove(self, app: &str, sub: &str) -> Result<Map<String, Value>> {
+        let req = Request::new(
+            Method::DELETE,
+            format!(
+                "apps/{}/watches/{}",
+                route::segment(app),
+                route::segment(sub)
+            ),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// An app's cross-app calls.
     ///
     /// `GET /apps/{app}/xcalls` (`app_xcalls`). Who: signed in (a session or an API key).
@@ -1498,10 +1595,12 @@ impl Auth<'_> {
         self,
         origin: Option<&str>,
         holder_key: Option<&str>,
+        then: Option<Vec<LoginBeginRequestThenItem>>,
     ) -> Result<PasskeyChallenge> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "origin", origin)?;
         route::put_some(&mut fields, "holderKey", holder_key)?;
+        route::put_some(&mut fields, "then", then)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/passkey/login/begin").json(body);
         route::json(self.client.transport(), req, None, None, false).await
@@ -3900,6 +3999,21 @@ impl Packages<'_> {
             Method::GET,
             format!(
                 "packages/{}/{}/pipelines",
+                route::segment(package),
+                route::segment(version)
+            ),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// A release's recipes.
+    ///
+    /// `GET /packages/{package}/{version}/recipes` (`package_recipes`). Who: signed in (a session or an API key).
+    pub async fn recipes(self, package: &str, version: &str) -> Result<ReleaseRecipes> {
+        let req = Request::new(
+            Method::GET,
+            format!(
+                "packages/{}/{}/recipes",
                 route::segment(package),
                 route::segment(version)
             ),

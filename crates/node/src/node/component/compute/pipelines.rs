@@ -18,6 +18,7 @@ use tracing::{debug, warn};
 
 use super::{locked, Driving};
 use crate::app::{AppMachine, Status};
+use crate::component::run_keys::RunKeyGrant;
 use crate::component::{
     cache_key, run_id, CachedRun, ComponentCmd, CostCap, FanOut, PipelineCancelEntry, PipelineRun,
     PipelineStartEntry, PipelineState, RunCaps, StepDecisionEntry, StepRun, StepStatus,
@@ -26,7 +27,7 @@ use crate::component::{
 use crate::error::ApiError;
 use crate::node::component::entry_bytes;
 use crate::node::{off_workers, Node, ViewAnswer, ViewRequest};
-use crate::packages::pipelines::SELF_MODULE;
+use crate::packages::pipelines::{NO_OWN_COMPUTE, SELF_MODULE};
 use crate::system::QueueRoom;
 use crate::types::{AppRecord, Caller};
 
@@ -381,6 +382,7 @@ fn bundle_of<'a>(
     step: &Step,
 ) -> Result<&'a str, &'static str> {
     match step.module.as_deref().or(pipeline.module.as_deref()) {
+        None | Some(SELF_MODULE) if run.compute_bundle == NO_OWN_COMPUTE => Err("UNKNOWN_MODULE"),
         None | Some(SELF_MODULE) => Ok(&run.compute_bundle),
         Some(name) => run
             .modules
@@ -731,6 +733,12 @@ fn run_file_ids(run: &PipelineRun) -> Vec<String> {
     taken.chain(made).cloned().collect()
 }
 
+/// Whether `step`'s results stay in the run: it started under `Feature::FinalOutputsOnly` and its
+/// `outputs` do not name the step.
+fn hides_results(run: &PipelineRun, step: &str) -> bool {
+    run.final_steps.as_ref().is_some_and(|f| !f.contains(step))
+}
+
 /// A pipeline run as the API shows it: sizes, hashes and results only to those who may list
 /// the app's files, a result as JSON when it is. Without `items` a step shows counters only: no
 /// `runs`, `outputs`, `result` or `results`.
@@ -738,6 +746,7 @@ fn run_json(run: &PipelineRun, files: bool, items: bool, hide: Option<(&str, &[u
     let mut v = serde_json::to_value(run).unwrap_or(Value::Null);
     // The key's hash is the node's lookup, not part of the run a reader sees.
     let _key = v.as_object_mut().and_then(|o| o.remove("key"));
+    let _counted = v.as_object_mut().and_then(|o| o.remove("finalFiles"));
     if let Some((app, key)) = hide {
         v["params"] = json!(shown_params(run, app, key));
     }
@@ -745,6 +754,14 @@ fn run_json(run: &PipelineRun, files: bool, items: bool, hide: Option<(&str, &[u
         v["cost"]["maxCost"] = json!(cap.max_cost.to_string());
         v["cost"]["worstCase"] = json!(cap.worst_case.to_string());
         v["costSoFar"] = json!(run.cost_so_far.to_string());
+    }
+    if let (false, Some(held)) = (
+        files,
+        v.get_mut("inputFiles").and_then(Value::as_object_mut),
+    ) {
+        for f in held.values_mut().filter_map(Value::as_object_mut) {
+            let _gone = (f.remove("size"), f.remove("sha256"));
+        }
     }
     for (name, step) in &run.steps {
         let Some(shown) = v["steps"][name].as_object_mut() else {
@@ -775,6 +792,8 @@ fn run_json(run: &PipelineRun, files: bool, items: bool, hide: Option<(&str, &[u
         let _prev = shown.insert("outputs".to_owned(), Value::Array(outputs));
         let json_of =
             |b: &Bytes| serde_json::from_slice(&b.0).unwrap_or_else(|_| json!(hex::encode(&b.0)));
+        // A step the run does not hand out keeps its results to itself, as its files.
+        let files = files && !hides_results(run, name);
         let result = step.result().filter(|_| files).map(json_of);
         let _prev = shown.insert("result".to_owned(), result.unwrap_or(Value::Null));
         let results: Vec<Value> = step.run_results.values().map(json_of).collect();
@@ -974,7 +993,8 @@ impl Node {
             }
         };
         let mut caps = BundleCaps::new();
-        for bundle in std::iter::once(&run.compute_bundle).chain(run.modules.values()) {
+        let own = Some(&run.compute_bundle).filter(|b| **b != NO_OWN_COMPUTE);
+        for bundle in own.into_iter().chain(run.modules.values()) {
             match self.caps_of_component(bundle).await {
                 Ok(c) => {
                     let _prev = caps.insert(bundle.clone(), c);
@@ -1166,6 +1186,47 @@ impl Node {
         Ok(a)
     }
 
+    /// A fresh key for the run `entry` starts, and each of its inputs the app alone holds
+    /// (unreferenced, under the app's file key) wrapped under it. An input whose data key does
+    /// not open stays as it is.
+    fn run_key_grant(
+        &self,
+        m: &crate::app::AppMachine,
+        app_id: &str,
+        entry: &PipelineStartEntry,
+    ) -> Option<RunKeyGrant> {
+        let key: zeroize::Zeroizing<[u8; 32]> =
+            zeroize::Zeroizing::new(calimero_identity::random());
+        let file_key = self.file_key_of(app_id);
+        let wrapping = crate::files::run_file_key(&key, app_id, &entry.id);
+        let blobs = m.blob_view();
+        let files: BTreeSet<&String> = entry.inputs.values().flatten().collect();
+        let inputs = files
+            .into_iter()
+            .filter_map(|id| {
+                let record = blobs.get(&crate::component::parse_hex32(id)?)?;
+                let seal = record.file.as_ref()?;
+                if record.refs != 0
+                    || seal.scope.is_some()
+                    || seal.log
+                    || seal.output
+                    || seal.held
+                    || seal.final_refs != 0
+                {
+                    return None;
+                }
+                let data_key =
+                    crate::files::unwrap_key(&file_key, app_id, &seal.wrapped_key.0).ok()?;
+                let wrapped = crate::files::wrap_key(&wrapping, app_id, &data_key).ok()?;
+                Some((id.clone(), calimero_log::Bytes(wrapped)))
+            })
+            .collect();
+        Some(RunKeyGrant {
+            key: crate::component::run_keys::SecretKey::new(key.to_vec()),
+            inputs,
+        })
+    }
+
     /// Logs the cancel of a pipeline run on the app's leader.
     pub(crate) async fn cancel_pipeline_run(
         &self,
@@ -1194,13 +1255,27 @@ impl Node {
         g: &Group<AppMachine>,
         req: &crate::node::CallRequest,
     ) -> Result<crate::app::Applied, WriteError> {
+        let retains = self.retains_files();
+        let keyed = retains && self.holds_run_keys();
         let p = g
             .propose_led(|m, _, _| {
                 let ts_ms = self.stamp(m);
                 let cmd = match req.method.as_str() {
                     "__pipeline_start" => {
                         serde_json::from_value::<PipelineStartEntry>(req.args.clone()).map(|e| {
-                            ComponentCmd::PipelineStart(Box::new(PipelineStartEntry { ts_ms, ..e }))
+                            let final_steps =
+                                e.final_steps.clone().filter(|_| self.holds_run_files());
+                            let run_key = (keyed && e.retention.is_some() && final_steps.is_some())
+                                .then(|| self.run_key_grant(m, &req.app_id, &e))
+                                .flatten();
+                            let retention = e.retention.filter(|_| retains);
+                            ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
+                                ts_ms,
+                                final_steps,
+                                retention,
+                                run_key,
+                                ..e
+                            }))
                         })
                     }
                     _ => serde_json::from_value::<PipelineCancelEntry>(req.args.clone()).map(|e| {
@@ -1305,6 +1380,9 @@ steps:
             limits: BTreeMap::new(),
             key: None,
             secret_params: BTreeSet::new(),
+            final_steps: None,
+            final_files: BTreeMap::new(),
+            retention: None,
         }
     }
 
@@ -2220,6 +2298,26 @@ steps:
 ";
 
     #[test]
+    fn a_run_with_no_component_of_its_own_runs_only_steps_that_name_a_module() {
+        let p = calimero_pipeline::compile(MODULE_SOURCE).unwrap();
+        let mut run = run_of(&p);
+        run.compute_bundle = NO_OWN_COMPUTE.to_owned();
+        run.modules = BTreeMap::from([("pdf@1".to_owned(), "module-v1".to_owned())]);
+        assert_eq!(super::bundle_of(&p, &run, &p.steps["a"]), Ok("module-v1"));
+        assert_eq!(
+            super::bundle_of(&p, &run, &p.steps["b"]),
+            Err("UNKNOWN_MODULE"),
+            "`self` is no component here"
+        );
+        let own = p.steps["a"].clone();
+        let own = Step {
+            module: Some(SELF_MODULE.to_owned()),
+            ..own
+        };
+        assert_eq!(super::bundle_of(&p, &run, &own), Err("UNKNOWN_MODULE"));
+    }
+
+    #[test]
     fn a_module_step_runs_in_the_pinned_component_with_its_caps() {
         let p = calimero_pipeline::compile(MODULE_SOURCE).unwrap();
         let mut run = run_of(&p);
@@ -2335,6 +2433,27 @@ steps:
         let full = run_json(&run, true, true, None);
         assert_eq!(full["steps"]["a"]["runs"], json!([]));
         assert_eq!(full["steps"]["a"]["outputs"], json!([]));
+    }
+
+    #[test]
+    fn a_step_the_run_does_not_hand_out_shows_no_result() {
+        let p = calimero_pipeline::compile(SOURCE).unwrap();
+        let mut run = run_of(&p);
+        for name in ["a", "b"] {
+            let step = run.steps.get_mut(name).unwrap();
+            step.run_results = BTreeMap::from([(0, Bytes(b"\"kept\"".to_vec()))]);
+        }
+        let shown = |run: &PipelineRun, step: &str| {
+            let v = run_json(run, true, true, None);
+            (
+                v["steps"][step]["result"].clone(),
+                v["steps"][step]["results"].clone(),
+            )
+        };
+        assert_eq!(shown(&run, "a").0, json!("kept"), "an earlier run's view");
+        run.final_steps = Some(BTreeSet::from(["b".to_owned()]));
+        assert_eq!(shown(&run, "a"), (Value::Null, Value::Null));
+        assert_eq!(shown(&run, "b").0, json!("kept"));
     }
 
     /// A secret param is shown as a keyed hash that changes with the key, the run and the value;

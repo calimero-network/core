@@ -960,6 +960,7 @@ fn mark_of(st: &State) -> Result<FileMark, ApiError> {
         sha256: calimero_log::Bytes(done.sha256.to_vec()),
         wrapped_key: calimero_log::Bytes(done.wrapped_key.clone()),
         segments: st.segments.iter().map(hex::encode).collect(),
+        scope: None,
     })
 }
 

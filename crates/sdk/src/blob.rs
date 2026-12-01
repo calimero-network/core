@@ -13,8 +13,7 @@
 
 use std::fmt;
 
-use ciborium::tag::Required;
-use ciborium::Value;
+use calimero_cbor::{Tagged, Value};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -108,7 +107,7 @@ impl Serialize for BlobRef {
         if s.is_human_readable() {
             return s.serialize_str(&self.id());
         }
-        Required::<Value, BLOB_REF_TAG>(Value::Bytes(self.0.to_vec())).serialize(s)
+        Tagged::<Value, BLOB_REF_TAG>(Value::Bytes(self.0.to_vec())).serialize(s)
     }
 }
 
@@ -118,7 +117,7 @@ impl<'de> Deserialize<'de> for BlobRef {
             let id = String::deserialize(d)?;
             return Self::parse(&id).ok_or_else(|| D::Error::custom("not a blob id"));
         }
-        let Required(value) = Required::<Value, BLOB_REF_TAG>::deserialize(d)?;
+        let Tagged(value) = Tagged::<Value, BLOB_REF_TAG>::deserialize(d)?;
         match value {
             Value::Bytes(b) => <[u8; 32]>::try_from(b.as_slice())
                 .map(Self)

@@ -25,12 +25,12 @@ use super::{
 };
 use crate::app::Status;
 use crate::component::{
-    idem_key, parse_hex32, CostCap, FanOut, PipelineStartEntry, PipelineState, RunInputRef,
+    idem_key, parse_hex32, CostCap, FanOut, PipelineStartEntry, PipelineState, Retention,
     StepStatus, INPUT_NOT_HELD, KEY_TAKEN, TOO_MANY_PIPELINE_RUNS,
 };
 use crate::error::ApiError;
 use crate::node::{Node, PIPELINE_VIEW};
-use crate::packages::pipelines::SELF_MODULE;
+use crate::packages::pipelines::{NO_OWN_COMPUTE, SELF_MODULE};
 use crate::system::cluster_version::Feature;
 use crate::types::{AppRecord, Caller, Executor};
 
@@ -82,16 +82,18 @@ pub(super) struct StartBody {
 /// The compute methods of each module a pipeline names, by the name as written.
 type Methods = BTreeMap<String, BTreeMap<String, Caps>>;
 
-/// `self` (the run's own compute component) and every pinned module with their methods.
+/// `self` (the run's own compute component, unless [`NO_OWN_COMPUTE`]) and every pinned module
+/// with their methods.
 async fn module_methods(
     node: &Node,
     compute_bundle: &str,
     modules: &BTreeMap<String, String>,
 ) -> Result<Methods, ApiError> {
     let mut out = Methods::new();
-    let own = (SELF_MODULE, compute_bundle);
-    for (name, hash) in
-        std::iter::once(own).chain(modules.iter().map(|(n, h)| (n.as_str(), h.as_str())))
+    let own = (compute_bundle != NO_OWN_COMPUTE).then_some((SELF_MODULE, compute_bundle));
+    for (name, hash) in own
+        .into_iter()
+        .chain(modules.iter().map(|(n, h)| (n.as_str(), h.as_str())))
     {
         let methods = node.caps_of_component(hash).await?;
         let _prev = out.insert(name.to_owned(), (*methods).clone());
@@ -120,7 +122,9 @@ async fn cost_cap(
         ));
     };
     let env = Env {
-        default_module: Some(SELF_MODULE.to_owned()),
+        default_module: modules
+            .contains_key(SELF_MODULE)
+            .then(|| SELF_MODULE.to_owned()),
         modules: modules.clone(),
         pools: BTreeMap::new(),
     };
@@ -386,9 +390,11 @@ pub(super) async fn estimate_run(
         .pipelines
         .get(&name)
         .ok_or_else(no_pipeline)?;
-    let Some(compute_bundle) = release.version.compute.get("").cloned() else {
-        return Err(no_pipeline());
-    };
+    let compute_bundle = release
+        .version
+        .own_compute()
+        .cloned()
+        .unwrap_or_else(|| NO_OWN_COMPUTE.to_owned());
     let modules = registered
         .modules
         .iter()
@@ -397,9 +403,12 @@ pub(super) async fn estimate_run(
     let pipeline = node.pipeline_by_hash(&registered.hash).await?;
     let _params = check_params(&pipeline, &body.params)?;
     let counts = input_counts(&pipeline, &body)?;
+    let methods = module_methods(&node, &compute_bundle, &modules).await?;
     let env = Env {
-        default_module: Some(SELF_MODULE.to_owned()),
-        modules: module_methods(&node, &compute_bundle, &modules).await?,
+        default_module: methods
+            .contains_key(SELF_MODULE)
+            .then(|| SELF_MODULE.to_owned()),
+        modules: methods,
         pools: BTreeMap::new(),
     };
     let _caught_up = node.sys_fresh().await;
@@ -467,7 +476,16 @@ pub(super) async fn start(
     let key = body.idempotency_key.clone();
     let launch = launch_of(&node, &app, name, body).await?;
     key_takes_in(&node, &app, &p, &launch.inputs).await?;
-    start_launch(&node, &app, p.caller, p.sys_index, key.as_deref(), launch).await
+    start_launch(
+        &node,
+        &app,
+        p.caller.clone(),
+        p.uploader(),
+        p.sys_index,
+        key.as_deref(),
+        launch,
+    )
+    .await
 }
 
 /// A start of the pipeline `name` of the release `app` runs, checked against its declarations.
@@ -490,19 +508,18 @@ async fn launch_of(
         .pipelines
         .get(&name)
         .ok_or_else(no_pipeline)?;
-    let compute_bundle = match (
-        release.version.compute.len(),
-        release.version.compute.get(""),
-    ) {
-        (1, Some(hash)) => hash.clone(),
-        _ => {
-            return Err(ApiError::new(
-                422,
-                ONE_SERVICE,
-                "pipelines run on a package with one service",
-            ))
-        }
-    };
+    if release.version.compute.len() > 1 {
+        return Err(ApiError::new(
+            422,
+            ONE_SERVICE,
+            "pipelines run on a package with one service",
+        ));
+    }
+    let compute_bundle = release
+        .version
+        .own_compute()
+        .cloned()
+        .unwrap_or_else(|| NO_OWN_COMPUTE.to_owned());
     let modules = registered
         .modules
         .iter()
@@ -549,6 +566,7 @@ async fn start_launch(
     node: &Node,
     app: &AppRecord,
     caller: Caller,
+    uploader: Option<String>,
     sys_index: Option<u64>,
     key: Option<&str>,
     launch: Launch,
@@ -572,12 +590,13 @@ async fn start_launch(
         }
     }
     let run = typed_id::<12>();
+    let names: Vec<&str> = uploader.as_deref().into_iter().collect();
     for id in launch.inputs.values().flatten() {
         let raw = parse_hex32(id)
             .ok_or_else(|| ApiError::bad_request(BAD_INPUTS, "an input is not a file id"))?;
-        match node.file_held_strong(app, &raw).await {
-            Some(true) => {}
-            Some(false) => return Err(expired(&caller)),
+        match node.file_record_strong(app, &raw).await {
+            Some(Some((_, seal))) if !seal.log && seal.named_by(&names) => {}
+            Some(_) => return Err(expired(&caller)),
             None => return Err(ApiError::unavailable("the app's leader did not answer")),
         }
     }
@@ -605,6 +624,7 @@ async fn start_launch(
         retry_of: launch.retry_of,
         limits: launch.limits,
         key: key.clone(),
+        retention: Some(Retention::default()),
         secret_params: launch
             .pipeline
             .params
@@ -612,6 +632,8 @@ async fn start_launch(
             .filter(|(_, p)| p.secret)
             .map(|(name, _)| name.clone())
             .collect(),
+        final_steps: Some(launch.pipeline.final_steps()),
+        run_key: None,
         ts_ms: 0,
     };
     let a = node
@@ -893,7 +915,7 @@ pub(crate) async fn for_app(
             let key = body.idempotency_key.take().or(key.map(str::to_owned));
             let launch = launch_of(node, &app, pipeline, body).await?;
             let started =
-                start_launch(node, &app, caller, sys_index, key.as_deref(), launch).await?;
+                start_launch(node, &app, caller, None, sys_index, key.as_deref(), launch).await?;
             Ok(started.1 .0)
         }
         AppMethod::Get => {
@@ -989,7 +1011,16 @@ pub(super) async fn retry(
         max_cost: body.max_cost,
     };
     let key = body.idempotency_key.as_deref();
-    start_launch(&node, &app, p.caller, p.sys_index, key, launch).await
+    start_launch(
+        &node,
+        &app,
+        p.caller.clone(),
+        p.uploader(),
+        p.sys_index,
+        key,
+        launch,
+    )
+    .await
 }
 
 /// One pipeline run's record, as the leader holds it.
@@ -1145,7 +1176,7 @@ pub(crate) struct PipelineRunView {
     owner: String,
     inputs: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    input_files: BTreeMap<String, RunInputRef>,
+    input_files: BTreeMap<String, PipelineOutputView>,
     params: BTreeMap<String, Value>,
     caller: Caller,
     payer: String,
@@ -1217,7 +1248,7 @@ pub(crate) struct PipelineStepView {
     results: Option<Vec<Value>>,
 }
 
-/// A file a step made: its size and hash only to those who may list the app's files.
+/// A file a step made or a run took in: its size and hash only to those who may list the app's files.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)] // read only as a schema and by tests

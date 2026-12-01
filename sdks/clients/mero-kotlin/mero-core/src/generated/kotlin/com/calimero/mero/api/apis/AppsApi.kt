@@ -48,6 +48,7 @@ import com.calimero.mero.api.models.AppMoved
 import com.calimero.mero.api.models.AppOriginAddRequest
 import com.calimero.mero.api.models.AppOriginList
 import com.calimero.mero.api.models.AppOriginRemoveRequest
+import com.calimero.mero.api.models.AppPipelineSettingsSetRequest
 import com.calimero.mero.api.models.AppSecretSetRequest
 import com.calimero.mero.api.models.AppSecrets
 import com.calimero.mero.api.models.AppSetEgressRequest
@@ -69,6 +70,7 @@ import com.calimero.mero.api.models.EgressSet
 import com.calimero.mero.api.models.EgressView
 import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.ExportsExportRequest
+import com.calimero.mero.api.models.ExportsExportRunRequest
 import com.calimero.mero.api.models.FileExport
 import com.calimero.mero.api.models.FileList
 import com.calimero.mero.api.models.FileStored
@@ -84,8 +86,11 @@ import com.calimero.mero.api.models.OutboundLog
 import com.calimero.mero.api.models.PackageOrigin
 import com.calimero.mero.api.models.PartTaken
 import com.calimero.mero.api.models.PipelineCancelled
+import com.calimero.mero.api.models.PipelineRunExport
 import com.calimero.mero.api.models.PipelineRunList
 import com.calimero.mero.api.models.PipelineRunView
+import com.calimero.mero.api.models.PipelineSettings
+import com.calimero.mero.api.models.PipelineSettingsSet
 import com.calimero.mero.api.models.PipelineStarted
 import com.calimero.mero.api.models.PipelineValidation
 import com.calimero.mero.api.models.PipelinesEstimateRunRequest
@@ -116,6 +121,8 @@ import com.calimero.mero.api.models.UploadStatus
 import com.calimero.mero.api.models.UploadView
 import com.calimero.mero.api.models.ViewResult
 import com.calimero.mero.api.models.ViewsRequest
+import com.calimero.mero.api.models.WatchAddRequest
+import com.calimero.mero.api.models.WatchAdded
 import com.calimero.mero.api.models.XcallsReport
 
 import kotlinx.serialization.SerialName
@@ -144,6 +151,82 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
         val defaultBasePath: String by lazy {
             System.getProperties().getProperty(ApiClient.BASE_URL_KEY, "https://localhost:2428")
         }
+    }
+
+    /**
+     * GET /apps/{app}/actions/{id}/stream
+     * An action&#39;s live answer as server-sent events
+     * The redacted text of each streamed answer the action reads (an outbound request with &#x60;calimero-stream: sse&#x60;, at the JSON Pointer its credential&#39;s binding declares as &#x60;stream.text&#x60;), as the node reads it: for the account that started the action only, from any node; anyone else gets the &#x60;404&#x60; of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, &#x60;end&#x60; with &#x60;failed: \&quot;stream too large\&quot;&#x60;; the app&#39;s answer stays whole), and 60 s after the end.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * @param app 
+     * @param id 
+     * @return kotlin.String
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun actionsStream(app: kotlin.String, id: kotlin.String) : kotlin.String = withContext(Dispatchers.IO) {
+        val localVarResponse = actionsStreamWithHttpInfo(app = app, id = id)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlin.String
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /apps/{app}/actions/{id}/stream
+     * An action&#39;s live answer as server-sent events
+     * The redacted text of each streamed answer the action reads (an outbound request with &#x60;calimero-stream: sse&#x60;, at the JSON Pointer its credential&#39;s binding declares as &#x60;stream.text&#x60;), as the node reads it: for the account that started the action only, from any node; anyone else gets the &#x60;404&#x60; of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, &#x60;end&#x60; with &#x60;failed: \&quot;stream too large\&quot;&#x60;; the app&#39;s answer stays whole), and 60 s after the end.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * @param app 
+     * @param id 
+     * @return ApiResponse<kotlin.String?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun actionsStreamWithHttpInfo(app: kotlin.String, id: kotlin.String) : ApiResponse<kotlin.String?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = actionsStreamRequestConfig(app = app, id = id)
+
+        return@withContext request<Unit, kotlin.String>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation actionsStream
+     *
+     * @param app 
+     * @param id 
+     * @return RequestConfig
+     */
+    fun actionsStreamRequestConfig(app: kotlin.String, id: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/apps/{app}/actions/{id}/stream".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"id"+"}", encodeURIComponent(id.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
     }
 
     /**
@@ -755,7 +838,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/egress
      * Where an app&#39;s unit may send data
-     * For whoever may read the app (&#x60;GET /apps/{app}&#x60;&#39;s rule). &#x60;destinations&#x60;: every destination (&#x60;outbound&#x60; prefix, and a declared secret&#39;s host no prefix names) of the release the instance runs and of each app it created with it (&#x60;links&#x60;, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). &#x60;members&#x60;: each member by its path (&#x60;&lt;name&gt;&#x60;, a member&#39;s own &#x60;&lt;name&gt;/&lt;name&gt;&#x60;) with its app id, release, signer and own destinations. A development bundle declares none. &#x60;egress&#x60;: &#x60;off&#x60; while its organization (&#x60;offBy: organization&#x60;) or the instance (&#x60;instance&#x60;) turned egress off (&#x60;offBy&#x60; and &#x60;summary&#x60; are absent while it is on), when none of the destinations is reached and &#x60;summary&#x60; says the app cannot send data outside the cluster.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * For whoever may read the app (&#x60;GET /apps/{app}&#x60;&#39;s rule). &#x60;destinations&#x60;: every destination (&#x60;outbound&#x60; prefix, and a declared secret&#39;s host no prefix names) of the release the instance runs and of each app it created with it (&#x60;links&#x60;, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). &#x60;members&#x60;: each member by its path (&#x60;&lt;name&gt;&#x60;, a member&#39;s own &#x60;&lt;name&gt;/&lt;name&gt;&#x60;) with its app id, release, signer and own destinations. A development bundle declares none. &#x60;egress&#x60;: &#x60;off&#x60; while its organization (&#x60;offBy: organization&#x60;) or the instance (&#x60;instance&#x60;) turned egress off (&#x60;offBy&#x60; and &#x60;summary&#x60; are absent while it is on), when none of the destinations is reached and &#x60;summary&#x60; says the app cannot send data outside the cluster, naming the origins its page can still connect to (&#x60;frontend.connect&#x60;), which the switch does not cover.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return EgressView
      * @throws IllegalStateException If the request is not correctly configured
@@ -787,7 +870,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/egress
      * Where an app&#39;s unit may send data
-     * For whoever may read the app (&#x60;GET /apps/{app}&#x60;&#39;s rule). &#x60;destinations&#x60;: every destination (&#x60;outbound&#x60; prefix, and a declared secret&#39;s host no prefix names) of the release the instance runs and of each app it created with it (&#x60;links&#x60;, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). &#x60;members&#x60;: each member by its path (&#x60;&lt;name&gt;&#x60;, a member&#39;s own &#x60;&lt;name&gt;/&lt;name&gt;&#x60;) with its app id, release, signer and own destinations. A development bundle declares none. &#x60;egress&#x60;: &#x60;off&#x60; while its organization (&#x60;offBy: organization&#x60;) or the instance (&#x60;instance&#x60;) turned egress off (&#x60;offBy&#x60; and &#x60;summary&#x60; are absent while it is on), when none of the destinations is reached and &#x60;summary&#x60; says the app cannot send data outside the cluster.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * For whoever may read the app (&#x60;GET /apps/{app}&#x60;&#39;s rule). &#x60;destinations&#x60;: every destination (&#x60;outbound&#x60; prefix, and a declared secret&#39;s host no prefix names) of the release the instance runs and of each app it created with it (&#x60;links&#x60;, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). &#x60;members&#x60;: each member by its path (&#x60;&lt;name&gt;&#x60;, a member&#39;s own &#x60;&lt;name&gt;/&lt;name&gt;&#x60;) with its app id, release, signer and own destinations. A development bundle declares none. &#x60;egress&#x60;: &#x60;off&#x60; while its organization (&#x60;offBy: organization&#x60;) or the instance (&#x60;instance&#x60;) turned egress off (&#x60;offBy&#x60; and &#x60;summary&#x60; are absent while it is on), when none of the destinations is reached and &#x60;summary&#x60; says the app cannot send data outside the cluster, naming the origins its page can still connect to (&#x60;frontend.connect&#x60;), which the switch does not cover.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return ApiResponse<EgressView?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -1965,6 +2048,156 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
         return RequestConfig(
             method = RequestMethod.GET,
             path = "/apps/{app}/outbound-log".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /apps/{app}/pipeline-settings
+     * An app&#39;s pipeline settings
+     * &#x60;resultDays&#x60;: how many days after a pipeline run ends its final outputs (the files its pipeline names in &#x60;outputs&#x60;) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @return PipelineSettings
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun appPipelineSettings(app: kotlin.String) : PipelineSettings = withContext(Dispatchers.IO) {
+        val localVarResponse = appPipelineSettingsWithHttpInfo(app = app)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineSettings
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /apps/{app}/pipeline-settings
+     * An app&#39;s pipeline settings
+     * &#x60;resultDays&#x60;: how many days after a pipeline run ends its final outputs (the files its pipeline names in &#x60;outputs&#x60;) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @return ApiResponse<PipelineSettings?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun appPipelineSettingsWithHttpInfo(app: kotlin.String) : ApiResponse<PipelineSettings?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appPipelineSettingsRequestConfig(app = app)
+
+        return@withContext request<Unit, PipelineSettings>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation appPipelineSettings
+     *
+     * @param app 
+     * @return RequestConfig
+     */
+    fun appPipelineSettingsRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/apps/{app}/pipeline-settings".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * PUT /apps/{app}/pipeline-settings
+     * Set how long an app&#39;s pipeline results are kept
+     * Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization&#39;s apps, with a step-up over &#x60;{ resultDays }&#x60;. &#x60;400 BAD_RESULT_DAYS&#x60; outside 1 to 90; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.40.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param appPipelineSettingsSetRequest 
+     * @return PipelineSettingsSet
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun appPipelineSettingsSet(app: kotlin.String, appPipelineSettingsSetRequest: AppPipelineSettingsSetRequest) : PipelineSettingsSet = withContext(Dispatchers.IO) {
+        val localVarResponse = appPipelineSettingsSetWithHttpInfo(app = app, appPipelineSettingsSetRequest = appPipelineSettingsSetRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineSettingsSet
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * PUT /apps/{app}/pipeline-settings
+     * Set how long an app&#39;s pipeline results are kept
+     * Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization&#39;s apps, with a step-up over &#x60;{ resultDays }&#x60;. &#x60;400 BAD_RESULT_DAYS&#x60; outside 1 to 90; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.40.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param appPipelineSettingsSetRequest 
+     * @return ApiResponse<PipelineSettingsSet?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun appPipelineSettingsSetWithHttpInfo(app: kotlin.String, appPipelineSettingsSetRequest: AppPipelineSettingsSetRequest) : ApiResponse<PipelineSettingsSet?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appPipelineSettingsSetRequestConfig(app = app, appPipelineSettingsSetRequest = appPipelineSettingsSetRequest)
+
+        return@withContext request<AppPipelineSettingsSetRequest, PipelineSettingsSet>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation appPipelineSettingsSet
+     *
+     * @param app 
+     * @param appPipelineSettingsSetRequest 
+     * @return RequestConfig
+     */
+    fun appPipelineSettingsSetRequestConfig(app: kotlin.String, appPipelineSettingsSetRequest: AppPipelineSettingsSetRequest) : RequestConfig<AppPipelineSettingsSetRequest> {
+        val localVariableBody = appPipelineSettingsSetRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.PUT,
+            path = "/apps/{app}/pipeline-settings".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
@@ -3971,9 +4204,12 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/events
      * An app&#39;s events as server-sent events
-     * Committed events from index &#x60;from&#x60;, then live ones, each to its audience.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Committed events from index &#x60;from&#x60;, then live ones, each to its audience. With &#x60;watch&#x3D;true&#x60;, a watch stream instead: its first frame is &#x60;event: stream&#x60; with &#x60;{ stream }&#x60;, then &#x60;event: view-result&#x60; (&#x60;id: &lt;index&gt;:&lt;seq&gt;&#x60;, &#x60;{ sub, index, answer }&#x60;, or &#x60;{ sub, index, error }&#x60; for an app error) when a watched view&#39;s answer changed (the first change at once, then at most one per the watch&#39;s interval), &#x60;event: view-changed&#x60; (&#x60;{ sub, index }&#x60;) when the new answer is over 64 KiB (read it), and &#x60;event: watch-ended&#x60; (&#x60;{ sub, reason }&#x60;: &#x60;access-lost&#x60;, &#x60;view-refused&#x60; or &#x60;read-set-unbounded&#x60;) when a watch is dropped. &#x60;stream&#x60; with &#x60;last&#x60; (or &#x60;Last-Event-ID&#x60;) resumes a stream within 30 s: each watch touched after &#x60;last&#x60; is sent its current answer again; a stream that is gone comes back as a new one followed by &#x60;event: watch-reset&#x60; (&#x60;{}&#x60;), and its watches must be added again.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param from  (optional)
+     * @param watch  (optional)
+     * @param stream  (optional)
+     * @param last  (optional)
      * @return kotlin.String
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3983,8 +4219,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun events(app: kotlin.String, from: kotlin.Long? = null) : kotlin.String = withContext(Dispatchers.IO) {
-        val localVarResponse = eventsWithHttpInfo(app = app, from = from)
+    suspend fun events(app: kotlin.String, from: kotlin.Long? = null, watch: kotlin.Boolean? = null, stream: kotlin.String? = null, last: kotlin.Long? = null) : kotlin.String = withContext(Dispatchers.IO) {
+        val localVarResponse = eventsWithHttpInfo(app = app, from = from, watch = watch, stream = stream, last = last)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as kotlin.String
@@ -4004,17 +4240,20 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/events
      * An app&#39;s events as server-sent events
-     * Committed events from index &#x60;from&#x60;, then live ones, each to its audience.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Committed events from index &#x60;from&#x60;, then live ones, each to its audience. With &#x60;watch&#x3D;true&#x60;, a watch stream instead: its first frame is &#x60;event: stream&#x60; with &#x60;{ stream }&#x60;, then &#x60;event: view-result&#x60; (&#x60;id: &lt;index&gt;:&lt;seq&gt;&#x60;, &#x60;{ sub, index, answer }&#x60;, or &#x60;{ sub, index, error }&#x60; for an app error) when a watched view&#39;s answer changed (the first change at once, then at most one per the watch&#39;s interval), &#x60;event: view-changed&#x60; (&#x60;{ sub, index }&#x60;) when the new answer is over 64 KiB (read it), and &#x60;event: watch-ended&#x60; (&#x60;{ sub, reason }&#x60;: &#x60;access-lost&#x60;, &#x60;view-refused&#x60; or &#x60;read-set-unbounded&#x60;) when a watch is dropped. &#x60;stream&#x60; with &#x60;last&#x60; (or &#x60;Last-Event-ID&#x60;) resumes a stream within 30 s: each watch touched after &#x60;last&#x60; is sent its current answer again; a stream that is gone comes back as a new one followed by &#x60;event: watch-reset&#x60; (&#x60;{}&#x60;), and its watches must be added again.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param from  (optional)
+     * @param watch  (optional)
+     * @param stream  (optional)
+     * @param last  (optional)
      * @return ApiResponse<kotlin.String?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun eventsWithHttpInfo(app: kotlin.String, from: kotlin.Long?) : ApiResponse<kotlin.String?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = eventsRequestConfig(app = app, from = from)
+    suspend fun eventsWithHttpInfo(app: kotlin.String, from: kotlin.Long?, watch: kotlin.Boolean?, stream: kotlin.String?, last: kotlin.Long?) : ApiResponse<kotlin.String?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = eventsRequestConfig(app = app, from = from, watch = watch, stream = stream, last = last)
 
         return@withContext request<Unit, kotlin.String>(
             localVariableConfig
@@ -4026,14 +4265,26 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      *
      * @param app 
      * @param from  (optional)
+     * @param watch  (optional)
+     * @param stream  (optional)
+     * @param last  (optional)
      * @return RequestConfig
      */
-    fun eventsRequestConfig(app: kotlin.String, from: kotlin.Long?) : RequestConfig<Unit> {
+    fun eventsRequestConfig(app: kotlin.String, from: kotlin.Long?, watch: kotlin.Boolean?, stream: kotlin.String?, last: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
             .apply {
                 if (from != null) {
                     put("from", listOf(from.toString()))
+                }
+                if (watch != null) {
+                    put("watch", listOf(watch.toString()))
+                }
+                if (stream != null) {
+                    put("stream", listOf(stream.toString()))
+                }
+                if (last != null) {
+                    put("last", listOf(last.toString()))
                 }
             }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
@@ -4122,6 +4373,86 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/apps/{app}/files/{id}/export".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"id"+"}", encodeURIComponent(id.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /apps/{app}/pipeline-runs/{run}/export
+     * Export a pipeline run&#39;s outputs
+     * The owner and the organization&#39;s members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to &#x60;recipient&#x60; as a file export answers it. However many files, one export of the account&#39;s 30 a minute.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param run 
+     * @param exportsExportRunRequest 
+     * @return PipelineRunExport
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun exportsExportRun(app: kotlin.String, run: kotlin.String, exportsExportRunRequest: ExportsExportRunRequest) : PipelineRunExport = withContext(Dispatchers.IO) {
+        val localVarResponse = exportsExportRunWithHttpInfo(app = app, run = run, exportsExportRunRequest = exportsExportRunRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineRunExport
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /apps/{app}/pipeline-runs/{run}/export
+     * Export a pipeline run&#39;s outputs
+     * The owner and the organization&#39;s members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to &#x60;recipient&#x60; as a file export answers it. However many files, one export of the account&#39;s 30 a minute.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param run 
+     * @param exportsExportRunRequest 
+     * @return ApiResponse<PipelineRunExport?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun exportsExportRunWithHttpInfo(app: kotlin.String, run: kotlin.String, exportsExportRunRequest: ExportsExportRunRequest) : ApiResponse<PipelineRunExport?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = exportsExportRunRequestConfig(app = app, run = run, exportsExportRunRequest = exportsExportRunRequest)
+
+        return@withContext request<ExportsExportRunRequest, PipelineRunExport>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation exportsExportRun
+     *
+     * @param app 
+     * @param run 
+     * @param exportsExportRunRequest 
+     * @return RequestConfig
+     */
+    fun exportsExportRunRequestConfig(app: kotlin.String, run: kotlin.String, exportsExportRunRequest: ExportsExportRunRequest) : RequestConfig<ExportsExportRunRequest> {
+        val localVariableBody = exportsExportRunRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/apps/{app}/pipeline-runs/{run}/export".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"run"+"}", encodeURIComponent(run.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
@@ -6129,6 +6460,159 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/apps/{app}/views".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /apps/{app}/watches
+     * Watch a subscribable view
+     * Runs &#x60;view&#x60; (a view the app&#39;s ABI marks &#x60;subscribable&#x60;) as the caller, with &#x60;/views&#x60;&#39; gate, records what it read and keeps it on &#x60;stream&#x60; (a watch stream of &#x60;/events?watch&#x3D;true&#x60;): the stream then carries this watch&#39;s new answer, &#x60;sub&#x60;, when an entry that writes what it read (or, for a view that read the directory or the clock, a system change) changes it. &#x60;index&#x60; is the app&#39;s last entry in the state it read and &#x60;answer&#x60; its answer. The view runs again at most once per the interval its app sets (&#x60;watchIntervalMs&#x60; in the ABI, default 1000); &#x60;intervalMs&#x60; can only lengthen it, up to 10000. A stream holds at most 64 watches and a node 2,048; &#x60;args&#x60; is at most 4 KiB.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * @param app 
+     * @param watchAddRequest 
+     * @return WatchAdded
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun watchAdd(app: kotlin.String, watchAddRequest: WatchAddRequest) : WatchAdded = withContext(Dispatchers.IO) {
+        val localVarResponse = watchAddWithHttpInfo(app = app, watchAddRequest = watchAddRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as WatchAdded
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /apps/{app}/watches
+     * Watch a subscribable view
+     * Runs &#x60;view&#x60; (a view the app&#39;s ABI marks &#x60;subscribable&#x60;) as the caller, with &#x60;/views&#x60;&#39; gate, records what it read and keeps it on &#x60;stream&#x60; (a watch stream of &#x60;/events?watch&#x3D;true&#x60;): the stream then carries this watch&#39;s new answer, &#x60;sub&#x60;, when an entry that writes what it read (or, for a view that read the directory or the clock, a system change) changes it. &#x60;index&#x60; is the app&#39;s last entry in the state it read and &#x60;answer&#x60; its answer. The view runs again at most once per the interval its app sets (&#x60;watchIntervalMs&#x60; in the ABI, default 1000); &#x60;intervalMs&#x60; can only lengthen it, up to 10000. A stream holds at most 64 watches and a node 2,048; &#x60;args&#x60; is at most 4 KiB.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * @param app 
+     * @param watchAddRequest 
+     * @return ApiResponse<WatchAdded?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun watchAddWithHttpInfo(app: kotlin.String, watchAddRequest: WatchAddRequest) : ApiResponse<WatchAdded?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = watchAddRequestConfig(app = app, watchAddRequest = watchAddRequest)
+
+        return@withContext request<WatchAddRequest, WatchAdded>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation watchAdd
+     *
+     * @param app 
+     * @param watchAddRequest 
+     * @return RequestConfig
+     */
+    fun watchAddRequestConfig(app: kotlin.String, watchAddRequest: WatchAddRequest) : RequestConfig<WatchAddRequest> {
+        val localVariableBody = watchAddRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/apps/{app}/watches".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * DELETE /apps/{app}/watches/{sub}
+     * Stop watching a view
+     * Forgets watch &#x60;sub&#x60;, which the caller holds.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * @param app 
+     * @param sub 
+     * @return kotlinx.serialization.json.JsonObject
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun watchRemove(app: kotlin.String, sub: kotlin.String) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = watchRemoveWithHttpInfo(app = app, sub = sub)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * DELETE /apps/{app}/watches/{sub}
+     * Stop watching a view
+     * Forgets watch &#x60;sub&#x60;, which the caller holds.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * @param app 
+     * @param sub 
+     * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun watchRemoveWithHttpInfo(app: kotlin.String, sub: kotlin.String) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = watchRemoveRequestConfig(app = app, sub = sub)
+
+        return@withContext request<Unit, kotlinx.serialization.json.JsonObject>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation watchRemove
+     *
+     * @param app 
+     * @param sub 
+     * @return RequestConfig
+     */
+    fun watchRemoveRequestConfig(app: kotlin.String, sub: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.DELETE,
+            path = "/apps/{app}/watches/{sub}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"sub"+"}", encodeURIComponent(sub.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

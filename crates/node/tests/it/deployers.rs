@@ -56,6 +56,7 @@ fn mpk(package: &str, version: &str, wasm: &[u8]) -> Vec<u8> {
         uses: None,
         services: None,
         pipelines: Vec::new(),
+        recipes: Vec::new(),
         signature: None,
     };
     let mut manifest = serde_json::to_value(&manifest).unwrap();

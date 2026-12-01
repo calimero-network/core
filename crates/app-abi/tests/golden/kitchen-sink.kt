@@ -255,6 +255,7 @@ class KitchenSinkClient private constructor(
         tree: Tree,
         expr: Expr,
         choice: Choice<Item>,
+        json: JsonType,
         stale: Boolean = false,
         minIndex: Long = 0,
     ): Tree =
@@ -271,6 +272,7 @@ class KitchenSinkClient private constructor(
                 put("tree", encode(Tree.serializer(), tree))
                 put("expr", encode(Expr.serializer(), expr))
                 put("choice", encode(Choice.serializer(Item.serializer()), choice))
+                put("json", encode(JsonType.serializer(), json))
             },
             stale,
             minIndex,
@@ -784,6 +786,69 @@ class KitchenSinkClient private constructor(
                         note = field(fields, "note", String.serializer().nullable),
                         status = field(fields, "status", Status.serializer()),
                     )
+                }
+            }
+        }
+    }
+
+    /** The app type `Json`. */
+    @Serializable(with = JsonType.Companion.Wire::class)
+    sealed interface JsonType {
+        /** `Null`. */
+        data object Null : JsonType
+
+        /** `Text`. */
+        data class Text(
+            val value: String,
+        ) : JsonType
+
+        /** `List`. */
+        data class List_(
+            val value: List<JsonType>,
+        ) : JsonType
+
+        /** `Object`. */
+        data class Object(
+            val value: Map<String, JsonType>,
+        ) : JsonType
+
+        companion object {
+            /** `JsonType`'s JSON form. */
+            fun serializer(): KSerializer<JsonType> = Wire
+
+            internal object Wire : KSerializer<JsonType> {
+                override val descriptor: SerialDescriptor = JsonElement.serializer().descriptor
+
+                override fun serialize(
+                    encoder: Encoder,
+                    value: JsonType,
+                ) {
+                    (encoder as JsonEncoder).encodeJsonElement(
+                        when (value) {
+                            is Null -> JsonNull
+                            is Text -> encode(String.serializer(), value.value)
+                            is List_ -> encode(ListSerializer(JsonType.serializer()), value.value)
+                            is Object -> encode(MapSerializer(String.serializer(), JsonType.serializer()), value.value)
+                        },
+                    )
+                }
+
+                override fun deserialize(decoder: Decoder): JsonType {
+                    val data = (decoder as JsonDecoder).decodeJsonElement()
+                    return attempt {
+                            if (data !is JsonNull) throw SerializationException("JsonType: expected null")
+                            Null
+                        }
+                        ?: attempt {
+                            Text(decode(String.serializer(), data))
+                        }
+                        ?: attempt {
+                            List_(decode(ListSerializer(JsonType.serializer()), data))
+                        }
+                        ?: attempt {
+                            Object(decode(MapSerializer(String.serializer(), JsonType.serializer()), data))
+                        }
+                        ?: throw SerializationException("JsonType: no variant fits")
                 }
             }
         }

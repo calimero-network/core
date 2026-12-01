@@ -12,6 +12,7 @@
 //! no-op on every replica alike.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use calimero_log::{Bytes, GroupState, Machine, StateTx};
 use serde::{Deserialize, Serialize};
@@ -113,6 +114,9 @@ pub(crate) mod rows {
     /// A component's own secret values (`crate::component::InstanceSecrets`), one row:
     /// `s ‖ all`. Never in the app's storage: no run reads it, only the node's outbound gate.
     pub const CSECRET: u8 = b's';
+    /// The key a pipeline run's inputs and intermediate files are wrapped under
+    /// (`crate::component::run_keys`), keyed by key id. Never in a backup.
+    pub const CRUNKEY: u8 = b'r';
 
     pub fn cjob(pipeline_run: &str, job_key: &str) -> String {
         format!("{pipeline_run}/{job_key}")
@@ -187,7 +191,7 @@ struct Head {
 /// The bundle and compute component a state's head (its [`rows::HEAD`] row)
 /// runs: what a backup of the state is restored onto (`crate::node::restore`).
 pub(crate) fn backup_code(head: &[u8]) -> eyre::Result<(Option<String>, Option<String>)> {
-    let head: Head = serde_json::from_slice(head)?;
+    let head: Head = crate::stored::read(head)?;
     Ok((head.bundle, head.component.and_then(|c| c.compute_bundle)))
 }
 
@@ -272,10 +276,29 @@ impl AppState {
 /// Entities touched per entry, kept in memory for search to catch up from.
 pub const TOUCHED_RING: usize = 4096;
 
+/// Changes a slow watcher may fall behind by before it treats every watch as changed.
+pub const CHANGES_BUFFER: usize = 1024;
+
+/// What an applied entry changed in a component's storage, for watched views: the stored
+/// keys its diff wrote (none: it still moved the index and clock a view reads), or `None`
+/// for everything (a snapshot replaced the state, or a new bundle the code).
+#[derive(Clone, Debug)]
+pub struct Changed {
+    /// The entry (`AppState::last_index` once it applied).
+    pub index: u64,
+    pub keys: Option<Vec<Vec<u8>>>,
+    /// The entry changed what `blobs_info` answers for one of the app's blobs.
+    pub blobs: bool,
+}
+
 pub struct AppMachine {
     pub app_id: AppId,
     pub state: AppState,
     pub events_tx: broadcast::Sender<EventRecord>,
+    /// Every applied change to a component's storage, while anyone watches.
+    pub changes_tx: broadcast::Sender<Arc<Changed>>,
+    /// The stored keys the entry being applied wrote, for its [`Changed`].
+    pub changed_keys: Vec<Vec<u8>>,
     /// `(index, record keys)` of recent entries that touched any; empty after a
     /// restart or a snapshot, which makes search rebuild instead.
     pub touched: VecDeque<(u64, Vec<String>)>,
@@ -294,10 +317,13 @@ impl AppMachine {
     #[must_use]
     pub fn new(app_id: AppId) -> Self {
         let (events_tx, _) = broadcast::channel(1024);
+        let (changes_tx, _) = broadcast::channel(CHANGES_BUFFER);
         Self {
             app_id,
             state: AppState::default(),
             events_tx,
+            changes_tx,
+            changed_keys: Vec::new(),
             touched: VecDeque::new(),
             touched_since: u64::MAX,
             #[cfg(feature = "testing")]
@@ -309,7 +335,7 @@ impl AppMachine {
     /// Append `rec` to the event ring, dropping the oldest past [`EVENT_RING`],
     /// and hand it to live subscribers.
     pub(crate) fn push_event(&mut self, tx: &mut StateTx<'_>, rec: EventRecord) {
-        match serde_json::to_vec(&rec) {
+        match crate::stored::row(&rec) {
             Ok(v) => tx.put(rows::event(self.state.events_next), v),
             Err(e) => tx.fail(e),
         }
@@ -332,7 +358,7 @@ impl AppMachine {
             if k.first() != Some(&rows::EVENT) {
                 return Ok(false);
             }
-            let rec: EventRecord = serde_json::from_slice(v)?;
+            let rec: EventRecord = crate::stored::read(v)?;
             if rec.index >= from {
                 out.push(rec);
             }
@@ -467,11 +493,15 @@ impl AppMachine {
             files: blobs
                 .iter()
                 .filter_map(|(id, r)| {
-                    let seal = r.file.as_ref().filter(|f| !f.log)?;
+                    let seal = r.file.as_ref().filter(|f| !f.log && f.leaves())?;
                     let sha256 = <[u8; 32]>::try_from(seal.sha256.0.as_slice());
                     Some((*id, r.size, sha256.ok()?))
                 })
                 .collect(),
+            hidden_files: blobs
+                .values()
+                .filter(|r| r.file.as_ref().is_some_and(|f| !f.log && !f.leaves()))
+                .count() as u64,
             blob_bytes: blobs
                 .values()
                 .map(|r| {
@@ -547,17 +577,30 @@ impl Machine for AppMachine {
             Some(Kind::Wasmer) => false,
             None => crate::component::ComponentCmd::is_component(command),
         };
+        let blobs_before = self.state.component.blobs.visible_changes;
+        let bundle_before = self.state.bundle.clone();
+        self.changed_keys.clear();
         let out = if component {
             self.apply_component(tx, index, command)
         } else {
             Self::unsupported(index)
         };
+        let keys = std::mem::take(&mut self.changed_keys);
+        // Every entry that applies moves the index (and maybe the clock) a view reads, so
+        // each one is sent, once, with the keys it wrote; a new bundle changes every view.
+        if self.changes_tx.receiver_count() > 0 && !tx.failed() {
+            let _receivers = self.changes_tx.send(Arc::new(Changed {
+                index,
+                keys: (self.state.bundle == bundle_before).then_some(keys),
+                blobs: self.state.component.blobs.visible_changes != blobs_before,
+            }));
+        }
         if tx.failed() {
             // The group stops on this entry (`StateTx::fail`): it never applied.
             return out;
         }
         self.state.last_index = index;
-        match serde_json::to_vec(&self.state.head()) {
+        match crate::stored::row(&self.state.head()) {
             Ok(h) => tx.put(rows::HEAD.to_vec(), h),
             Err(e) => tx.fail(e),
         }
@@ -571,7 +614,7 @@ impl Machine for AppMachine {
             None => None,
         };
         let head = match raw {
-            Some(raw) => serde_json::from_slice(&raw)?,
+            Some(raw) => crate::stored::read(&raw)?,
             None => Head::default(),
         };
         self.state.set_head(head);
@@ -586,19 +629,30 @@ impl Machine for AppMachine {
         // What search knows to catch up from is gone with the old state.
         self.touched.clear();
         self.touched_since = u64::MAX;
+        // Watched views may have read anything that changed.
+        if self.changes_tx.receiver_count() > 0 {
+            let _receivers = self.changes_tx.send(Arc::new(Changed {
+                index: self.state.last_index,
+                keys: None,
+                blobs: true,
+            }));
+        }
         Ok(())
     }
     /// A copy that reads `state` (the group's rows with those of the calls in flight over them),
     /// for the leader to run the next call on before the ones ahead of it commit
     /// (`calimero_log::Group::propose_pipelined`). Its storage, blobs and records are shared
-    /// until written (persistent maps, `Arc::make_mut`); its events reach no subscriber, and it
-    /// keeps no search ring.
+    /// until written (persistent maps, `Arc::make_mut`); its events and changes reach no
+    /// subscriber, and it keeps no search ring.
     fn fork(&self, state: GroupState) -> Option<Self> {
         let (events_tx, _) = broadcast::channel(1);
+        let (changes_tx, _) = broadcast::channel(1);
         let mut copy = Self {
             app_id: self.app_id.clone(),
             state: self.state.clone(),
             events_tx,
+            changes_tx,
+            changed_keys: Vec::new(),
             touched: VecDeque::new(),
             touched_since: u64::MAX,
             #[cfg(feature = "testing")]
@@ -620,9 +674,13 @@ pub struct StorageStats {
     pub bytes: u64,
     #[serde(skip)]
     pub blobs: Vec<([u8; 32], u64)>,
-    /// A component's sealed files: id, plaintext size and plaintext SHA-256.
+    /// A component's sealed files that may leave: id, plaintext size and plaintext SHA-256. A run's
+    /// log and a pipeline run's held files are not among them.
     #[serde(skip)]
     pub files: Vec<([u8; 32], u64, [u8; 32])>,
+    /// Sealed files held inside pipeline runs: in no list, but part of the app's file count.
+    #[serde(skip)]
+    pub hidden_files: u64,
     pub blob_bytes: u64,
 }
 

@@ -15,6 +15,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+pub mod action_streams;
 pub mod api;
 pub mod app;
 pub mod app_host;
@@ -49,11 +50,13 @@ pub mod report;
 pub mod rollback;
 pub mod runtime;
 pub mod signing_key;
+pub mod stored;
 pub mod system;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod types;
 pub mod usage;
+pub mod watch;
 
 pub use job_node::{run_job, JobConfig, RunningJob, RUNS_PER_JOB_NODE};
 pub use node::{Config, Node};
