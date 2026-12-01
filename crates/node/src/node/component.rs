@@ -1606,7 +1606,9 @@ impl Node {
                 if !m.state.initialized || !m.sweep_due(ts_ms) {
                     return Proposal::Reply(Vec::new());
                 }
-                Proposal::Append(crate::component::entry_json(&ComponentCmd::Sweep { ts_ms }))
+                Proposal::Append(crate::component::encode_entry(&ComponentCmd::Sweep {
+                    ts_ms,
+                }))
             })
             .await;
         if let Err(e) = logged {
