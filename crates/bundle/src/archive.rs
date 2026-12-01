@@ -556,4 +556,6 @@ mod compute_tests;
 #[cfg(test)]
 mod pipeline_tests;
 #[cfg(test)]
+mod recipe_tests;
+#[cfg(test)]
 mod sparse_entry_tests;

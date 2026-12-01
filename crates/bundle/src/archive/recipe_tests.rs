@@ -1,0 +1,158 @@
+//! A package's recipes ride in the signed manifest like every artifact, and are never read as
+//! anything but bytes.
+
+use std::sync::Arc;
+
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use semver::Version;
+use sha2::{Digest, Sha256};
+use tar::{Builder, Header};
+
+use crate::{sign_manifest_json, BundleArtifact, VerifiedBundle};
+
+fn artifact(path: &str, bytes: &[u8]) -> serde_json::Value {
+    serde_json::to_value(BundleArtifact {
+        path: path.to_owned(),
+        hash: hex::encode(Sha256::digest(bytes)),
+        size: bytes.len() as u64,
+    })
+    .unwrap()
+}
+
+fn bundle(manifest: serde_json::Value, files: &[(&str, &[u8])]) -> Arc<[u8]> {
+    let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+    let mut manifest = manifest;
+    sign_manifest_json(&mut manifest, &key).unwrap();
+    let manifest = serde_json::to_vec(&manifest).unwrap();
+    let mut tar = Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+    for (name, bytes) in std::iter::once(&("manifest.json", manifest.as_slice())).chain(files) {
+        let mut header = Header::new_gnu();
+        header.set_path(name).unwrap();
+        header.set_size(bytes.len() as u64);
+        header.set_cksum();
+        tar.append(&header, *bytes).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap().into()
+}
+
+fn manifest(recipes: Vec<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({
+        "version": "1.0",
+        "package": "com.example.recipes",
+        "appVersion": "1.0.0",
+        "minRuntimeVersion": "0.1.0",
+        "compute": artifact("compute.wasm", b"job"),
+        "recipes": recipes,
+    })
+}
+
+fn open(data: Arc<[u8]>) -> eyre::Result<VerifiedBundle> {
+    VerifiedBundle::open(data, &Version::new(1, 0, 0))
+}
+
+fn refused(manifest: serde_json::Value, files: &[(&str, &[u8])]) -> String {
+    let opened = open(bundle(manifest, files));
+    let err = match opened {
+        Err(e) => e,
+        Ok(b) => b.contents().err().expect("the bundle is refused"),
+    };
+    format!("{err:#}")
+}
+
+#[test]
+fn a_recipe_whose_hash_does_not_match_is_refused() {
+    let err = refused(
+        manifest(vec![artifact("recipes/a.yaml", b"a: 1")]),
+        &[("compute.wasm", b"job"), ("recipes/a.yaml", b"a: 2")],
+    );
+    assert!(err.contains("recipes/a.yaml"), "{err}");
+}
+
+#[test]
+fn a_recipe_changed_after_signing_is_refused() {
+    let mut m = manifest(vec![artifact("recipes/a.yaml", b"a: 1")]);
+    let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+    sign_manifest_json(&mut m, &key).unwrap();
+    m["recipes"][0]["hash"] = hex::encode(Sha256::digest(b"a: 2")).into();
+    let tar = {
+        let manifest = serde_json::to_vec(&m).unwrap();
+        let mut tar = Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+        for (name, bytes) in [
+            ("manifest.json", manifest.as_slice()),
+            ("compute.wasm", b"job"),
+            ("recipes/a.yaml", b"a: 2"),
+        ] {
+            let mut header = Header::new_gnu();
+            header.set_path(name).unwrap();
+            header.set_size(bytes.len() as u64);
+            header.set_cksum();
+            tar.append(&header, bytes).unwrap();
+        }
+        Arc::<[u8]>::from(tar.into_inner().unwrap().finish().unwrap())
+    };
+    assert!(open(tar).is_err(), "the signature covers the recipe list");
+}
+
+#[test]
+fn a_recipe_larger_than_its_declared_size_is_refused() {
+    let big = vec![b'#'; 4096];
+    let mut declared = artifact("recipes/a.yaml", &big);
+    declared["size"] = 10.into();
+    let err = refused(
+        manifest(vec![declared]),
+        &[("compute.wasm", b"job"), ("recipes/a.yaml", &big)],
+    );
+    assert!(err.contains("recipes/a.yaml"), "{err}");
+}
+
+#[test]
+fn a_recipe_declared_far_over_any_cap_is_refused() {
+    let mut declared = artifact("recipes/a.yaml", b"a: 1");
+    declared["size"] = (64u64 * 1024 * 1024).into();
+    let err = refused(
+        manifest(vec![declared]),
+        &[("compute.wasm", b"job"), ("recipes/a.yaml", b"a: 1")],
+    );
+    assert!(err.contains("recipe"), "{err}");
+}
+
+#[test]
+fn far_more_recipes_than_any_package_needs_are_refused() {
+    let many = (0..1000)
+        .map(|i| artifact(&format!("recipes/r{i}.yaml"), b"x"))
+        .collect();
+    let err = refused(manifest(many), &[("compute.wasm", b"job")]);
+    assert!(err.contains("recipes"), "{err}");
+}
+
+#[test]
+fn a_recipe_path_outside_recipes_or_climbing_out_is_refused() {
+    for path in [
+        "recipes/../escape.yaml",
+        "../recipes/a.yaml",
+        "/recipes/a.yaml",
+        "pipelines/a.yaml",
+        "recipes/sub/a.yaml",
+        "recipes/a.txt",
+        "recipes/.yaml",
+    ] {
+        let err = refused(
+            manifest(vec![artifact(path, b"a: 1")]),
+            &[("compute.wasm", b"job")],
+        );
+        assert!(err.contains("recipe"), "{path}: {err}");
+    }
+}
+
+#[test]
+fn two_recipes_of_one_name_are_refused() {
+    let err = refused(
+        manifest(vec![
+            artifact("recipes/a.yaml", b"a: 1"),
+            artifact("recipes/a.yaml", b"a: 1"),
+        ]),
+        &[("compute.wasm", b"job"), ("recipes/a.yaml", b"a: 1")],
+    );
+    assert!(err.contains("recipes/a.yaml"), "{err}");
+}

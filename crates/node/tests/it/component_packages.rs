@@ -1503,6 +1503,104 @@ async fn restoring_a_pipelines_only_app_is_answered_not_crashed() {
     assert_ne!(e.code(), Some("INTERNAL"), "{e}");
 }
 
+/// The compute fixture's package shipping `recipes` (file name, YAML source), declared in the
+/// signed manifest as `recipes`; `tamper` replaces the bytes of the first recipe after signing.
+fn mpk_with_recipes(version: &str, recipes: &[(&str, &str)], tamper: Option<&str>) -> Vec<u8> {
+    let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+    let job = common::components("fixture-compute")
+        .compute
+        .clone()
+        .unwrap();
+    let artifact = |path: &str, bytes: &[u8]| json!({ "path": path, "hash": sha256_hex(bytes), "size": bytes.len() });
+    let mut manifest = json!({
+        "version": "1.0",
+        "package": "com.test.recipes",
+        "appVersion": version,
+        "signerId": calimero_bundle::derive_signer_id_did_key(key.verifying_key().as_bytes()),
+        "minRuntimeVersion": "0.1.0",
+        "compute": artifact("compute.wasm", &job),
+        "recipes": recipes.iter().map(|(n, y)| artifact(n, y.as_bytes())).collect::<Vec<_>>(),
+    });
+    calimero_bundle::sign_manifest_json(&mut manifest, &key).unwrap();
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::default(),
+    ));
+    let mut entries = vec![
+        ("manifest.json", serde_json::to_vec(&manifest).unwrap()),
+        ("compute.wasm", job),
+    ];
+    for (i, (name, yaml)) in recipes.iter().enumerate() {
+        let bytes = match (i, tamper) {
+            (0, Some(other)) => other.as_bytes().to_vec(),
+            _ => yaml.as_bytes().to_vec(),
+        };
+        entries.push((*name, bytes));
+    }
+    for (name, bytes) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_path(name).unwrap();
+        header.set_size(bytes.len() as u64);
+        header.set_cksum();
+        tar.append(&header, bytes.as_slice()).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+const RECIPE: &str = "name: digest-docs
+steps:
+  first: { module: com.test.not-installed@1.0.0, method: digest }
+";
+
+async fn release_recipes(owner: &Client, version: &str) -> (u16, Value) {
+    let req = calimero_client::Request::new(
+        reqwest::Method::GET,
+        format!("packages/com.test.recipes/{version}/recipes"),
+    );
+    let resp = owner.transport().send(req).await.unwrap();
+    let status = resp.status().as_u16();
+    (status, resp.json().await.unwrap_or(Value::Null))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_with_recipes_installs_though_a_recipe_names_an_uninstalled_module() {
+    let (_c, owner, _pk) = compute_cluster().await;
+    let _installed = owner
+        .packages()
+        .upload(
+            mpk_with_recipes("1.0.0", &[("recipes/digest-docs.yaml", RECIPE)], None),
+            Some(&home_org(&owner).await),
+        )
+        .await
+        .unwrap();
+
+    let (status, listed) = release_recipes(&owner, "1.0.0").await;
+    assert_eq!(status, 200, "{listed}");
+    assert_eq!(listed["digest-docs"]["source"], RECIPE);
+    assert_eq!(listed["digest-docs"]["hash"], sha256_hex(RECIPE.as_bytes()));
+    let (status, _) = release_recipes(&owner, "9.9.9").await;
+    assert_eq!(status, 404);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_whose_recipe_differs_from_its_signed_hash_is_refused() {
+    let (_c, owner, _pk) = compute_cluster().await;
+    let e = owner
+        .packages()
+        .upload(
+            mpk_with_recipes(
+                "1.0.0",
+                &[("recipes/digest-docs.yaml", RECIPE)],
+                Some("name: swapped\n"),
+            ),
+            Some(&home_org(&owner).await),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("BAD_PACKAGE"), "{e}");
+    assert_eq!(release_recipes(&owner, "1.0.0").await.0, 404);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_module_the_installer_cannot_see_is_unknown() {
     let (c, owner, _pk) = compute_cluster().await;
