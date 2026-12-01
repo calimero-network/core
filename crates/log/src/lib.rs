@@ -645,7 +645,7 @@ impl<M: Machine> Group<M> {
                 (
                     st.server_state == ServerState::Leader,
                     st.vote_ref().leader_id().term,
-                    st.committed().map_or(0, |l| l.index),
+                    st.cluster_committed().map_or(0, |l| l.index),
                     st.membership_state.effective().log_id().map(|l| l.index),
                 )
             })
