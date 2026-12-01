@@ -269,6 +269,77 @@ fn rss_mib() -> f64 {
         .map_or(0.0, |kb| kb / 1024.0)
 }
 
+/// Every system group's checkpoint (`stored::row`, CBOR, as the log writes it), field by
+/// field: per group kind (root, the tenant groups, the session groups) the bytes and entries
+/// of each top-level collection of `SystemState`, largest first, and the checkpoint's
+/// encode and decode times. Measured on one node, which holds every system group.
+fn family_breakdown(states: &[(String, SystemState)]) -> Value {
+    use std::collections::BTreeMap;
+    // kind -> (groups, total bytes, encode ms, decode ms, field -> (bytes, entries))
+    type Fields = BTreeMap<String, (usize, usize)>;
+    let mut kinds: BTreeMap<String, (usize, usize, f64, f64, Fields)> = BTreeMap::new();
+    for (name, state) in states {
+        let kind = name.split(':').next().unwrap_or("root").to_owned();
+        let t = Instant::now();
+        let bytes = calimero_node::stored::row(state).unwrap();
+        let encode_ms = t.elapsed().as_secs_f64() * 1e3;
+        let t = Instant::now();
+        let back: SystemState = calimero_node::stored::read(&bytes).unwrap();
+        let decode_ms = t.elapsed().as_secs_f64() * 1e3;
+        drop(back);
+        let k = kinds.entry(kind).or_default();
+        k.0 += 1;
+        k.1 += bytes.len();
+        k.2 += encode_ms;
+        k.3 += decode_ms;
+        let value: calimero_cbor::Value = calimero_cbor::from_slice(&bytes).unwrap();
+        if let calimero_cbor::Value::Map(fields) = value {
+            for (key, v) in fields {
+                let field = key.as_text().unwrap_or("?").to_owned();
+                let size = calimero_cbor::to_vec(&v).unwrap().len();
+                let entries = match &v {
+                    calimero_cbor::Value::Map(m) => m.len(),
+                    calimero_cbor::Value::Array(a) => a.len(),
+                    _ => 1,
+                };
+                let f = k.4.entry(field).or_default();
+                f.0 += size;
+                f.1 += entries;
+            }
+        }
+    }
+    let mut out = serde_json::Map::new();
+    for (kind, (groups, total, enc, dec, fields)) in kinds {
+        let mut fields: Vec<(String, (usize, usize))> = fields.into_iter().collect();
+        fields.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+        println!(
+            "system state, {kind}: {groups} group(s), {:.2} MiB, encode {enc:.1} ms, decode {dec:.1} ms",
+            total as f64 / (1024.0 * 1024.0)
+        );
+        for (f, (bytes, entries)) in fields.iter().take(12) {
+            println!(
+                "    {f:<28} {:>10.1} KiB {:>6.1}%  {entries} entries",
+                *bytes as f64 / 1024.0,
+                *bytes as f64 * 100.0 / total.max(1) as f64
+            );
+        }
+        let _ = out.insert(
+            kind,
+            json!({
+                "groups": groups,
+                "mib": total as f64 / (1024.0 * 1024.0),
+                "encodeMs": enc,
+                "decodeMs": dec,
+                "fields": fields
+                    .iter()
+                    .map(|(f, (b, e))| json!({ "field": f, "bytes": b, "entries": e }))
+                    .collect::<Vec<_>>(),
+            }),
+        );
+    }
+    Value::Object(out)
+}
+
 /// What one snapshot of `state` costs: its JSON size, the time to write it
 /// and the time to read it back.
 fn snapshot_cost(state: &SystemState) -> Value {
@@ -696,6 +767,13 @@ async fn main() {
         None => (Value::Null, Value::Null),
     };
     println!("root snapshot: measured {measured_snapshot}, projected {projected_snapshot}");
+    let family = c
+        .local
+        .as_ref()
+        .and_then(|l| l.nodes.iter().flatten().next())
+        .map_or(Value::Null, |r| {
+            family_breakdown(&r.node.system_family_states())
+        });
     let actions = writes.times.len() + reads.times.len() + refreshes.times.len();
     let errors = writes.errors + reads.errors + refreshes.errors;
     let report = json!({
@@ -724,6 +802,7 @@ async fn main() {
         },
         "rssMib": c.local.as_ref().map(|_| json!({ "signedUp": rss_signed_up, "end": rss_end })),
         "rootSnapshot": { "measured": measured_snapshot, "projected": projected_snapshot },
+        "systemFamily": family,
         "orgWrites": org_writes,
     });
     println!("{}", serde_json::to_string_pretty(&report).unwrap());

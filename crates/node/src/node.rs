@@ -2389,6 +2389,32 @@ impl Node {
     }
 
     /// Every session group this node hosts.
+    /// Every system group's state this node holds (feature `testing`): root, then each
+    /// tenant group (`tenant:<org>`) and session group (`session:<shard>`), named, as
+    /// `benches/scale_load.rs` sizes them.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn system_family_states(&self) -> Vec<(String, SystemState)> {
+        let mut out = vec![("root".to_owned(), self.sys(Clone::clone))];
+        let tenants: Vec<(crate::types::OrgId, Arc<Group<SystemMachine>>)> = self
+            .tenants
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(o, g)| (o.clone(), Arc::clone(g)))
+            .collect();
+        for (org, g) in tenants {
+            out.push((
+                format!("tenant:{org}"),
+                g.read_local(|m, _| m.state.clone()),
+            ));
+        }
+        for (k, g) in self.hosted_sessions_by_shard() {
+            out.push((format!("session:{k}"), g.read_local(|m, _| m.state.clone())));
+        }
+        out
+    }
+
     pub(crate) fn hosted_sessions(&self) -> Vec<Arc<Group<SystemMachine>>> {
         self.sessions
             .read()
