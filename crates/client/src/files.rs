@@ -191,17 +191,42 @@ impl Client {
     ///
     /// # Errors
     /// The node's refusal (`413`, `429` over quota, ...), or a transport failure that outlasted the retries.
-    pub async fn upload_file<R>(&self, app: &str, mut file: R, size: u64) -> Result<Value>
+    pub async fn upload_file<R>(&self, app: &str, file: R, size: u64) -> Result<Value>
     where
         R: AsyncRead + AsyncSeek + Unpin + Send,
     {
-        if size <= FILE_PART_BYTES {
+        self.upload_typed_file(app, file, size, None).await
+    }
+
+    /// [`Self::upload_file`] for a file of `content_type` (printable ASCII, at most 127 bytes),
+    /// which a public read answers with; none for none. A typed file of any size goes as a
+    /// session, whose begin names the type.
+    ///
+    /// # Errors
+    /// As [`Self::upload_file`], and `400 BAD_CONTENT_TYPE` for a malformed type.
+    pub async fn upload_typed_file<R>(
+        &self,
+        app: &str,
+        mut file: R,
+        size: u64,
+        content_type: Option<&str>,
+    ) -> Result<Value>
+    where
+        R: AsyncRead + AsyncSeek + Unpin + Send,
+    {
+        // One request sends its bytes as `application/octet-stream`: a typed file begins a
+        // session, which names its type.
+        if size <= FILE_PART_BYTES && content_type.is_none() {
             let body = read_part(&mut file, 0, FILE_PART_BYTES, size).await?;
             return self.upload_once(app, body.to_vec()).await;
         }
-        let done = match self.upload_session(app, &mut file, size).await {
+        let done = match self
+            .upload_session(app, &mut file, size, content_type)
+            .await
+        {
             Err(e) if e.code() == Some("UPLOAD_UNKNOWN") => {
-                self.upload_session(app, &mut file, size).await
+                self.upload_session(app, &mut file, size, content_type)
+                    .await
             }
             done => done,
         }?;
@@ -230,11 +255,17 @@ impl Client {
         }
     }
 
-    async fn upload_session<R>(&self, app: &str, file: &mut R, size: u64) -> Result<FileStored>
+    async fn upload_session<R>(
+        &self,
+        app: &str,
+        file: &mut R,
+        size: u64,
+        content_type: Option<&str>,
+    ) -> Result<FileStored>
     where
         R: AsyncRead + AsyncSeek + Unpin,
     {
-        let begin = retry_unavailable(|| self.apps().upload_begin(app, size)).await?;
+        let begin = retry_unavailable(|| self.apps().upload_begin(app, size, content_type)).await?;
         let id = begin.upload_id.as_str();
         let part_bytes = begin.part_bytes;
         if id.is_empty() || part_bytes == 0 || begin.parts != size.div_ceil(part_bytes) {

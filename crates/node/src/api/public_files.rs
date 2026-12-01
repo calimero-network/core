@@ -43,7 +43,7 @@ const PUBLIC_NOT_DECLARED: &str = "PUBLIC_NOT_DECLARED";
 
 /// What `GET /apps/{app}/files/public` answers.
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct PublicFiles {
+pub(crate) struct PublicFiles {
     files: Vec<PublicRow>,
 }
 

@@ -758,34 +758,38 @@ pub struct BackupWritten {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum CapabilityCardFileGrants {
+pub enum CapabilityCardFileGrantsItem {
     /// `export`.
     Export,
+    /// `public`.
+    Public,
     /// A value this client does not know yet.
     Other(String),
 }
 
-impl CapabilityCardFileGrants {
+impl CapabilityCardFileGrantsItem {
     /// The value on the wire.
     #[must_use]
     pub fn as_str(&self) -> &str {
         match self {
             Self::Export => "export",
+            Self::Public => "public",
             Self::Other(s) => s,
         }
     }
 }
 
-impl Serialize for CapabilityCardFileGrants {
+impl Serialize for CapabilityCardFileGrantsItem {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(self.as_str())
     }
 }
 
-impl<'de> Deserialize<'de> for CapabilityCardFileGrants {
+impl<'de> Deserialize<'de> for CapabilityCardFileGrantsItem {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Ok(match String::deserialize(d)?.as_str() {
             "export" => Self::Export,
+            "public" => Self::Public,
             other => Self::Other(other.to_owned()),
         })
     }
@@ -815,7 +819,7 @@ pub struct CapabilityCard {
     pub abi: Value,
     #[serde(rename = "fileGrants")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_grants: Option<CapabilityCardFileGrants>,
+    pub file_grants: Option<Vec<CapabilityCardFileGrantsItem>>,
     pub destinations: Option<Vec<String>>,
     pub members: Option<BTreeMap<String, UnitMember>>,
     /// The fields this client does not name, as the node sent them.
@@ -2353,7 +2357,7 @@ pub struct FileStored {
     pub extra: Map<String, Value>,
 }
 
-/// A file of an app: its ids, size and SHA-256 (hex).
+/// A file of an app: its ids, size, SHA-256 (hex) and content type (absent for none).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FileView {
     #[serde(rename = "blobId")]
@@ -2361,6 +2365,56 @@ pub struct FileView {
     pub id: String,
     pub size: u64,
     pub sha256: String,
+    #[serde(rename = "contentType")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PublicFilesFilesItem {
+    pub id: String,
+    pub size: u64,
+    #[serde(rename = "contentType")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub content_type: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub uploader: Option<Option<String>>,
+    #[serde(rename = "requestedMs")]
+    pub requested_ms: u64,
+    #[serde(rename = "approvedBy")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub approved_by: Option<Option<String>>,
+    #[serde(rename = "approvedMs")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub approved_ms: Option<Option<u64>>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /apps/{app}/files/public`: the files a run asked to make public, pending (no `approvedBy`) or approved.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PublicFiles {
+    pub files: Vec<PublicFilesFilesItem>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

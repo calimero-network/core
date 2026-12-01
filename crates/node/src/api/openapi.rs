@@ -878,7 +878,7 @@ fn components() -> Vec<Component> {
         component(
             "CapabilityCard",
             "`GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).",
-            "{ package: string, version: string, service: string | null, bundle: string, mpk: string, manifestHash: string, signer: string, name: string | null, author: string | null, outbound: string[], secrets: any, secretBindings: string[], uses: any, abi: any, fileGrants?: \"export\", destinations: string[] | null, members: { [string]: #UnitMember } | null }",
+            "{ package: string, version: string, service: string | null, bundle: string, mpk: string, manifestHash: string, signer: string, name: string | null, author: string | null, outbound: string[], secrets: any, secretBindings: string[], uses: any, abi: any, fileGrants?: (\"export\" | \"public\")[], destinations: string[] | null, members: { [string]: #UnitMember } | null }",
         )
         .of::<super::packages::CapabilityCard>(),
         component(
@@ -1237,10 +1237,16 @@ fn components() -> Vec<Component> {
         .of::<super::files::FileStored>(),
         component(
             "FileView",
-            "A file of an app: its ids, size and SHA-256 (hex).",
-            "{ blobId: string, id: string, size: uint, sha256: string }",
+            "A file of an app: its ids, size, SHA-256 (hex) and content type (absent for none).",
+            "{ blobId: string, id: string, size: uint, sha256: string, contentType?: string }",
         )
         .of::<super::files::FileView>(),
+        component(
+            "PublicFiles",
+            "`GET /apps/{app}/files/public`: the files a run asked to make public, pending (no `approvedBy`) or approved.",
+            "{ files: { id: string, size: uint, contentType?: string | null, uploader?: string | null, requestedMs: uint, approvedBy?: string | null, approvedMs?: uint | null }[] }",
+        )
+        .of::<super::public_files::PublicFiles>(),
         component(
             "Logged",
             "A change logged on the app: the index of its entry.",
@@ -2835,17 +2841,17 @@ fn operations() -> Vec<Op> {
             .ok("#Logged")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/files", "files_upload", SignedIn, "Upload a file")
-            .about("Up to 16 MiB in one request; the owner and the organization's members.")
+            .about("Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).")
             .raw("application/octet-stream", "the file")
             .ok("#FileStored")
-            .errors(&[(403, "FORBIDDEN"), (413, "TOO_LARGE"), (429, "KEY_UPLOAD_LIMIT"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(400, "BAD_CONTENT_TYPE"), (403, "FORBIDDEN"), (413, "TOO_LARGE"), (429, "KEY_UPLOAD_LIMIT"), (429, "QUOTA_EXCEEDED")]),
         get("/apps/{app}/files", "files_list", SignedIn, "List an app's files")
             .ok("#FileList"),
         post("/apps/{app}/files/uploads", "upload_begin", SignedIn, "Begin a file upload")
-            .about("A session for a file of `size` bytes, sent in parts of `partBytes`.")
-            .json::<super::BeginUpload>("{ size: uint }")
+            .about("A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII, at most 127 bytes) is the file's.")
+            .json::<super::BeginUpload>("{ size: uint, contentType?: string }")
             .ok("#UploadView")
-            .errors(&[(413, "TOO_LARGE"), (429, "KEY_UPLOAD_LIMIT"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(400, "BAD_CONTENT_TYPE"), (413, "TOO_LARGE"), (429, "KEY_UPLOAD_LIMIT"), (429, "QUOTA_EXCEEDED")]),
         get("/apps/{app}/files/uploads/{upload}", "upload_status", SignedIn, "Where an upload is")
             .ok("#UploadStatus"),
         delete("/apps/{app}/files/uploads/{upload}", "upload_abort", SignedIn, "Abort an upload")
@@ -2868,6 +2874,24 @@ fn operations() -> Vec<Op> {
             .query::<super::exports::ExportGrant>("{ grant?: string }")
             .ok("#FileExport")
             .errors(&[(400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (429, "TOO_MANY_EXPORTS")]),
+        get("/apps/{app}/files/{id}/public", "public_files::read", Anyone, "Read a public file")
+            .about("The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.")
+            .any_bytes("the file's bytes, with its content type")
+            .errors(&[(404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (429, "TOO_MANY_READS")]),
+        post("/apps/{app}/files/{id}/public", "public_files::approve", SignedIn, "Approve a public file")
+            .about("Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id, size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.")
+            .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
+            .ok("#Logged")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "PUBLIC_NOT_DECLARED"), (409, "FEATURE_NOT_ACTIVE")])
+            .step_up(),
+        delete("/apps/{app}/files/{id}/public", "public_files::make_private", SignedIn, "Make a file private")
+            .about("The file is private again, or its pending request dropped: the app's owner or an admin of its organization, no passkey. A file the app does not hold is `404`.")
+            .ok("#Logged")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
+        get("/apps/{app}/files/public", "public_files::list", SignedIn, "An app's public files")
+            .about("Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.")
+            .ok("#PublicFiles")
+            .errors(&[(403, "FORBIDDEN"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/apps/{app}/files/{id}/segments/{k}", "exports::segment", SignedIn, "One segment of a file")
             .about("Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).")
             .query::<super::exports::ExportGrant>("{ grant?: string }")
@@ -3927,6 +3951,7 @@ mod tests {
         ("crate::consent_page::", include_str!("../consent_page.rs")),
         ("restore::", include_str!("restore.rs")),
         ("exports::", include_str!("exports.rs")),
+        ("public_files::", include_str!("public_files.rs")),
         ("pipelines::", include_str!("pipelines.rs")),
         ("pipeline_events::", include_str!("pipeline_events.rs")),
         ("pipeline_receipt::", include_str!("pipeline_receipt.rs")),

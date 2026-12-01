@@ -2055,6 +2055,8 @@ mod tests {
                 Feature::UnclassifiedUpdates => Feature::UpgradePolicies,
                 Feature::UndoToInstalledRelease => Feature::RestorePoints,
                 Feature::AutoUpdateMembersStay => Feature::AutoUpdates,
+                // A release declaring public files declares `files.grants`.
+                Feature::PublicFiles => Feature::FileGrants,
                 _ => feature,
             };
             assert_eq!(

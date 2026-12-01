@@ -527,7 +527,9 @@ async fn files_upload(
     let named = (headers.get(axum::http::header::CONTENT_TYPE))
         .map(|v| v.to_str().map_err(|_| bad_content_type()))
         .transpose()?;
-    let content_type = content_type_of(named)?;
+    // Every client sends a single upload as `application/octet-stream`: that names no type.
+    let content_type =
+        content_type_of(named.filter(|t| !t.eq_ignore_ascii_case("application/octet-stream")))?;
     let up = node.upload_file(&app, body, &account, content_type).await?;
     Ok(Json(uploaded_json(&up)?))
 }
@@ -756,13 +758,13 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             "/apps/{app}/files/uploads/{upload}/complete",
             post(upload_complete),
         )
-        .route("/apps/{app}/files/public", get(super::public_files::list))
+        .route("/apps/{app}/files/public", get(public_files::list))
         .route("/apps/{app}/files/{id}", get(file_info))
         .route(
             "/apps/{app}/files/{id}/public",
-            get(super::public_files::read)
-                .post(super::public_files::approve)
-                .delete(super::public_files::make_private),
+            get(public_files::read)
+                .post(public_files::approve)
+                .delete(public_files::make_private),
         )
         .route("/apps/{app}/files/{id}/export", post(exports::export))
         .route("/apps/{app}/files/{id}/segments/{k}", get(exports::segment))
