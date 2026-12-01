@@ -360,6 +360,32 @@ A refresh token younger than that mints a session from the system state at a rea
 older, unkeyed, not caught up or not held fresh, it goes through `UseRefresh` as above.
 Every active session then writes once per rotation, not once per `SESSION_TTL`.
 
+### Exchanged tokens kept for reuse detection
+
+Code: `SystemState::note_rotated`, `MAX_ROTATED_PER_SESSION` (8), `rotated_by_session`,
+`rotated_expiry`, `Feature::BoundedRotatedTokens`.
+
+An exchanged token's record stays in `rotated_refresh` until the token would have expired, so a
+second use of it is told from an unknown token and revokes its session (`RefreshReused`). Once the
+cluster version brings `boundedRotatedTokens`:
+
+- **It keeps only what that judgement reads:** the account, the session, its expiry and its holder
+  key. The passkey, package, origin, registration, signing key and opening time stay with the live
+  token.
+- **A session keeps its latest 8.** An older one, presented again, is refused as an unknown token,
+  and its session is not revoked: it is refused either way. Reuse in the case that matters (a copied
+  token used by the thief and its holder in turn, one exchange apart) still revokes.
+- **A prune reads only what expired,** through `rotated_expiry`, as `proof_expiry` serves used
+  proofs. It ran a full scan of every exchanged token on each exchange before.
+
+The tokens exchanged before the mark are indexed and trimmed once, by the first prune past it, the
+same on every replica. Before the mark, a session refreshed hourly kept a whole record per exchange
+for 30 days: about 700 for one in steady use, on every replica of its group.
+Tests: `system::tests::a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads`,
+`a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry`,
+`tokens_exchanged_before_the_mark_are_indexed_and_trimmed_once_it_comes`,
+`reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown`.
+
 ### Holder-bound refresh tokens
 
 Code: `RefreshRecord::holder` (`types::HOLDER_REFRESH_TTL_SECS`, 7 days, against

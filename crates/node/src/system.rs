@@ -881,6 +881,20 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
     }
 }
 
+/// What an exchanged token's record keeps from `BoundedRotatedTokens` on: the account, the
+/// session, its expiry and its holder key, which reuse detection reads; the rest (its passkey,
+/// package, origin, registration, signing key, opening time) is the live token's business and is
+/// dropped, so the record serializes small.
+fn rotated_only(mut record: RefreshRecord) -> RefreshRecord {
+    record.passkey = None;
+    record.app = None;
+    record.origin = None;
+    record.registration = String::new();
+    record.key = String::new();
+    record.opened_at = 0;
+    record
+}
+
 /// Fold a session group's sessions into root's state `root`, for a system
 /// backup or recovery file that holds the cluster's sessions whole: a cluster
 /// founded again from it starts with empty session groups, and each session
@@ -898,6 +912,9 @@ pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
     root.refresh.retain(|_, r| !held.contains(&r.session));
     root.refresh
         .extend(group.refresh.iter().map(|(h, r)| (h.clone(), r.clone())));
+    // Root's indexes (`rotated_by_session`, `rotated_expiry`) are built again from the folded
+    // tokens on its next prune.
+    root.rotated_indexed = false;
     root.rotated_refresh.extend(
         group
             .rotated_refresh
@@ -1112,9 +1129,25 @@ pub struct SystemState {
     #[serde(default)]
     pub revoked_at: BTreeMap<String, u64>,
     /// Refresh tokens already exchanged (hash -> whose session, until when): a
-    /// second use is a stolen token, and revokes the session.
+    /// second use is a stolen token, and revokes the session. From
+    /// `BoundedRotatedTokens` on, each holds only what that judgement reads (account, session,
+    /// expiry, holder key: [`SystemState::note_rotated`]), and a session keeps its latest
+    /// [`MAX_ROTATED_PER_SESSION`].
     #[serde(default)]
     pub rotated_refresh: BTreeMap<String, RefreshRecord>,
+    /// The hashes in `rotated_refresh` of each session, oldest first, from
+    /// `BoundedRotatedTokens` on: what bounds a session's exchanged tokens.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rotated_by_session: BTreeMap<String, Vec<String>>,
+    /// The hashes in `rotated_refresh` by when they expire, from `BoundedRotatedTokens` on: an
+    /// entry forgets the expired ones without reading the rest ([`SystemState::prune_sessions`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rotated_expiry: BTreeMap<u64, Vec<String>>,
+    /// Whether `rotated_by_session` and `rotated_expiry` index every exchanged token: set by the
+    /// first prune once `BoundedRotatedTokens` is active, which indexes (and trims) the ones
+    /// exchanged before it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rotated_indexed: bool,
     /// The proofs decisions were logged with ([`crate::proof`]), each usable
     /// once: a node cannot log a decision again after its maker reversed it.
     #[serde(default)]
@@ -2146,6 +2179,14 @@ impl PublisherProof {
 /// How long a revoked session is remembered: past every token it could have
 /// minted (sessions live 15 minutes), with room for clock differences.
 pub const REVOKED_SESSION_KEEP_SECS: u64 = 60 * 60;
+
+/// The most exchanged refresh tokens a session keeps for reuse detection, once the cluster
+/// version brings `BoundedRotatedTokens`. A token exchanged earlier than the latest this many
+/// is refused as unknown when presented again, rather than revoking its session: refused either
+/// way, it only no longer ends the session. Without a bound, a session refreshed every hour keeps
+/// one record per exchange for the tokens' 30 days, about 700 for one in steady use, held by every
+/// replica of its group.
+pub const MAX_ROTATED_PER_SESSION: usize = 8;
 
 /// `addr` as the same node's other spellings share it: scheme and host
 /// lowercased, the default port dropped, trailing slashes trimmed.
@@ -6142,9 +6183,108 @@ impl SystemState {
             let _gone = self.revoked_at.remove(&s);
             let _gone = self.revoked_sessions.remove(&s);
         }
-        self.rotated_refresh.retain(|_, r| r.expires_at > now);
+        if self.cluster_brings(cluster_version::Feature::BoundedRotatedTokens) {
+            self.index_rotated();
+            self.forget_expired_rotated(now);
+        } else {
+            self.rotated_refresh.retain(|_, r| r.expires_at > now);
+        }
         if self.expires_proofs {
             self.forget_expired_proofs(now);
+        }
+    }
+
+    /// Note refresh token `hash` exchanged: before `BoundedRotatedTokens`, its whole record; from
+    /// it on, only what a second use is judged by (`accounts::authorize_reuse` reads the holder
+    /// key, `RefreshReused` the session), indexed by session and expiry, and the session's
+    /// oldest exchanged token dropped past [`MAX_ROTATED_PER_SESSION`].
+    pub(crate) fn note_rotated(&mut self, hash: String, record: RefreshRecord) {
+        if !self.cluster_brings(cluster_version::Feature::BoundedRotatedTokens) {
+            let _prev = self.rotated_refresh.insert(hash, record);
+            return;
+        }
+        self.index_rotated();
+        self.insert_rotated(hash, record);
+    }
+
+    /// [`Self::note_rotated`] from `BoundedRotatedTokens` on, the index complete.
+    fn insert_rotated(&mut self, hash: String, record: RefreshRecord) {
+        let record = rotated_only(record);
+        if let Some(prev) = self.rotated_refresh.insert(hash.clone(), record.clone()) {
+            self.unindex_rotated(&hash, &prev);
+        }
+        self.rotated_expiry
+            .entry(record.expires_at)
+            .or_default()
+            .push(hash.clone());
+        let order = self
+            .rotated_by_session
+            .entry(record.session.clone())
+            .or_default();
+        order.push(hash);
+        let over = order.len().saturating_sub(MAX_ROTATED_PER_SESSION);
+        let dropped: Vec<String> = order.drain(..over).collect();
+        for old in dropped {
+            if let Some(gone) = self.rotated_refresh.remove(&old) {
+                if let Some(at) = self.rotated_expiry.get_mut(&gone.expires_at) {
+                    at.retain(|h| h != &old);
+                    if at.is_empty() {
+                        let _gone = self.rotated_expiry.remove(&gone.expires_at);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drop `hash` (whose record was `record`) from both indexes.
+    fn unindex_rotated(&mut self, hash: &str, record: &RefreshRecord) {
+        if let Some(at) = self.rotated_expiry.get_mut(&record.expires_at) {
+            at.retain(|h| h != hash);
+            if at.is_empty() {
+                let _gone = self.rotated_expiry.remove(&record.expires_at);
+            }
+        }
+        if let Some(order) = self.rotated_by_session.get_mut(&record.session) {
+            order.retain(|h| h != hash);
+            if order.is_empty() {
+                let _gone = self.rotated_by_session.remove(&record.session);
+            }
+        }
+    }
+
+    /// Index (and trim) the tokens exchanged before `BoundedRotatedTokens`, once: every replica
+    /// does it at the same entry (the first that prunes or exchanges past the mark), in the
+    /// order of the map, so they end alike.
+    fn index_rotated(&mut self) {
+        if self.rotated_indexed {
+            return;
+        }
+        self.rotated_indexed = true;
+        self.rotated_by_session.clear();
+        self.rotated_expiry.clear();
+        let mut held: Vec<(String, RefreshRecord)> = std::mem::take(&mut self.rotated_refresh)
+            .into_iter()
+            .collect();
+        // Oldest first within a session: the ones that expire first were issued first.
+        held.sort_by(|(ha, a), (hb, b)| (a.expires_at, ha).cmp(&(b.expires_at, hb)));
+        for (hash, record) in held {
+            self.insert_rotated(hash, record);
+        }
+    }
+
+    /// Forget the exchanged tokens that expired by `now`, by the expiry index: only those.
+    fn forget_expired_rotated(&mut self, now: u64) {
+        let live = self.rotated_expiry.split_off(&now.saturating_add(1));
+        let expired = std::mem::replace(&mut self.rotated_expiry, live);
+        for hash in expired.into_values().flatten() {
+            if let Some(gone) = self.rotated_refresh.remove(&hash) {
+                if let Some(order) = self.rotated_by_session.get_mut(&gone.session) {
+                    order.retain(|h| h != &hash);
+                    if order.is_empty() {
+                        let _gone = self.rotated_by_session.remove(&gone.session);
+                    }
+                }
+            }
         }
     }
 
