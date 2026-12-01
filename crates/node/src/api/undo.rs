@@ -265,7 +265,7 @@ async fn app_undo(
     let (app, _p) = super::upgrades::readable_app(&node, &headers, &app_id).await?;
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     if !node.sys_with_org(&app.org, |s, o| s.approves_upgrades_at(o, &actor)) {
         return Err(ApiError::forbidden(crate::system::NOT_AN_UPGRADE_APPROVER));
     }

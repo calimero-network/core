@@ -238,7 +238,7 @@ pub(super) async fn public_link_create(
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let app = node.app(&app_id).await?;
     let org = node.org_of(&app.org);
     node.sys(|s| {
@@ -388,7 +388,7 @@ pub(super) async fn public_link_revoke(
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let app = node.app(&app_id).await?;
     let org = node.org_of(&app.org);
     let visible = node.sys(|s| {

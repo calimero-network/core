@@ -50,7 +50,7 @@ pub(crate) async fn set_release_approval(
     // capability was revoked or who left is refused at once; `apply` asks
     // again.
     if let crate::system::ReleaseScope::Org { org } = &scope {
-        node.sys_fresh_from(p.sys_index).await;
+        crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
         let (member, approves) = node.sys_with_org(org, |s, o| {
             (
                 o.is_some_and(|o| o.role(&account).is_some()),
@@ -154,7 +154,7 @@ pub(crate) async fn set_outbound_approval(
     body: OutboundApprovalBody,
 ) -> ApiResult {
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     outbound_approvable(node, &scope, &body.package, &account)?;
     let subject = match &scope {
         crate::system::ReleaseScope::Org { org } => format!("org:{org}"),
@@ -342,7 +342,7 @@ pub(crate) async fn set_egress(
     body: EgressBody,
 ) -> ApiResult {
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let (member, admin, app_in_org) = node.sys_with_org(&org, |s, o| {
         (
             o.is_some_and(|o| o.role(&account).is_some()),
@@ -413,7 +413,7 @@ pub(super) async fn app_set_egress(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let app_id = node.canonical_app_id(&app_id);
     let org_rec = node
         .sys(|s| s.apps.get(&app_id).map(|a| a.org.clone()))
