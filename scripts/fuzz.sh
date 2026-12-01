@@ -18,12 +18,14 @@ rustup toolchain list | grep -q "^$FUZZ_TOOLCHAIN" ||
 command -v cargo-fuzz >/dev/null ||
     cargo "+$FUZZ_TOOLCHAIN" install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
 cp Cargo.lock fuzz/Cargo.lock
+# The toolchain's own host: a prebuilt cargo-fuzz (a musl build) would target its own.
+host=$(rustc "+$FUZZ_TOOLCHAIN" -vV | sed -n 's/^host: //p')
 
 mkdir -p "fuzz/corpus/$target"
 seeds=()
 [ -d "fuzz/seeds/$target" ] && seeds=("fuzz/seeds/$target")
-cargo "+$FUZZ_TOOLCHAIN" fuzz build "$target"
-run=(cargo "+$FUZZ_TOOLCHAIN" fuzz run "$target" "fuzz/corpus/$target" ${seeds[@]+"${seeds[@]}"} --
+cargo "+$FUZZ_TOOLCHAIN" fuzz build --target "$host" "$target"
+run=(cargo "+$FUZZ_TOOLCHAIN" fuzz run --target "$host" "$target" "fuzz/corpus/$target" ${seeds[@]+"${seeds[@]}"} --
     -max_total_time="$seconds" "${@:3}")
 # With FUZZ_LOG set, the run's output, which shows any failing input, goes there instead.
 if [ -n "${FUZZ_LOG:-}" ]; then "${run[@]}" >"$FUZZ_LOG" 2>&1; else "${run[@]}"; fi
