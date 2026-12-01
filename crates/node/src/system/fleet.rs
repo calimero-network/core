@@ -71,6 +71,15 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         SystemCmd::RemoveNode { id, proof } => {
             operator_signed(proofs, proof, "__remove_node", &json!({ "id": id }))
         }
+        // The removal's own signature, judged as `RemoveNode` judges it but not spent: the
+        // `RemoveNode` that ends this removal spends it, so the operator signs once.
+        SystemCmd::DrainNode { id, proof } => {
+            let (statement, _unspent) = proofs.fresh(proofs.operator(proof)?)?;
+            proofs.states(&statement, "cluster", "__remove_node", &|args| {
+                args == &json!({ "id": id })
+            })?;
+            Ok(None)
+        }
         SystemCmd::SetQuotas { quotas, proof } => {
             operator_signed(proofs, proof, "__set_quotas", &json!({ "quotas": quotas }))
         }
@@ -132,6 +141,7 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
         SystemCmd::RegisterNode { node, .. } => register_node(state, node),
         SystemCmd::SetPriceTable { table, .. } => set_price_table(state, table),
         SystemCmd::RemoveNode { id, .. } => remove_node(state, id),
+        SystemCmd::DrainNode { id, .. } => drain_node(state, id),
         SystemCmd::SetQuotas { quotas, .. } => {
             state.quotas = quotas;
             state.grant_runs();
@@ -211,6 +221,7 @@ fn register_node(state: &mut SystemState, node: NodeRecord) -> Result<Value, Rej
     }
     *state.node_epoch.entry(node.id).or_default() += 1;
     let _was = state.removed_nodes.remove(&node.id);
+    let _undrained = state.draining_nodes.remove(&node.id);
     let _prev = state.nodes.insert(node.id, node);
     state.grant_runs();
     Ok(Value::Null)
@@ -236,7 +247,22 @@ fn remove_node(state: &mut SystemState, id: u64) -> Result<Value, Rejection> {
     let _gone = state.nodes.remove(&id).ok_or(NO_SUCH_NODE)?;
     *state.node_epoch.entry(id).or_default() += 1;
     let _new = state.removed_nodes.insert(id);
+    let _drained = state.draining_nodes.remove(&id);
     state.grant_runs();
+    Ok(Value::Null)
+}
+
+/// Mark a registered node draining (`DrainNode`); marking it again changes nothing. Refused,
+/// as its removal would be, while an app keeps a replica on it: a node is drained only on its
+/// way out, so never one that cannot go yet.
+fn drain_node(state: &mut SystemState, id: u64) -> Result<Value, Rejection> {
+    if !state.nodes.contains_key(&id) {
+        return Err(NO_SUCH_NODE);
+    }
+    if state.apps.values().any(|app| app.replicas.contains(&id)) {
+        return Err(NODE_KEEPS_A_REPLICA);
+    }
+    let _new = state.draining_nodes.insert(id);
     Ok(Value::Null)
 }
 
