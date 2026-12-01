@@ -357,6 +357,11 @@ pub enum Feature {
     /// release cannot read them, nor honour a grant its runs make
     /// ([Export grants](https://calimero-network.github.io/core/protocol/blobs/#export-grants)).
     FileGrants,
+    /// `at` on `DeleteOrg`: the deleted organization still counts against its owner's
+    /// `maxOrgsPerAccount` while every node drops its tenant group
+    /// (`SystemState::held_deleted_orgs`). An earlier release drops the field and would
+    /// let the owner create another at once.
+    HeldDeletedOrgs,
 }
 
 /// Every feature, oldest first.
@@ -438,6 +443,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::SecretStreams,
     Feature::PipelinesOnly,
     Feature::FileGrants,
+    Feature::HeldDeletedOrgs,
 ];
 
 impl Feature {
@@ -522,6 +528,7 @@ impl Feature {
             Self::SecretStreams => "secretStreams",
             Self::PipelinesOnly => "pipelinesOnly",
             Self::FileGrants => "fileGrants",
+            Self::HeldDeletedOrgs => "heldDeletedOrgs",
         }
     }
 
@@ -631,6 +638,7 @@ impl Feature {
             | Self::SecretStreams
             | Self::PipelinesOnly
             | Self::FileGrants => "1.0.0-rc.40",
+            Self::HeldDeletedOrgs => "1.0.0-rc.41",
         }
     }
 }
@@ -1087,6 +1095,7 @@ impl SystemCmd {
             } => vec![Feature::TeamCloseDropsBelow],
             Self::SetAllApps { .. } => vec![Feature::AllApps],
             Self::RestoreApp { .. } | Self::FinishRestore { .. } => vec![Feature::RestoreApp],
+            Self::DeleteOrg { at, .. } if *at > 0 => vec![Feature::HeldDeletedOrgs],
             Self::RenameOrg { .. } => vec![Feature::RenameOrg],
             Self::AttributeByRelease => vec![Feature::AttributeByRelease],
             Self::RequireCurrentRules => vec![Feature::CurrentRules],
@@ -1407,6 +1416,7 @@ mod tests {
     const RC38: &str = "1.0.0-rc.38";
     const RC39: &str = "1.0.0-rc.39";
     const RC40: &str = "1.0.0-rc.40";
+    const RC41: &str = "1.0.0-rc.41";
 
     /// An `ImportHolder` of a slice whose app record, or whose package's release, carries a
     /// lineage: an earlier release drops both.
@@ -1792,6 +1802,8 @@ mod tests {
                 "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
             })),
             Feature::FileGrants => install(json!({ "fileGrants": "export" })),
+            Feature::HeldDeletedOrgs => entry(json!({ "op": "deleteOrg", "org": "org",
+                "actor": "alice", "at": 1 })),
             Feature::Pipelines => install(json!({
                 "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
             })),
@@ -2122,7 +2134,7 @@ mod tests {
             .partition(|f| {
                 ![
                     RC19, RC20, RC22, RC24, RC29, RC31, RC32, RC33, RC34, RC35, RC36, RC38, RC39,
-                    RC40,
+                    RC40, RC41,
                 ]
                 .contains(&f.since())
             });
@@ -2220,8 +2232,10 @@ mod tests {
             later.into_iter().partition(|f| f.since() == RC36);
         let (rc38, later): (Vec<Feature>, Vec<Feature>) =
             later.into_iter().partition(|f| f.since() == RC38);
-        let (rc39, rc40): (Vec<Feature>, Vec<Feature>) =
+        let (rc39, later): (Vec<Feature>, Vec<Feature>) =
             later.into_iter().partition(|f| f.since() == RC39);
+        let (rc40, rc41): (Vec<Feature>, Vec<Feature>) =
+            later.into_iter().partition(|f| f.since() == RC40);
         for &feature in &rc22 {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
@@ -2544,6 +2558,27 @@ mod tests {
         };
         propose(&mut nodes, &raise).unwrap();
         for &feature in &rc40 {
+            propose(&mut nodes, &uses(feature)).unwrap();
+        }
+        // rc.41's (a deleted organization held against its owner's quota) waits past
+        // rc.40, which drops `DeleteOrg`'s time.
+        assert_eq!(rc41, [Feature::HeldDeletedOrgs]);
+        for &feature in &rc41 {
+            let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
+            assert_eq!(
+                (refused.feature, refused.active.as_deref()),
+                (feature, Some(RC40))
+            );
+        }
+        for n in &mut nodes {
+            n.release = RC41;
+        }
+        let raise = SystemCmd::SetClusterVersion {
+            version: RC41.into(),
+            nodes: (1..=3).map(|id| (id, RC41.to_owned())).collect(),
+        };
+        propose(&mut nodes, &raise).unwrap();
+        for &feature in &rc41 {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
         assert!(same_state(&nodes));
