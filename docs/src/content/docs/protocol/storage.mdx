@@ -192,7 +192,7 @@ refuses what a later release wrote instead of misreading it:
 | --- | --- | --- | --- |
 | The store (every row of every column) | node row `format` in `meta` (sealed, `calimero_log::STORE_FORMAT`) | 4 (CBOR rows, the system group sharded; only format 4 is read) | refused, as every format before 4 |
 | Snapshot and backup files | the first line, `CALIMERO-SNAPSHOT-<n>` (`calimero_log::SNAPSHOT_FORMAT`) | 3 (format 2's framing, store format 4's rows; only format 3 is read) | none: every file says its format |
-| A component app's log entries (with the outcomes and file marks they carry) | the first byte, a CBOR integer below 24 (`component::ENTRY_FORMAT`); a JSON entry (format 1) starts `{` | 2 (CBOR; only format 2 is read) | format 1, JSON: refused |
+| A component app's log entries (with the outcomes and file marks they carry) | the first byte, a CBOR integer below 24 (`component::ENTRY_FORMAT`); a JSON entry (format 1) starts `{` | 3 (CBOR, each command `{ "op", "args" }`, its name first; only format 3 is read) | format 1, JSON, and format 2, CBOR with fields beside `op`: refused |
 | Sealed files and their segments | the domain strings the chunk AAD and the file id are bound to (`calimero.file.v1`, `calimero.file.segments.v1`) | v1 | none |
 | Recovery files (`.rbak`) | the first line, `calimero.recovery-backup.v1`, and the header's `format` (`calimero_client::recovery::FORMAT`) | 1 | none |
 
@@ -236,6 +236,12 @@ which no group of this release would serve. Clusters are recreated on 1.0.0-rc.4
 It is also where every stored value became CBOR (store format 4, snapshot format 3, entry
 format 2): no JSON row, entry or snapshot of an earlier release is read, backups included,
 so a cluster of an earlier release is not founded again from its backups on this one.
+
+1.0.0-rc.41 is another, with openraft 0.10: app and system log entries name their command
+first and carry its fields under `args` (`{ "op", "args" }`, entry format 3), so a replica
+decodes an entry in one pass instead of reading it into a buffer and again. An app entry of
+format 2 stops its group; a system entry of the earlier shape does not decode and stops the
+system group, as any entry it cannot decode does. Clusters are recreated on 1.0.0-rc.41.
 
 ## Inspecting a stopped node
 

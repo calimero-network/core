@@ -5,11 +5,11 @@
 //! names and JSON values on top of what the run wrote.
 //!
 //! [`entry_bytes`] is the length of `calimero-node`'s `encode_entry` for the same run (its
-//! format byte, then the command as CBOR), field by field (pinned there by
-//! `the_host_cores_entry_size_is_the_logs`). A CBOR map's length does not depend on the order
-//! of its entries, so the fields are built in any order. It leaves out what only a node knows:
-//! an xcall delivery's source fields, and the marks of files, published outputs and started
-//! compute runs (their keys and segment hashes are the node's).
+//! format byte, then the command as CBOR: `{ "op": <name>, "args": <its fields> }`), field by
+//! field (pinned there by `the_host_cores_entry_size_is_the_logs`). A CBOR map's length does
+//! not depend on the order of its entries, so the fields are built in any order. It leaves out
+//! what only a node knows: an xcall delivery's source fields, and the marks of files, published
+//! outputs and started compute runs (their keys and segment hashes are the node's).
 
 use calimero_cbor::Value as Cbor;
 use serde_json::{json, Value};
@@ -53,13 +53,12 @@ pub struct EntryIds {
 pub fn entry_bytes(of: EntryOf<'_>, ids: EntryIds, out: &Outcome) -> usize {
     let mut entry: Vec<(Cbor, Cbor)> = Vec::new();
     let mut put = |k: &str, v: Cbor| entry.push((Cbor::Text(k.to_owned()), v));
-    match of {
+    let op = match of {
         EntryOf::Call {
             method,
             args,
             caller,
         } => {
-            put("op", text("componentCall"));
             put("method", text(method));
             put(
                 "args",
@@ -68,20 +67,20 @@ pub fn entry_bytes(of: EntryOf<'_>, ids: EntryIds, out: &Outcome) -> usize {
             put("caller", cbor(&caller_json(caller)));
             put("idempotencyKey", Cbor::Null);
             put("consent", Cbor::Null);
+            "componentCall"
         }
         EntryOf::Tick {
             timer,
             scheduled_ms,
             previous_ms,
         } => {
-            put("op", text("componentTick"));
             put("timer", text(timer));
             put("scheduledMs", int(scheduled_ms));
             put("previousMs", previous_ms.map_or(Cbor::Null, int));
+            "componentTick"
         }
         EntryOf::Init { bundle } => {
             // `componentInit`'s fields are not renamed: snake case.
-            put("op", text("componentInit"));
             put("bundle", text(bundle));
             put("compute_bundle", Cbor::Null);
             put("ts_ms", int(ids.ts_ms));
@@ -89,20 +88,24 @@ pub fn entry_bytes(of: EntryOf<'_>, ids: EntryIds, out: &Outcome) -> usize {
             put("id_term", int(ids.id_term));
             put("id_seq", int(ids.id_seq));
             put("outcome", outcome_cbor(out));
-            return encoded_len(entry);
+            return encoded_len("componentInit", entry);
         }
-    }
+    };
     put("tsMs", int(ids.ts_ms));
     put("baseIndex", int(ids.base_index));
     put("idTerm", int(ids.id_term));
     put("idSeq", int(ids.id_seq));
     put("outcome", outcome_cbor(out));
-    encoded_len(entry)
+    encoded_len(op, entry)
 }
 
-/// The length of an entry: its format byte, then the map.
-fn encoded_len(entry: Vec<(Cbor, Cbor)>) -> usize {
-    calimero_cbor::to_vec_in_order(&Cbor::Map(entry)).map_or(usize::MAX, |v| 1 + v.len())
+/// The length of an entry: its format byte, then `{ "op": op, "args": fields }`.
+fn encoded_len(op: &str, fields: Vec<(Cbor, Cbor)>) -> usize {
+    let entry = Cbor::Map(vec![
+        (text("op"), text(op)),
+        (text("args"), Cbor::Map(fields)),
+    ]);
+    calimero_cbor::to_vec_in_order(&entry).map_or(usize::MAX, |v| 1 + v.len())
 }
 
 fn text(s: &str) -> Cbor {
