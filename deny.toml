@@ -129,6 +129,7 @@ skip = [
     { crate = "thiserror@1", reason = "openraft 0.9, oauth2 5 / openidconnect 4 (sigstore 0.15)" },
     { crate = "thiserror-impl@1", reason = "thiserror 1" },
     { crate = "itertools@0.10", reason = "openidconnect 4, bindgen 0.72 (librocksdb-sys build); prost-build / prost-derive 0.14 use 0.14" },
+    { crate = "itertools@0.14", reason = "prost-build / prost-derive 0.14, tantivy 0.27 and cranelift 51; openraft 0.10 uses 0.15" },
     { crate = "ordered-float@2", reason = "serde-value 0.7 via openidconnect 4 / prost-reflect (sigstore 0.15)" },
 ]
 
