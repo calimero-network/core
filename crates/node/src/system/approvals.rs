@@ -157,8 +157,40 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             replace,
             actor,
             consent,
+            at_sign_in: None,
             ..
         } => authorize_outbound(proofs, scope, package, selection, *replace, actor, consent),
+        SystemCmd::SetOutboundApproval {
+            scope: ReleaseScope::Org { org },
+            package,
+            selection,
+            replace,
+            actor,
+            consent,
+            at_sign_in: Some(at),
+            ..
+        } => {
+            let stated = |follow_up: &crate::types::SignInFollowUp| match follow_up {
+                crate::types::SignInFollowUp::ApproveOutbound {
+                    org: o,
+                    package: p,
+                    prefixes,
+                    replace: r,
+                    ..
+                } => {
+                    o == org
+                        && p == package
+                        && r == replace
+                        && *selection
+                            == calimero_primitives::outbound::OutboundSelection::Prefixes(
+                                prefixes.clone(),
+                            )
+                }
+            };
+            authorize_at_sign_in(proofs, actor, consent, *at, &stated)
+        }
+        // The operator signs its own approvals; a sign-in is an account's.
+        SystemCmd::SetOutboundApproval { .. } => Err(CONSENT_FOR_ANOTHER_CHANGE),
         SystemCmd::SetEgress {
             org,
             app,
@@ -234,6 +266,29 @@ fn authorize_outbound(
                 && args["replace"].as_bool().unwrap_or(false) == replace
         },
     )?;
+    Ok(Some(used))
+}
+
+/// A command a sign-in's passkey approved with it: the actor's consent, by a verified user,
+/// over `session / __sign_in` whose `then[at]` is what `stated` accepts. Marked used apart
+/// from the sign-in's own mark, so the session and each follow-up apply once each.
+fn authorize_at_sign_in(
+    proofs: &Proofs<'_>,
+    actor: &str,
+    consent: &Value,
+    at: usize,
+    stated: &dyn Fn(&crate::types::SignInFollowUp) -> bool,
+) -> Result<Option<String>, Rejection> {
+    let (statement, signed_in) = proofs.consent_of(actor, consent)?;
+    let mark = format!("sign-in-then\0{signed_in}\0{at}");
+    let used = hex::encode(calimero_identity::sha256(mark.as_bytes()));
+    let (statement, used) = proofs.fresh((statement, used))?;
+    proofs.states(&statement, "session", "__sign_in", &|args| {
+        args["then"]
+            .get(at)
+            .and_then(|f| serde_json::from_value(f.clone()).ok())
+            .is_some_and(|f| stated(&f))
+    })?;
     Ok(Some(used))
 }
 

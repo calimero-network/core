@@ -1555,10 +1555,12 @@ impl Auth<'_> {
         self,
         origin: Option<&str>,
         holder_key: Option<&str>,
+        then: Option<Vec<LoginBeginRequestThenItem>>,
     ) -> Result<PasskeyChallenge> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "origin", origin)?;
         route::put_some(&mut fields, "holderKey", holder_key)?;
+        route::put_some(&mut fields, "then", then)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/passkey/login/begin").json(body);
         route::json(self.client.transport(), req, None, None, false).await

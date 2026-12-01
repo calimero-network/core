@@ -857,7 +857,7 @@ public protocol APIProtocol: Sendable {
     func me(_ input: Operations.Me.Input) async throws -> Operations.Me.Output
     /// Start a sign-in
     ///
-    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -3459,7 +3459,7 @@ extension APIProtocol {
     }
     /// Start a sign-in
     ///
-    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -13441,7 +13441,7 @@ public enum Components {
                 case clientDataJson
             }
         }
-        /// A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`.
+        /// A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`. `then`: what each step-up a sign-in approved with it answered, in order.
         ///
         /// - Remark: Generated from `#/components/schemas/Session`.
         public struct Session: Codable, Hashable, Sendable {
@@ -13453,6 +13453,49 @@ public enum Components {
             public var expiresAt: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/Session/refreshToken`.
             public var refreshToken: Swift.String
+            /// - Remark: Generated from `#/components/schemas/Session/ThenPayload`.
+            public struct ThenPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/Session/ThenPayload/index`.
+                public var index: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/Session/ThenPayload/org`.
+                public var org: Swift.String
+                /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                ///
+                /// - Remark: Generated from `#/components/schemas/Session/ThenPayload/result`.
+                public var result: OpenAPIRuntime.OpenAPIValueContainer?
+                /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                ///
+                /// - Remark: Generated from `#/components/schemas/Session/ThenPayload/error`.
+                public var error: OpenAPIRuntime.OpenAPIValueContainer?
+                /// Creates a new `ThenPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - index:
+                ///   - org:
+                ///   - result: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                ///   - error: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                public init(
+                    index: Swift.Int64,
+                    org: Swift.String,
+                    result: OpenAPIRuntime.OpenAPIValueContainer? = nil,
+                    error: OpenAPIRuntime.OpenAPIValueContainer? = nil
+                ) {
+                    self.index = index
+                    self.org = org
+                    self.result = result
+                    self.error = error
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case index
+                    case org
+                    case result
+                    case error
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/Session/then`.
+            public typealias ThenPayload = [Components.Schemas.Session.ThenPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/Session/then`.
+            public var then: Components.Schemas.Session.ThenPayload?
             /// Creates a new `Session`.
             ///
             /// - Parameters:
@@ -13460,22 +13503,26 @@ public enum Components {
             ///   - sessionToken:
             ///   - expiresAt:
             ///   - refreshToken:
+            ///   - then:
             public init(
                 accountId: Swift.String,
                 sessionToken: Swift.String,
                 expiresAt: Swift.Int64,
-                refreshToken: Swift.String
+                refreshToken: Swift.String,
+                then: Components.Schemas.Session.ThenPayload? = nil
             ) {
                 self.accountId = accountId
                 self.sessionToken = sessionToken
                 self.expiresAt = expiresAt
                 self.refreshToken = refreshToken
+                self.then = then
             }
             public enum CodingKeys: String, CodingKey {
                 case accountId
                 case sessionToken
                 case expiresAt
                 case refreshToken
+                case then
             }
         }
         /// A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X25519 public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers.
@@ -35982,7 +36029,7 @@ public enum Operations {
     }
     /// Start a sign-in
     ///
-    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -36011,21 +36058,85 @@ public enum Operations {
                     public var origin: Swift.String?
                     /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/holderKey`.
                     public var holderKey: Swift.String?
+                    /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload`.
+                    public struct ThenPayloadPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound`.
+                        public struct ApproveOutboundPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound/org`.
+                            public var org: Swift.String?
+                            /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound/newOrg`.
+                            public var newOrg: Swift.String?
+                            /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound/package`.
+                            public var package: Swift.String
+                            /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound/prefixes`.
+                            public var prefixes: [Swift.String]
+                            /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound/replace`.
+                            public var replace: Swift.Bool?
+                            /// Creates a new `ApproveOutboundPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - org:
+                            ///   - newOrg:
+                            ///   - package:
+                            ///   - prefixes:
+                            ///   - replace:
+                            public init(
+                                org: Swift.String? = nil,
+                                newOrg: Swift.String? = nil,
+                                package: Swift.String,
+                                prefixes: [Swift.String],
+                                replace: Swift.Bool? = nil
+                            ) {
+                                self.org = org
+                                self.newOrg = newOrg
+                                self.package = package
+                                self.prefixes = prefixes
+                                self.replace = replace
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case org
+                                case newOrg
+                                case package
+                                case prefixes
+                                case replace
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound`.
+                        public var approveOutbound: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayloadPayload.ApproveOutboundPayload
+                        /// Creates a new `ThenPayloadPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - approveOutbound:
+                        public init(approveOutbound: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayloadPayload.ApproveOutboundPayload) {
+                            self.approveOutbound = approveOutbound
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case approveOutbound
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/then`.
+                    public typealias ThenPayload = [Operations.LoginBegin.Input.Body.JsonPayload.ThenPayloadPayload]
+                    /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/then`.
+                    public var then: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayload?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - origin:
                     ///   - holderKey:
+                    ///   - then:
                     public init(
                         origin: Swift.String? = nil,
-                        holderKey: Swift.String? = nil
+                        holderKey: Swift.String? = nil,
+                        then: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayload? = nil
                     ) {
                         self.origin = origin
                         self.holderKey = holderKey
+                        self.then = then
                     }
                     public enum CodingKeys: String, CodingKey {
                         case origin
                         case holderKey
+                        case then
                     }
                 }
                 /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/content/application\/json`.

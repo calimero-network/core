@@ -196,6 +196,9 @@ pub enum Pending {
         expires: u64,
         statement: crate::proof::Statement,
         session: NewSession,
+        /// The step-ups the statement also approves (`login/begin { then }`).
+        #[serde(default)]
+        then: Vec<crate::types::SignInFollowUp>,
     },
     /// A sign-up whose passkey is registered and must now sign the account
     /// it creates (`account:<id> / __create_account`).
@@ -1443,10 +1446,11 @@ impl NewSession {
     /// What a sign-in's challenge states (`session / __sign_in`): the
     /// record's account, passkey and package are not known yet and not
     /// stated; the passkey that signs names them.
-    fn sign_in_statement(&self) -> crate::proof::Statement {
+    fn sign_in_statement(&self, then: &[crate::types::SignInFollowUp]) -> crate::proof::Statement {
         let args = crate::system::sign_in_args(
             &self.hash(),
             &self.record("", "", None, None, String::new()),
+            then,
         );
         crate::proof::Statement::new("session", "__sign_in", &args)
     }
@@ -1489,6 +1493,9 @@ pub(super) struct SessionAnswer {
     session_token: String,
     expires_at: u64,
     refresh_token: String,
+    /// A sign-in's follow-ups, each `{ index, result }` or `{ index, error }`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    then: Vec<Value>,
 }
 
 fn session_answer(
@@ -1501,6 +1508,7 @@ fn session_answer(
         session_token: token.clone(),
         expires_at: *expires_at,
         refresh_token: new.refresh.clone(),
+        then: Vec::new(),
     })
 }
 

@@ -329,10 +329,14 @@ pub enum Feature {
     /// release ignores both and would read such a file with the app's file key, which opens
     /// nothing. An app's entry, not a system one: the leader writes both from the logged version.
     RunScopedFiles,
+    /// `CreateRefresh { then }` and `SetOutboundApproval { at_sign_in }`: one sign-in
+    /// assertion also approves outbound prefixes. An earlier release rebuilds the sign-in's
+    /// statement without `then` and takes no sign-in's consent for an approval, so refuses both.
+    SignInApprovals,
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 70] = [
+pub const FEATURES: [Feature; 71] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -403,6 +407,7 @@ pub const FEATURES: [Feature; 70] = [
     Feature::FinalOutputsOnly,
     Feature::FileRetention,
     Feature::RunScopedFiles,
+    Feature::SignInApprovals,
 ];
 
 impl Feature {
@@ -480,6 +485,7 @@ impl Feature {
             Self::FinalOutputsOnly => "finalOutputsOnly",
             Self::FileRetention => "fileRetention",
             Self::RunScopedFiles => "runScopedFiles",
+            Self::SignInApprovals => "signInApprovals",
         }
     }
 
@@ -581,7 +587,8 @@ impl Feature {
             | Self::PipelineKeyScope
             | Self::FinalOutputsOnly
             | Self::FileRetention
-            | Self::RunScopedFiles => "1.0.0-rc.40",
+            | Self::RunScopedFiles
+            | Self::SignInApprovals => "1.0.0-rc.40",
         }
     }
 }
@@ -1035,6 +1042,17 @@ impl SystemCmd {
                 }
                 f
             }
+            Self::CreateRefresh { record, then, .. } if !then.is_empty() => {
+                let mut f = vec![Feature::SignInApprovals];
+                if record.holder.is_some() {
+                    f.push(Feature::SessionHolders);
+                }
+                f
+            }
+            Self::SetOutboundApproval {
+                at_sign_in: Some(_),
+                ..
+            } => vec![Feature::SignInApprovals],
             Self::CreateRefresh { record, .. } | Self::UseRefresh { record, .. }
                 if record.holder.is_some() =>
             {
@@ -1615,6 +1633,9 @@ mod tests {
                 "deployment_needs_recovery": true })),
             Feature::DeploymentTransfer => entry(json!({ "op": "offerDeployment",
                 "deployment": "d", "to": { "org": "org" }, "actor": "alice", "at": 1 })),
+            Feature::SignInApprovals => entry(json!({ "op": "setOutboundApproval",
+                "scope": { "kind": "org", "org": "org" }, "package": "p", "selection": ["https://a.example/"],
+                "actor": "alice", "at_sign_in": 0 })),
             Feature::SessionHolders => entry(json!({ "op": "createRefresh", "hash": "h",
                 "record": { "account": "a", "session": "s", "expiresAt": 1, "holder": "BA" } })),
             Feature::AppOrigins => entry(json!({ "op": "addAppOrigin", "app_id": "app",
@@ -2338,9 +2359,9 @@ mod tests {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
         propose(&mut nodes, &pinned_import(true)).unwrap();
-        // rc.40's (a pipeline key) waits past rc.39: an rc.39 node drops `pipelines` and
-        // would take the key for one that calls every method.
-        assert_eq!(rc40, [Feature::PipelineKeyScope]);
+        // rc.40's wait past rc.39: an rc.39 node drops a key's `pipelines` and would take it
+        // for one that calls every method, and refuses a sign-in stating `then`.
+        assert_eq!(rc40, [Feature::PipelineKeyScope, Feature::SignInApprovals]);
         for &feature in &rc40 {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
             assert_eq!(
