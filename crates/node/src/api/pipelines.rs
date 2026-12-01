@@ -458,9 +458,9 @@ async fn key_takes_in(
 }
 
 /// What `POST /apps/{app}/pipeline-runs/prepare` answers: the run reserved, and how long it waits.
-#[derive(Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Prepared {
+pub(super) struct PipelinePrepared {
     run: String,
     expires_in_secs: u64,
 }
@@ -486,7 +486,7 @@ pub(super) async fn prepare(
         .prepare_pipeline_run(&app, &run, &uploader, p.caller.clone(), p.sys_index)
         .await?;
     match (a.status, a.error.as_str()) {
-        (Status::Ok, _) => Ok(Json(json!(Prepared {
+        (Status::Ok, _) => Ok(Json(json!(PipelinePrepared {
             run,
             expires_in_secs: PREPARED_RUN_TTL_MS / 1000,
         }))),

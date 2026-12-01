@@ -996,6 +996,12 @@ fn components() -> Vec<Component> {
         )
         .of::<super::pipelines::PipelineCancelled>(),
         component(
+            "PipelinePrepared",
+            "What `POST /apps/{app}/pipeline-runs/prepare` answers: the run reserved, and the seconds it waits for its start.",
+            "{ run: string, expiresInSecs: uint }",
+        )
+        .of::<super::pipelines::PipelinePrepared>(),
+        component(
             "PipelineRunList",
             "`GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.",
             "{ runs: #PipelineRunView[] }",
@@ -2926,7 +2932,7 @@ fn operations() -> Vec<Op> {
             .retry_safe_with("idempotencyKey"),
         post("/apps/{app}/pipeline-runs/prepare", "pipelines::prepare", SignedIn, "Prepare a pipeline run")
             .about("The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.")
-            .ok("{ run: string, expiresInSecs: uint }")
+            .ok("#PipelinePrepared")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CLUSTER_NOT_UPGRADED"), (409, "FEATURE_NOT_ACTIVE"), (429, "TOO_MANY_PREPARED_RUNS")]),
         get("/apps/{app}/pipeline-runs", "pipelines::list", AppAccess, "An app's pipeline runs")
             .about("The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.")

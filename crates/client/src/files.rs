@@ -177,17 +177,35 @@ impl Client {
     ///
     /// # Errors
     /// The node's refusal (`413`, `429` over quota, ...), or a transport failure that outlasted the retries.
-    pub async fn upload_file<R>(&self, app: &str, mut file: R, size: u64) -> Result<Value>
+    pub async fn upload_file<R>(&self, app: &str, file: R, size: u64) -> Result<Value>
+    where
+        R: AsyncRead + AsyncSeek + Unpin + Send,
+    {
+        self.upload_file_into(app, None, file, size).await
+    }
+
+    /// [`Client::upload_file`] for a file sealed under the key of the prepared run `run`
+    /// (`POST /apps/{app}/pipeline-runs/prepare`), so the node never wraps it under the app's key.
+    ///
+    /// # Errors
+    /// As [`Client::upload_file`], and `410 PREPARED_RUN_GONE` for a run that started or expired.
+    pub async fn upload_file_into<R>(
+        &self,
+        app: &str,
+        run: Option<&str>,
+        mut file: R,
+        size: u64,
+    ) -> Result<Value>
     where
         R: AsyncRead + AsyncSeek + Unpin + Send,
     {
         if size <= FILE_PART_BYTES {
             let body = read_part(&mut file, 0, FILE_PART_BYTES, size).await?;
-            return self.upload_once(app, body.to_vec()).await;
+            return self.upload_once(app, run, body.to_vec()).await;
         }
-        let done = match self.upload_session(app, &mut file, size).await {
+        let done = match self.upload_session(app, run, &mut file, size).await {
             Err(e) if e.code() == Some("UPLOAD_UNKNOWN") => {
-                self.upload_session(app, &mut file, size).await
+                self.upload_session(app, run, &mut file, size).await
             }
             done => done,
         }?;
@@ -196,10 +214,10 @@ impl Client {
 
     /// The single request: the node mints a new key for each, so one that may have reached it is
     /// never sent again; only a failed connect is.
-    async fn upload_once(&self, app: &str, body: Vec<u8>) -> Result<Value> {
+    async fn upload_once(&self, app: &str, run: Option<&str>, body: Vec<u8>) -> Result<Value> {
         let mut failures = 0;
         loop {
-            let sent = self.apps().files_upload(app, body.clone()).await;
+            let sent = self.apps().files_upload(app, body.clone(), run).await;
             match sent {
                 Err(Error::Transport(e))
                     if failures < MAX_FAILURES
@@ -216,11 +234,17 @@ impl Client {
         }
     }
 
-    async fn upload_session<R>(&self, app: &str, file: &mut R, size: u64) -> Result<FileStored>
+    async fn upload_session<R>(
+        &self,
+        app: &str,
+        run: Option<&str>,
+        file: &mut R,
+        size: u64,
+    ) -> Result<FileStored>
     where
         R: AsyncRead + AsyncSeek + Unpin,
     {
-        let begin = retry_unavailable(|| self.apps().upload_begin(app, size)).await?;
+        let begin = retry_unavailable(|| self.apps().upload_begin(app, size, run)).await?;
         let id = begin.upload_id.as_str();
         let part_bytes = begin.part_bytes;
         if id.is_empty() || part_bytes == 0 || begin.parts != size.div_ceil(part_bytes) {

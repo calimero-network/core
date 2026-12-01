@@ -19,6 +19,9 @@ pub enum FileCmd {
         #[arg(long = "instance", short = 'i', value_name = "INSTANCE")]
         #[arg(value_name = "INSTANCE")]
         context: String,
+        /// Seal the file for a run reserved with `pipeline prepare`, under that run's key alone.
+        #[arg(long, value_name = "RUN")]
+        run: Option<String>,
     },
     /// Download a sealed file's plaintext to `--out`: the node sends ciphertext and the file's key
     /// wrapped to a key made here, and `--out` appears only after every byte is checked.
@@ -84,12 +87,12 @@ pub async fn download(env: &Env, app: &str, id: &str, out: &Path) -> eyre::Resul
 
 pub async fn run(cmd: FileCmd, env: &Env) -> eyre::Result<Value> {
     Ok(match cmd {
-        FileCmd::Upload { file, context } => {
+        FileCmd::Upload { file, context, run } => {
             let at = || file.display().to_string();
             let reader = tokio::fs::File::open(&file).await.wrap_err_with(at)?;
             let size = reader.metadata().await.wrap_err_with(at)?.len();
             env.client
-                .upload_file(&env.app(&context).await?, reader, size)
+                .upload_file_into(&env.app(&context).await?, run.as_deref(), reader, size)
                 .await?
         }
         FileCmd::Download { app, id, out } => {

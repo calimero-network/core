@@ -1201,6 +1201,17 @@ pub struct PipelineCancelled {
     pub extra: Map<String, Value>,
 }
 
+/// What `POST /apps/{app}/pipeline-runs/prepare` answers: the run reserved, and the seconds it waits for its start.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelinePrepared {
+    pub run: String,
+    #[serde(rename = "expiresInSecs")]
+    pub expires_in_secs: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineRunList {
@@ -7448,6 +7459,23 @@ pub struct PipelinesRetryRequestLimitsValue {
     #[serde(rename = "wallSecs")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_secs: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PipelinesStartRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<BTreeMap<String, Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Map<String, Value>>,
+    #[serde(rename = "maxCost")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost: Option<String>,
+    #[serde(rename = "idempotencyKey")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

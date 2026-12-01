@@ -552,20 +552,21 @@ impl Client {
         name: &str,
         body: Value,
     ) -> Result<Value> {
-        let max_cost: Option<String> = body_field(&body, "maxCost")?;
-        let key: Option<String> = body_field(&body, "idempotencyKey")?;
-        let answer = self
-            .apps()
-            .pipelines_start(
-                app,
-                name,
-                body_field(&body, "inputs")?,
-                body_field(&body, "params")?,
-                max_cost.as_deref(),
-                key.as_deref(),
-            )
-            .await?;
+        let request = generated::types::PipelinesStartRequest {
+            inputs: body_field(&body, "inputs")?,
+            params: body_field(&body, "params")?,
+            max_cost: body_field(&body, "maxCost")?,
+            idempotency_key: body_field(&body, "idempotencyKey")?,
+            run: body_field(&body, "run")?,
+        };
+        let answer = self.apps().pipelines_start(app, name, request).await?;
         route::value(&answer)
+    }
+
+    /// Reserves a pipeline run: `{ run, expiresInSecs }`. Upload its inputs with
+    /// [`Client::upload_file_into`], then start it with `run` in [`Client::start_pipeline_run_with`].
+    pub async fn prepare_pipeline_run(&self, app: &str) -> Result<Value> {
+        route::value(&self.apps().pipelines_prepare(app).await?)
     }
 
     /// One pipeline run: its state and each step's status, runs, outputs and reason.

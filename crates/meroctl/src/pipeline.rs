@@ -51,6 +51,13 @@ pub enum PipelineCmd {
         #[arg(long = "count", value_name = "NAME=N")]
         counts: Vec<String>,
     },
+    /// Reserve a run: prints `{ run, expiresInSecs }`. Upload its inputs with
+    /// `file upload --run RUN`, then start it with `pipeline run --run RUN`; a run not started in
+    /// time is dropped and its key shredded.
+    Prepare {
+        /// The app instance (alias or id).
+        app: String,
+    },
     /// Start a run of the pipeline `name`; prints `{ run }`, or with `--wait` the ended run.
     Run {
         /// The app instance (alias or id).
@@ -69,6 +76,9 @@ pub enum PipelineCmd {
         /// one the client still makes a key for its own retries.
         #[arg(long, value_name = "KEY")]
         idempotency_key: Option<String>,
+        /// Start the run reserved with `pipeline prepare`, under its id.
+        #[arg(long, value_name = "RUN")]
+        run: Option<String>,
         /// Wait until the run is no longer running and print it.
         #[arg(long)]
         wait: bool,
@@ -404,6 +414,11 @@ pub async fn run(cmd: PipelineCmd, env: &Env) -> eyre::Result<Value> {
             }
             answer
         }
+        PipelineCmd::Prepare { app } => {
+            env.client
+                .prepare_pipeline_run(&env.app(&app).await?)
+                .await?
+        }
         PipelineCmd::Estimate {
             app,
             name,
@@ -426,12 +441,16 @@ pub async fn run(cmd: PipelineCmd, env: &Env) -> eyre::Result<Value> {
             params,
             max_cost,
             idempotency_key,
+            run,
             wait,
         } => {
             let app = env.app(&app).await?;
             let mut body = start_body(&inputs, &params, max_cost.as_deref())?;
             if let Some(key) = idempotency_key {
                 body["idempotencyKey"] = json!(key);
+            }
+            if let Some(run) = run {
+                body["run"] = json!(run);
             }
             let started = env
                 .client

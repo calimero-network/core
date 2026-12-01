@@ -337,9 +337,17 @@ impl Apps<'_> {
     /// Upload a sealed file.
     ///
     /// `POST /apps/{app}/files` (`files_upload`). Who: signed in (a session or an API key).
-    pub async fn files_upload(self, app: &str, bytes: Vec<u8>) -> Result<FileStored> {
-        let req = Request::new(Method::POST, format!("apps/{}/files", route::segment(app)))
+    pub async fn files_upload(
+        self,
+        app: &str,
+        bytes: Vec<u8>,
+        run: Option<&str>,
+    ) -> Result<FileStored> {
+        let mut req = Request::new(Method::POST, format!("apps/{}/files", route::segment(app)))
             .bytes("application/octet-stream", bytes);
+        if let Some(v) = run {
+            req = req.query("run", v);
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -706,6 +714,17 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Prepare a pipeline run.
+    ///
+    /// `POST /apps/{app}/pipeline-runs/prepare` (`pipelines_prepare`). Who: signed in (a session or an API key).
+    pub async fn pipelines_prepare(self, app: &str) -> Result<PipelinePrepared> {
+        let req = Request::new(
+            Method::POST,
+            format!("apps/{}/pipeline-runs/prepare", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Retry a pipeline run.
     ///
     /// `POST /apps/{app}/pipeline-runs/{run}/retry` (`pipelines_retry`). Who: signed in (a session or an API key).
@@ -746,18 +765,13 @@ impl Apps<'_> {
         self,
         app: &str,
         name: &str,
-        inputs: Option<BTreeMap<String, Vec<String>>>,
-        params: Option<Map<String, Value>>,
-        max_cost: Option<&str>,
-        idempotency_key: Option<&str>,
+        body: PipelinesStartRequest,
     ) -> Result<PipelineStarted> {
-        let idempotency_key = Some(idempotency_key.map_or_else(route::new_key, str::to_owned));
-        let mut fields = Map::new();
-        route::put_some(&mut fields, "inputs", inputs)?;
-        route::put_some(&mut fields, "params", params)?;
-        route::put_some(&mut fields, "maxCost", max_cost)?;
-        route::put_some(&mut fields, "idempotencyKey", idempotency_key)?;
-        let body = Value::Object(fields);
+        let mut body = body;
+        if body.idempotency_key.is_none() {
+            body.idempotency_key = Some(route::new_key());
+        }
+        let body = route::value(&body)?;
         let req = Request::new(
             Method::POST,
             format!(
@@ -1194,9 +1208,10 @@ impl Apps<'_> {
     /// Begin a file upload.
     ///
     /// `POST /apps/{app}/files/uploads` (`upload_begin`). Who: signed in (a session or an API key).
-    pub async fn upload_begin(self, app: &str, size: u64) -> Result<UploadView> {
+    pub async fn upload_begin(self, app: &str, size: u64, run: Option<&str>) -> Result<UploadView> {
         let mut fields = Map::new();
         route::put(&mut fields, "size", &size)?;
+        route::put_some(&mut fields, "run", run)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,

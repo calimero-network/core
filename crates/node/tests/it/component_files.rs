@@ -2260,7 +2260,7 @@ impl Fixture {
     async fn begin(&self, via: usize, size: usize) -> Answer {
         self.clients[via]
             .apps()
-            .upload_begin(&self.app, size as u64)
+            .upload_begin(&self.app, size as u64, None)
             .await
             .map(wire)
             .map_err(Box::new)
@@ -2595,7 +2595,7 @@ async fn a_session_belongs_to_the_account_that_began_it() {
     let o = org_with_a_public_app(&f).await;
     let begun = f.clients[0]
         .apps()
-        .upload_begin(&o.app, 1_000)
+        .upload_begin(&o.app, 1_000, None)
         .await
         .unwrap();
     let upload = begun.upload_id;
@@ -2633,7 +2633,11 @@ async fn a_session_belongs_to_the_account_that_began_it() {
             .unwrap_err(),
     );
     for (who, c) in [("guest", &o.guest), ("stranger", &o.stranger)] {
-        let e = c.apps().upload_begin(&o.app, 1_000).await.unwrap_err();
+        let e = c
+            .apps()
+            .upload_begin(&o.app, 1_000, None)
+            .await
+            .unwrap_err();
         assert_eq!(refusal(e).0, 403, "{who}");
     }
     // Still the owner's, untouched.
@@ -2667,7 +2671,7 @@ async fn a_session_is_refused_past_the_file_cap_and_a_single_request_past_one_pa
     assert_eq!((status, code.as_str()), (413, "TOO_LARGE"));
     let e = f.clients[0]
         .apps()
-        .files_upload(&f.app, stream(PART + 1, 79))
+        .files_upload(&f.app, stream(PART + 1, 79), None)
         .await
         .unwrap_err();
     let (status, code, _) = refusal(e);
