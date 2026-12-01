@@ -39,8 +39,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use openraft::storage::{LogFlushed, RaftLogStorage};
-use openraft::{AnyError, LogState, OptionalSend, RaftLogReader, StorageIOError};
+use openraft::storage::{IOFlushed, RaftLogStorage};
+use openraft::{LogState, OptionalSend, RaftLogReader};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -504,6 +504,31 @@ impl Db {
     /// fsync would, and shows in [`crate::testing::synced_write_waiting`]
     /// meanwhile. Blocks the calling thread.
     fn synced_write(&self, group: GroupId, tx: &Transaction) -> eyre::Result<()> {
+        self.syncing(
+            group,
+            || self.write_batch(tx, true),
+            || self.write(tx, true),
+        )
+    }
+
+    /// Make every write before it durable: one fsync of the write-ahead log, which every
+    /// group's rows share. What an append's callback waits for ([`LogStore`]'s `append`
+    /// writes its entries unsynced first). Slowed as [`Db::synced_write`] is. Blocks the
+    /// calling thread.
+    pub(crate) fn sync(&self, group: GroupId) -> eyre::Result<()> {
+        let flush = || Ok(self.db.flush_wal(true)?);
+        self.syncing(group, flush, flush)
+    }
+
+    /// Run `sync`, a write that waits for the disk, as [`crate::testing::slow_synced_writes`]
+    /// (feature `testing`) has it: on the node's write path after the delay when `group` is
+    /// slowed (`slowed`, which takes no turn on the path it holds), else `sync` itself.
+    fn syncing(
+        &self,
+        group: GroupId,
+        slowed_sync: impl FnOnce() -> eyre::Result<()>,
+        sync: impl FnOnce() -> eyre::Result<()>,
+    ) -> eyre::Result<()> {
         #[cfg(feature = "testing")]
         {
             let slowed = || {
@@ -533,12 +558,12 @@ impl Db {
                 if let Ok(mut w) = SYNCS_WAITING.lock() {
                     w.retain(|(_, _, m)| *m != n);
                 }
-                return self.write_batch(tx, true);
+                return slowed_sync();
             }
         }
         #[cfg(not(feature = "testing"))]
-        let _ = group;
-        self.write(tx, true)
+        let _ = (group, slowed_sync);
+        sync()
     }
 
     /// Take RocksDB's write path for a write (feature `testing`): shared, so it
@@ -759,6 +784,8 @@ impl Db {
         self.raw_get(Column::Blobs, name.as_bytes())
     }
 
+    /// Write `entries` of `group` unsynced: readable once it returns, durable at the next
+    /// [`Db::sync`] (or any synced write after it).
     pub(crate) fn put_entries(&self, group: GroupId, entries: &[Entry]) -> eyre::Result<()> {
         let mut tx = Transaction::default();
         for e in entries {
@@ -768,7 +795,7 @@ impl Db {
                 calimero_cbor::to_vec_in_order(e)?,
             );
         }
-        self.synced_write(group, &tx)
+        self.write(&tx, false)
     }
 
     fn range(&self, group: GroupId, lo: u64, hi_incl: u64) -> eyre::Result<Vec<Entry>> {
@@ -1433,7 +1460,7 @@ impl<'a> StateTx<'a> {
 }
 
 pub(crate) fn io(e: impl std::fmt::Display) -> StorageError {
-    StorageIOError::write_logs(AnyError::error(e.to_string())).into()
+    std::io::Error::other(e.to_string())
 }
 
 /// Run `f`, which waits on the disk (a synced write, a snapshot file), on
@@ -1498,6 +1525,10 @@ impl RaftLogReader<TypeConfig> for LogStore {
         }
         self.db.range(self.group, lo, hi).map_err(io)
     }
+
+    async fn read_vote(&mut self) -> Result<Option<Vote>, StorageError> {
+        self.db.get_meta(self.group, "vote").map_err(io)
+    }
 }
 
 impl RaftLogStorage<TypeConfig> for LogStore {
@@ -1519,10 +1550,6 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     async fn save_vote(&mut self, vote: &Vote) -> Result<(), StorageError> {
         let (db, group, vote) = (Arc::clone(&self.db), self.group, *vote);
         off_workers(move || db.put_meta(group, "vote", &vote).map_err(io)).await
-    }
-
-    async fn read_vote(&mut self) -> Result<Option<Vote>, StorageError> {
-        self.db.get_meta(self.group, "vote").map_err(io)
     }
 
     async fn save_committed(&mut self, committed: Option<LogId>) -> Result<(), StorageError> {
@@ -1560,7 +1587,7 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     async fn append<I>(
         &mut self,
         entries: I,
-        callback: LogFlushed<TypeConfig>,
+        callback: IOFlushed<TypeConfig>,
     ) -> Result<(), StorageError>
     where
         I: IntoIterator<Item = Entry> + OptionalSend,
@@ -1568,24 +1595,30 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     {
         let entries: Vec<Entry> = entries.into_iter().collect();
         let (db, group) = (Arc::clone(&self.db), self.group);
-        // Synced before the callback: openraft counts the entries as this
-        // node's only once they are on the disk.
-        let res = off_workers(move || db.put_entries(group, &entries).map_err(io)).await;
-        match res {
-            Ok(()) => {
-                callback.log_io_completed(Ok(()));
-                Ok(())
-            }
-            Err(e) => {
-                callback.log_io_completed(Err(std::io::Error::other(e.to_string())));
-                Err(e)
-            }
+        // Written unsynced first: readable when this returns, as openraft needs to
+        // replicate them, so a leader sends its entries while its own fsync runs.
+        let written = off_workers(move || db.put_entries(group, &entries).map_err(io)).await;
+        if let Err(e) = written {
+            callback.io_completed(Err(io(&e)));
+            return Err(e);
         }
+        // Then synced, and only then the callback: openraft counts the entries as this
+        // node's (a leader's own vote toward their commit, a follower's answer) only once
+        // they are on the disk. The fsync covers every write before it, so a callback
+        // that comes after a later append's is already true and openraft ignores it.
+        // Tests: `an_append_is_acknowledged_only_once_synced`,
+        // `a_slow_disk_under_one_group_does_not_stall_the_others`.
+        let (db, group) = (Arc::clone(&self.db), self.group);
+        drop(tokio::task::spawn_blocking(move || {
+            callback.io_completed(db.sync(group).map_err(io));
+        }));
+        Ok(())
     }
 
-    async fn truncate(&mut self, log_id: LogId) -> Result<(), StorageError> {
+    async fn truncate_after(&mut self, last: Option<LogId>) -> Result<(), StorageError> {
         let (db, group) = (Arc::clone(&self.db), self.group);
-        off_workers(move || db.delete_log(group, log_id.index, u64::MAX).map_err(io)).await
+        let from = last.map_or(0, |l| l.index + 1);
+        off_workers(move || db.delete_log(group, from, u64::MAX).map_err(io)).await
     }
 
     async fn purge(&mut self, log_id: LogId) -> Result<(), StorageError> {

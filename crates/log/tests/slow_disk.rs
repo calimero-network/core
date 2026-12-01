@@ -644,3 +644,89 @@ async fn a_group_being_removed_does_not_start_again_until_its_data_is_gone() {
     let again = engine.start_group(GROUP, OnDisk::default()).await.unwrap();
     assert_eq!(again.read_local(|m, applied| (m.0, applied)), (0, 0));
 }
+
+/// An append returns once its entries are written and readable, before they are synced:
+/// a leader replicates them while its own fsync runs. The node counts them as its own (a
+/// follower's answer, the leader's share of the commit) only once they are synced. With
+/// both followers' syncs held, the entry reaches every log and still does not commit (the
+/// leader's own sync is one of three); once their disks answer, it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_append_is_acknowledged_only_once_synced() {
+    let net = Arc::new(Net::default());
+    let config = Config {
+        heartbeat_ms: 50,
+        election_min_ms: 2_000,
+        election_max_ms: 4_000,
+        snapshot_every: 1000,
+        snapshot_scale_bytes: None,
+    };
+    let mut dirs = Vec::new();
+    let mut groups = Groups::new();
+    for id in 1..=3 {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(
+            id,
+            dir.path(),
+            &KEY,
+            Arc::new(Wire(Arc::clone(&net))),
+            config.clone(),
+        )
+        .unwrap();
+        let _g = groups.insert(id, engine.start_group(SLOW, Kv::default()).await.unwrap());
+        let _prev = net.engines.write().unwrap().insert(id, engine);
+        dirs.push(dir);
+    }
+    let voters: BTreeMap<NodeId, String> = (1..=3).map(|i| (i, format!("node-{i}"))).collect();
+    groups[&1].initialize(voters).await.unwrap();
+    let warm = put(&groups, "warm").await;
+    let lead = leader(&groups).await;
+    for g in groups.values() {
+        assert!(g.wait_applied(warm, HOLD).await);
+    }
+
+    let followers: Vec<_> = (1..=3_u64)
+        .filter(|id| *id != lead)
+        .map(|id| dirs[usize::try_from(id).unwrap() - 1].path().to_owned())
+        .collect();
+    for dir in &followers {
+        testing::slow_synced_writes(dir, SLOW, HOLD);
+    }
+    let write = {
+        let groups = groups.clone();
+        tokio::spawn(async move {
+            groups[&lead]
+                .propose(|_m, _applied| Proposal::Append(b"held=v".to_vec()))
+                .await
+                .map(|p| p.index)
+        })
+    };
+    let index = warm + 1;
+    let at = Instant::now();
+    while groups
+        .values()
+        .any(|g| g.status().last_log.unwrap_or(0) < index)
+    {
+        assert!(at.elapsed() < HOLD, "the entry never reached every log");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Every node holds it, only the leader has synced it: no majority counts it yet.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let committed = groups[&lead]
+        .metrics()
+        .cluster_committed
+        .map_or(0, |l| l.index);
+    assert!(
+        committed < index,
+        "committed through {committed} with entry {index} synced on the leader alone"
+    );
+    assert!(
+        !write.is_finished(),
+        "the write answered before a majority had it on disk"
+    );
+
+    for dir in &followers {
+        testing::heal_synced_writes(dir, SLOW);
+    }
+    let written = tokio::time::timeout(HOLD, write).await.unwrap().unwrap();
+    assert_eq!(written.unwrap(), index);
+}

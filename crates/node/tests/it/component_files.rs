@@ -1096,7 +1096,7 @@ async fn a_call_through_a_node_that_hosts_no_replica_keeps_the_leaders_answer() 
             break;
         }
         let g = f.node(second).hosted(&f.app).unwrap();
-        let _r = g.raft().trigger().elect().await;
+        let _r = g.raft().trigger().elect(false).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
     assert_ne!(f.leader(), first, "the first replica still leads");
@@ -1662,7 +1662,7 @@ async fn an_upload_through_a_node_that_hosts_no_replica_is_stored_on_the_replica
             break;
         }
         let g = f.node(second).hosted(&f.app).unwrap();
-        let _r = g.raft().trigger().elect().await;
+        let _r = g.raft().trigger().elect(false).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
     assert_ne!(f.leader(), first, "the first replica still leads");
@@ -2176,7 +2176,7 @@ async fn a_node_that_hosts_no_replica_reads_the_upload_from_the_leader() {
             break;
         }
         let g = f.node(second).hosted(&f.app).unwrap();
-        let _r = g.raft().trigger().elect().await;
+        let _r = g.raft().trigger().elect(false).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
     let leader = f.leader();
@@ -2186,7 +2186,7 @@ async fn a_node_that_hosts_no_replica_reads_the_upload_from_the_leader() {
         if !f.node(first).system.status().is_leader {
             break;
         }
-        let _r = f.node(second).system.raft().trigger().elect().await;
+        let _r = f.node(second).system.raft().trigger().elect(false).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
     assert!(

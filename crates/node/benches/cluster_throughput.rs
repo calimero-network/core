@@ -300,7 +300,7 @@ fn session_log(c: &Cluster) -> u64 {
 
 /// Make node `to` (an index into the cluster) lead `app`: it calls an
 /// election, which it wins once its log is as long as the leader's
-/// (`Group::transfer_leader` is not supported on openraft 0.9).
+/// (`Group::transfer_leader` is not implemented).
 async fn lead_on(c: &Cluster, app: &str, to: usize) {
     let target = c.nodes[to]
         .as_ref()
@@ -310,7 +310,7 @@ async fn lead_on(c: &Cluster, app: &str, to: usize) {
         if c.app_leader(app) == Some(to) {
             return;
         }
-        let _ = target.raft().trigger().elect().await;
+        let _ = target.raft().trigger().elect(false).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     panic!("{app} never moved to node {}", to + 1);

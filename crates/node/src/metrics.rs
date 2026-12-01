@@ -744,7 +744,7 @@ pub fn raft_sample<M: calimero_log::Machine>(
     g: &calimero_log::Group<M>,
 ) -> RaftSample {
     let status = g.status();
-    let m = g.raft().metrics().borrow().clone();
+    let m = g.metrics();
     let last = m.last_log_index.unwrap_or(0);
     let applied = m.last_applied.map_or(0, |l| l.index);
     let follower_lag = m
@@ -760,7 +760,8 @@ pub fn raft_sample<M: calimero_log::Machine>(
         leader: status.is_leader,
         apply_lag: last.saturating_sub(applied),
         quorum_ack_ms: if status.is_leader {
-            m.millis_since_quorum_ack
+            g.quorum_ack_age()
+                .map(|age| u64::try_from(age.as_millis()).unwrap_or(u64::MAX))
         } else {
             None
         },

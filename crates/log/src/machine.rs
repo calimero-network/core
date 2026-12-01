@@ -22,10 +22,9 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LockResult, RwLock, RwLockReadGuard, TryLockError};
 
-use openraft::storage::RaftStateMachine;
-use openraft::{
-    AnyError, EntryPayload, OptionalSend, RaftSnapshotBuilder, Snapshot, StorageIOError,
-};
+use futures_util::{Stream, StreamExt};
+use openraft::storage::{EntryResponder, RaftStateMachine};
+use openraft::{EntryPayload, OptionalSend, RaftSnapshotBuilder};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -36,6 +35,17 @@ use crate::store::{
 use crate::types::{
     Bytes, Entry, GroupId, LogId, SnapshotMeta, StorageError, StoredMembership, TypeConfig,
 };
+
+/// A group's snapshot as openraft hands it around: the file and the id its frames are
+/// sealed under ([`frame_aad`]), which travels with the file to a node that installs it.
+#[derive(Debug)]
+pub struct SnapshotFile {
+    pub(crate) id: String,
+    pub(crate) path: PathBuf,
+}
+
+/// A snapshot with its meta.
+pub type Snapshot = openraft::alias::SnapshotOf<TypeConfig, SnapshotFile>;
 
 /// What a group replicates. The engine calls `apply` on every node, in log
 /// order, with the committed command bytes; the output goes back to the writer.
@@ -131,10 +141,12 @@ struct AppliedMeta {
     membership: StoredMembership,
 }
 
-/// The snapshot a group can serve, and the file that holds it.
+/// The snapshot a group can serve, the id its frames are sealed under, and the file that
+/// holds it.
 #[derive(Clone, Serialize, Deserialize)]
 struct SnapshotRecord {
     meta: SnapshotMeta,
+    id: String,
     file: String,
 }
 
@@ -202,7 +214,7 @@ const INSTALL_BATCH_BYTES: usize = 4 * 1024 * 1024;
 const BUILDS_BEFORE_HOLDING_INSTALLS: usize = 2;
 
 fn io(e: impl std::fmt::Display) -> StorageError {
-    StorageIOError::write_state_machine(AnyError::error(e.to_string())).into()
+    std::io::Error::other(e.to_string())
 }
 
 fn frame_aad(group: GroupId, snapshot_id: &str, n: u64, last: bool) -> Vec<u8> {
@@ -491,8 +503,6 @@ pub struct StateMachine<M: Machine> {
     shared: Shared<M>,
     applied_tx: Arc<watch::Sender<u64>>,
     snapshots_built: u64,
-    /// The file the snapshot being received is written to.
-    receiving: Option<PathBuf>,
 }
 
 impl<M: Machine> Clone for StateMachine<M> {
@@ -506,7 +516,6 @@ impl<M: Machine> Clone for StateMachine<M> {
             shared: Arc::clone(&self.shared),
             applied_tx: Arc::clone(&self.applied_tx),
             snapshots_built: self.snapshots_built,
-            receiving: self.receiving.clone(),
         }
     }
 }
@@ -561,7 +570,6 @@ impl<M: Machine> StateMachine<M> {
             shared,
             applied_tx,
             snapshots_built: 0,
-            receiving: None,
         }
     }
 
@@ -688,7 +696,7 @@ impl<M: Machine> StateMachine<M> {
     /// After [`BUILDS_BEFORE_HOLDING_INSTALLS`] such builds, the next one holds
     /// off installs and replaces while it runs. Never an error for this:
     /// openraft treats a failed build as fatal to the group's Raft core.
-    fn build(&mut self) -> eyre::Result<Snapshot<TypeConfig>> {
+    fn build(&mut self) -> eyre::Result<Snapshot> {
         for _ in 0..BUILDS_BEFORE_HOLDING_INSTALLS {
             let (record, generation) = self.write_snapshot()?;
             #[cfg(feature = "testing")]
@@ -735,13 +743,13 @@ impl<M: Machine> StateMachine<M> {
         let meta = SnapshotMeta {
             last_log_id: last,
             last_membership: st.membership.clone(),
-            snapshot_id: format!(
-                "{}-{}-{}",
-                last.map_or(0, |l| l.index),
-                self.snapshots_built,
-                hex_id()
-            ),
         };
+        let id = format!(
+            "{}-{}-{}",
+            last.map_or(0, |l| l.index),
+            self.snapshots_built,
+            hex_id()
+        );
         if M::IN_MEMORY {
             let mut batch = Transaction::default();
             self.db.stage_state(
@@ -766,14 +774,14 @@ impl<M: Machine> StateMachine<M> {
             )?;
             self.db.commit(&batch, true)?;
         }
-        let name = format!("g{}-{}.snap", self.group, meta.snapshot_id);
+        let name = format!("g{}-{id}.snap", self.group);
         let path = self.snapshot_path(&name);
         let mut out = BufWriter::new(std::fs::File::create(&path)?);
         out.write_all(&first_line())?;
         let mut w = FrameWriter {
             db: &self.db,
             group: self.group,
-            id: meta.snapshot_id.clone(),
+            id: id.clone(),
             out,
             buf: Vec::new(),
             rows: 0,
@@ -798,7 +806,14 @@ impl<M: Machine> StateMachine<M> {
         })?;
         drop(guard);
         w.finish()?;
-        Ok((SnapshotRecord { meta, file: name }, generation))
+        Ok((
+            SnapshotRecord {
+                meta,
+                id,
+                file: name,
+            },
+            generation,
+        ))
     }
 
     /// Fail the build of a group the engine removed (`Engine::remove_group`),
@@ -817,15 +832,16 @@ impl<M: Machine> StateMachine<M> {
 
     /// Record a snapshot this node built as the one the group serves, and
     /// hand it to openraft. The caller holds the snapshot-record lock.
-    fn serve_built(&self, record: SnapshotRecord) -> eyre::Result<Snapshot<TypeConfig>> {
-        // Opened first: a record that is not kept has its file deleted, and
-        // openraft reads only the meta of a built snapshot.
-        let file = std::fs::File::open(self.snapshot_path(&record.file))?;
-        let meta = record.meta.clone();
-        self.keep_snapshot(record)?;
+    fn serve_built(&self, record: SnapshotRecord) -> eyre::Result<Snapshot> {
+        // The one the group serves after: this build's, or the newer one it already served
+        // (whose file a build no newer is not kept beside).
+        let served = self.keep_snapshot(record)?;
         Ok(Snapshot {
-            meta,
-            snapshot: Box::new(tokio::fs::File::from_std(file)),
+            meta: served.meta,
+            snapshot: SnapshotFile {
+                id: served.id,
+                path: self.snapshot_path(&served.file),
+            },
         })
     }
 
@@ -833,16 +849,17 @@ impl<M: Machine> StateMachine<M> {
     /// it replaces. A record no newer than the one served is not kept and its
     /// file is deleted instead: the group already serves that state or a
     /// later one (an install's, for a build that ended after it), unless its
-    /// file is gone. The caller holds the snapshot-record lock.
-    fn keep_snapshot(&self, record: SnapshotRecord) -> eyre::Result<()> {
+    /// file is gone. The record served after. The caller holds the
+    /// snapshot-record lock.
+    fn keep_snapshot(&self, record: SnapshotRecord) -> eyre::Result<SnapshotRecord> {
         let previous: Option<SnapshotRecord> = self.db.get_meta(self.group, "snapshot")?;
-        if let Some(p) = &previous {
+        if let Some(p) = previous.as_ref() {
             if p.file != record.file
                 && p.meta.last_log_id >= record.meta.last_log_id
                 && self.snapshot_path(&p.file).exists()
             {
                 let _removed = std::fs::remove_file(self.snapshot_path(&record.file));
-                return Ok(());
+                return Ok(p.clone());
             }
         }
         self.db.put_meta(self.group, "snapshot", &record)?;
@@ -851,14 +868,11 @@ impl<M: Machine> StateMachine<M> {
                 let _removed = std::fs::remove_file(self.snapshot_path(&p.file));
             }
         }
-        Ok(())
+        Ok(record)
     }
 
-    fn install(&mut self, meta: &SnapshotMeta) -> eyre::Result<()> {
-        let path = self
-            .receiving
-            .take()
-            .ok_or_else(|| eyre::eyre!("no snapshot is being received"))?;
+    fn install(&mut self, meta: &SnapshotMeta, received: SnapshotFile) -> eyre::Result<()> {
+        let SnapshotFile { id, path } = received;
         let old = self.state.generation.load(Ordering::Acquire);
         let next = old.wrapping_add(1);
         self.db.drop_generation(self.group, next)?;
@@ -868,24 +882,18 @@ impl<M: Machine> StateMachine<M> {
         let db = Arc::clone(&self.db);
         let file = std::fs::File::open(&path)?;
         let mut digest = StateDigest::default();
-        let read = read_frames(
-            &db.snapshot_sealer,
-            group,
-            &meta.snapshot_id,
-            file,
-            |key, sealed| {
-                let plain = db.open_state(group, key, sealed)?;
-                digest = digest.plus(StateDigest::of_row(key, &plain));
-                db.stage_state(&mut batch, group, next, key, Some(&plain))?;
-                pending += key.len() + plain.len();
-                if pending >= INSTALL_BATCH_BYTES {
-                    db.commit(&batch, false)?;
-                    batch = Transaction::default();
-                    pending = 0;
-                }
-                Ok(())
-            },
-        );
+        let read = read_frames(&db.snapshot_sealer, group, &id, file, |key, sealed| {
+            let plain = db.open_state(group, key, sealed)?;
+            digest = digest.plus(StateDigest::of_row(key, &plain));
+            db.stage_state(&mut batch, group, next, key, Some(&plain))?;
+            pending += key.len() + plain.len();
+            if pending >= INSTALL_BATCH_BYTES {
+                db.commit(&batch, false)?;
+                batch = Transaction::default();
+                pending = 0;
+            }
+            Ok(())
+        });
         if let Err(e) = read.and_then(|()| db.commit(&batch, false)) {
             let _ = db.drop_generation(group, next);
             let _ = std::fs::remove_file(&path);
@@ -938,8 +946,9 @@ impl<M: Machine> StateMachine<M> {
             st.membership = meta.last_membership.clone();
         }
         db.drop_generation(group, old)?;
-        self.keep_snapshot(SnapshotRecord {
+        let _served = self.keep_snapshot(SnapshotRecord {
             meta: meta.clone(),
+            id,
             file: name,
         })?;
         Ok(())
@@ -992,8 +1001,19 @@ pub struct Builder<M: Machine> {
     inner: StateMachine<M>,
 }
 
+#[cfg(test)]
+impl<M: Machine> StateMachine<M> {
+    /// Apply `entries` as openraft hands a batch over, with no one waiting for the outputs.
+    async fn apply_entries(&mut self, entries: Vec<Entry>) -> Result<(), StorageError> {
+        let batch = entries.into_iter().map(|e| Ok((e, None)));
+        self.apply(futures_util::stream::iter(batch)).await
+    }
+}
+
 impl<M: Machine> RaftSnapshotBuilder<TypeConfig> for Builder<M> {
-    async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError> {
+    type SnapshotData = SnapshotFile;
+
+    async fn build_snapshot(&mut self) -> Result<Snapshot, StorageError> {
         // The file is written on the blocking pool, not on an async worker.
         let mut inner = self.inner.clone();
         let (built, inner) = off_workers(move || Ok((inner.build().map_err(io), inner))).await?;
@@ -1003,6 +1023,7 @@ impl<M: Machine> RaftSnapshotBuilder<TypeConfig> for Builder<M> {
 }
 
 impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
+    type SnapshotData = SnapshotFile;
     type SnapshotBuilder = Builder<M>;
 
     async fn applied_state(&mut self) -> Result<(Option<LogId>, StoredMembership), StorageError> {
@@ -1015,23 +1036,31 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         .await
     }
 
-    async fn apply<I>(&mut self, entries: I) -> Result<Vec<Bytes>, StorageError>
+    async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), StorageError>
     where
-        I: IntoIterator<Item = Entry> + OptionalSend,
-        I::IntoIter: OptionalSend,
+        Strm:
+            Stream<Item = Result<EntryResponder<TypeConfig>, StorageError>> + Unpin + OptionalSend,
     {
         #[cfg(feature = "testing")]
         while self.db.apply_held(self.group) {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
+        // openraft hands over one batch of committed entries: applied and committed
+        // together, as before, and only then answered.
+        let mut batch = Vec::new();
+        let mut responders = Vec::new();
+        while let Some(item) = entries.next().await {
+            let (entry, responder) = item?;
+            batch.push(entry);
+            responders.push(responder);
+        }
         // On the blocking pool: the write lock waits for readers (a proposal
         // built under the read lock may run a WASM call), and the machine and
         // the commit may take long; neither may hold an async worker.
-        let entries: Vec<Entry> = entries.into_iter().collect();
         let sm = self.clone();
         let (out, last) = off_workers(move || {
             let mut st = sm.shared.write().map_err(io)?;
-            sm.apply_batch(&mut st, entries).inspect_err(|e| {
+            sm.apply_batch(&mut st, batch).inspect_err(|e| {
                 // The core stops on this error ([`crate::Group`] restarts
                 // it); until then nothing may read what never committed.
                 tracing::error!(group = sm.group, error = %e,
@@ -1046,7 +1075,12 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         if last > 0 {
             let _ = self.applied_tx.send(last);
         }
-        Ok(out)
+        for (responder, output) in responders.into_iter().zip(out) {
+            if let Some(r) = responder {
+                r.send(output);
+            }
+        }
+        Ok(())
     }
 
     async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
@@ -1058,55 +1092,33 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
                 shared: Arc::clone(&self.shared),
                 applied_tx: Arc::clone(&self.applied_tx),
                 snapshots_built: self.snapshots_built + 1,
-                receiving: None,
             },
         }
-    }
-
-    async fn begin_receiving_snapshot(&mut self) -> Result<Box<tokio::fs::File>, StorageError> {
-        let path = self.snapshot_path(&format!("g{}-recv-{}.snap", self.group, hex_id()));
-        let old = self.receiving.replace(path.clone());
-        // An unlink and a create wait on the file system's journal, which a
-        // slow disk holds like an fsync: on the blocking pool.
-        let file = off_workers(move || {
-            if let Some(old) = old {
-                let _removed = std::fs::remove_file(old);
-            }
-            std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .read(true)
-                .write(true)
-                .open(&path)
-                .map_err(io)
-        })
-        .await?;
-        Ok(Box::new(tokio::fs::File::from_std(file)))
     }
 
     async fn install_snapshot(
         &mut self,
         meta: &SnapshotMeta,
-        snapshot: Box<tokio::fs::File>,
+        snapshot: SnapshotFile,
     ) -> Result<(), StorageError> {
-        {
-            use tokio::io::AsyncWriteExt;
-            let mut file = snapshot;
-            file.flush().await.map_err(io)?;
-            file.sync_all().await.map_err(io)?;
-        }
-        // Reads the file and writes the next generation on the blocking pool.
+        // Syncs the received file, reads it and writes the next generation on the
+        // blocking pool.
         let mut sm = self.clone();
-        self.receiving = None;
         let owned = meta.clone();
-        off_workers(move || sm.install(&owned).map_err(io)).await?;
+        off_workers(move || {
+            std::fs::File::open(&snapshot.path)
+                .and_then(|f| f.sync_all())
+                .map_err(io)?;
+            sm.install(&owned, snapshot).map_err(io)
+        })
+        .await?;
         let _ = self
             .applied_tx
             .send(meta.last_log_id.map_or(0, |l| l.index));
         Ok(())
     }
 
-    async fn get_current_snapshot(&mut self) -> Result<Option<Snapshot<TypeConfig>>, StorageError> {
+    async fn get_current_snapshot(&mut self) -> Result<Option<Snapshot>, StorageError> {
         let Some(s) = self
             .db
             .get_meta::<SnapshotRecord>(self.group, "snapshot")
@@ -1114,14 +1126,22 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         else {
             return Ok(None);
         };
-        let Ok(file) = std::fs::File::open(self.snapshot_path(&s.file)) else {
+        let path = self.snapshot_path(&s.file);
+        if !path.exists() {
             return Ok(None);
-        };
+        }
         Ok(Some(Snapshot {
             meta: s.meta,
-            snapshot: Box::new(tokio::fs::File::from_std(file)),
+            snapshot: SnapshotFile { id: s.id, path },
         }))
     }
+}
+
+/// A file for a snapshot this node is about to receive for `group`, in the snapshot
+/// directory: [`clean_snapshot_dir`] deletes one a stop left behind.
+pub(crate) fn receiving_path(db: &Db, group: GroupId) -> PathBuf {
+    db.snapshot_dir
+        .join(format!("g{group}-recv-{}.snap", hex_id()))
 }
 
 /// Replace a disk machine's state with the rows of a snapshot file this
@@ -1242,13 +1262,9 @@ pub(crate) fn current_snapshot_file(
         return Ok(None);
     };
     let path = db.snapshot_dir.join(&s.file);
-    Ok(path.exists().then(|| {
-        (
-            s.meta.last_log_id.map_or(0, |l| l.index),
-            s.meta.snapshot_id,
-            path,
-        )
-    }))
+    Ok(path
+        .exists()
+        .then(|| (s.meta.last_log_id.map_or(0, |l| l.index), s.id, path)))
 }
 
 /// Read a snapshot file this cluster wrote, with its storage key alone:
@@ -1453,7 +1469,7 @@ mod snapshot_format {
 mod snapshot_errors {
     use std::sync::atomic::AtomicBool;
 
-    use openraft::CommittedLeaderId;
+    use openraft::impls::leader_id_adv::LeaderId as CommittedLeaderId;
 
     use super::*;
 
@@ -1503,14 +1519,20 @@ mod snapshot_errors {
         };
         let mut sm = StateMachine::open(1, db, machine, Arc::new(watch::channel(0).0)).unwrap();
         let entry = |index| Entry {
-            log_id: LogId::new(CommittedLeaderId::new(1, 1), index),
+            log_id: LogId::new(
+                CommittedLeaderId {
+                    term: 1,
+                    node_id: 1,
+                },
+                index,
+            ),
             payload: EntryPayload::Normal(Bytes(b"+1".to_vec())),
         };
-        let _ = sm.apply(vec![entry(1), entry(2)]).await.unwrap();
+        sm.apply_entries(vec![entry(1), entry(2)]).await.unwrap();
         let _good = sm.build().unwrap();
         assert_eq!(sm.state.get(CHECKPOINT_KEY), Some(b"2".to_vec()));
 
-        let _ = sm.apply(vec![entry(3)]).await.unwrap();
+        sm.apply_entries(vec![entry(3)]).await.unwrap();
         broken.store(true, Ordering::Release);
         let e = sm.build().unwrap_err().to_string();
         assert!(e.contains("does not serialize"), "{e}");
@@ -1524,8 +1546,7 @@ mod snapshot_errors {
 
 #[cfg(test)]
 mod large_rows {
-    use openraft::CommittedLeaderId;
-    use tokio::io::AsyncWriteExt;
+    use openraft::impls::leader_id_adv::LeaderId as CommittedLeaderId;
 
     use super::*;
 
@@ -1562,10 +1583,16 @@ mod large_rows {
         let a = tempfile::tempdir().unwrap();
         let mut leader = open(a.path());
         let entry = Entry {
-            log_id: LogId::new(CommittedLeaderId::new(1, 1), 1),
+            log_id: LogId::new(
+                CommittedLeaderId {
+                    term: 1,
+                    node_id: 1,
+                },
+                1,
+            ),
             payload: EntryPayload::Normal(Bytes(len.to_string().into_bytes())),
         };
-        let _ = leader.apply(vec![entry]).await.unwrap();
+        leader.apply_entries(vec![entry]).await.unwrap();
         let built = leader.build().unwrap();
         let record: SnapshotRecord = leader.db.get_meta(1, "snapshot").unwrap().unwrap();
         let bytes = std::fs::read(leader.snapshot_path(&record.file)).unwrap();
@@ -1573,10 +1600,14 @@ mod large_rows {
 
         let b = tempfile::tempdir().unwrap();
         let mut joining = open(b.path());
-        let mut file = joining.begin_receiving_snapshot().await.unwrap();
-        file.write_all(&bytes).await.unwrap();
+        let path = receiving_path(&joining.db, 1);
+        std::fs::write(&path, &bytes).unwrap();
+        let received = SnapshotFile {
+            id: built.snapshot.id,
+            path,
+        };
         joining
-            .install_snapshot(&built.meta, file)
+            .install_snapshot(&built.meta, received)
             .await
             .map_err(|e| eyre::eyre!("{e}"))?;
         let held = joining.shared.read().unwrap().machine.0.clone();

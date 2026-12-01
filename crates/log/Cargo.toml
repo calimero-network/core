@@ -12,14 +12,15 @@ publish = false
 base64.workspace = true
 calimero-cbor.workspace = true
 eyre.workspace = true
-openraft = { version = "0.9.25", features = ["serde", "storage-v2"] }
+futures-util.workspace = true
+openraft = { version = "0.10.2", features = ["serde", "type-alias"] }
 ring.workspace = true
 rocksdb.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 hex.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync", "time", "rt", "fs", "io-util"] }
+tokio = { workspace = true, features = ["sync", "time", "rt", "fs", "io-util", "macros"] }
 tracing.workspace = true
 
 [dev-dependencies]

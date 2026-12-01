@@ -89,7 +89,7 @@ pub fn choose(candidates: &[Candidate<'_>], count: usize) -> Vec<NodeId> {
 /// entry, so every node applies the same order and apply does not recompute it —
 /// no node disagrees across a mixed-version rollout. Spreading the initial
 /// leadership is all core does: it hands a caught-up node no leadership later
-/// (openraft 0.9 has no leader transfer), so evening out leadership after
+/// (`calimero_log::Group::transfer_leader` is not implemented), so evening out leadership after
 /// failovers, or as the fleet grows, is the cluster manager's.
 pub fn order_for_leader(replicas: &mut [NodeId], index: u64) {
     if replicas.is_empty() {

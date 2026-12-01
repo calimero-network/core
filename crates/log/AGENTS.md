@@ -1,7 +1,8 @@
 # calimero-log
 
 Replicated log for the node: one Raft group per
-app instance plus a system group per cluster, on [openraft](https://docs.rs/openraft) 0.9.
+app instance plus a system group per cluster, on [openraft](https://docs.rs/openraft) 0.10 (storage, state machine and network v2; `Raft<M>` is
+`openraft::Raft<TypeConfig, StateMachine<M>>`).
 
 - `Engine` hosts every group of one node; `Group<M>` is one group with state machine `M: Machine`.
 - `Group::propose` serializes proposals per group and builds on the applied state
@@ -97,13 +98,17 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
 - Disk work never runs on an async worker: every group of a node shares them, so
   a slow fsync or a long apply there would hold up the other groups' heartbeats
   and start elections across the cluster. `RaftLogStorage`'s append, `save_vote`,
-  `truncate`, `purge` and `save_committed`, and the state machine's `apply` (the
+  `truncate_after`, `purge` and `save_committed`, and the state machine's `apply` (the
   machine, its commit, the `shared` write lock that waits for a proposal's build),
   snapshot build and install, `applied_state`, `StateMachine::open` in
   `start_group` and a restart's `reload` run on tokio's blocking pool
-  (`store::off_workers`); each is still awaited, so an append is durable before
-  its callback, a vote before the reply, and the commit index saved before the
-  entries apply. An unsynced write waits for the disk too: RocksDB writes in
+  (`store::off_workers`); each is still awaited, so a vote is durable before the
+  reply and the commit index saved before the entries apply. An append returns once
+  its entries are written unsynced (readable, so a leader replicates them while its
+  own fsync runs) and calls its `IOFlushed` callback only after `Db::sync`, one fsync of
+  the write-ahead log on the blocking pool: openraft counts the entries as this node's
+  (a follower's answer, the leader's share of a commit) only then. Regression:
+  `an_append_is_acknowledged_only_once_synced` (`tests/slow_disk.rs`). An unsynced write waits for the disk too: RocksDB writes in
   groups, and one that arrives while another group's synced write is in its
   fsync joins or queues behind it (`save_committed` left inline stalled CI's
   one worker 357 ms). Log reads and the small snapshot file opens stay inline
@@ -166,8 +171,13 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   a receiving node fails to restore. Regression:
   `a_state_that_does_not_serialize_builds_no_snapshot_and_keeps_the_checkpoint`.
 - Snapshots: files of sealed frames under `<data-dir>/snapshots`, streamed from a
-  RocksDB snapshot (never the whole state in memory), sent in `SNAPSHOT_CHUNK_BYTES`
-  chunks. Every node of a cluster shares K_r, so a follower opens a leader's file.
+  RocksDB snapshot (never the whole state in memory). openraft hands the network the
+  whole snapshot (`RaftNetworkV2::full_snapshot`, its data a `SnapshotFile`: the path and
+  the id the frames are sealed under); `network::Connection` sends the file in
+  `SNAPSHOT_CHUNK_BYTES` pieces (`RpcRequest::Snapshot`, a `SnapshotChunk`), each answered
+  before the next, and the receiver writes them in order to `g<group>-recv-*.snap` and
+  installs the file whole on the last (`Raft::install_full_snapshot`); a piece out of
+  order is refused and the leader starts again (`a_snapshot_of_several_pieces_reaches_a_new_node_whole`). Every node of a cluster shares K_r, so a follower opens a leader's file.
   Installing writes the next state generation (`group ‖ generation ‖ key`) and
   switches in one batch: a crash mid-install keeps the old state. openraft runs
   a build beside installs: a build reads its generation, index and view under
@@ -282,9 +292,8 @@ Bench: `cargo bench -p calimero-log --bench log` (`benches/log.rs`): a proposal
 appended, committed and applied on one group, on 1 node and on a 3-node group
 over the in-memory transport, 1 and 64 in flight (64 only queue behind the
 propose lock; an append takes no leadership round); 64 `Group::write`s in flight
-(the system group's path, straight to openraft: openraft 0.9 appends each
-`client_write` as its own synced RocksDB write on the leader's core task, so
-these too commit no faster than one sync each); and one RocksDB write synced and unsynced on the same disk, the
+(the system group's path, straight to openraft's `client_write`: openraft 0.10 merges
+queued appends into one storage append, up to `max_append_entries`); and one RocksDB write synced and unsynced on the same disk, the
 unit a commit's latency is made of.
 
 Bench: `cargo bench -p calimero-log --bench heartbeats` (`benches/heartbeats.rs`):
