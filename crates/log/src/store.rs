@@ -273,6 +273,17 @@ impl SnapshotKeys {
         }
     }
 
+    /// Seal a state row for a snapshot file; the writer of tests that make one.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn seal_row(
+        &self,
+        group: GroupId,
+        key: &[u8],
+        plain: &[u8],
+    ) -> eyre::Result<Vec<u8>> {
+        self.rows.seal(&aad(TAG_STATE, Some(group), key), plain)
+    }
+
     pub(crate) fn open_row(
         &self,
         group: GroupId,

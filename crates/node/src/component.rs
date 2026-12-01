@@ -30,6 +30,7 @@ pub mod action;
 pub mod blobs;
 mod pipelines;
 mod proofs;
+pub mod run_keys;
 mod runs;
 pub mod search;
 mod step_cache;
@@ -195,6 +196,9 @@ pub struct FileMark {
     pub wrapped_key: Bytes,
     /// Hex SHA-256 of each segment of the ciphertext, in order; at least one.
     pub segments: Vec<String>,
+    /// The run key the data key is wrapped under instead of the app's file key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 impl FileMark {
@@ -226,6 +230,7 @@ impl FileMark {
             sha256: Bytes(vec![n + 1; 32]),
             wrapped_key: Bytes(vec![2; 60]),
             segments: vec![hex::encode([n; 32])],
+            scope: None,
         }
     }
 }
@@ -523,6 +528,7 @@ impl From<host::NewFile> for FileMark {
             sha256: Bytes(file.sha256),
             wrapped_key: Bytes(file.wrapped_key),
             segments: file.segments.iter().map(|s| hex::encode(s.hash)).collect(),
+            scope: None,
         }
     }
 }
@@ -1309,6 +1315,9 @@ impl AppMachine {
         }
         if outcome.status == Status::Ok && !self.publishes_only_outputs(&outcome.published) {
             return host_answer(index, false, host::NOT_A_RUN_OUTPUT);
+        }
+        if outcome.status == Status::Ok && self.refers_to_keyed(&outcome.diff) {
+            return host_answer(index, false, run_keys::REFERS_TO_KEYED);
         }
         let mut touched = Vec::new();
         let c = &mut self.state.component;

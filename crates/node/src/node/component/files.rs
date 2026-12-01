@@ -23,7 +23,7 @@ use tracing::warn;
 use zeroize::Zeroizing;
 
 use crate::app::AppMachine;
-use crate::component::blobs::{BlobRecord, Blobs, FileSeal};
+use crate::component::blobs::{BlobRecord, Blobs, FileSeal, LOST_IN_RESTORE};
 use crate::component::{parse_hex32, ComponentCmd, FileMark};
 use crate::error::ApiError;
 use crate::files::{
@@ -489,7 +489,10 @@ impl Files for NodeFiles {
         let held = u32::try_from(sealed_len(raw.size).min(OPEN_READER_BYTES))
             .map_err(|_| FileError::Unavailable)?;
         let permits = self.reserve(held).ok_or(FileError::Unavailable)?;
-        let file_key = self.file_key().ok_or(FileError::Unavailable)?;
+        let node = self.node.upgrade().ok_or(FileError::Unavailable)?;
+        let file_key = node
+            .wrap_key_of(&self.app_id, seal)
+            .ok_or_else(|| FileError::Failed(LOST_IN_RESTORE.to_owned()))?;
         let source = self.source();
         Ok(Box::new(SealedReader::new(
             Box::new(move |hash| source.get(hash)),
@@ -1573,6 +1576,7 @@ mod tests {
             sha256: calimero_log::Bytes(done.sha256.to_vec()),
             wrapped_key: calimero_log::Bytes(wrap_key(&file_key, "app", &data_key).unwrap()),
             segments: done.segments.iter().map(hex::encode).collect(),
+            scope: None,
         };
         (segments, mark, file_key)
     }
@@ -1592,6 +1596,7 @@ mod tests {
             held: false,
             final_refs: 0,
             uploader: None,
+            scope: None,
         };
         let held: HashMap<String, Vec<u8>> = mark.segments.iter().cloned().zip(segments).collect();
         let mut reader = SealedReader::new(

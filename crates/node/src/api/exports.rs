@@ -26,6 +26,7 @@ const MAX_TRACKED_ACCOUNTS: usize = 4096; // accounts whose bucket is kept at on
 const TOO_MANY_EXPORTS: &str = "TOO_MANY_EXPORTS";
 const BAD_RECIPIENT: &str = "BAD_RECIPIENT";
 const NO_SUCH_SEGMENT: &str = "NO_SUCH_SEGMENT";
+const FILE_LOST: &str = "FILE_LOST";
 
 /// A token bucket per account: `MAX_EXPORTS_PER_MINUTE` tokens, refilled evenly over a minute.
 #[derive(Default)]
@@ -112,12 +113,11 @@ pub async fn export(
         ));
     }
     let (size, seal) = sealed_file(&node, &app, &raw).await?;
-    let data_key = unwrap_key(
-        &node.file_key_of(&app.app_id),
-        &app.app_id,
-        &seal.wrapped_key.0,
-    )
-    .map_err(|e| ApiError::internal(&e.to_string()))?;
+    let opening = node
+        .wrap_key_of(&app.app_id, &seal)
+        .ok_or_else(|| ApiError::new(410, FILE_LOST, crate::component::blobs::LOST_IN_RESTORE))?;
+    let data_key = unwrap_key(&opening, &app.app_id, &seal.wrapped_key.0)
+        .map_err(|e| ApiError::internal(&e.to_string()))?;
     let file_id = hex::encode(raw);
     let wrap = ExportWrap {
         app_id: &app.app_id,

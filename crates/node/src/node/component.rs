@@ -497,6 +497,20 @@ impl Node {
         zeroize::Zeroizing::new(crate::backup::file_key(&self.cluster_key, app))
     }
 
+    /// The key that opens the data key of `seal`, a file of `app`: the app's file key, or for a
+    /// file under a run key the key derived from it. None when that run key is gone.
+    pub(crate) fn wrap_key_of(
+        &self,
+        app: &str,
+        seal: &crate::component::blobs::FileSeal,
+    ) -> Option<zeroize::Zeroizing<[u8; 32]>> {
+        let Some(scope) = &seal.scope else {
+            return Some(self.file_key_of(app));
+        };
+        self.hosted(app)?
+            .read_local(|m, _| m.run_wrap_key(app, scope))
+    }
+
     /// The key `app`'s file data keys are wrapped under. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -3411,6 +3425,18 @@ impl Node {
         })
     }
 
+    /// Whether a pipeline run starting now gets a run key: from the logged cluster version that
+    /// brings `Feature::RunScopedFiles` on.
+    pub(super) fn holds_run_keys(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::RunScopedFiles],
+            )
+            .is_ok()
+        })
+    }
+
     /// Whether the leader logs `componentSweep` and a pipeline run follows the file retention
     /// rules: from the logged cluster version that brings `Feature::FileRetention` on.
     pub(super) fn retains_files(&self) -> bool {
@@ -4004,6 +4030,7 @@ mod tests {
             sha256: calimero_log::Bytes(vec![1; 32]),
             wrapped_key: calimero_log::Bytes(vec![2; 60]),
             segments: vec!["cd".repeat(32)],
+            scope: None,
         };
         let entry = FinalEntry {
             run: "r".into(),
@@ -4041,6 +4068,7 @@ mod tests {
             sha256: calimero_log::Bytes(vec![1; 32]),
             wrapped_key: calimero_log::Bytes(vec![2; 60]),
             segments: vec!["cd".repeat(32)],
+            scope: None,
         };
         ComponentCmd::ComputeFinal(Box::new(FinalEntry {
             run: "r".into(),
