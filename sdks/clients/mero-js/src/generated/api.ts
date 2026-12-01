@@ -5022,7 +5022,7 @@ export interface components {
             /** Format: int64 */
             accounts: number;
             rollback: components["schemas"]["RollbackStatus"] | null;
-            outbound: {
+            outbound?: {
                 enabled: boolean;
                 anyHost: boolean;
                 /** Format: int64 */

@@ -76,7 +76,7 @@ data class OpsStatus (
     val rollback: RollbackStatus?,
 
     @SerialName(value = "outbound")
-    val outbound: OpsStatusOutbound
+    val outbound: OpsStatusOutbound? = null
 
 ) {
 
