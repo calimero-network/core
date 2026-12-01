@@ -35,6 +35,7 @@ use crate::system::{
 use crate::types::{now_secs, Components};
 
 pub(crate) mod pipelines;
+pub(crate) mod recipes;
 
 /// The largest `.mpk` a node takes, uploaded or fetched: it is kept as a blob,
 /// so the blob limit (v1 allowed 512 MiB; a blob here must reach a
@@ -144,6 +145,17 @@ pub async fn verify(mpk: Arc<[u8]>) -> Result<(VerifiedBundle, Vec<Service>), Ap
         .map_err(|e| ApiError::internal(&e.to_string()))?
 }
 
+/// The recipes of a `.mpk`: verified and digest-checked, nothing else read.
+pub(crate) async fn verify_recipes(mpk: Arc<[u8]>) -> Result<Vec<(String, Arc<[u8]>)>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let bad = |e: eyre::Report| ApiError::bad_request("BAD_PACKAGE", &format!("{e:#}"));
+        let bundle = VerifiedBundle::open(mpk, &runtime_version()).map_err(bad)?;
+        Ok(bundle.contents().map_err(bad)?.recipes)
+    })
+    .await
+    .map_err(|e| ApiError::internal(&e.to_string()))?
+}
+
 fn verify_sync(mpk: &Arc<[u8]>) -> Result<(VerifiedBundle, Vec<Service>), ApiError> {
     if mpk.len() > MAX_MPK_BYTES {
         return Err(ApiError::new(
@@ -157,6 +169,7 @@ fn verify_sync(mpk: &Arc<[u8]>) -> Result<(VerifiedBundle, Vec<Service>), ApiErr
     let contents = bundle
         .contents()
         .map_err(|e| ApiError::bad_request("BAD_PACKAGE", &format!("{e:#}")))?;
+    let _text = recipes::listed(contents.recipes)?;
     if contents.wasm.is_empty() {
         return Err(ApiError::bad_request(
             "BAD_PACKAGE",

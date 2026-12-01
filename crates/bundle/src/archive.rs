@@ -12,6 +12,7 @@ use std::sync::Arc;
 use crate::{
     verify_frontend_file, verify_manifest_signature, BundleArtifact, BundleManifest, FrontendError,
     ManifestVerification, MAX_MANIFEST_BYTES, MAX_PIPELINES_PER_PACKAGE, MAX_PIPELINE_BYTES,
+    MAX_RECIPES_PER_PACKAGE, MAX_RECIPE_BYTES, RECIPES_DIR, RECIPE_EXTENSION,
 };
 use eyre::bail;
 use flate2::read::GzDecoder;
@@ -192,6 +193,7 @@ pub fn extract_bundle_manifest(
                 validate_artifact_path(&artifact.path, &format!("{field}.path"))?;
             }
             validate_pipelines(&manifest)?;
+            validate_recipes(&manifest)?;
 
             let current_runtime_version = runtime_version;
             let min_runtime_version =
@@ -216,6 +218,47 @@ pub fn extract_bundle_manifest(
     }
 
     bail!("manifest.json not found in bundle")
+}
+
+/// The manifest's recipe bounds: how many, how large each, and a path of `recipes/<name>.yaml`
+/// with one name per file.
+fn validate_recipes(manifest: &BundleManifest) -> eyre::Result<()> {
+    let files = &manifest.recipes;
+    if files.len() > MAX_RECIPES_PER_PACKAGE {
+        bail!(
+            "bundle declares {} recipes, at most {MAX_RECIPES_PER_PACKAGE} are allowed",
+            files.len()
+        );
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for f in files {
+        let name = f
+            .path
+            .strip_prefix(RECIPES_DIR)
+            .and_then(|n| n.strip_suffix(RECIPE_EXTENSION));
+        let named = name.is_some_and(|n| {
+            !n.is_empty()
+                && !n.starts_with('.')
+                && n.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        });
+        if !named {
+            bail!(
+                "recipe '{}' is not {RECIPES_DIR}<name>{RECIPE_EXTENSION}, with a name of letters, digits, '-', '_' and '.'",
+                f.path
+            );
+        }
+        if !seen.insert(&f.path) {
+            bail!("recipe '{}' is declared twice", f.path);
+        }
+        if f.size > MAX_RECIPE_BYTES {
+            bail!(
+                "recipe '{}' exceeds the {MAX_RECIPE_BYTES} byte cap",
+                f.path
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The manifest's pipeline bounds: how many, and how large each file may be.
@@ -366,6 +409,8 @@ pub struct VerifiedWasm {
 pub struct VerifiedContents {
     pub wasm: Vec<VerifiedWasm>,
     pub frontend: BTreeMap<String, Arc<[u8]>>,
+    /// The recipe files by archive path, never interpreted.
+    pub recipes: Vec<(String, Arc<[u8]>)>,
 }
 
 /// A bundle whose manifest signature has been verified. The only way to obtain
@@ -434,6 +479,7 @@ impl VerifiedBundle {
             frontend.validate()?;
         }
         let artifacts = self.manifest.wasm_artifacts();
+        let recipe_files = &self.manifest.recipes;
         let frontend_files = frontend.map_or(&[][..], |f| &f.files[..]);
         let mut wanted = BTreeMap::new();
         for artifact in &artifacts {
@@ -448,7 +494,7 @@ impl VerifiedBundle {
                 *bound = (*bound).max(file.size);
             }
         }
-        for file in frontend_files {
+        for file in frontend_files.iter().chain(recipe_files) {
             let bound = wanted.entry(file.path.as_str()).or_insert(0);
             *bound = (*bound).max(file.size);
         }
@@ -500,7 +546,19 @@ impl VerifiedBundle {
             verify_frontend_file(file, &bytes)?;
             frontend.insert(file.path.clone(), bytes);
         }
-        Ok(VerifiedContents { wasm, frontend })
+        let recipes = recipe_files
+            .iter()
+            .map(|f| {
+                let bytes = take_artifact(&found, &f.path)?;
+                verify_artifact_digest(f, &bytes)?;
+                Ok::<_, eyre::Report>((f.path.clone(), bytes))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(VerifiedContents {
+            wasm,
+            frontend,
+            recipes,
+        })
     }
 
     fn wasm_artifact(&self, service: Option<&str>) -> eyre::Result<&BundleArtifact> {

@@ -1724,6 +1724,19 @@ pub struct ReleasePipeline {
 /// `GET /packages/{package}/{version}/pipelines`: the release's pipelines by name.
 pub type ReleasePipelines = BTreeMap<String, ReleasePipeline>;
 
+/// A recipe: the SHA-256 of its source (lowercase hex) and the source.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReleaseRecipe {
+    pub hash: String,
+    pub source: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /packages/{package}/{version}/recipes`: the release's recipes by name.
+pub type ReleaseRecipes = BTreeMap<String, ReleaseRecipe>;
+
 /// What `POST /ops/apps/{app}/replicas` answers: the app group's status after, and whether the set was already the one asked for.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReplicasSet {

@@ -1116,6 +1116,18 @@ fn components() -> Vec<Component> {
         )
         .of::<crate::packages::pipelines::ReleasePipelines>(),
         component(
+            "ReleaseRecipe",
+            "A recipe: the SHA-256 of its source (lowercase hex) and the source.",
+            "{ hash: string, source: string }",
+        )
+        .of::<crate::packages::recipes::ReleaseRecipe>(),
+        component(
+            "ReleaseRecipes",
+            "`GET /packages/{package}/{version}/recipes`: the release's recipes by name.",
+            "{ [string]: #ReleaseRecipe }",
+        )
+        .of::<crate::packages::recipes::ReleaseRecipes>(),
+        component(
             "ReplicasSet",
             "What `POST /ops/apps/{app}/replicas` answers: the app group's status after, and whether the set was already the one asked for.",
             "{ status: #GroupStatus, unchanged: bool }",
@@ -2927,6 +2939,10 @@ fn operations() -> Vec<Op> {
         get("/packages/{package}/{version}/pipelines", "package_pipelines", SignedIn, "A release's pipelines")
             .about("The pipelines the release registers, by name: `hash`, `worstCaseFuel` (a decimal string), the `modules` they pin and the canonical `pipeline`. `404` for a release the caller may not see.")
             .ok("#ReleasePipelines")
+            .errors(&[(404, "NOT_FOUND")]),
+        get("/packages/{package}/{version}/recipes", "package_recipes", SignedIn, "A release's recipes")
+            .about("The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.")
+            .ok("#ReleaseRecipes")
             .errors(&[(404, "NOT_FOUND")]),
         get("/packages/{package}/{version}/frontend", "package_frontend", Anyone, "A release's frontend files")
             .about("Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.")

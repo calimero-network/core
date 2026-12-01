@@ -9,7 +9,9 @@ use semver::Version;
 use sha2::{Digest, Sha256};
 use tar::{Builder, Header};
 
-use crate::{sign_manifest_json, BundleArtifact, VerifiedBundle};
+use crate::{
+    sign_manifest_json, BundleArtifact, VerifiedBundle, MAX_RECIPES_PER_PACKAGE, MAX_RECIPE_BYTES,
+};
 
 fn artifact(path: &str, bytes: &[u8]) -> serde_json::Value {
     serde_json::to_value(BundleArtifact {
@@ -155,4 +157,49 @@ fn two_recipes_of_one_name_are_refused() {
         &[("compute.wasm", b"job"), ("recipes/a.yaml", b"a: 1")],
     );
     assert!(err.contains("recipes/a.yaml"), "{err}");
+}
+#[test]
+fn a_bundle_ships_its_recipe_files() {
+    let data = bundle(
+        manifest(vec![artifact("recipes/a.yaml", b"a: 1")]),
+        &[("compute.wasm", b"job"), ("recipes/a.yaml", b"a: 1")],
+    );
+    let contents = open(data).unwrap().contents().unwrap();
+    assert_eq!(contents.recipes.len(), 1);
+    assert_eq!(contents.recipes[0].0, "recipes/a.yaml");
+    assert_eq!(&*contents.recipes[0].1, b"a: 1");
+}
+
+#[test]
+fn a_recipe_at_the_size_cap_is_taken_and_one_over_is_refused() {
+    let at = vec![b'#'; MAX_RECIPE_BYTES as usize];
+    let data = bundle(
+        manifest(vec![artifact("recipes/a.yaml", &at)]),
+        &[("compute.wasm", b"job"), ("recipes/a.yaml", &at)],
+    );
+    assert!(open(data).unwrap().contents().is_ok());
+    let over = vec![b'#'; MAX_RECIPE_BYTES as usize + 1];
+    let err = refused(
+        manifest(vec![artifact("recipes/a.yaml", &over)]),
+        &[("compute.wasm", b"job"), ("recipes/a.yaml", &over)],
+    );
+    assert!(err.contains("recipes/a.yaml"), "{err}");
+}
+
+#[test]
+fn the_maximum_recipes_are_taken_and_one_more_is_refused() {
+    let named = |n: usize| {
+        (0..n)
+            .map(|i| artifact(&format!("recipes/r{i}.yaml"), b"x"))
+            .collect::<Vec<_>>()
+    };
+    let files: Vec<(String, &[u8])> = (0..=MAX_RECIPES_PER_PACKAGE)
+        .map(|i| (format!("recipes/r{i}.yaml"), &b"x"[..]))
+        .collect();
+    let mut tar_files: Vec<(&str, &[u8])> = vec![("compute.wasm", b"job")];
+    tar_files.extend(files.iter().map(|(n, b)| (n.as_str(), *b)));
+    let data = bundle(manifest(named(MAX_RECIPES_PER_PACKAGE)), &tar_files);
+    assert!(open(data).unwrap().contents().is_ok());
+    let err = refused(manifest(named(MAX_RECIPES_PER_PACKAGE + 1)), &tar_files);
+    assert!(err.contains("recipes"), "{err}");
 }

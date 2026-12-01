@@ -1971,6 +1971,14 @@ export function createRoutes(api: RouteClient) {
       pipelines: (args: operations['package_pipelines']['parameters']['path'], options?: MethodOptions): Promise<operations['package_pipelines']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/packages/{package}/{version}/pipelines","pathParams":["package","version"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_pipelines']['responses'][200]['content']['application/json']>,
       /**
+       * A release's recipes.
+       *
+       * `GET /packages/{package}/{version}/recipes` (`package_recipes`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      recipes: (args: operations['package_recipes']['parameters']['path'], options?: MethodOptions): Promise<operations['package_recipes']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/packages/{package}/{version}/recipes","pathParams":["package","version"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_recipes']['responses'][200]['content']['application/json']>,
+      /**
        * Uninstall a package.
        *
        * `DELETE /packages/{package}` (`package_uninstall`). **Who:** an account holder (a passkey session not bound to an app's frontend).
