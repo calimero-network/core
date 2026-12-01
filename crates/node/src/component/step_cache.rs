@@ -5,6 +5,8 @@
 //! its outputs (one reference each) for its life, and entries leave oldest first, by count and by
 //! the timestamps of the entries applied, never a node's clock.
 
+use std::collections::BTreeSet;
+
 use calimero_log::{Bytes, StateTx};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -78,11 +80,20 @@ impl AppMachine {
         serde_json::from_slice(&raw).ok()
     }
 
-    /// Whether `key` has an entry whose outputs are all still held files of the app.
+    /// Whether `key` has an entry whose outputs are all still held files of the app and that a
+    /// run holding the run keys `held` may use: a scoped entry only for a holder of its key.
     #[must_use]
-    pub fn cache_hit(&self, key: &str) -> bool {
+    pub fn cache_hit(&self, key: &str, held: &BTreeSet<String>) -> bool {
         self.cache_entry(key)
-            .is_some_and(|e| self.file_refs(e.outputs.iter().map(|o| &o.id)).is_some())
+            .is_some_and(|e| self.usable_entry(&e, held))
+    }
+
+    /// Whether `entry`'s outputs are held and its scope, if any, is among the keys `held`.
+    pub(super) fn usable_entry(&self, entry: &CacheEntry, held: &BTreeSet<String>) -> bool {
+        entry.scope.as_ref().is_none_or(|k| held.contains(k))
+            && self
+                .file_refs(entry.outputs.iter().map(|o| &o.id))
+                .is_some()
     }
 
     /// The plaintext SHA-256 (hex) of the sealed file `id`, if the app holds it.
@@ -128,6 +139,25 @@ impl AppMachine {
                 break;
             };
             self.cache_drop(tx, &oldest, ts_ms);
+        }
+    }
+
+    /// Drops every entry scoped to the run key `scope`, as the key is destroyed.
+    pub(super) fn drop_scoped_entries(&mut self, tx: &mut StateTx<'_>, scope: &str, ts_ms: u64) {
+        let keys: Vec<String> = self
+            .state
+            .component
+            .head
+            .step_cache
+            .iter()
+            .cloned()
+            .collect();
+        for key in keys {
+            let scoped = get_json::<CacheEntry>(tx, rows::CCACHE, &key)
+                .is_some_and(|e| e.scope.as_deref() == Some(scope));
+            if scoped {
+                self.cache_drop(tx, &key, ts_ms);
+            }
         }
     }
 

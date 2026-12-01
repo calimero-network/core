@@ -1008,10 +1008,15 @@ impl Node {
             let mut run = run.clone();
             m.fill_steps(&mut run, |n| wanted.contains(n));
             let run = &run;
+            let held = m
+                .pipeline_run(&run.id)
+                .and_then(|p| p.retention)
+                .map(|r| r.run_keys)
+                .unwrap_or_default();
             let room = host::MAX_ACTIVE_RUNS.saturating_sub(m.active_runs().len());
             let view = CacheView {
                 sha: &|id| m.file_sha256(id),
-                hit: &|key| m.cache_hit(key),
+                hit: &|key| m.cache_hit(key, &held),
                 secrets: &secrets,
             };
             plan(

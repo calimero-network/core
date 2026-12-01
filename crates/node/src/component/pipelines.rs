@@ -1083,12 +1083,17 @@ impl AppMachine {
         let slots = wave_slots(&pipeline.id, step, first, runs, cached)
             .filter(|s| !s.is_empty() && cached.len() <= MAX_CACHED_PER_DECISION)
             .ok_or(Refusal::Failed(bad))?;
+        let keys = pipeline
+            .retention
+            .as_ref()
+            .map(|r| r.run_keys.clone())
+            .unwrap_or_default();
         let mut hits = Vec::new();
         let mut kept = slots.len();
         for (n, slot) in slots.iter().enumerate() {
             let Slot::Hit(index, c) = slot else { continue };
             let held = get_json::<CacheEntry>(tx, rows::CCACHE, &c.key)
-                .filter(|e| self.file_refs(e.outputs.iter().map(|o| &o.id)).is_some());
+                .filter(|e| self.usable_entry(e, &keys));
             let Some(entry) = held else {
                 kept = n;
                 break;
@@ -1370,13 +1375,15 @@ impl AppMachine {
             })
             .collect();
         if let (Some(key), None) = (&record.cache_key, failure_of(record)) {
-            if result.len() <= MAX_STEP_RESULT_BYTES && outputs.iter().all(|o| o.scope.is_none()) {
+            let mut scopes = outputs.iter().map(|o| &o.scope);
+            let scope = scopes.next().cloned().flatten();
+            if result.len() <= MAX_STEP_RESULT_BYTES && scopes.all(|s| *s == scope) {
                 let entry = CacheEntry {
                     outputs: made.clone(),
                     result: (!result.is_empty()).then(|| Bytes(result.to_vec())),
                     ts_ms,
                     source_run: record.run.clone(),
-                    scope: None,
+                    scope,
                 };
                 self.cache_put(tx, key, entry, ts_ms);
             }
@@ -1587,7 +1594,7 @@ impl AppMachine {
                     let inputs: BTreeSet<&String> = dropped.inputs.values().flatten().collect();
                     self.pin_files(tx, inputs, -1, ts_ms);
                 }
-                Self::release_run_keys(tx, &dropped);
+                self.release_run_keys(tx, &dropped, ts_ms);
                 if let Some(key) = &dropped.key {
                     tx.delete_hidden(rows::CPKEY, key.as_bytes());
                 }
@@ -1683,7 +1690,7 @@ impl AppMachine {
             if !r.inputs_released && due(INPUT_RETRY_WINDOW_MS) {
                 let inputs: BTreeSet<&String> = run.inputs.values().flatten().collect();
                 self.pin_files(tx, inputs, -1, now_ms);
-                Self::release_run_keys(tx, &run);
+                self.release_run_keys(tx, &run, now_ms);
                 run.retention.iter_mut().for_each(|r| {
                     r.inputs_released = true;
                     r.run_keys.clear();

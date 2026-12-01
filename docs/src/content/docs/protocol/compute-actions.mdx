@@ -333,6 +333,8 @@ The leader makes the key when it builds a run and looks it up before deciding th
 `cache: false` on a step turns it off for that step.
 Modules are assumed deterministic for equal inputs, so a module whose output varies must be run with `cache: false`.
 Caps are not part of the key: an output that succeeded under some caps is the same under any, which is what lets a retry with raised limits reuse the items that already succeeded.
+An intermediate step is cached too, but its entry is tagged with the run key its outputs are wrapped under and only a run that holds that key can hit it: the same run, or a retry inside the input window.
+Another run, however it started, misses and computes again, and the entry is dropped with the key.
 The view shows `cached` per step (every run of it was a hit) and `cachedItems`, the items of a fan-out answered from the cache.
 An entry holds its outputs for at most 7 days after it was written or last used and the app keeps at most 4096; the oldest go first, judged by the timestamps of the applied entries, and the outputs then follow normal file retention.
 A start that names a file id the app does not hold answers `410 INPUT_EXPIRED`, which cannot tell a file that expired from one that never existed.
@@ -347,7 +349,7 @@ Its quota is given back when the leader collects it.
 | --- | --- |
 | Inputs | at least 24 hours after the run ended (`INPUT_RETRY_WINDOW_MS`, then the idle hour), so a retry inside that window finds them; a retry holds them again for its own run |
 | Outputs of a step the pipeline's `outputs` names (the final outputs; a pipeline with no `outputs` has none) | the app's `resultDays` after the run ended: 1 to 90, 7 (`DEFAULT_RESULT_DAYS`) until set; see below |
-| Outputs of every other step (intermediates) | the end of the run; the [step cache](#step-cache) holds a cached step's outputs on for its own 7 days and no longer |
+| Outputs of every other step (intermediates) | the end of the run, until the run key is deleted; the [step cache](#step-cache) holds a cached step's outputs on only while its run key lives |
 
 An app's owner, or whoever manages its organization's apps, sets `resultDays` for every pipeline of the app (`PUT /apps/{app}/pipeline-settings`, a passkey step-up over `{ resultDays }`, `meroctl cloud compute pipeline settings`).
 It is one `componentResultDays` entry in the app's log, and a sweep reads the value current when it runs: shortening it releases results already older than the new value at the next sweep, lengthening it keeps the results not yet released.
@@ -356,7 +358,7 @@ The route answers `409 FEATURE_NOT_ACTIVE` below the cluster version that brings
 
 A run started once the cluster version brings `runScopedFiles` wraps its inputs and intermediates under a [run key](/protocol/blobs/#run-keys) that is deleted when the inputs are released, so no backup can open them afterwards.
 The final outputs stay under the app's file key and are in the backups until those expire.
-The step cache keeps only runs whose outputs are final: an intermediate output is never reused by another run, so a retry computes the intermediates again.
+A cache entry of an intermediate step is dropped in the same entry that deletes its run key, so no entry outlives the run's inputs or points at a file nobody can open.
 
 A record that is dropped before its time (the last 64 finished runs are kept) releases what it still holds, once.
 A run started before the cluster version brings `fileRetention` holds its inputs and outputs until its record is dropped.
@@ -370,8 +372,8 @@ Below the pipeline a step run is already retried by the run driver: a lost job n
 A fuel, memory, trap or app-error failure is final for that run and is never retried automatically.
 `POST /apps/{app}/pipeline-runs/{run}/retry { limits?, maxCost? }` starts a new pipeline run from an ended one: the same pipeline at the same release version, hash and compute component (even if the app upgraded since), the same inputs and params, `retryOf` set, and the given per-step limits replacing the pipeline's own for those fields.
 An override above the method's cap is `400 LIMIT_EXCEEDS_CAP` and a step the pipeline lacks is `400 BAD_LIMITS`; a run that is still running is `409 STILL_RUNNING`.
-Steps and items that succeeded before and made final outputs are step cache hits and cost nothing; a step whose outputs are intermediates runs again, because those files are wrapped under the retried run's [run key](/protocol/blobs/#run-keys) and no other run reads them.
-The cache key leaves caps out so that raising a limit does not miss a final output that is already cached.
+Steps and items that succeeded before are step cache hits and cost nothing, intermediates too: a retry holds the original's [run key](/protocol/blobs/#run-keys) through the inputs, which is what lets it read those entries.
+The cache key leaves caps out so that raising a limit does not miss an output that is already cached.
 The inputs are held for at least [24 hours](#file-retention) after the run ended; a retry of a run whose record is gone, or whose input was forgotten, answers `410 INPUT_EXPIRED`.
 
 ### Cost cap
@@ -918,11 +920,12 @@ Apply refuses a `Start` or `More` whose worst case would pass the cap, and takes
 
 Code: `component/step_cache.rs`.
 
-- `rows::CCACHE` holds `CacheEntry { outputs, result, ts_ms, source_run }` by key; the head's `step_cache` keeps keys oldest first.
+- `rows::CCACHE` holds `CacheEntry { outputs, result, ts_ms, source_run, scope }` by key; the head's `step_cache` keeps keys oldest first.
 - `cache_key` is the SHA-256 of the JCS of compute bundle, method, args hash and each input's plaintext SHA-256 in order.
 - `build_step` puts it in `StepRun::cache_key` (none for `cache: false` or an input of unknown content), `RunRecord::cache_key` carries it, and apply never recomputes it.
 - A linked run that ends done writes or refreshes its entry and pins its outputs; a result past `MAX_STEP_RESULT_BYTES` is not cached.
 - `plan` puts hits (`CacheView::hit`) in `Start`/`More` `cached: [{ index, key }]`; hits cost no room, and a wave ends at the first miss past its size.
 - Apply takes hits as finished runs in index order; a hit whose entry or outputs are gone ends the wave there (`CACHE_GONE` if first).
+- `scope` is the run key of outputs wrapped under one (none for finals): `cache_hit` and apply's hit check accept a scoped entry only for a run whose `retention.run_keys` holds it, and `release_run_keys` drops the entries of a key it deletes.
 - `expire_step_cache` drops entries past `MAX_CACHE_ENTRIES` or `CACHE_TTL_MS`, at most `CACHE_EXPIRY_STEP` per entry; a hit moves its entry last.
 - `StepState::is_cached` and `cached_items` feed `cached` and `cachedItems`; a start answers `503 UNAVAILABLE` when the leader does not answer.

@@ -195,8 +195,8 @@ impl AppMachine {
         Ok(held)
     }
 
-    /// `run` stops holding its keys; a key nothing holds any more is deleted.
-    pub(super) fn release_run_keys(tx: &mut StateTx<'_>, run: &PipelineRun) {
+    /// `run` stops holding its keys; a key nothing holds any more is deleted with its cache entries.
+    pub(super) fn release_run_keys(&mut self, tx: &mut StateTx<'_>, run: &PipelineRun, ts_ms: u64) {
         let Some(r) = run.retention.as_ref() else {
             return;
         };
@@ -207,6 +207,7 @@ impl AppMachine {
             let _held = row.holders.remove(&run.id);
             if row.holders.is_empty() {
                 tx.delete_hidden(rows::CRUNKEY, key.as_bytes());
+                self.drop_scoped_entries(tx, key, ts_ms);
             } else {
                 put_json(tx, rows::CRUNKEY, key, &row);
             }
