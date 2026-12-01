@@ -55,7 +55,7 @@ pub use orgs::{
     InviteRedeemed, OrgCreated, OrgDeleted, OrgRenamed, OrgSettingsSet, TeamCreated, TeamDeleted,
 };
 pub use packages::{PublisherBound, Uninstalled};
-pub use prejudge::prejudge;
+pub use prejudge::{prejudge, refused_without_role};
 pub use recovery::{RecoveryFinished, RecoveryStarted};
 
 /// What `ScopeApps` answers: the organization's mode after, and each package's app team.
