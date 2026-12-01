@@ -911,6 +911,23 @@ pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
     root.used_proofs.extend(group.used_proofs.iter().cloned());
 }
 
+/// How long a deleted organization still counts against its owner's
+/// `maxOrgsPerAccount` (`SystemState::held_deleted_orgs`), in seconds: well past
+/// the reconcile that drops its tenant group on every node that follows the
+/// system group (`Node::prune_deleted_tenants`, every half second or so).
+pub const DELETED_ORG_HOLD_SECS: u64 = 60;
+
+/// A deleted organization that still counts against its owner's quota
+/// (`SystemState::held_deleted_orgs`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldDeletedOrg {
+    /// Its owner when it was deleted.
+    pub owner: AccountId,
+    /// When it was deleted (Unix seconds, the `DeleteOrg`'s time).
+    pub at: u64,
+}
+
 /// Everything the system group replicates.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1076,6 +1093,15 @@ pub struct SystemState {
     /// empty, so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unbound_publishers: BTreeMap<String, u64>,
+    /// Root-owned: organizations deleted within the last
+    /// [`DELETED_ORG_HOLD_SECS`] (a `DeleteOrg` with its time), each with its
+    /// owner, counted against that owner's `maxOrgsPerAccount` until every node
+    /// has dropped its tenant group, so creating and deleting organizations in
+    /// a loop keeps no more groups alive than the quota allows. Forgotten by
+    /// the next `CreateOrg` or `DeleteOrg` past the hold. Left out when empty,
+    /// so state from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub held_deleted_orgs: BTreeMap<OrgId, HeldDeletedOrg>,
     /// When each session in `revoked_sessions` was revoked (Unix seconds), so
     /// it can be forgotten once no token of it can still be valid.
     #[serde(default)]
@@ -8743,6 +8769,14 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// When it was deleted (Unix seconds): for [`DELETED_ORG_HOLD_SECS`]
+        /// after, the organization still counts against its owner's
+        /// `maxOrgsPerAccount` (`SystemState::held_deleted_orgs`), while every
+        /// node drops its tenant group. Outside what the consent signs, as
+        /// `CreateOrg`'s `at` is. 0 (an entry an earlier release logged, or
+        /// one below [`cluster_version::Feature::HeldDeletedOrgs`]): not held.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
     },
     /// Node-written, never from a client: seeds an organization's own record and
     /// a projection of its members' account identity (their passkeys) into the
