@@ -14,7 +14,7 @@ use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
 use super::pipelines::PipelineRun;
-use super::{get_json, parse_hex32, put_json};
+use super::{get_row, parse_hex32, put_row};
 use crate::app::{rows, AppMachine};
 use crate::component::blobs::FileSeal;
 
@@ -45,7 +45,7 @@ impl AppMachine {
             .kv
             .group()?
             .get_hidden(rows::CRUNSCOPE, id.as_bytes())?;
-        serde_json::from_slice(&raw).ok()
+        crate::stored::read(&raw).ok()
     }
 
     /// Whether `seal` goes with a run whose scope is gone (released, or not restored), so no one
@@ -109,13 +109,13 @@ impl AppMachine {
         grant: &RunScopeGrant,
         files: &BTreeSet<&String>,
     ) -> Result<BTreeSet<String>, &'static str> {
-        if get_json::<RunScopeRow>(tx, rows::CRUNSCOPE, run).is_some() {
+        if get_row::<RunScopeRow>(tx, rows::CRUNSCOPE, run).is_some() {
             return Err(super::pipelines::BAD_START);
         }
         let mut held = self.scopes_of(files.iter().copied());
         if held
             .iter()
-            .any(|k| get_json::<RunScopeRow>(tx, rows::CRUNSCOPE, k).is_none())
+            .any(|k| get_row::<RunScopeRow>(tx, rows::CRUNSCOPE, k).is_none())
         {
             return Err(super::pipelines::INPUT_NOT_HELD);
         }
@@ -125,15 +125,15 @@ impl AppMachine {
             }
         }
         for key in &held {
-            if let Some(mut row) = get_json::<RunScopeRow>(tx, rows::CRUNSCOPE, key) {
+            if let Some(mut row) = get_row::<RunScopeRow>(tx, rows::CRUNSCOPE, key) {
                 let _new = row.holders.insert(run.to_owned());
-                put_json(tx, rows::CRUNSCOPE, key, &row);
+                put_row(tx, rows::CRUNSCOPE, key, &row);
             }
         }
         let own = RunScopeRow {
             holders: BTreeSet::from([run.to_owned()]),
         };
-        put_json(tx, rows::CRUNSCOPE, run, &own);
+        put_row(tx, rows::CRUNSCOPE, run, &own);
         let _own = held.insert(run.to_owned());
         Ok(held)
     }
@@ -145,14 +145,14 @@ impl AppMachine {
             return;
         };
         for key in &r.run_scopes {
-            let Some(mut row) = get_json::<RunScopeRow>(tx, rows::CRUNSCOPE, key) else {
+            let Some(mut row) = get_row::<RunScopeRow>(tx, rows::CRUNSCOPE, key) else {
                 continue;
             };
             let _held = row.holders.remove(&run.id);
             if row.holders.is_empty() {
                 tx.delete_hidden(rows::CRUNSCOPE, key.as_bytes());
             } else {
-                put_json(tx, rows::CRUNSCOPE, key, &row);
+                put_row(tx, rows::CRUNSCOPE, key, &row);
             }
         }
     }

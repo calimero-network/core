@@ -6,37 +6,39 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-T = TypeVar("T", bound="PipelineRunViewInputFilesAdditionalProperty")
+from typing import cast
+
+if TYPE_CHECKING:
+    from ..models.login_begin_body_then_item_approve_outbound import (
+        LoginBeginBodyThenItemApproveOutbound,
+    )
+
+
+T = TypeVar("T", bound="LoginBeginBodyThenItem")
 
 
 @_attrs_define
-class PipelineRunViewInputFilesAdditionalProperty:
+class LoginBeginBodyThenItem:
     """
     Attributes:
-        id (str):
-        size (int):
-        sha256 (str):
+        approve_outbound (LoginBeginBodyThenItemApproveOutbound):
     """
 
-    id: str
-    size: int
-    sha256: str
+    approve_outbound: "LoginBeginBodyThenItemApproveOutbound"
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        id = self.id
+        from ..models.login_begin_body_then_item_approve_outbound import (
+            LoginBeginBodyThenItemApproveOutbound,
+        )
 
-        size = self.size
-
-        sha256 = self.sha256
+        approve_outbound = self.approve_outbound.to_dict()
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "id": id,
-                "size": size,
-                "sha256": sha256,
+                "approveOutbound": approve_outbound,
             }
         )
 
@@ -44,21 +46,21 @@ class PipelineRunViewInputFilesAdditionalProperty:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        d = dict(src_dict)
-        id = d.pop("id")
-
-        size = d.pop("size")
-
-        sha256 = d.pop("sha256")
-
-        pipeline_run_view_input_files_additional_property = cls(
-            id=id,
-            size=size,
-            sha256=sha256,
+        from ..models.login_begin_body_then_item_approve_outbound import (
+            LoginBeginBodyThenItemApproveOutbound,
         )
 
-        pipeline_run_view_input_files_additional_property.additional_properties = d
-        return pipeline_run_view_input_files_additional_property
+        d = dict(src_dict)
+        approve_outbound = LoginBeginBodyThenItemApproveOutbound.from_dict(
+            d.pop("approveOutbound")
+        )
+
+        login_begin_body_then_item = cls(
+            approve_outbound=approve_outbound,
+        )
+
+        login_begin_body_then_item.additional_properties = d
+        return login_begin_body_then_item
 
     @property
     def additional_keys(self) -> list[str]:

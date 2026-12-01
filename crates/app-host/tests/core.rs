@@ -11,20 +11,21 @@ use std::time::Duration;
 use std::time::Instant;
 
 use calimero_app_host::{
-    stored_key, Abi, Audience, Caller, Directory, Event, HostCore, HostDenied, InvalidInvocation,
-    Invocation, InvocationKind, KeyValue, MethodKind, OrgRole, PrepareError, RunLimit,
-    RunLimitKind, Status, TimerCtx, Usage, EMIT_BAD_AUDIENCE, EMIT_DATA_TOO_LARGE,
+    stored_key, Abi, Audience, Budget, Caller, Directory, Event, HostCore, HostDenied,
+    InvalidInvocation, Invocation, InvocationKind, KeyValue, MethodKind, OrgRole, PrepareError,
+    RunLimit, RunLimitKind, Status, TimerCtx, Usage, EMIT_BAD_AUDIENCE, EMIT_DATA_TOO_LARGE,
     EMIT_FOREIGN_ORG, EMIT_NAME_TOO_LONG, EMIT_TOO_MANY, EMIT_TOO_MANY_ACCOUNTS, EMIT_UNKNOWN_TEAM,
     GENERATION, MAX_AUDIENCE_ACCOUNTS, MAX_EVENTS, MAX_EVENT_DATA_BYTES, MAX_EVENT_NAME_BYTES,
     MAX_KEY_BYTES, MAX_RANGE_BATCH, MAX_RANGE_BATCH_BYTES, MAX_RUN_BYTES, MAX_WRITES,
     SUPPORTED_ABI_VERSIONS,
 };
 use calimero_app_host::{
-    subcall_key, ActionHost, HttpHost, HttpRequest, HttpResponse, TrapKind, ACTION_WALL_CLOCK,
-    WALL_CLOCK_EXCEEDED,
+    subcall_key, ActionHost, HttpHost, HttpRequest, HttpResponse, TrapKind,
+    DEFAULT_ACTION_WALL_SECS, MAX_ACTION_WALL_SECS, WALL_CLOCK_EXCEEDED,
 };
 use calimero_app_host::{BlobHost, BlobInfo, BLOB_REF_TAG, MAX_GRANT_TTL_SECS};
 use calimero_app_host::{SearchHost, SearchMode, SearchPage, SearchQuery, MAX_SEARCH_LIMIT};
+use calimero_app_host::{SystemRead, MAX_SYSTEM_READS};
 use calimero_app_host::{MAX_XCALLS, XCALL_BAD_TARGET, XCALL_TOO_MANY};
 use serde_json::json;
 
@@ -85,9 +86,7 @@ fn base(entries: &[(&[u8], &[u8])]) -> BTreeMap<Vec<u8>, Vec<u8>> {
 }
 
 fn cbor(n: i64) -> Vec<u8> {
-    let mut out = Vec::new();
-    ciborium::into_writer(&n, &mut out).unwrap();
-    out
+    calimero_cbor::to_vec(&n).unwrap()
 }
 
 fn event() -> Event {
@@ -488,6 +487,44 @@ fn same_seed_same_randomness() {
     assert_ne!(a, b, "views draw from the node's CSPRNG, not the seed");
 }
 
+/// A logged run starts actions: a call, a timer tick or a delivered xcall, each with its own
+/// unique ids. A view, an action, init or a migration does not.
+#[test]
+fn logged_runs_start_actions_and_others_do_not() {
+    let state = base(&[]);
+    for kind in [
+        InvocationKind::Call,
+        InvocationKind::Timer,
+        InvocationKind::XcallDeliver,
+    ] {
+        let run = Invocation {
+            timer: (kind == InvocationKind::Timer).then_some(TimerCtx {
+                scheduled_ms: 1_000,
+                previous_ms: None,
+            }),
+            ..inv(kind)
+        };
+        let mut host = core_for(&state, &run);
+        assert_eq!(
+            host.start_action("enrich", b"{}"),
+            Ok(Ok("a.3.42.0".to_owned())),
+            "{kind:?}"
+        );
+    }
+    for kind in [
+        InvocationKind::View,
+        InvocationKind::Action,
+        InvocationKind::Init,
+        InvocationKind::Migrate,
+    ] {
+        let mut host = core_for(&state, &inv(kind));
+        assert!(
+            matches!(host.start_action("enrich", b"{}"), Err(HostDenied(_))),
+            "{kind:?}"
+        );
+    }
+}
+
 #[test]
 fn clocks_are_the_entry_timestamp() {
     let state = base(&[]);
@@ -588,6 +625,302 @@ fn abi_reads_method_attributes() {
     )
     .is_err());
     assert!(Abi::from_json(&json!({ "abiVersion": 1 })).is_err());
+}
+
+/// `subscribable` marks a view clients may watch; it is refused on any other kind.
+#[test]
+fn only_a_view_is_subscribable() {
+    let abi = Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "result": { "kind": "view", "subscribable": true },
+            "plain": { "kind": "view" }
+        }
+    }))
+    .unwrap();
+    assert!(abi.methods["result"].subscribable);
+    assert!(!abi.methods["plain"].subscribable);
+    for kind in ["call", "init", "action"] {
+        let err = Abi::from_json(&json!({
+            "abiVersion": 1,
+            "methods": { "x": { "kind": kind, "subscribable": true } }
+        }))
+        .unwrap_err();
+        assert!(err.to_string().contains("only for views"), "{kind}: {err}");
+    }
+}
+
+/// The app sets how often a watch of a view may be sent a new answer, within 250 ms–10 s.
+#[test]
+fn a_subscribable_view_carries_its_watch_interval() {
+    let abi = Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "fast": { "kind": "view", "subscribable": true, "watchIntervalMs": 250 },
+            "plain": { "kind": "view", "subscribable": true }
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        abi.methods["fast"].watch_interval,
+        Some(Duration::from_millis(250))
+    );
+    assert_eq!(abi.methods["plain"].watch_interval, None);
+    for (method, why) in [
+        (
+            json!({ "kind": "view", "subscribable": true, "watchIntervalMs": 100 }),
+            "250 to 10000",
+        ),
+        (
+            json!({ "kind": "view", "subscribable": true, "watchIntervalMs": 20_000 }),
+            "250 to 10000",
+        ),
+        (
+            json!({ "kind": "view", "watchIntervalMs": 500 }),
+            "only for subscribable",
+        ),
+    ] {
+        let err =
+            Abi::from_json(&json!({ "abiVersion": 1, "methods": { "x": method } })).unwrap_err();
+        assert!(err.to_string().contains(why), "{err}");
+    }
+}
+
+/// A recorded view's read set holds the keys it got and the part of each range it scanned:
+/// a write past where a cursor stopped does not touch it.
+#[test]
+fn a_view_records_what_it_read() {
+    let state = base(&[(b"a", b"1"), (b"b", b"2"), (b"c", b"3"), (b"x", b"9")]);
+    let mut host = core_for(&state, &inv(InvocationKind::View)).with_read_set();
+    assert_eq!(host.storage_get(b"x"), Ok(Some(b"9".to_vec())));
+    let cursor = host.range_open(b"a", b"d", false).unwrap();
+    assert_eq!(host.range_next(cursor, 2).unwrap().len(), 2);
+    host.range_close(cursor);
+    let out = host.finish(Status::Ok, Vec::new(), Usage::default());
+    let set = out.read_set.unwrap();
+    assert!(set.unbounded().is_none());
+    let touched = |k: &[u8]| set.touches_key(&stored_key(GENERATION, k));
+    assert!(touched(b"x"));
+    assert!(touched(b"a"));
+    assert!(touched(b"b"));
+    assert!(touched(b"ab"));
+    assert!(!touched(b"c"));
+    assert!(!touched(b"y"));
+
+    // Without `with_read_set` nothing is recorded.
+    let host = core_for(&state, &inv(InvocationKind::View));
+    let _ = host.storage_get(b"x");
+    let out = host.finish(Status::Ok, Vec::new(), Usage::default());
+    assert!(out.read_set.is_none());
+}
+
+/// A view's read set names each system fact it read (and only those), the clock, blobs and
+/// the caller apart: state reads alone name none of them.
+#[test]
+fn a_view_records_which_system_facts_it_read() {
+    let state = base(&[(b"a", b"1")]);
+    let finish = |host: HostCore| {
+        host.finish(Status::Ok, Vec::new(), Usage::default())
+            .read_set
+            .unwrap()
+    };
+    let host = core_for(&state, &inv(InvocationKind::View)).with_read_set();
+    let _ = host.storage_get(b"a");
+    let set = finish(host);
+    assert!(!set.reads_system());
+    assert!(!set.reads_clock() && !set.reads_blobs() && !set.reads_caller());
+
+    let host = core_for(&state, &inv(InvocationKind::View)).with_read_set();
+    let _ = host.org();
+    let _ = host.org_role("ada");
+    let _ = host.in_team("bob", "t");
+    let _ = host.orgs_of("cy");
+    let set = finish(host);
+    let reads: Vec<_> = set.system_reads().unwrap().iter().cloned().collect();
+    assert_eq!(
+        reads,
+        vec![
+            SystemRead::App,
+            SystemRead::Role("ada".into()),
+            SystemRead::OrgsOf("cy".into()),
+            SystemRead::Team {
+                account: "bob".into(),
+                team: "t".into()
+            },
+        ]
+    );
+    assert!(!set.reads_caller());
+
+    let host = core_for(&state, &inv(InvocationKind::View)).with_read_set();
+    let _ = host.grant_scope();
+    let _ = host.wall_ms();
+    let set = finish(host);
+    assert!(set.reads_caller() && set.reads_clock());
+    assert_eq!(
+        set.system_reads()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![SystemRead::Grant("ada".into())]
+    );
+
+    // A sealed file's metadata and uploader are the app's blobs, as `blobs_info` is.
+    for read in [
+        (|h: &HostCore| drop(h.files_info("f"))) as fn(&HostCore),
+        |h: &HostCore| drop(h.files_uploader("f")),
+    ] {
+        let host = core_for(&state, &inv(InvocationKind::View)).with_read_set();
+        read(&host);
+        assert!(finish(host).reads_blobs());
+    }
+
+    // Past the cap the set reads "anything in the system", not a cut-down list.
+    let host = core_for(&state, &inv(InvocationKind::View)).with_read_set();
+    for i in 0..=MAX_SYSTEM_READS {
+        let _ = host.org_role(&i.to_string());
+    }
+    let set = finish(host);
+    assert!(set.reads_system());
+    assert!(set.system_reads().is_none());
+}
+
+/// The log index a view reads at moves with every entry the app applies, as its clock does:
+/// a view that read it is re-run on every entry, never left answering an old index.
+#[test]
+fn a_view_that_reads_the_applied_index_follows_every_entry() {
+    let state = base(&[(b"a", b"1")]);
+    let host = core_for(&state, &inv(InvocationKind::View)).with_read_set();
+    let _ = host.applied_index();
+    let set = host
+        .finish(Status::Ok, Vec::new(), Usage::default())
+        .read_set
+        .unwrap();
+    assert!(set.reads_clock());
+}
+
+/// A cursor read to its end covers its whole range, even when the view never closed it.
+#[test]
+fn an_exhausted_cursor_covers_its_range() {
+    let state = base(&[(b"a", b"1")]);
+    let mut host = core_for(&state, &inv(InvocationKind::View)).with_read_set();
+    let cursor = host.range_open(b"a", b"d", false).unwrap();
+    assert_eq!(host.range_next(cursor, 10).unwrap().len(), 1);
+    assert!(host.range_next(cursor, 10).unwrap().is_empty());
+    let set = host
+        .finish(Status::Ok, Vec::new(), Usage::default())
+        .read_set
+        .unwrap();
+    assert!(set.touches_key(&stored_key(GENERATION, b"c")));
+    assert!(!set.touches_key(&stored_key(GENERATION, b"d")));
+}
+
+/// A reverse cursor closed early covers from the last key it returned to its end; an
+/// empty range read to its end covers the whole range, so the first key written into it
+/// touches the view; a range's end is never in it.
+#[test]
+fn reverse_and_empty_scans_cover_what_the_view_saw() {
+    let state = base(&[(b"a", b"1"), (b"b", b"2"), (b"c", b"3")]);
+    let touched =
+        |set: &calimero_app_host::ReadSet, k: &[u8]| set.touches_key(&stored_key(GENERATION, k));
+
+    let mut host = core_for(&state, &inv(InvocationKind::View)).with_read_set();
+    let cursor = host.range_open(b"a", b"d", true).unwrap();
+    let batch = host.range_next(cursor, 2).unwrap();
+    assert_eq!(batch[1].0, b"b".to_vec());
+    host.range_close(cursor);
+    let set = host
+        .finish(Status::Ok, Vec::new(), Usage::default())
+        .read_set
+        .unwrap();
+    assert!(touched(&set, b"b") && touched(&set, b"bz") && touched(&set, b"cz"));
+    assert!(!touched(&set, b"a") && !touched(&set, b"az") && !touched(&set, b"d"));
+
+    let mut host = core_for(&state, &inv(InvocationKind::View)).with_read_set();
+    let cursor = host.range_open(b"m", b"p", false).unwrap();
+    assert!(host.range_next(cursor, 10).unwrap().is_empty());
+    host.range_close(cursor);
+    let set = host
+        .finish(Status::Ok, Vec::new(), Usage::default())
+        .read_set
+        .unwrap();
+    assert!(touched(&set, b"m") && touched(&set, b"o"));
+    assert!(!touched(&set, b"l") && !touched(&set, b"p"));
+
+    // A cursor opened and dropped without a batch read nothing.
+    let mut host = core_for(&state, &inv(InvocationKind::View)).with_read_set();
+    let cursor = host.range_open(b"a", b"d", false).unwrap();
+    assert!(host.range_next(cursor, 0).unwrap().is_empty());
+    host.range_close(cursor);
+    let set = host
+        .finish(Status::Ok, Vec::new(), Usage::default())
+        .read_set
+        .unwrap();
+    assert!(set.ranges().is_empty());
+}
+
+/// Past a cap mid-run the set gives up for good: later reads do not make it bounded again,
+/// and reading another app's view gives up too.
+#[test]
+fn a_read_set_that_gives_up_stays_unbounded() {
+    let state = base(&[(b"a", b"1")]);
+    let host = core_for(&state, &inv(InvocationKind::View)).with_read_set();
+    for i in 0..=calimero_app_host::MAX_READ_SET_KEYS as u32 {
+        let _ = host.storage_get(&i.to_be_bytes());
+    }
+    let _ = host.storage_get(b"a");
+    let set = host
+        .finish(Status::Ok, Vec::new(), Usage::default())
+        .read_set
+        .unwrap();
+    assert!(set.unbounded().is_some());
+    assert!(set.keys().is_empty());
+}
+
+#[test]
+fn an_action_declares_its_wall_clock_and_defaults_to_ten_seconds() {
+    let abi = Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "plain": { "kind": "action" },
+            "long": { "kind": "action", "action": { "wallSecs": 120 } },
+            "most": { "kind": "action", "action": { "wallSecs": MAX_ACTION_WALL_SECS } }
+        }
+    }))
+    .unwrap();
+    let wall = |name: &str| match abi.methods[name].kind {
+        MethodKind::Action { wall_secs } => wall_secs,
+        ref other => panic!("{name} is {other:?}"),
+    };
+    assert_eq!(wall("plain"), DEFAULT_ACTION_WALL_SECS);
+    assert_eq!(wall("long"), 120);
+    assert_eq!(wall("most"), 300);
+    assert_eq!(
+        Budget::action(120).wall_clock,
+        Duration::from_secs(120),
+        "fuel and memory stay a call's"
+    );
+    assert_eq!(Budget::action(120).fuel, Budget::call().fuel);
+
+    for action in [
+        json!({ "wallSecs": 0 }),
+        json!({ "wallSecs": MAX_ACTION_WALL_SECS + 1 }),
+        json!({ "wallSecs": "60" }),
+        json!({}),
+        json!(60),
+    ] {
+        let bad =
+            json!({ "abiVersion": 1, "methods": { "x": { "kind": "action", "action": action } } });
+        assert!(
+            matches!(Abi::from_json(&bad), Err(PrepareError::BadAbi(_))),
+            "{bad}"
+        );
+    }
+    let on_a_call = json!({ "abiVersion": 1, "methods": { "x": { "kind": "call", "action": { "wallSecs": 60 } } } });
+    assert!(matches!(
+        Abi::from_json(&on_a_call),
+        Err(PrepareError::BadAbi(_))
+    ));
 }
 
 #[test]
@@ -1216,13 +1549,11 @@ impl BlobHost for OneBlob {
 }
 
 fn blob_ref(id: [u8; 32]) -> Vec<u8> {
-    let mut out = Vec::new();
-    ciborium::into_writer(
-        &ciborium::Value::Tag(BLOB_REF_TAG, Box::new(ciborium::Value::Bytes(id.to_vec()))),
-        &mut out,
-    )
-    .unwrap();
-    out
+    calimero_cbor::to_vec(&calimero_cbor::Value::Tag(
+        BLOB_REF_TAG,
+        Box::new(calimero_cbor::Value::Bytes(id.to_vec())),
+    ))
+    .unwrap()
 }
 
 #[test]
@@ -1684,7 +2015,7 @@ fn actions_send_http_and_calls_record_what_they_send() {
     }
     let mut view = core_for(&state, &inv(InvocationKind::View)).with_http(Arc::new(Echo));
     assert!(view.start_action("enrich", b"{}").is_err());
-    assert_eq!(ACTION_WALL_CLOCK, Duration::from_secs(10));
+    assert_eq!(DEFAULT_ACTION_WALL_SECS, 10);
 }
 
 /// An outbound host that answers after `delay`, counting what it was sent.

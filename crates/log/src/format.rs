@@ -6,13 +6,14 @@
 //! | 0 | every release up to 1.0.0-rc.15 (no `format` row) | every value sealed under the storage key |
 //! | 1 | up to 1.0.0-rc.30 | format 0's, plus the `format` row |
 //! | 2 | up to 1.0.0-rc.39 | as they are, on the TD's encrypted data disk; node rows and snapshot rows sealed |
-//! | 3 | every release since | format 2's, with the system group sharded: root, a tenant group per organization and the session groups each hold their own rows |
+//! | 3 | no release (1.0.0-rc.40's development) | format 2's, with the system group sharded: root, a tenant group per organization and the session groups each hold their own rows |
+//! | 4 | every release since | format 3's, every row CBOR (`calimero-cbor`): log entries, group metadata and the machines' rows, where they were JSON |
 //!
-//! This release reads format 3 only. An empty store (new, or created and never written)
+//! This release reads format 4 only. An empty store (new, or created and never written)
 //! takes [`STORE_FORMAT`] at once; any other format is refused ([`OtherStore`]), and the
-//! node does not start: formats 2 and 3 were hard cutovers, which read no earlier store
-//! (format 2's single system group holds organizations no tenant group holds), and a
-//! release never reads what a later one wrote.
+//! node does not start: formats 2, 3 and 4 were hard cutovers, which read no earlier store
+//! (format 2's single system group holds organizations no tenant group holds; format 4 reads
+//! no JSON row), and a release never reads what a later one wrote.
 //!
 //! Changing the shape of any row (a column's key layout, a value's encoding, a machine's
 //! rows) raises [`STORE_FORMAT`]; with no step to bring old rows forward that is a hard
@@ -23,7 +24,7 @@
 use crate::store::Db;
 
 /// The store format this release writes, and the only one it reads.
-pub const STORE_FORMAT: u32 = 3;
+pub const STORE_FORMAT: u32 = 4;
 
 /// The node row the format is kept in.
 pub(crate) const ROW: &str = "format";
@@ -46,9 +47,9 @@ pub enum Settled {
     if found.is_some_and(|f| f > STORE_FORMAT) {
         "A later release wrote it: a node rolls forward only, so run that release or a later one"
     } else {
-        "This format was a hard cutover (format 3: the system group is sharded), which reads no \
-         earlier store: start the node on a new data directory (the cluster's data comes back \
-         from a peer, or from recovery files)"
+        "This format was a hard cutover (format 4: every row is CBOR), which reads no earlier \
+         store: start the node on a new data directory (the cluster's data comes back from a \
+         peer)"
     },
     current = STORE_FORMAT
 )]
@@ -94,11 +95,12 @@ mod tests {
         assert_eq!(settle(&db).unwrap(), Settled::Current, "marked once");
     }
 
-    /// Format 3 is a hard cutover: a store from before (format 2 or 1, or unmarked with rows)
-    /// is refused, named as such and left as it was; so is one a later release wrote.
+    /// Format 4 is a hard cutover: a store from before (format 3, 2 or 1, or unmarked with
+    /// rows) is refused, named as such and left as it was; so is one a later release wrote.
     #[test]
     fn any_other_store_format_is_refused_and_left_as_it_was() {
         for (found, says) in [
+            (Some(3), "hard cutover"),
             (Some(2), "hard cutover"),
             (Some(1), "hard cutover"),
             (None, "hard cutover"),

@@ -17,8 +17,9 @@
 //!
 //! One Aho-Corasick automaton holds every pattern of every secret, so the scan
 //! is linear in the bytes scanned, leftmost-longest so a padded form wins over
-//! its unpadded prefix. A response is read whole before it is redacted (no
-//! streaming), so no match is split across chunks.
+//! its unpadded prefix. A body is redacted whole; text that arrives in pieces (a
+//! streamed answer's content) goes through [`StreamRedactor`], which holds back
+//! what could still begin a match.
 //!
 //! **Not covered**, so this is defence in depth, not a guarantee: any other
 //! transformation (another encoding, nested or double encodings, mixed-case hex,
@@ -34,7 +35,8 @@ use eyre::{bail, Result as EyreResult};
 use zeroize::Zeroizing;
 
 /// What replaces a secret, or an encoding of one, echoed back.
-pub(crate) const REDACTED: &[u8] = b"[redacted]";
+pub(crate) const REDACTED: &[u8] = REDACTED_TEXT.as_bytes();
+const REDACTED_TEXT: &str = "[redacted]";
 
 /// The most distinct secret values one request may carry; a request with more
 /// is refused. Bounds the patterns a request's redaction holds
@@ -62,6 +64,8 @@ pub(crate) struct Redactor {
     /// `None`: the request carried no secret.
     matcher: Option<AhoCorasick>,
     patterns: usize,
+    /// The longest pattern's bytes.
+    longest: usize,
 }
 
 /// The pattern count only: the patterns are secrets.
@@ -100,6 +104,7 @@ impl Redactor {
             return Ok(Self {
                 matcher: None,
                 patterns: 0,
+                longest: 0,
             });
         }
         let matcher = AhoCorasickBuilder::new()
@@ -108,7 +113,16 @@ impl Redactor {
         Ok(Self {
             matcher: Some(matcher),
             patterns: patterns.len(),
+            longest: patterns.iter().map(|p| p.len()).max().unwrap_or(0),
         })
+    }
+
+    /// This redaction over text that arrives in pieces.
+    pub(crate) fn stream(&self) -> StreamRedactor<'_> {
+        StreamRedactor {
+            redactor: self,
+            held: String::new(),
+        }
     }
 
     /// `bytes` with every match replaced by [`REDACTED`].
@@ -124,6 +138,51 @@ impl Redactor {
                 out
             }
         }
+    }
+}
+
+/// A [`Redactor`] over pieces of text: it holds back the last `longest - 1` bytes, which
+/// could begin a secret the next piece completes, so a split secret is still redacted.
+pub(crate) struct StreamRedactor<'r> {
+    redactor: &'r Redactor,
+    held: String,
+}
+
+impl StreamRedactor<'_> {
+    /// The redacted text `piece` releases: everything no later piece can change.
+    pub(crate) fn push(&mut self, piece: &str) -> String {
+        let Some(matcher) = &self.redactor.matcher else {
+            return piece.to_owned();
+        };
+        self.held.push_str(piece);
+        // A match starting before `cut` fits whole in `held`, so it is the one the whole text has.
+        let mut cut = self.held.len().saturating_sub(self.redactor.longest - 1);
+        while !self.held.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let mut out = String::with_capacity(cut);
+        let mut at = 0;
+        for found in matcher.find_iter(self.held.as_bytes()) {
+            if found.start() >= cut {
+                break;
+            }
+            out.push_str(&self.held[at..found.start()]);
+            out.push_str(REDACTED_TEXT);
+            at = found.end();
+        }
+        let released = at.max(cut);
+        out.push_str(&self.held[at..released]);
+        let _released = self.held.drain(..released);
+        out
+    }
+
+    /// The redacted rest, once no piece follows.
+    pub(crate) fn finish(&mut self) -> String {
+        let rest = self
+            .redactor
+            .redact(std::mem::take(&mut self.held).into_bytes());
+        // SAFETY: valid text with whole matches replaced by ASCII is valid text.
+        String::from_utf8(rest).expect("redacted text is UTF-8")
     }
 }
 
@@ -302,6 +361,55 @@ mod tests {
             b"a [redacted], a [redacted], nothing else"
         );
         assert_eq!(redactor(&[]).redact(b"as is".to_vec()), b"as is");
+    }
+
+    /// Pieces of `text` split at `cuts`, through a stream redactor, joined.
+    fn streamed(r: &Redactor, text: &str, cuts: &[usize]) -> String {
+        let mut stream = r.stream();
+        let mut out = String::new();
+        let mut at = 0;
+        for &cut in cuts.iter().chain([&text.len()]) {
+            out.push_str(&stream.push(&text[at..cut]));
+            at = cut;
+        }
+        out + &stream.finish()
+    }
+
+    #[test]
+    fn a_secret_split_at_every_offset_is_redacted_as_the_whole_text_is() {
+        let secret = "sk-0123456789/abcdef";
+        let r = redactor(&[secret, "other-secret"]);
+        for encoded in encodings(secret) {
+            let encoded = String::from_utf8(encoded.to_vec()).expect("utf-8");
+            let text = format!("é before {encoded} between other-secret after é");
+            let whole = String::from_utf8(r.redact(text.clone().into_bytes())).expect("utf-8");
+            assert!(!whole.contains(&encoded), "{encoded}");
+            let boundaries: Vec<usize> = (0..=text.len())
+                .filter(|&i| text.is_char_boundary(i))
+                .collect();
+            for &cut in &boundaries {
+                assert_eq!(streamed(&r, &text, &[cut]), whole, "{encoded} cut at {cut}");
+            }
+            assert_eq!(
+                streamed(&r, &text, &boundaries),
+                whole,
+                "{encoded} a character at a time"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_releases_all_but_what_could_still_begin_a_secret() {
+        // Shorter than the encoded minimum: matched as sent only, so 6 bytes are held back.
+        let r = redactor(&["abcdefg"]);
+        let mut stream = r.stream();
+        assert_eq!(stream.push("hello world, abc"), "hello worl");
+        assert_eq!(stream.push("defg and on"), "d, [redacted] ");
+        assert_eq!(stream.finish(), "and on");
+        let empty = redactor(&[]);
+        let mut none = empty.stream();
+        assert_eq!(none.push("as is"), "as is");
+        assert_eq!(none.finish(), "");
     }
 
     #[test]

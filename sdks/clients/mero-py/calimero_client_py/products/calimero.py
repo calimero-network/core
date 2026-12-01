@@ -2,6 +2,7 @@
 generated Confidential KV client on it."""
 
 import os
+import warnings
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple
 
 from ..client import Client
@@ -14,6 +15,7 @@ __all__ = ["Calimero"]
 PROFILE = (
     "locked-read-only"  # the default: the release image profile a production node runs
 )
+_kv_warned = False  # warn once per process
 
 
 class Calimero:
@@ -40,7 +42,21 @@ class Calimero:
         return cls(client, env.get("CALIMERO_KV_STORE") or None)
 
     def kv(self, store: Optional[str] = None) -> "KvClient":
-        """The Confidential KV `store` (its app id; default `CALIMERO_KV_STORE`)."""
+        """The Confidential KV `store` (its app id; default `CALIMERO_KV_STORE`).
+
+        .. deprecated::
+            Use `kv(Calimero.from_env())` from `calimero_confidential_kv`.
+        """
+        global _kv_warned
+        if not _kv_warned:
+            _kv_warned = True
+            warnings.warn(
+                "Calimero.kv() is deprecated: use"
+                " `from calimero_confidential_kv import kv; kv(Calimero.from_env())`"
+                " instead",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         # The generated client imports `calimero`, which imports this package.
         from .kv.client import KvClient
 

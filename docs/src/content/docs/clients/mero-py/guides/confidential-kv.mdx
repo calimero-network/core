@@ -21,11 +21,15 @@ The console's Connect tab shows the first three for a new key.
 import json
 
 from calimero_client_py import Calimero
+from calimero_confidential_kv import kv
 
-kv = Calimero.from_env().kv()
-kv.set("default", "flags/beta", json.dumps({"enabled": True}))
-entry = kv.get("default", "flags/beta")  # {"value", "version", ...} or None
+store = kv(Calimero.from_env())
+store.set("default", "flags/beta", json.dumps({"enabled": True}))
+entry = store.get("default", "flags/beta")  # {"value", "version", ...} or None
 ```
+
+The KV client ships as `calimero-confidential-kv`.
+`Calimero.from_env().kv()` still works but is deprecated: it warns once per process and will be removed in a later release.
 
 `from_env(env)` reads the mapping `env` instead of `os.environ`.
 

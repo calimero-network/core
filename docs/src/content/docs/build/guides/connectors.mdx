@@ -203,11 +203,13 @@ header = "authorization"
 format = "Bearer {}"
 description = "NEAR AI Cloud API key"
 required = true
+stream = { text = "/choices/0/delta/content" }
 ```
 
 The table takes `outbound` and `secrets` only; `pack` refuses any other key.
 Declare the narrowest prefix and paths that work: the people who approve the release read them.
 A binding's fields and rules are those of an app's own ([Secrets](/build/guides/outbound/#secrets)).
+For an API that streams its answer, `stream.text` is the JSON Pointer to the text in each event's data, so the node redacts a key echoed across events ([Streamed answers](/build/guides/outbound/#streamed-answers)); the connector asks for the stream and reads the events into its answer type, since the node knows no provider's format.
 
 ### Send the request
 
@@ -220,6 +222,7 @@ A binding's fields and rules are those of an app's own ([Secrets](/build/guides/
   `calimero-connector-nearai` hashes `env::app_id()`, `ctx.key()` and the body into its `idempotency-key`.
 - **Take `&mut ActionCtx`**, so no call can reach it.
 - **Parse the provider's answer into types**, and map each failure to an error that converts into `AppError` with a code naming the provider.
+  A streamed answer reaches the connector as the events the node read (`data: ` lines, a blank line after each); `chat_streamed` reads them into the same `Answer` as `chat`.
   Derive `AbiType` on what an app passes through, so a method can take or return it.
 
 ### Test it

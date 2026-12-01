@@ -275,6 +275,10 @@ pub struct BlobTable {
     pub grants: Option<GrantsSwitch>,
     /// The app's export log, oldest first, at most [`MAX_EXPORT_LOG`] rows.
     pub exports: VecDeque<ExportRow>,
+    /// Counts the changes a view can see through `blobs_info` (a blob made or forgotten, or
+    /// its size, type or hash changed; not its reference count): live views that read a
+    /// blob's metadata run again when it moves.
+    pub visible_changes: u64,
 }
 
 impl BlobTable {
@@ -360,7 +364,7 @@ impl BlobTable {
         let mut exports = BTreeMap::new();
         state.scan_hidden(rows::CBLOB, |k, v| {
             if k == FLOOR_KEY {
-                floor = serde_json::from_slice(v)
+                floor = crate::stored::read(v)
                     .map_err(|e| eyre::eyre!("the blob epoch floor is unreadable: {e}"))?;
             }
             if k == GRANTS_KEY {
@@ -375,7 +379,7 @@ impl BlobTable {
                 let _prev = exports.insert(row.seq, row);
             }
             if let Ok(id) = <[u8; 32]>::try_from(k) {
-                let r = serde_json::from_slice::<BlobRecord>(v)
+                let r = crate::stored::read::<BlobRecord>(v)
                     .map_err(|e| eyre::eyre!("a blob record is unreadable: {e}"))?;
                 let _prev = records.insert(id, r);
             }
@@ -683,11 +687,12 @@ impl BlobTable {
             return false;
         };
         let _was = self.idle.remove(&(prev.idle_since_ms, *id));
+        self.visible_changes = self.visible_changes.wrapping_add(1);
         tx.delete_hidden(rows::CBLOB, id);
         let next = prev.epoch.checked_add(1).filter(|n| *n > self.floor);
         if let (None, Some(next)) = (&prev.file, next) {
             self.floor = next;
-            match serde_json::to_vec(&self.floor) {
+            match crate::stored::row(&self.floor) {
                 Ok(v) => tx.put_hidden(rows::CBLOB, FLOOR_KEY, &v),
                 Err(e) => tx.fail(e),
             }
@@ -768,9 +773,17 @@ impl BlobTable {
     }
 
     fn put(&mut self, tx: &mut StateTx<'_>, id: [u8; 32], record: BlobRecord) {
-        match serde_json::to_vec(&record) {
+        match crate::stored::row(&record) {
             Ok(v) => tx.put_hidden(rows::CBLOB, &id, &v),
             Err(e) => tx.fail(e),
+        }
+        let visible = self.records.get(&id).is_none_or(|p| {
+            p.size != record.size
+                || p.mime != record.mime
+                || p.file.as_ref().map(|f| &f.sha256) != record.file.as_ref().map(|f| &f.sha256)
+        });
+        if visible {
+            self.visible_changes = self.visible_changes.wrapping_add(1);
         }
         self.unindex_segments(&id);
         self.index_segments(&record);
@@ -999,16 +1012,11 @@ mod tests {
     #[test]
     fn a_value_replaced_moves_its_references() {
         let tagged = |id: u8| {
-            let mut out = Vec::new();
-            ciborium::into_writer(
-                &ciborium::Value::Tag(
-                    calimero_app_host::BLOB_REF_TAG,
-                    Box::new(ciborium::Value::Bytes(vec![id; 32])),
-                ),
-                &mut out,
-            )
-            .unwrap();
-            out
+            calimero_cbor::to_vec(&calimero_cbor::Value::Tag(
+                calimero_app_host::BLOB_REF_TAG,
+                Box::new(calimero_cbor::Value::Bytes(vec![id; 32])),
+            ))
+            .unwrap()
         };
         let mut d = BTreeMap::new();
         ref_deltas(&mut d, Some(&tagged(1)), Some(&tagged(2)));
