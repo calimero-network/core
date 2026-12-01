@@ -2072,7 +2072,7 @@ fn a_log_that_cannot_be_a_new_file_is_dropped_and_the_run_still_ends() {
 /// Applies a node command of the app's (an owner's or the API's) as the next entry.
 fn owner_cmd(w: &mut World, cmd: &ComponentCmd) -> Applied {
     w.last += 1;
-    w.r.apply(w.last, &serde_json::to_vec(cmd).unwrap())
+    w.r.apply(w.last, &crate::component::encode_entry(cmd))
 }
 
 #[test]
