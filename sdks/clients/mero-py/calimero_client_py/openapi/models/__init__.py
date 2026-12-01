@@ -417,6 +417,7 @@ from .ops_sign_up_invite_create_body import OpsSignUpInviteCreateBody
 from .ops_sign_up_set_body import OpsSignUpSetBody
 from .ops_status import OpsStatus
 from .ops_status_groups_item import OpsStatusGroupsItem
+from .ops_status_outbound import OpsStatusOutbound
 from .ops_upgrade_body import OpsUpgradeBody
 from .org import Org
 from .org_all_apps_response_200 import OrgAllAppsResponse200
@@ -1181,6 +1182,7 @@ __all__ = (
     "OpsSignUpSetBody",
     "OpsStatus",
     "OpsStatusGroupsItem",
+    "OpsStatusOutbound",
     "OpsUpgradeBody",
     "Org",
     "OrgAllAppsResponse200",

@@ -564,6 +564,18 @@ impl OutboundService {
         })
     }
 
+    /// Whether `hosts` holds `"*"`.
+    #[must_use]
+    pub const fn any_host(&self) -> bool {
+        self.any_host
+    }
+
+    /// How many hosts `hosts` names, `"*"` aside.
+    #[must_use]
+    pub fn host_count(&self) -> usize {
+        self.hosts.len()
+    }
+
     /// The client for one run of `app`, which declared the URL prefixes
     /// `declared`, whose approver approved `approval` for its publisher
     /// (`None`: nothing yet); `None` when it declared none this node can use.
