@@ -3648,6 +3648,11 @@ async fn approve(node: &Arc<Node>, id: &str, body: &[u8]) -> Result<Value, ApiEr
         ));
     }
     let (sys_index, _caught_up) = node.sys_fresh_index().await;
+    // A deletion's count is read from the organization's own shard: read fresh as root is,
+    // so a change committed through another node (an invite made since) makes it stale.
+    if let Action::Org(orgs::OrgAction::Delete { org, .. }) = &req.action {
+        let _caught_up = node.org_fresh(org).await;
+    }
     still_current(node, &req)?;
     let req = with_chosen_org(node, req, body.org)?;
     let confirmed = body.confirm.is_some();
