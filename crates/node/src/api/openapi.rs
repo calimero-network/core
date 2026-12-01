@@ -2971,7 +2971,7 @@ fn operations() -> Vec<Op> {
             .ok("#PipelineCancelled")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/pipeline-runs/{run}/retry", "pipelines::retry", SignedIn, "Retry a pipeline run")
-            .about("The members who may run the app's pipelines, for a run they read in full (`403 FORBIDDEN` otherwise). A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.")
+            .about("The run's starter and its organization's owners (`403 FORBIDDEN` otherwise): an account granted the run reads it and does not retry it. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.")
             .json::<super::pipelines::RetryBody>("{ limits?: { [string]: { fuel?: uint, memoryMib?: uint, wallSecs?: uint } }, maxCost?: string, idempotencyKey?: string }")
             .ok("#PipelineStarted")
             .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_LIMITS"), (400, "BAD_MAX_COST"), (400, "LIMIT_EXCEEDS_CAP"), (400, "MAX_COST_REQUIRED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CLUSTER_NOT_UPGRADED"), (409, "IDEMPOTENCY_KEY_REUSED"), (409, "NO_PRICE_TABLE"), (409, "STILL_RUNNING"), (410, "INPUT_EXPIRED"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])

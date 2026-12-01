@@ -3492,6 +3492,19 @@ impl Node {
         })
     }
 
+    /// Whether the leader stamps a pipeline run's start to keep its final outputs to the run's
+    /// readers (`PipelineStartEntry::restrict_outputs`): from the logged cluster version that
+    /// brings `Feature::PipelineRunReaders` on, so every replica applies the start alike.
+    pub(super) fn restricts_run_files(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::PipelineRunReaders],
+            )
+            .is_ok()
+        })
+    }
+
     /// Whether a call is built before the calls ahead of it commit
     /// (`calimero_log::Group::propose_pipelined`): from the logged cluster version that
     /// brings `Feature::PipelinedCalls` on, so every replica refuses such a call on a state it

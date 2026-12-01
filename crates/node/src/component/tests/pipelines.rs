@@ -44,6 +44,7 @@ fn start_entry(id: &str, steps: &[&str]) -> PipelineStartEntry {
         final_steps: None,
         retention: None,
         run_key: None,
+        restrict_outputs: false,
         ts_ms: 5,
     }
 }
@@ -1793,6 +1794,7 @@ fn begin_final(w: &mut World, id: &str, steps: &[&str], names: &[&str]) -> Appli
     let final_steps = names.iter().map(|s| (*s).to_owned()).collect();
     w.push(&ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
         final_steps: Some(final_steps),
+        restrict_outputs: true,
         ..start_entry(id, steps)
     })))
 }
@@ -2941,6 +2943,41 @@ fn a_final_steps_output_is_kept_to_the_readers_of_its_run() {
     assert_eq!(w.r.machine.final_outputs_read_by(&account("z")), mine);
     assert!(readers(&mut w, PIPE, "z", false).status == Status::Ok);
     assert!(w.r.machine.final_outputs_read_by(&account("z")).is_empty());
+}
+
+#[test]
+fn a_final_output_is_private_in_the_entry_that_registers_it() {
+    let mut w = World::new();
+    let _a = begin_final(&mut w, PIPE, &["a"], &["a"]);
+    let _s = start_step(&mut w, PIPE, "a");
+    let _r = run_done(&mut w, "p1.a.0", 1);
+    let stats = w.r.machine.storage_stats();
+    let id = FileMark::fixture_id(1);
+    assert!(
+        !stats.files.iter().any(|(f, ..)| *f == id),
+        "not listed to every member"
+    );
+    assert!(
+        stats.private_files.iter().any(|(f, ..)| *f == id),
+        "kept to the run's readers"
+    );
+}
+
+#[test]
+fn a_start_the_leader_did_not_stamp_keeps_no_output_to_its_readers() {
+    let mut w = World::new();
+    let _a = w.push(&ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
+        final_steps: Some(BTreeSet::from(["a".to_owned()])),
+        restrict_outputs: false,
+        ..start_entry(PIPE, &["a"])
+    })));
+    let _s = start_step(&mut w, PIPE, "a");
+    let _r = run_done(&mut w, "p1.a.0", 1);
+    assert!(!pipeline(&w, PIPE).restricted);
+    assert!(
+        !private(&w, 1),
+        "a replica that replays this entry restricts nothing"
+    );
 }
 
 #[test]
