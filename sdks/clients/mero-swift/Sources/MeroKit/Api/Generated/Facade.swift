@@ -2616,6 +2616,19 @@ extension CalimeroClient {
             }
         }
 
+        /// A release's recipes: `GET /packages/{package}/{version}/recipes` (`package_recipes`).
+        ///
+        /// The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func recipes(package: Swift.String, version: Swift.String) async throws -> Components.Schemas.ReleaseRecipes {
+            let input = Operations.PackageRecipes.Input(path: .init(package: package, version: version))
+            return try await client.perform { api in
+                try await api.packageRecipes(input).ok.body.json
+            }
+        }
+
         /// Uninstall a package: `DELETE /packages/{package}` (`package_uninstall`).
         ///
         /// Every version; refused while an app runs one.

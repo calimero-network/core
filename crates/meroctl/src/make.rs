@@ -164,6 +164,10 @@ pub struct PackArgs {
     /// A pipeline YAML file to ship (repeatable).
     #[arg(long = "pipeline")]
     pub pipelines: Vec<PathBuf>,
+    /// A recipe YAML file to ship as `recipes/<name>.yaml` (repeatable): signed with the
+    /// package and listed by the node, never compiled at install.
+    #[arg(long = "recipe")]
+    pub recipes: Vec<PathBuf>,
     /// A static web build directory, shipped as `frontend/` and checked with the node's rules.
     #[arg(long)]
     pub frontend: Option<PathBuf>,
@@ -1091,6 +1095,13 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         (components, pipelines)
     };
 
+    let recipe_paths: Vec<&Path> = a.recipes.iter().map(PathBuf::as_path).collect();
+    let recipes = pipeline_files("recipes", &recipe_paths, "--recipe")?;
+    if !recipes.is_empty() {
+        let list: Vec<_> = recipes.iter().map(|(n, d)| artifact(n, d)).collect();
+        fields.push(("recipes", serde_json::to_value(list)?));
+    }
+
     let frontend_dir = match (&a.frontend, a.no_frontend, meta.frontend_dir.clone()) {
         (Some(d), _, _) => Some(d.clone()),
         (None, false, Some(d)) if d.is_dir() => Some(d),
@@ -1284,6 +1295,7 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
     let mut entries: Vec<(&str, &[u8])> = vec![("manifest.json", &signed)];
     entries.extend(components.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
     entries.extend(pipelines.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
+    entries.extend(recipes.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
     if let Some((_, files)) = &frontend {
         entries.extend(files.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
     }

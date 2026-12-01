@@ -52,6 +52,17 @@ pub const MAX_PIPELINES_PER_PACKAGE: usize = 16;
 /// A pipeline file is at most this large, the pipeline compiler's own source cap.
 pub const MAX_PIPELINE_BYTES: u64 = 64 * 1024;
 
+/// A package declares at most this many recipes.
+pub const MAX_RECIPES_PER_PACKAGE: usize = 32;
+
+/// A recipe file is at most this large.
+pub const MAX_RECIPE_BYTES: u64 = 64 * 1024;
+
+/// A recipe's archive path starts with this and ends with [`RECIPE_EXTENSION`].
+pub const RECIPES_DIR: &str = "recipes/";
+
+pub const RECIPE_EXTENSION: &str = ".yaml";
+
 /// `hash` binds the artifact bytes to the manifest signature, so a manifest that omits it is
 /// malformed rather than merely unhashed.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -533,6 +544,12 @@ pub struct BundleManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pipelines: Vec<BundleArtifact>,
 
+    /// Pipeline recipes, `recipes/<name>.yaml`: signed and digest-checked like every artifact,
+    /// and never compiled or resolved at install, so one may name modules that are not
+    /// installed. An older node ignores them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recipes: Vec<BundleArtifact>,
+
     /// Named services. When present, each app instance names the service it runs.
     /// If empty/absent, the bundle is single-service and uses `wasm`/`abi` above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -646,6 +663,7 @@ impl BundleManifest {
             abi,
             compute,
             pipelines,
+            recipes,
             services,
             frontend,
             version: _,
@@ -681,6 +699,9 @@ impl BundleManifest {
         }
         for (i, pipeline) in pipelines.iter().enumerate() {
             artifacts.push((format!("pipelines[{i}]"), pipeline));
+        }
+        for (i, recipe) in recipes.iter().enumerate() {
+            artifacts.push((format!("recipes[{i}]"), recipe));
         }
         for (i, service) in services.iter().flatten().enumerate() {
             artifacts.push((format!("services[{i}].wasm"), &service.wasm));
