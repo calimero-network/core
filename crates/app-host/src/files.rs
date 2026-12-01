@@ -1,4 +1,4 @@
-//! The files a run can read and create, behind the node's encrypted store.
+//! The files a run can read and create, behind the node's file store: an app's only bytes.
 //! The host core talks only to [`Files`]; the node provides it.
 
 #[cfg(feature = "testing")]
@@ -21,13 +21,9 @@ pub const MAX_COMPUTE_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const MAX_READ_CHUNK: u32 = 1024 * 1024;
 /// Files one run may finish.
 pub const MAX_NEW_FILES: usize = 1_000;
-/// Compute outputs one logged run may publish; the node holds their plaintext in memory.
-pub const MAX_PUBLISHED_PER_RUN: usize = 16;
-/// Plaintext bytes one logged run may publish across all its outputs (held in memory like new files).
-pub const MAX_PUBLISHED_BYTES: u64 = 64 * 1024 * 1024;
 /// The longest export grant a run may hand out, in seconds (ten minutes).
 pub const MAX_EXPORT_GRANT_SECS: u32 = 600;
-/// The longest content type a file carries, as a plain blob's (printable ASCII).
+/// The longest content type a file carries (printable ASCII).
 pub const MAX_CONTENT_TYPE_BYTES: usize = 127;
 /// Public requests and makings private one logged run may record together.
 pub const MAX_PUBLIC_CHANGES_PER_RUN: usize = 16;
@@ -39,12 +35,9 @@ pub const FILES_DISABLED: &str = "files are not enabled";
 pub const FILE_TOO_MANY_OPEN: &str = "too many open files";
 pub const FILE_TOO_LARGE: &str = "file too large";
 pub const RUN_WROTE_TOO_MUCH: &str = "run wrote too much";
-pub const RUN_PUBLISHED_TOO_MUCH: &str = "run published too much";
 pub const FILE_FINISHED: &str = "file already finished";
 pub const FILE_FAILED: &str = "file write failed";
 pub const FILE_TOO_MANY_NEW: &str = "too many new files";
-/// `runs.publish` of an id that is no output of one of this app's done runs.
-pub const NOT_A_RUN_OUTPUT: &str = "NOT_A_RUN_OUTPUT";
 /// The bytes of a file cannot be had now (a view's soft error; a logged run is aborted).
 pub const FILE_UNAVAILABLE: &str = "file bytes are not available";
 /// The reason of the trap a corrupt or truncated file ends the run with; never a soft error.
@@ -112,17 +105,6 @@ pub struct PublicChange {
     pub public: bool,
 }
 
-/// A compute output a logged run published: the plaintext, to be stored as a plain blob.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PublishedFile {
-    /// The sealed output it comes from.
-    pub source: String,
-    /// The plain blob's id: the hex SHA-256 of the plaintext.
-    pub id: String,
-    pub size: u64,
-    pub bytes: Vec<u8>,
-}
-
 /// Why a file could not be opened or created.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileError {
@@ -167,11 +149,6 @@ pub trait Files: Send + Sync {
     /// The account that uploaded the file `id`; none for a file a run made or an unknown id.
     fn uploader(&self, _id: &str) -> Option<String> {
         None
-    }
-    /// The plaintext of `id` if it is an output of one of this app's done compute runs,
-    /// else `NOT_A_RUN_OUTPUT`.
-    fn publish(&self, _id: &str) -> Result<PublishedFile, FileError> {
-        Err(FileError::Failed(NOT_A_RUN_OUTPUT.to_owned()))
     }
     /// A grant for `holder` (`account:<id>` or `key:<id>`) to export the file `id`, which
     /// the provider holds, for `ttl_secs`; a soft error when the release grants no exports.

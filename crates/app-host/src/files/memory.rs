@@ -1,22 +1,21 @@
 //! An in-memory file store for tests: ids are the hex SHA-256 of the bytes, and a file is one
 //! segment.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sha2::{Digest, Sha256};
 
 use super::{
-    FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, PublishedFile, ReadError,
-    GRANTS_NOT_DECLARED, NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
+    FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, ReadError,
+    GRANTS_NOT_DECLARED, NO_SUCH_FILE,
 };
 
 /// Shared by every clone, so a test keeps a handle while the host core holds another.
 #[derive(Clone, Default)]
 pub struct MemoryFiles(
     Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
-    Arc<Mutex<BTreeSet<String>>>,
     Arc<Mutex<BTreeMap<String, String>>>,
     Arc<AtomicBool>,
     Arc<AtomicBool>,
@@ -35,32 +34,23 @@ impl MemoryFiles {
     pub fn insert_by(&self, bytes: &[u8], uploader: &str) -> String {
         let id = self.insert(bytes);
         let _prev = self
-            .2
+            .1
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id.clone(), uploader.to_owned());
         id
     }
 
-    /// Makes `id` an output of a done run: the only kind of file `publish` accepts.
-    pub fn mark_output(&self, id: &str) {
-        let _ = self
-            .1
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id.to_owned());
-    }
-
     /// Plays a release that declares `files.grants = export`: `grant_export` then answers
     /// `grant.<holder>.<id>.<ttl>` instead of refusing.
     pub fn grant_exports(&self) {
-        self.3.store(true, Ordering::Relaxed);
+        self.2.store(true, Ordering::Relaxed);
     }
 
     /// Plays a release that declares `files.grants` `public` on a cluster that serves public
     /// files: `runs.request-public` and `runs.make-private` then record instead of refusing.
     pub fn declare_public(&self) {
-        self.4.store(true, Ordering::Relaxed);
+        self.3.store(true, Ordering::Relaxed);
     }
 
     #[must_use]
@@ -71,7 +61,7 @@ impl MemoryFiles {
     /// What the node does with an applied entry: keeps the new files.
     pub fn apply(&self, new_files: &[NewFile]) {
         let mut files = self.lock();
-        let mut types = self.5.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut types = self.4.lock().unwrap_or_else(PoisonError::into_inner);
         for file in new_files {
             let joined = file.segments.iter().flat_map(|s| s.bytes.clone()).collect();
             if files.insert(file.id.clone(), joined).is_none() {
@@ -134,7 +124,7 @@ impl Files for MemoryFiles {
 
     fn info(&self, id: &str) -> Option<FileInfo> {
         let bytes = self.get(id)?;
-        let content_type = (self.5.lock().unwrap_or_else(PoisonError::into_inner))
+        let content_type = (self.4.lock().unwrap_or_else(PoisonError::into_inner))
             .get(id)
             .cloned()
             .unwrap_or_default();
@@ -150,15 +140,15 @@ impl Files for MemoryFiles {
     }
 
     fn declares_public(&self) -> bool {
-        self.4.load(Ordering::Relaxed)
+        self.3.load(Ordering::Relaxed)
     }
 
     fn public_enabled(&self) -> bool {
-        self.4.load(Ordering::Relaxed)
+        self.3.load(Ordering::Relaxed)
     }
 
     fn uploader(&self, id: &str) -> Option<String> {
-        self.2
+        self.1
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(id)
@@ -166,27 +156,9 @@ impl Files for MemoryFiles {
     }
 
     fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {
-        if !self.3.load(Ordering::Relaxed) {
+        if !self.2.load(Ordering::Relaxed) {
             return Err(GRANTS_NOT_DECLARED.to_owned());
         }
         Ok(format!("grant.{holder}.{id}.{ttl_secs}"))
-    }
-
-    fn publish(&self, id: &str) -> Result<PublishedFile, FileError> {
-        let is_output = self
-            .1
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(id);
-        let bytes = self
-            .get(id)
-            .filter(|_| is_output)
-            .ok_or_else(|| FileError::Failed(NOT_A_RUN_OUTPUT.to_owned()))?;
-        Ok(PublishedFile {
-            source: id.to_owned(),
-            id: hex::encode(Sha256::digest(&bytes)),
-            size: bytes.len() as u64,
-            bytes,
-        })
     }
 }

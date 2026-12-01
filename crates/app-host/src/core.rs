@@ -17,7 +17,7 @@ use crate::action::{
     subcall_key, ActionHost, ActionStart, HttpExchange, HttpHost, HttpRequest, HttpResponse,
     NoHttp, MAX_ACTION_SUBCALLS, MAX_HTTP_BODY_BYTES, MAX_HTTP_REQUESTS, MAX_STARTED_ACTIONS,
 };
-use crate::blobs::{blob_id_hex, blob_refs, parse_blob_id, BlobHost, NoBlobs, MAX_GRANT_TTL_SECS};
+use crate::blobs::{blob_id_hex, blob_refs};
 use crate::files::{Files, NoFiles, FILE_UNAVAILABLE};
 use crate::fuel::{
     per_byte, SearchBudget, FUEL_HOST_CALL, FUEL_PER_RANGE_ENTRY, FUEL_PER_SEARCH_BYTE,
@@ -38,8 +38,8 @@ use crate::search::{
 use crate::state::{stored_key, KeyValue, StateView, GENERATION};
 use crate::time;
 use crate::types::{
-    Audience, BlobInfo, Caller, Directory, Event, HostDenied, InvalidInvocation, Invocation,
-    InvocationKind, OrgRole, Outcome, Status, TrapKind, Usage, Xcall, WALL_CLOCK_EXCEEDED,
+    Audience, Caller, Directory, Event, HostDenied, InvalidInvocation, Invocation, InvocationKind,
+    OrgRole, Outcome, Status, TrapKind, Usage, Xcall, WALL_CLOCK_EXCEEDED,
 };
 
 mod file_ops;
@@ -193,7 +193,6 @@ pub struct HostCore {
     /// The app a person's call came through ([`HostCore::with_via`]).
     via: Option<String>,
     dir: Arc<dyn Directory>,
-    blobs: Arc<dyn BlobHost>,
     search: Arc<dyn SearchHost>,
     action: Option<Arc<dyn ActionHost>>,
     http: Arc<dyn HttpHost>,
@@ -275,7 +274,6 @@ impl HostCore {
             inv,
             via: None,
             dir,
-            blobs: Arc::new(NoBlobs),
             search: Arc::new(NoSearch),
             action: None,
             http: Arc::new(NoHttp),
@@ -344,13 +342,6 @@ impl HostCore {
         let answer = wait(self);
         self.within_deadline()?;
         Ok(answer)
-    }
-
-    /// The app's blobs as the node records them; without it the app has none.
-    #[must_use]
-    pub fn with_blobs(mut self, blobs: Arc<dyn BlobHost>) -> Self {
-        self.blobs = blobs;
-        self
     }
 
     /// The node's search index of the app; without it no table is
@@ -1276,46 +1267,6 @@ impl HostCore {
         Ok(host)
     }
 
-    /// A blob's metadata, if it is one of the app's blobs; `None` for any other id.
-    /// Every kind but actions (which read through views) and migrations.
-    pub fn blobs_info(&self, id: &str) -> Result<Option<BlobInfo>, HostDenied> {
-        self.burn_bytes(id.len());
-        self.may_use_blobs("blobs.info")?;
-        let blob = parse_blob_id(id).and_then(|id| self.blobs.info(&id));
-        Ok(blob.or_else(|| {
-            self.file_info(id).map(|f| BlobInfo {
-                size: f.size,
-                sha256: f.sha256,
-                mime: String::new(),
-            })
-        }))
-    }
-
-    /// A download grant for one of the app's blobs, valid for `ttl_seconds` (1 to
-    /// [`MAX_GRANT_TTL_SECS`]) from the run's wall clock. An unknown blob or a TTL out of
-    /// range, a sealed file (only the app's code reads those), or a published blob outside a
-    /// logged write, is refused: the WIT result has no error case.
-    pub fn blobs_grant(&mut self, id: &str, ttl_seconds: u32) -> Result<String, HostDenied> {
-        self.burn_bytes(id.len());
-        self.may_use_blobs("blobs.grant")?;
-        if ttl_seconds == 0 || ttl_seconds > MAX_GRANT_TTL_SECS {
-            return Err(HostDenied::new("grant ttl out of range"));
-        }
-        if self.file_info(id).is_some() {
-            return Err(HostDenied::new("a sealed file cannot be granted"));
-        }
-        let Some(id) = parse_blob_id(id).filter(|id| self.blobs.info(id).is_some()) else {
-            return Err(HostDenied::new("unknown blob"));
-        };
-        if self.blobs.published(&id) && !self.is_logged_write() {
-            return Err(self.denied("blobs.grant of a published blob"));
-        }
-        let expires_ms = self
-            .wall_ms()
-            .saturating_add(u64::from(ttl_seconds).saturating_mul(1_000));
-        Ok(self.blobs.grant(&id, expires_ms))
-    }
-
     /// Queries a table's full-text index: views only, the index brought
     /// up to the state the view reads. A limit of 0 or past [`MAX_SEARCH_LIMIT`], and a
     /// query over [`MAX_SEARCH_QUERY_BYTES`], are the WIT result's error.
@@ -1514,10 +1465,10 @@ impl HostCore {
             status
         };
         let ok = status == Status::Ok;
-        let (new_files, published, public_changes) = if ok {
+        let (new_files, public_changes) = if ok {
             self.files.into_outputs()
         } else {
-            (Vec::new(), Vec::new(), Vec::new())
+            (Vec::new(), Vec::new())
         };
         let (compute_starts, compute_cancels) = if ok {
             (self.starts, self.cancels)
@@ -1538,7 +1489,6 @@ impl HostCore {
             logs: self.logs,
             http: self.http_log,
             new_files,
-            published,
             public_changes,
             compute_starts,
             compute_cancels,
@@ -1588,25 +1538,13 @@ impl HostCore {
         Ok(())
     }
 
-    /// Blobs are read by every kind but actions and migrations.
-    fn may_use_blobs(&self, what: &str) -> Result<(), HostDenied> {
-        if matches!(
-            self.inv.kind,
-            InvocationKind::Action | InvocationKind::Migrate
-        ) {
-            return Err(self.denied(what));
-        }
-        Ok(())
-    }
-
-    /// A value may refer only to the app's own blobs: retention follows the
-    /// references, so one to a blob the app does not hold would keep nothing alive.
+    /// A value may refer only to the app's own files: retention follows the
+    /// references, so one to a file the app does not hold would keep nothing alive.
     fn check_blob_refs(&self, value: &[u8]) -> Result<(), HostDenied> {
-        if blob_refs(value).iter().any(|id| {
-            self.blobs.info(id).is_none()
-                && self.file_info(&blob_id_hex(id)).is_none()
-                && !self.files.published(&blob_id_hex(id))
-        }) {
+        if blob_refs(value)
+            .iter()
+            .any(|id| self.file_info(&blob_id_hex(id)).is_none())
+        {
             return Err(HostDenied::new("unknown blob"));
         }
         Ok(())

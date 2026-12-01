@@ -30,7 +30,7 @@ fn world_parses_and_imports_exactly_the_spec_set() {
         .select_world(&[pkg], Some("app"))
         .expect("world app exists");
     let world = &resolve.worlds[world_id];
-    assert_eq!(WORLD, "calimero:app/app@0.5.9");
+    assert_eq!(WORLD, "calimero:app/app@0.6.0");
 
     let mut imports = BTreeSet::new();
     for item in world.imports.values() {
@@ -45,7 +45,7 @@ fn world_parses_and_imports_exactly_the_spec_set() {
     }
     let expected: BTreeSet<String> = allowed_imports().iter().map(|s| s.to_string()).collect();
     assert_eq!(imports, expected);
-    assert_eq!(allowed_imports().len(), 23);
+    assert_eq!(allowed_imports().len(), 22);
 
     let exports: Vec<_> = world.exports.keys().map(|k| format!("{k:?}")).collect();
     assert_eq!(exports.len(), 1, "exports: {exports:?}");
@@ -74,7 +74,7 @@ fn imports_of_world(name: &str) -> BTreeSet<String> {
 
 #[test]
 fn compute_world_imports_exactly_its_allow_list_and_exports_only_run() {
-    assert_eq!(COMPUTE_WORLD, "calimero:app/compute@0.5.9");
+    assert_eq!(COMPUTE_WORLD, "calimero:app/compute@0.6.0");
     let expected: BTreeSet<String> = compute_allowed_imports()
         .iter()
         .map(|s| s.to_string())
@@ -99,17 +99,17 @@ fn compute_world_has_no_state_xcall_or_http() {
         "storage", "xcall", "context", "events", "action", "search", "runs",
     ] {
         assert!(
-            !imports.contains(&format!("calimero:app/{name}@0.5.7")),
+            !imports.contains(&format!("calimero:app/{name}@0.6.0")),
             "{name}"
         );
     }
     assert!(imports.iter().all(|i| !i.starts_with("wasi:http/")));
-    assert!(imports.contains("calimero:app/job@0.5.9"));
+    assert!(imports.contains("calimero:app/job@0.6.0"));
 }
 
 #[test]
 fn app_world_does_not_import_job() {
-    assert!(!imports_of_world("app").contains("calimero:app/job@0.5.9"));
+    assert!(!imports_of_world("app").contains("calimero:app/job@0.6.0"));
 }
 
 #[test]
@@ -142,30 +142,25 @@ fn runs_uploader_takes_a_blob_id_and_answers_an_optional_account_and_files_has_n
 }
 
 #[test]
-fn runs_publish_takes_a_blob_id_and_answers_a_blob_id_or_a_string() {
+fn the_app_world_has_no_blobs_interface_and_runs_has_no_publish() {
     let mut resolve = Resolve::default();
     let (pkg, _) = resolve.push_dir(WIT_DIR).expect("wit dir parses");
-    let runs = resolve.packages[pkg]
-        .interfaces
-        .get("runs")
-        .expect("interface runs");
-    let publish = resolve.interfaces[*runs]
-        .functions
-        .get("publish")
-        .expect("runs.publish");
-    assert_eq!(publish.params.len(), 1);
-    assert_eq!(publish.params[0].name, "id");
-    assert!(publish.result.is_some());
+    let interfaces = &resolve.packages[pkg].interfaces;
+    assert!(
+        !interfaces.contains_key("blobs"),
+        "files are an app's only bytes"
+    );
+    let runs = &resolve.interfaces[interfaces["runs"]].functions;
+    assert!(!runs.contains_key("publish"));
 }
 
 #[test]
-fn an_older_patch_of_the_compute_world_is_still_the_compute_world() {
+fn only_this_minor_up_to_its_patch_is_the_compute_world() {
     use calimero_app_wit::names_compute_world;
     assert!(names_compute_world(COMPUTE_WORLD));
-    assert!(names_compute_world("calimero:app/compute@0.5.1"));
-    assert!(names_compute_world("calimero:app/compute@0.5.0"));
-    assert!(!names_compute_world("calimero:app/compute@0.5.99"));
-    assert!(!names_compute_world("calimero:app/compute@0.6.0"));
-    assert!(!names_compute_world("calimero:app/app@0.5.1"));
+    // 0.6 dropped what 0.5 had: a 0.5 compute component is not this world.
+    assert!(!names_compute_world("calimero:app/compute@0.5.9"));
+    assert!(!names_compute_world("calimero:app/compute@0.6.1"));
+    assert!(!names_compute_world("calimero:app/app@0.6.0"));
     assert!(!names_compute_world("calimero:app/compute"));
 }

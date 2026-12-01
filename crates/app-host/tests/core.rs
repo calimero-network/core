@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
+use calimero_app_host::BLOB_REF_TAG;
 use calimero_app_host::{
     stored_key, Abi, Audience, Caller, Directory, Event, HostCore, HostDenied, InvalidInvocation,
     Invocation, InvocationKind, KeyValue, MethodKind, OrgRole, PrepareError, RunLimit,
@@ -23,7 +24,6 @@ use calimero_app_host::{
     subcall_key, ActionHost, HttpHost, HttpRequest, HttpResponse, TrapKind, ACTION_WALL_CLOCK,
     WALL_CLOCK_EXCEEDED,
 };
-use calimero_app_host::{BlobHost, BlobInfo, BLOB_REF_TAG, MAX_GRANT_TTL_SECS};
 use calimero_app_host::{SearchHost, SearchMode, SearchPage, SearchQuery, MAX_SEARCH_LIMIT};
 use calimero_app_host::{MAX_XCALLS, XCALL_BAD_TARGET, XCALL_TOO_MANY};
 use serde_json::json;
@@ -511,12 +511,6 @@ fn disabled_interfaces_refuse() {
         host.start_action("enrich", b"{}"),
         Ok(Ok("a.3.42.0".to_owned()))
     );
-    // Without the node's blob store an app has no blobs.
-    assert_eq!(host.blobs_info(&"ab".repeat(32)), Ok(None));
-    assert!(matches!(
-        host.blobs_grant(&"ab".repeat(32), 60),
-        Err(HostDenied(_))
-    ));
     assert!(matches!(host.action_key(), Err(HostDenied(_))));
     assert!(matches!(host.action_view("m", b""), Err(HostDenied(_))));
     assert!(matches!(host.action_call("m", b""), Err(HostDenied(_))));
@@ -561,7 +555,7 @@ fn context_comes_from_the_invocation_and_directory() {
 fn abi_reads_method_attributes() {
     let abi = Abi::from_json(&json!({
         "abiVersion": 1,
-        "world": "calimero:app@0.5.9",
+        "world": "calimero:app@0.6.0",
         "methods": {
             "init": { "kind": "init", "params": [], "returns": null },
             "book": { "kind": "call", "params": [["roomId", "string"]], "returns": "string" },
@@ -1199,22 +1193,6 @@ fn single_entry_batches_merge_puts_and_tombstones() {
     assert_eq!(drain_one_by_one(&mut host, true), reversed);
 }
 
-/// One blob, `[9; 32]`, granted as `"<hex>@<expires_ms>"`.
-struct OneBlob;
-
-impl BlobHost for OneBlob {
-    fn info(&self, id: &[u8; 32]) -> Option<BlobInfo> {
-        (*id == [9; 32]).then(|| BlobInfo {
-            size: 3,
-            sha256: vec![9; 32],
-            mime: "text/plain".to_owned(),
-        })
-    }
-    fn grant(&self, _id: &[u8; 32], expires_ms: u64) -> String {
-        format!("grant@{expires_ms}")
-    }
-}
-
 fn blob_ref(id: [u8; 32]) -> Vec<u8> {
     let mut out = Vec::new();
     ciborium::into_writer(
@@ -1226,76 +1204,15 @@ fn blob_ref(id: [u8; 32]) -> Vec<u8> {
 }
 
 #[test]
-fn blobs_answer_from_the_nodes_record_and_grants_expire_from_the_run_clock() {
+fn a_value_may_refer_only_to_the_apps_own_files() {
     let state = base(&[]);
-    for kind in [
-        InvocationKind::Call,
-        InvocationKind::View,
-        InvocationKind::Timer,
-    ] {
-        let mut i = inv(kind);
-        if kind == InvocationKind::Timer {
-            i.timer = Some(TimerCtx {
-                scheduled_ms: 1_000,
-                previous_ms: None,
-            });
-        }
-        let mut host = core_for(&state, &i).with_blobs(Arc::new(OneBlob));
-        let id = "09".repeat(32);
-        assert_eq!(host.blobs_info(&id).unwrap().unwrap().size, 3);
-        assert_eq!(host.blobs_info(&"08".repeat(32)), Ok(None));
-        assert_eq!(host.blobs_info("not hex"), Ok(None));
-        assert_eq!(host.blobs_grant(&id, 60).unwrap(), "grant@61000");
-        assert!(host.blobs_grant(&id, 0).is_err());
-        assert!(host.blobs_grant(&id, MAX_GRANT_TTL_SECS + 1).is_err());
-        assert!(host.blobs_grant(&"08".repeat(32), 60).is_err());
-    }
-    for kind in [InvocationKind::Action, InvocationKind::Migrate] {
-        let host = core_for(&state, &inv(kind)).with_blobs(Arc::new(OneBlob));
-        assert!(host.blobs_info(&"09".repeat(32)).is_err(), "{kind:?}");
-    }
-}
-
-/// [`OneBlob`], published: its grants are minted only where the log records the caller.
-struct PublishedBlob;
-
-impl BlobHost for PublishedBlob {
-    fn info(&self, id: &[u8; 32]) -> Option<BlobInfo> {
-        OneBlob.info(id)
-    }
-    fn grant(&self, id: &[u8; 32], expires_ms: u64) -> String {
-        OneBlob.grant(id, expires_ms)
-    }
-    fn published(&self, _id: &[u8; 32]) -> bool {
-        true
-    }
-}
-
-#[test]
-fn a_published_blob_is_granted_only_in_logged_writes() {
-    let state = base(&[]);
-    let id = "09".repeat(32);
-    for kind in [
-        InvocationKind::Call,
-        InvocationKind::Init,
-        InvocationKind::XcallDeliver,
-    ] {
-        let mut host = core_for(&state, &inv(kind)).with_blobs(Arc::new(PublishedBlob));
-        assert!(host.blobs_grant(&id, 60).is_ok(), "{kind:?}");
-    }
-    for kind in [InvocationKind::View, InvocationKind::Action] {
-        let mut host = core_for(&state, &inv(kind)).with_blobs(Arc::new(PublishedBlob));
-        assert!(host.blobs_grant(&id, 60).is_err(), "{kind:?}");
-    }
-}
-
-#[test]
-fn a_value_may_refer_only_to_the_apps_own_blobs() {
-    let state = base(&[]);
-    let mut host = core_for(&state, &inv(InvocationKind::Call)).with_blobs(Arc::new(OneBlob));
-    host.storage_put(b"held", &blob_ref([9; 32]))
+    let files = calimero_app_host::MemoryFiles::default();
+    let held: [u8; 32] = hex::decode(files.insert(b"held"))
         .unwrap()
+        .try_into()
         .unwrap();
+    let mut host = core_for(&state, &inv(InvocationKind::Call)).with_files(Arc::new(files));
+    host.storage_put(b"held", &blob_ref(held)).unwrap().unwrap();
     assert!(matches!(
         host.storage_put(b"other", &blob_ref([8; 32])),
         Err(HostDenied(_))
