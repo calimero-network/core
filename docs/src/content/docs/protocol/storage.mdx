@@ -190,7 +190,7 @@ refuses what a later release wrote instead of misreading it:
 
 | Container | Where the version is | This release | Unmarked (written before markers) |
 | --- | --- | --- | --- |
-| The store (every row of every column) | node row `format` in `meta` (sealed, `calimero_log::STORE_FORMAT`) | 4 (CBOR rows, the system group sharded; only format 4 is read) | refused, as every format before 4 |
+| The store (every row of every column) | node row `format` in `meta` (sealed, `calimero_log::STORE_FORMAT`) | 5 (CBOR rows, the system group sharded, openraft 0.10's vote and snapshot rows; only format 5 is read) | refused, as every format before 5 |
 | Snapshot and backup files | the first line, `CALIMERO-SNAPSHOT-<n>` (`calimero_log::SNAPSHOT_FORMAT`) | 3 (format 2's framing, store format 4's rows; only format 3 is read) | none: every file says its format |
 | A component app's log entries (with the outcomes and file marks they carry) | the first byte, a CBOR integer below 24 (`component::ENTRY_FORMAT`); a JSON entry (format 1) starts `{` | 2 (CBOR; only format 2 is read) | format 1, JSON: refused |
 | Sealed files and their segments | the domain strings the chunk AAD and the file id are bound to (`calimero.file.v1`, `calimero.file.segments.v1`) | v1 | none |
@@ -198,7 +198,7 @@ refuses what a later release wrote instead of misreading it:
 
 The store's format is settled when the engine opens it, before any group
 starts: an empty store takes the current format, and a store in any other
-format is refused (`the store is in format N, and this release reads format 4
+format is refused (`the store is in format N, and this release reads format 5
 only`), and the node does not start. No earlier store is read; a rollout
 never needs one, since a new release's nodes start on empty data directories
 and receive their data by snapshot, whose format is unchanged. A snapshot or backup of a later format is refused
