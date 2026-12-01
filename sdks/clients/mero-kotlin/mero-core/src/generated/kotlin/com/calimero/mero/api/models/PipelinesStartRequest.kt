@@ -35,6 +35,7 @@ import kotlinx.serialization.Contextual
  * @param params 
  * @param maxCost 
  * @param idempotencyKey 
+ * @param run 
  */
 @Serializable
 
@@ -50,7 +51,10 @@ data class PipelinesStartRequest (
     val maxCost: kotlin.String? = null,
 
     @SerialName(value = "idempotencyKey")
-    val idempotencyKey: kotlin.String? = null
+    val idempotencyKey: kotlin.String? = null,
+
+    @SerialName(value = "run")
+    val run: kotlin.String? = null
 
 ) {
 

@@ -32,13 +32,17 @@ import kotlinx.serialization.Contextual
  * 
  *
  * @param propertySize 
+ * @param run 
  */
 @Serializable
 
 data class UploadBeginRequest (
 
     @SerialName(value = "size")
-    val propertySize: kotlin.Long
+    val propertySize: kotlin.Long,
+
+    @SerialName(value = "run")
+    val run: kotlin.String? = null
 
 ) {
 

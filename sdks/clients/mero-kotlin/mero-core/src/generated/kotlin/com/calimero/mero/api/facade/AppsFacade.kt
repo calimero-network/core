@@ -1050,7 +1050,7 @@ class AppsFacade internal constructor(
     /**
      * Upload a sealed file
      *
-     * Up to 16 MiB in one request; the owner and the organization's members.
+     * Up to 16 MiB in one request; the owner and the organization's members. With `run`, the file is sealed under a prepared run's key (`POST /apps/{app}/pipeline-runs/prepare`) and no other; only the account that prepared the run may.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -1061,8 +1061,9 @@ class AppsFacade internal constructor(
     suspend fun filesUpload(
         app: kotlin.String,
         body: kotlin.ByteArray,
+        run: kotlin.String? = null,
     ): FileStored =
-        api(null, null, emptySet()).apps.filesUpload(app = app, body = body)
+        api(null, null, emptySet()).apps.filesUpload(app = app, body = body, run = run)
 
     /**
      * Call a method
@@ -1193,6 +1194,22 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.pipelinesList(app = app, limit = limit)
 
     /**
+     * Prepare a pipeline run
+     *
+     * The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `POST /apps/{app}/pipeline-runs/prepare` (`pipelines_prepare`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun pipelinesPrepare(
+        app: kotlin.String,
+    ): PipelinePrepared =
+        api(null, null, emptySet()).apps.pipelinesPrepare(app = app)
+
+    /**
      * Retry a pipeline run
      *
      * The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
@@ -1230,8 +1247,9 @@ class AppsFacade internal constructor(
         params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement>? = null,
         maxCost: kotlin.String? = null,
         idempotencyKey: kotlin.String? = null,
+        run: kotlin.String? = null,
     ): PipelineStarted =
-        api(null, null, emptySet()).apps.pipelinesStart(app = app, name = name, pipelinesStartRequest = PipelinesStartRequest(inputs = inputs, params = params, maxCost = maxCost, idempotencyKey = idempotencyKey))
+        api(null, null, emptySet()).apps.pipelinesStart(app = app, name = name, pipelinesStartRequest = PipelinesStartRequest(inputs = inputs, params = params, maxCost = maxCost, idempotencyKey = idempotencyKey, run = run))
 
     /**
      * Validate a pipeline
@@ -1375,7 +1393,7 @@ class AppsFacade internal constructor(
     /**
      * Begin a file upload
      *
-     * A session for a file of `size` bytes, sent in parts of `partBytes`.
+     * A session for a file of `size` bytes, sent in parts of `partBytes`. With `run`, the file is sealed under a prepared run's key and no other.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -1386,8 +1404,9 @@ class AppsFacade internal constructor(
     suspend fun uploadBegin(
         app: kotlin.String,
         propertySize: kotlin.Long,
+        run: kotlin.String? = null,
     ): UploadView =
-        api(null, null, emptySet()).apps.uploadBegin(app = app, uploadBeginRequest = UploadBeginRequest(propertySize = propertySize))
+        api(null, null, emptySet()).apps.uploadBegin(app = app, uploadBeginRequest = UploadBeginRequest(propertySize = propertySize, run = run))
 
     /**
      * Commit an upload

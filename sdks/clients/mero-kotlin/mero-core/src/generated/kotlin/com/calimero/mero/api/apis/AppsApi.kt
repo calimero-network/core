@@ -85,6 +85,7 @@ import com.calimero.mero.api.models.OutboundLog
 import com.calimero.mero.api.models.PackageOrigin
 import com.calimero.mero.api.models.PartTaken
 import com.calimero.mero.api.models.PipelineCancelled
+import com.calimero.mero.api.models.PipelinePrepared
 import com.calimero.mero.api.models.PipelineRunList
 import com.calimero.mero.api.models.PipelineRunView
 import com.calimero.mero.api.models.PipelineSettings
@@ -4513,9 +4514,10 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/files
      * Upload a sealed file
-     * Up to 16 MiB in one request; the owner and the organization&#39;s members.  **Who:** signed in (a session or an API key).
+     * Up to 16 MiB in one request; the owner and the organization&#39;s members. With &#x60;run&#x60;, the file is sealed under a prepared run&#39;s key (&#x60;POST /apps/{app}/pipeline-runs/prepare&#x60;) and no other; only the account that prepared the run may.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param body the file
+     * @param run  (optional)
      * @return FileStored
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -4525,8 +4527,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun filesUpload(app: kotlin.String, body: kotlin.ByteArray) : FileStored = withContext(Dispatchers.IO) {
-        val localVarResponse = filesUploadWithHttpInfo(app = app, body = body)
+    suspend fun filesUpload(app: kotlin.String, body: kotlin.ByteArray, run: kotlin.String? = null) : FileStored = withContext(Dispatchers.IO) {
+        val localVarResponse = filesUploadWithHttpInfo(app = app, body = body, run = run)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as FileStored
@@ -4546,17 +4548,18 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/files
      * Upload a sealed file
-     * Up to 16 MiB in one request; the owner and the organization&#39;s members.  **Who:** signed in (a session or an API key).
+     * Up to 16 MiB in one request; the owner and the organization&#39;s members. With &#x60;run&#x60;, the file is sealed under a prepared run&#39;s key (&#x60;POST /apps/{app}/pipeline-runs/prepare&#x60;) and no other; only the account that prepared the run may.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param body the file
+     * @param run  (optional)
      * @return ApiResponse<FileStored?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun filesUploadWithHttpInfo(app: kotlin.String, body: kotlin.ByteArray) : ApiResponse<FileStored?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = filesUploadRequestConfig(app = app, body = body)
+    suspend fun filesUploadWithHttpInfo(app: kotlin.String, body: kotlin.ByteArray, run: kotlin.String?) : ApiResponse<FileStored?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = filesUploadRequestConfig(app = app, body = body, run = run)
 
         return@withContext request<kotlin.ByteArray, FileStored>(
             localVariableConfig
@@ -4568,11 +4571,17 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      *
      * @param app 
      * @param body the file
+     * @param run  (optional)
      * @return RequestConfig
      */
-    fun filesUploadRequestConfig(app: kotlin.String, body: kotlin.ByteArray) : RequestConfig<kotlin.ByteArray> {
+    fun filesUploadRequestConfig(app: kotlin.String, body: kotlin.ByteArray, run: kotlin.String?) : RequestConfig<kotlin.ByteArray> {
         val localVariableBody = body
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (run != null) {
+                    put("run", listOf(run.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Content-Type"] = "application/octet-stream"
         localVariableHeaders["Accept"] = "application/json"
@@ -5130,6 +5139,79 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
         return RequestConfig(
             method = RequestMethod.GET,
             path = "/apps/{app}/pipeline-runs".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /apps/{app}/pipeline-runs/prepare
+     * Prepare a pipeline run
+     * The owner and the organization&#39;s members. Reserves a run: upload its inputs with &#x60;run&#x60; on a file upload, sealed under the run&#39;s own key from the first byte, then start it with &#x60;run&#x60; on the start. A run not started in &#x60;expiresInSecs&#x60; is dropped and its key shredded; an app holds a few at once.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @return PipelinePrepared
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun pipelinesPrepare(app: kotlin.String) : PipelinePrepared = withContext(Dispatchers.IO) {
+        val localVarResponse = pipelinesPrepareWithHttpInfo(app = app)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelinePrepared
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /apps/{app}/pipeline-runs/prepare
+     * Prepare a pipeline run
+     * The owner and the organization&#39;s members. Reserves a run: upload its inputs with &#x60;run&#x60; on a file upload, sealed under the run&#39;s own key from the first byte, then start it with &#x60;run&#x60; on the start. A run not started in &#x60;expiresInSecs&#x60; is dropped and its key shredded; an app holds a few at once.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @return ApiResponse<PipelinePrepared?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun pipelinesPrepareWithHttpInfo(app: kotlin.String) : ApiResponse<PipelinePrepared?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = pipelinesPrepareRequestConfig(app = app)
+
+        return@withContext request<Unit, PipelinePrepared>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation pipelinesPrepare
+     *
+     * @param app 
+     * @return RequestConfig
+     */
+    fun pipelinesPrepareRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/apps/{app}/pipeline-runs/prepare".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
@@ -5903,7 +5985,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/files/uploads
      * Begin a file upload
-     * A session for a file of &#x60;size&#x60; bytes, sent in parts of &#x60;partBytes&#x60;.  **Who:** signed in (a session or an API key).
+     * A session for a file of &#x60;size&#x60; bytes, sent in parts of &#x60;partBytes&#x60;. With &#x60;run&#x60;, the file is sealed under a prepared run&#39;s key and no other.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param uploadBeginRequest 
      * @return UploadView
@@ -5936,7 +6018,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/files/uploads
      * Begin a file upload
-     * A session for a file of &#x60;size&#x60; bytes, sent in parts of &#x60;partBytes&#x60;.  **Who:** signed in (a session or an API key).
+     * A session for a file of &#x60;size&#x60; bytes, sent in parts of &#x60;partBytes&#x60;. With &#x60;run&#x60;, the file is sealed under a prepared run&#39;s key and no other.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param uploadBeginRequest 
      * @return ApiResponse<UploadView?>
