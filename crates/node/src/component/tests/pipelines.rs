@@ -2679,32 +2679,96 @@ fn a_run_whose_input_key_is_gone_can_never_read_it() {
     assert!(w.r.machine.inputs_lost(&w.record(step)), "the key is gone");
 }
 
-#[test]
-fn a_cached_step_run_whose_outputs_are_under_a_run_key_writes_no_cache_entry() {
-    let mut w = World::new();
+/// Run `id` (steps `a` and `b`, no finals) holds `grant`; its step `a` makes output 3 under
+/// the run key and a cache entry `ck`.
+fn scoped_entry(w: &mut World, id: &str, grant: &crate::component::run_keys::RunKeyGrant) {
     let signer = job_key(1);
-    let _a = granted_start(&mut w, "first", &[], &grant(7, &[]));
-    let mut runs = vec![step_run("first", "a", 0)];
-    runs[0].cache_key = Some("ck".into());
-    let _d = decide(
-        &mut w,
-        "first",
-        "a",
-        StepVerdict::Start {
-            runs,
-            fan: FanOut::SINGLE,
-            cached: Vec::new(),
-        },
-    );
-    let _at = w.assign("first.a.0", &signer);
-    let mut entry = done_with(&w, "first.a.0", &signer, 3);
-    entry.outputs[0].scope = Some("first".into());
+    let mut start = start_entry(id, &["a", "b"]);
+    start.run_key = Some(grant.clone());
+    let a = retained_start(w, start, &[]);
+    assert_eq!(a.status, Status::Ok, "{a:?}");
+    let runs = vec![keyed(id, "a", 0, "ck")];
+    let start = StepVerdict::Start {
+        runs,
+        fan: FanOut::SINGLE,
+        cached: Vec::new(),
+    };
+    let _d = decide(w, id, "a", start);
+    let run = format!("{id}.a.0");
+    let _at = w.assign(&run, &signer);
+    let mut entry = done_with(w, &run, &signer, 3);
+    entry.outputs[0].scope = Some(id.into());
     let fin = w.finish(entry);
     assert_eq!(fin.status, Status::Ok, "{fin:?}");
+}
+
+fn answer_from_cache(w: &mut World, id: &str, step: &str) -> Applied {
+    let start = StepVerdict::Start {
+        runs: Vec::new(),
+        fan: FanOut::SINGLE,
+        cached: vec![hit(0, "ck")],
+    };
+    decide(w, id, step, start)
+}
+
+#[test]
+fn a_step_whose_outputs_are_under_a_run_key_writes_a_cache_entry_tagged_with_it() {
+    let mut w = World::new();
+    scoped_entry(&mut w, "first", &grant(7, &[]));
+    let e =
+        w.r.machine
+            .cache_entry("ck")
+            .expect("an intermediate is cached");
+    assert_eq!(e.scope.as_deref(), Some("first"));
+}
+
+#[test]
+fn a_scoped_entry_answers_a_later_step_of_the_same_run() {
+    let mut w = World::new();
+    scoped_entry(&mut w, "first", &grant(7, &[]));
+    let a = answer_from_cache(&mut w, "first", "b");
+    assert_eq!(a.status, Status::Ok, "{a:?}");
+}
+
+#[test]
+fn a_scoped_entry_answers_a_retry_that_holds_its_key() {
+    let mut w = World::new();
+    scoped_entry(&mut w, "first", &grant(7, &[(INPUT, 9)]));
+    let _s = decide(&mut w, "first", "b", StepVerdict::Skipped);
+    let retry = granted_start(&mut w, "retry", &["a"], &grant(8, &[]));
+    assert_eq!(retry.status, Status::Ok, "{retry:?}");
+    let a = answer_from_cache(&mut w, "retry", "a");
+    assert_eq!(a.status, Status::Ok, "{a:?}");
+}
+
+#[test]
+fn a_scoped_entry_never_answers_a_run_that_does_not_hold_its_key() {
+    let mut w = World::new();
+    scoped_entry(&mut w, "first", &grant(7, &[]));
+    let other = granted_start(&mut w, "other", &["a"], &grant(8, &[]));
+    assert_eq!(other.status, Status::Ok, "{other:?}");
+    assert_eq!(why(&answer_from_cache(&mut w, "other", "a")), CACHE_GONE);
+}
+
+#[test]
+fn releasing_the_key_drops_its_scoped_entries_and_unpins_their_outputs() {
+    let mut w = World::new();
+    scoped_entry(&mut w, "first", &grant(7, &[(INPUT, 9)]));
+    let pinned = refs(&w, 3);
+    let _s = decide(&mut w, "first", "b", StepVerdict::Skipped);
+    let end = end_ms(&w, "first");
+    let _w = sweep(&mut w, end + DAY - 1);
+    assert!(
+        w.r.machine.cache_entry("ck").is_some(),
+        "usable while the key lives"
+    );
+    let _w = sweep(&mut w, end + DAY);
+    assert!(w.r.machine.run_key("first").is_none());
     assert!(
         w.r.machine.cache_entry("ck").is_none(),
-        "an intermediate is never cached"
+        "no entry outlives its key"
     );
+    assert!(refs(&w, 3) < pinned, "the entry's pin is gone");
 }
 
 #[test]

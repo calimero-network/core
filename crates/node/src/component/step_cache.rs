@@ -31,6 +31,9 @@ pub struct CacheEntry {
     /// When the entry was written or last used, by the entry that did it.
     pub ts_ms: u64,
     pub source_run: String,
+    /// The run key the outputs are wrapped under; the entry is usable only while it lives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 /// A run of a step decision answered from the cache instead of started.

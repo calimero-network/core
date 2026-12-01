@@ -1376,6 +1376,7 @@ impl AppMachine {
                     result: (!result.is_empty()).then(|| Bytes(result.to_vec())),
                     ts_ms,
                     source_run: record.run.clone(),
+                    scope: None,
                 };
                 self.cache_put(tx, key, entry, ts_ms);
             }
