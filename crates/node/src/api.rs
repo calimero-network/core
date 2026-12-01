@@ -99,6 +99,7 @@ mod sign_up;
 mod undo;
 mod update_policies;
 pub(crate) mod upgrades;
+mod watches;
 
 pub(crate) use approvals::{
     outbound_release_fresh, refuse_egress_off, set_egress, set_outbound_approval,
@@ -177,6 +178,7 @@ pub(crate) const AREA_SOURCES: &[(&str, &str)] = &[
     ("undo", include_str!("api/undo.rs")),
     ("update_policies", include_str!("api/update_policies.rs")),
     ("upgrades", include_str!("api/upgrades.rs")),
+    ("watches", include_str!("api/watches.rs")),
 ];
 
 /// A ceremony a node started. Its id names that node (`{node}.{random}`): the
@@ -285,6 +287,27 @@ impl Pending {
             | Self::RecoverFinish { .. } => None,
         }
     }
+}
+
+/// The response header naming an app's leader on a call a replica that does not lead answered
+/// (`Node::app_leader_hint`): where a client may send the method's next calls
+/// ([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
+pub const LEADER_HEADER: &str = "x-calimero-leader";
+
+/// `answer` with [`LEADER_HEADER`] naming `app`'s leader, when this node knows a leader other
+/// than itself.
+pub(crate) fn with_leader_hint(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    mut answer: Response,
+) -> Response {
+    let Some(leader) = node.app_leader_hint(app) else {
+        return answer;
+    };
+    if let Ok(value) = axum::http::HeaderValue::from_str(&leader) {
+        let _prev = answer.headers_mut().insert(LEADER_HEADER, value);
+    }
+    answer
 }
 
 /// The most ceremonies a node holds open for callers it does not know yet (sign-in,
@@ -3159,6 +3182,7 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(deployments::routes())
         .merge(sign_up::routes())
         .merge(internal::routes())
+        .merge(watches::routes())
         .merge(ops::routes())
         // Counted, timed and sized per route template (`metrics::track`);
         // inside the sealed envelope, so it sees what each handler answered.

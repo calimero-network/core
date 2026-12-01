@@ -788,6 +788,8 @@ pub struct Node {
     pub runs_kick: Arc<tokio::sync::Notify>,
     /// Event and presence streams this node is serving, in total, by account and by app.
     pub event_streams: std::sync::Arc<crate::event_streams::EventStreams>,
+    /// The view watches of the streams this node serves.
+    pub watches: crate::watch::Watches,
     /// Pipeline run event streams open on this node, by app.
     pub pipeline_subscribers: Mutex<HashMap<String, usize>>,
     /// Every app's ephemeral presence, in memory only.
@@ -1116,6 +1118,18 @@ pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
 /// connection at 30 s, so the caller saw a dropped request and not the reason.
 pub const SYSTEM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// `503` unless a freshness round (`sys_fresh`, `org_fresh`, ...) caught the replica up: a
+/// decision made on a replica that lags may be one the cluster already reversed.
+pub(crate) fn require_caught_up(fresh: bool) -> Result<(), ApiError> {
+    if fresh {
+        Ok(())
+    } else {
+        Err(ApiError::unavailable(
+            "this node could not catch up with the cluster; try again",
+        ))
+    }
+}
+
 /// How long a session revocation a session group did not take is tried again in the
 /// background (`Node::revoke_sessions_everywhere`).
 pub const REVOKE_RETRY_FOR: Duration = Duration::from_secs(300);
@@ -1352,7 +1366,7 @@ impl Node {
         let compiler = compiler.for_node(&config.public_url);
         let sign_up_limit = crate::api::SignUpLimit::new(config.sign_ups_per_minute);
         let app_read_lease = config.app_read_lease;
-        info!(lease = ?app_read_lease, own_clock_tsc = trusted_clock(), "app groups' read lease (None: auto)");
+        info!(lease = ?app_read_lease, own_clock_tsc = trusted_clock(&config.public_url), "app groups' read lease (None: auto)");
         let node = Arc::new(Self {
             cluster_secret: cluster_secret(&cluster_key, &config.cluster),
             cluster_key,
@@ -1414,6 +1428,7 @@ impl Node {
             http,
             challenges: Mutex::new(crate::api::Ceremonies::default()),
             event_streams: std::sync::Arc::default(),
+            watches: crate::watch::Watches::default(),
             pipeline_subscribers: Mutex::new(HashMap::new()),
             presence: crate::presence::Presence::default(),
             frontends: crate::app_host::FrontendCache::default(),
@@ -2022,6 +2037,22 @@ impl Node {
         }
     }
 
+    /// Bring root and every session group this node hosts up to its committed
+    /// state (leased rounds, as every freshness call): what an account's session
+    /// list reads. `false` when any could not be reached.
+    pub(crate) async fn sessions_fresh(&self) -> bool {
+        let groups: Vec<u32> = self
+            .hosted_sessions_by_shard()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        let (root, sessions) = tokio::join!(
+            self.sys_fresh(),
+            futures_util::future::join_all(groups.into_iter().map(|k| self.session_group_fresh(k))),
+        );
+        root && sessions.into_iter().all(|fresh| fresh)
+    }
+
     /// Bring session `session`'s state up to its group's committed state
     /// ([`Node::sys_fresh`] for root).
     pub(crate) async fn session_fresh(&self, session: &str) -> bool {
@@ -2134,6 +2165,12 @@ impl Node {
     /// True at once for an organization root names no tenant group for (root holds it).
     /// Regression: `a_member_removed_from_the_org_does_not_reach_its_app_on_a_follower_behind`.
     pub(crate) async fn org_fresh(&self, org: &str) -> bool {
+        self.org_fresh_with(org, self.config.sys_read_lease).await
+    }
+
+    /// [`Node::org_fresh`] with a read-index lease of `lease` (zero: a round begun after the
+    /// call).
+    async fn org_fresh_with(&self, org: &str, lease: Duration) -> bool {
         if !self.sys(|s| s.tenant_groups.contains_key(org)) {
             return true;
         }
@@ -2144,8 +2181,19 @@ impl Node {
             let deadline = tokio::time::Instant::now() + self.config.read_wait;
             self.await_tenant_ready(&org.to_owned(), deadline).await;
         }
-        self.tenant_fresh_with(org, self.config.sys_read_lease)
-            .await
+        self.tenant_fresh_with(org, lease).await
+    }
+
+    /// Root, and organization `org`'s tenant group when given, as of rounds begun after the
+    /// call (no lease), or `503`: for a decision that fails open on a replica that lags (an
+    /// organization it lacks reads as unrestricted) and must not rest on an older round.
+    pub(crate) async fn require_fresh(&self, org: Option<&str>) -> Result<(), ApiError> {
+        let root = self.sys_fresh_with(Duration::ZERO).await.1;
+        let tenant = match org {
+            Some(org) => self.org_fresh_with(org, Duration::ZERO).await,
+            None => true,
+        };
+        require_caught_up(root && tenant)
     }
 
     /// [`Node::sys_fresh_from`] and [`Node::org_fresh`] together: a request about
@@ -3052,6 +3100,22 @@ impl Node {
             return None;
         }
         self.app_group(app.group).filter(|g| g.stopped().is_none())
+    }
+
+    /// Where `app`'s calls may be sent: its leader's address, when this node is a replica that
+    /// does not lead the group and knows which node does. `None` when
+    /// this node leads, holds no replica, or knows no leader. The API answers it as
+    /// [`crate::api::LEADER_HEADER`], so a client sends its next request there instead of
+    /// paying this node's forward
+    /// ([Routing](https://calimero-network.github.io/core/protocol/write-path/)).
+    pub(crate) fn app_leader_hint(&self, app: &AppRecord) -> Option<String> {
+        let g = self.replica_group(app)?;
+        let status = g.status();
+        if status.is_leader {
+            return None;
+        }
+        let leader = status.leader.filter(|l| *l != self.config.node_id)?;
+        self.addr_of(leader)
     }
 
     /// The address of a replica of `app` other than this node.
@@ -3993,7 +4057,7 @@ impl Node {
     /// voter's clock: the leader's, which times the lease, and each follower's, which times its
     /// refusal to vote; one node on a host-set clock (`kvm-clock`) keeps leases off.
     fn clocks_trusted(&self) -> bool {
-        if !trusted_clock() {
+        if !trusted_clock(&self.config.public_url) {
             return false;
         }
         let me = self.config.node_id;
@@ -4012,6 +4076,11 @@ impl Node {
     /// source (`internal/clock`), all at once; one that does not answer counts as untrusted.
     async fn ask_clock_sources(&self) {
         let me = self.config.node_id;
+        #[cfg(feature = "testing")]
+        let every =
+            crate::testing::clock_ask_every(&self.config.public_url).unwrap_or(CLOCK_ASK_EVERY);
+        #[cfg(not(feature = "testing"))]
+        let every = CLOCK_ASK_EVERY;
         let now = tokio::time::Instant::now();
         let due: Vec<(NodeId, String)> = {
             let known = self
@@ -4025,7 +4094,7 @@ impl Node {
                     .filter(|(id, _)| {
                         known
                             .get(id)
-                            .is_none_or(|(_, at)| now.duration_since(*at) >= CLOCK_ASK_EVERY)
+                            .is_none_or(|(_, at)| now.duration_since(*at) >= every)
                     })
                     .map(|(id, n)| (*id, n.addr.clone()))
                     .collect()
@@ -6028,6 +6097,13 @@ impl Node {
                     let _prev = self
                         .app_read_rounds
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    #[cfg(feature = "testing")]
+                    if let Some((leader, delay)) =
+                        crate::testing::misled_read_round(&self.config.public_url)
+                    {
+                        tokio::time::sleep(delay).await;
+                        return self.app_read_index(&leader, app_id).await;
+                    }
                     match g.read_strong(|_, applied| applied).await {
                         Ok(i) => Some(i),
                         Err(WriteError::NotLeader {
@@ -6673,7 +6749,14 @@ pub struct OutboundLog {
 /// Whether this node's clock source is the CPU's own time-stamp counter (`tsc`): under TDX the
 /// host cannot change its rate, while a paravirtual clock (`kvm-clock`) is the host's to set.
 /// The read lease (`Config::app_read_lease`) is on by default only then.
-pub(crate) fn trusted_clock() -> bool {
+pub(crate) fn trusted_clock(public_url: &str) -> bool {
+    // A test gives each node of an in-process cluster its own (`testing::report_clock_source`).
+    #[cfg(feature = "testing")]
+    if let Some(source) = crate::testing::reported_clock_source(public_url) {
+        return source == "tsc";
+    }
+    #[cfg(not(feature = "testing"))]
+    let _ = public_url;
     std::fs::read_to_string("/sys/devices/system/clocksource/clocksource0/current_clocksource")
         .is_ok_and(|s| s.trim() == "tsc")
 }

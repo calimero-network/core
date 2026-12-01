@@ -1016,6 +1016,7 @@ fn mpk_full(
         frontend: (!frontend.is_empty()).then(|| calimero_bundle::BundleFrontend {
             entry: frontend[0].0.to_owned(),
             files: frontend.iter().map(|(p, b)| artifact(p, b)).collect(),
+            connect: Vec::new(),
         }),
         frontend_aliases: Vec::new(),
         upgrades,
@@ -1793,8 +1794,20 @@ async fn a_reused_refresh_token_revokes_the_session_on_a_lagging_node() {
         thief.use_session(stolen).await;
         let e = thief.refresh().await.unwrap_err().to_string();
         assert!(e.contains("already used"), "round {round}: {e}");
-        let e = owner.auth().me().await.unwrap_err().to_string();
-        assert!(e.starts_with("401"), "round {round}: {e}");
+        // The owner's node, with no wait to catch up, answers 401 once it applied the revocation.
+        let owner = &owner;
+        harness::poll::eventually(
+            harness::poll::EVENTUALLY,
+            &format!("round {round}: the owner's session ends"),
+            || async move {
+                match owner.auth().me().await {
+                    Ok(_) => Err("still signed in".to_owned()),
+                    Err(e) if e.to_string().starts_with("401") => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                }
+            },
+        )
+        .await;
     }
 }
 

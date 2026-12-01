@@ -116,7 +116,7 @@ pub(crate) async fn offered_bundle(
     let releases = match find() {
         Some(r) => r,
         None => {
-            let _caught_up = node.sys_fresh().await;
+            crate::node::require_caught_up(node.sys_fresh().await)?;
             find().ok_or_else(|| ApiError::not_found("no such deployment"))?
         }
     };
@@ -164,7 +164,7 @@ async fn personal_org(node: &Node, owner: &str) -> Result<String, ApiError> {
     if let Some(org) = find() {
         return Ok(org);
     }
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     if let Some(org) = find() {
         return Ok(org);
     }
@@ -187,7 +187,7 @@ async fn personal_org(node: &Node, owner: &str) -> Result<String, ApiError> {
         Ok(_) => Ok(org_id),
         // Another request of the same account made it first: use that one.
         Err(e) if e.code == crate::node::PERSONAL_ORG_EXISTS => {
-            let _caught_up = node.sys_fresh().await;
+            crate::node::require_caught_up(node.sys_fresh().await)?;
             find().ok_or_else(|| {
                 ApiError::unavailable("the personal organization is not readable yet")
             })
@@ -208,7 +208,7 @@ pub(crate) const ORG_INSTANCE: &str = "ORG_INSTANCE";
 /// `account`'s only organization (`member` or above), on fresh state: `None` when it is in
 /// none, `400 ORG_REQUIRED` when it is in several.
 pub(crate) async fn only_org(node: &Node, account: &str) -> Result<Option<String>, ApiError> {
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let mine: Vec<String> = node.sys(|s| s.orgs_of(account).into_iter().cloned().collect());
     match mine.as_slice() {
         [] => Ok(None),
@@ -532,7 +532,7 @@ async fn outside_offers(
 ) -> Result<bool, ApiError> {
     let may = || node.sys(|s| s.creates_outside_offers(owner, release, now));
     if !may() {
-        let _caught_up = node.sys_fresh().await;
+        crate::node::require_caught_up(node.sys_fresh().await)?;
         if !may() {
             return Err(crate::node::not_a_deployer());
         }
@@ -558,6 +558,8 @@ async fn create_instance(
     body: CreateAppBody,
     depth: usize,
 ) -> Result<Value, ApiError> {
+    // Release visibility, publisher and membership are read below: not from a lagging replica.
+    node.require_fresh(None).await?;
     let now = now_secs();
     let (bundle, compute_bundle, release) = match (&body.deployment, &body.unit_release) {
         // A unit's member: the release `unit_members` chose, nothing else.
@@ -629,6 +631,8 @@ async fn create_instance(
         (Some(org), 1..) => org.clone(),
         _ => instance_org(node, &owner, &body, release.as_ref()).await?,
     };
+    // The organization's approvals, as of now: a replica without them reads as unrestricted.
+    node.require_fresh(Some(&org)).await?;
     // Past a release deadline the app's approver has not met, no new app;
     // `CreateApp` asks again at the same time.
     if let Some(stall) = node.sys(|s| {
@@ -1067,7 +1071,7 @@ async fn app_delete(
     let account = p.account()?;
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     p.within(&node, &app)?;
     let (instance, unit, logged) = node.sys(|s| {
         (
@@ -1124,8 +1128,9 @@ async fn app_get(
     }
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    let org_fresh = node.org_fresh(&app.org).await;
     if let Some(p) = &p {
+        crate::node::require_caught_up(org_fresh)?;
         p.within(&node, &app)?;
     }
     let account = p.as_ref().and_then(|p| p.caller.account());
@@ -1207,10 +1212,10 @@ async fn app_invite_create(
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     refuse_app_invite(&node, &app, &actor)?;
     let ttl = body.ttl_secs.unwrap_or(7 * 24 * 3600);
     let uses = body.uses.unwrap_or(1);
@@ -1304,10 +1309,10 @@ async fn app_invite_list(
     let app_id = node.canonical_app_id(&app_id);
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     p.within(&node, &app)?;
     let now = now_secs();
     let org = node.org_of(&app.org);
@@ -1346,10 +1351,10 @@ async fn app_invite_revoke(
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     let org = node.org_of(&app.org);
     let visible = node.sys(|s| {
         s.app_invites.get(&key).is_some_and(|i| {
@@ -1413,7 +1418,7 @@ async fn app_access(
     let account = p.account()?;
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     p.within(&node, &app)?;
     // A package-bound session moves its package's app between its package's
     // teams only (a channel made private, or back to the app team).
@@ -1482,7 +1487,7 @@ async fn app_transfer(
     let actor = p.account()?;
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     if !{
         let org = node.org_of(&app.org);
         node.sys(|s| {
@@ -1566,8 +1571,9 @@ async fn app_move(
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     let app = node.app(&app_id).await?;
-    // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    // Both organizations' own state is judged below: as of rounds begun now, root's included.
+    node.require_fresh(Some(&app.org)).await?;
+    node.require_fresh(Some(&body.to_org)).await?;
     if !{
         let org = node.org_of(&app.org);
         node.sys(|s| {
@@ -1681,7 +1687,7 @@ async fn app_metadata(
     let actor = p.account()?;
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     p.within(&node, &app)?;
     p.settings_write()?;
     let org = node.org_of(&app.org).map(Box::new);
@@ -2084,7 +2090,7 @@ async fn secrets_gate(
     };
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     p.within(node, &app)?;
     if !manages_app(node, &app, p.caller.account()) {
         let refused = ApiError::forbidden(
@@ -2481,7 +2487,7 @@ async fn app_link(
     let actor = p.account()?;
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     let target = node.app(&target_id).await?;
     let aorg = node.org_of(&app.org);
     let torg = node.org_of(&target.org);
@@ -2557,7 +2563,7 @@ async fn app_unlink(
     let actor = p.account()?;
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     if !{
         let org = node.org_of(&app.org);
         node.sys(|s| {
@@ -2603,7 +2609,7 @@ pub(super) struct AddAppOriginBody {
 /// Refuse unless `account` manages instance `app_id`, on fresh state: `404` for an
 /// instance it does not reach, `403` for one it reaches.
 async fn manages_instance(node: &Node, account: &str, app_id: &str) -> Result<(), ApiError> {
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| {
         let Some(app) = s.apps.get(app_id) else {
             return Err(ApiError::not_found("no such app"));

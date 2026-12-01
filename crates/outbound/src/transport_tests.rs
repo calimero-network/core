@@ -161,6 +161,46 @@ fn request(server: &Server, method: OutboundMethod, path: &str, body: &str) -> P
         secrets: Vec::new(),
         attached: Vec::new(),
         redactor: Redactor::new(&[]).unwrap(),
+        stream: false,
+        text: None,
+    }
+}
+
+/// What a streamed response handed its sink: the status, whether it was an event stream,
+/// and the body joined.
+#[derive(Default)]
+struct Recorded(Option<(u16, bool)>, Vec<u8>);
+
+impl ResponseSink for Recorded {
+    fn head(&mut self, status: u16, event_stream: bool) -> EyreResult<()> {
+        self.0 = Some((status, event_stream));
+        Ok(())
+    }
+
+    fn chunk(&mut self, bytes: &[u8]) -> EyreResult<()> {
+        self.1.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_streamed_response_reaches_its_sink_with_its_content_type_read() {
+    let events = b"data: {\"a\":1}\n\ndata: [DONE]\n\n";
+    for (headers, event_stream) in [
+        ("Content-Type: text/event-stream; charset=utf-8\r\n", true),
+        ("Content-Type: application/json\r\n", false),
+        ("", false),
+    ] {
+        let server = serve(move |_| Some(response("200 OK", headers, events)));
+        let mut sink = Recorded::default();
+        transport(&server)
+            .send_streamed(
+                &request(&server, OutboundMethod::Post, "/v1/stream", "{}"),
+                &mut sink,
+            )
+            .expect("sent");
+        assert_eq!(sink.0, Some((200, event_stream)), "{headers}");
+        assert_eq!(sink.1, events);
     }
 }
 

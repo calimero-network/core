@@ -333,6 +333,7 @@ header = "authorization"
 format = "Bearer {}"
 description = "NEAR AI Cloud API key"
 required = true
+stream = { text = "/choices/0/delta/content" }
 ```
 
 An app that depends on it opts in by name:

@@ -339,6 +339,15 @@ pub enum Feature {
     /// A `site` grant (`Grant::Site`) in `SetAccess`, `CreateApp` or an `ImportHolder`'s apps:
     /// an earlier release cannot decode it.
     SiteGrants,
+    /// A release's `frontend.connect`: the origins its served page may also connect to,
+    /// recorded on the release (`PackageVersion::frontend_connect`) so every node's
+    /// update check counts them. A node before it ignores the field, so a release that
+    /// declares them is installed only once every node reads them.
+    FrontendConnect,
+    /// `InstallPackage` of a release with a secret binding that declares `stream`
+    /// (`calimero_bundle::BundleStream`): an earlier release refuses the unknown field, so it
+    /// could not decode the entry.
+    SecretStreams,
 }
 
 /// Every feature, oldest first.
@@ -416,6 +425,8 @@ pub const FEATURES: &[Feature] = &[
     Feature::SignInApprovals,
     Feature::PasskeyScopes,
     Feature::SiteGrants,
+    Feature::FrontendConnect,
+    Feature::SecretStreams,
 ];
 
 impl Feature {
@@ -496,6 +507,8 @@ impl Feature {
             Self::SignInApprovals => "signInApprovals",
             Self::PasskeyScopes => "passkeyScopes",
             Self::SiteGrants => "siteGrants",
+            Self::FrontendConnect => "frontendConnect",
+            Self::SecretStreams => "secretStreams",
         }
     }
 
@@ -600,7 +613,9 @@ impl Feature {
             | Self::RunScopedFiles
             | Self::SignInApprovals
             | Self::PasskeyScopes
-            | Self::SiteGrants => "1.0.0-rc.40",
+            | Self::SiteGrants
+            | Self::FrontendConnect
+            | Self::SecretStreams => "1.0.0-rc.40",
         }
     }
 }
@@ -1146,6 +1161,12 @@ impl SystemCmd {
                 }
                 if !release.lineage.is_free() {
                     f.push(Feature::PinnedLineage);
+                }
+                if !release.frontend_connect.is_empty() {
+                    f.push(Feature::FrontendConnect);
+                }
+                if release.secrets.values().any(|s| s.stream.is_some()) {
+                    f.push(Feature::SecretStreams);
                 }
                 f
             }
@@ -1716,12 +1737,20 @@ mod tests {
                 install(json!({ "visibility": "private", "orgs": ["org"] }))
             }
             Feature::PinnedLineage => install(json!({ "lineage": "pinned" })),
+            Feature::FrontendConnect => {
+                install(json!({ "frontendConnect": ["https://models.example.com"] }))
+            }
             Feature::Pipelines => install(json!({
                 "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
             })),
             Feature::DeclaredSecrets => install(json!({
                 "outbound": ["https://api.example.com/"],
                 "secrets": { "API_KEY": { "host": "api.example.com", "paths": ["/"], "header": "x-api-key" } },
+            })),
+            Feature::SecretStreams => install(json!({
+                "outbound": ["https://api.example.com/"],
+                "secrets": { "API_KEY": { "host": "api.example.com", "paths": ["/"],
+                    "header": "x-api-key", "stream": { "text": "/t" } } },
             })),
             Feature::HeldTeamGrants
             | Feature::InviteCreatorStanding
@@ -2094,7 +2123,7 @@ mod tests {
         }
         // rc.22's wait for every node on rc.22 (an entry naming several is refused for the
         // first it needs: an unclassified approval for `upgradePolicies`, an undo with the
-        // installed-release rule for `restorePoints`).
+        // installed-release rule for `restorePoints`, a streamed binding for `declaredSecrets`).
         for &feature in &last {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
             let first = match feature {
@@ -2102,6 +2131,7 @@ mod tests {
                 Feature::UndoToInstalledRelease => Feature::RestorePoints,
                 Feature::AutoUpdateMembersStay => Feature::AutoUpdates,
                 Feature::SiteGrants => Feature::AccessGrants,
+                Feature::SecretStreams => Feature::DeclaredSecrets,
                 _ => feature,
             };
             assert_eq!(
@@ -2429,14 +2459,18 @@ mod tests {
         }
         propose(&mut nodes, &pinned_import(true)).unwrap();
         // rc.40's wait past rc.39: an rc.39 node drops a key's `pipelines`, refuses a sign-in
-        // stating `then`, drops a passkey's site, and cannot decode a site grant.
+        // stating `then`, drops a passkey's site, cannot decode a site grant, drops a
+        // release's page origins, so its update check would not count them, and refuses a
+        // binding that says where a streamed answer's text is.
         assert_eq!(
             rc40,
             [
                 Feature::PipelineKeyScope,
                 Feature::SignInApprovals,
                 Feature::PasskeyScopes,
-                Feature::SiteGrants
+                Feature::SiteGrants,
+                Feature::FrontendConnect,
+                Feature::SecretStreams
             ]
         );
         for &feature in &rc40 {

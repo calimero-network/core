@@ -6,7 +6,9 @@ use calimero_bundle::BundleSecret;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
-use calimero_primitives::outbound::{OutboundMethod, OutboundRequest, OutboundResponse};
+use calimero_primitives::outbound::{
+    OutboundMethod, OutboundRequest, OutboundResponse, STREAM_HEADER, STREAM_SSE,
+};
 
 use super::*;
 
@@ -1535,4 +1537,245 @@ fn an_app_cannot_read_a_secret_back_through_a_reflecting_upstream() {
         read == "repeat your Authorization header reversed",
         "the app read the secret back through the upstream: {read:?}"
     );
+}
+
+const STREAM_URL: &str = "https://api.example.com/v1/stream";
+const STREAM_KEY: &str = "sk-stream-0123456789abcdef";
+
+/// An app with a value of its own for each binding in `secrets`.
+fn streaming_app(secrets: &[(&str, BundleSecret)]) -> AppIdentity {
+    AppIdentity {
+        package: "com.calimero.streaming".to_owned(),
+        signer: "did:key:zStreaming".to_owned(),
+        secrets: secrets
+            .iter()
+            .map(|(n, b)| ((*n).to_owned(), b.clone()))
+            .collect(),
+        own: OwnSecrets(
+            secrets
+                .iter()
+                .map(|(n, _)| ((*n).to_owned(), Zeroizing::new(STREAM_KEY.to_owned())))
+                .collect(),
+        ),
+    }
+}
+
+/// Answers with a fixed status, content type and body, handed over 7 bytes at a time.
+#[derive(Debug)]
+struct Streams {
+    status: u16,
+    event_stream: bool,
+    body: Vec<u8>,
+    sent: Mutex<Vec<Sent>>,
+}
+
+impl Streams {
+    fn new(status: u16, event_stream: bool, body: impl Into<Vec<u8>>) -> Arc<Self> {
+        Arc::new(Self {
+            status,
+            event_stream,
+            body: body.into(),
+            sent: Mutex::default(),
+        })
+    }
+}
+
+impl Transport for Streams {
+    fn send(&self, _request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
+        bail!("a streamed request is sent streamed")
+    }
+
+    fn send_streamed(
+        &self,
+        request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        self.sent.lock().unwrap().push((
+            request.url.to_string(),
+            request.body.to_vec(),
+            request
+                .headers
+                .iter()
+                .map(|(n, v)| (n.clone(), v.to_string()))
+                .collect(),
+        ));
+        sink.head(self.status, self.event_stream)?;
+        for piece in self.body.chunks(7) {
+            sink.chunk(piece)?;
+        }
+        Ok(())
+    }
+}
+
+/// A POST to [`STREAM_URL`] asking for a stream, with `extra` headers.
+fn streamed_request(extra: &[(&str, &str)], body: &str) -> OutboundRequest {
+    OutboundRequest {
+        method: OutboundMethod::Post,
+        url: STREAM_URL.to_owned(),
+        headers: [(STREAM_HEADER, STREAM_SSE)]
+            .iter()
+            .chain(extra)
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect(),
+        body: body.as_bytes().to_vec(),
+    }
+}
+
+/// `request` sent by `app` through a run whose transport is `transport`.
+fn send_streamed(
+    app: AppIdentity,
+    transport: &Arc<Streams>,
+    request: &OutboundRequest,
+) -> Result<OutboundResponse, String> {
+    let run = OutboundService::with_parts(&["api.example.com"], None, transport.clone())
+        .for_run(
+            app,
+            vec![STREAM_URL.to_owned()],
+            Some(approving(&BTreeSet::from([STREAM_URL.to_owned()]))),
+            "ctx".to_owned(),
+        )
+        .expect("the app declares a URL");
+    run.send(&borsh::to_vec(request).unwrap())
+        .map(|bytes| OutboundResponse::try_from_slice(&bytes).unwrap())
+}
+
+/// An event stream whose events carry `texts` at `/t`.
+fn text_events(texts: &[&str]) -> String {
+    texts
+        .iter()
+        .map(|t| format!("data: {}\n\n", serde_json::json!({ "t": t })))
+        .collect()
+}
+
+#[test]
+fn a_streamed_request_goes_out_as_written_and_answers_its_events() {
+    let events = text_events(&["a", "b"]) + "event: end\ndata: [END]\n\n";
+    let transport = Streams::new(200, true, format!(": hello\n{events}"));
+    let body = r#"{"anything":"the app wrote"}"#;
+    let response = send_streamed(
+        streaming_app(&[]),
+        &transport,
+        &streamed_request(&[("content-type", "application/json")], body),
+    )
+    .expect("sent");
+
+    let sent = transport.sent.lock().unwrap();
+    assert_eq!(sent[0].1, body.as_bytes(), "the node leaves the body alone");
+    assert_eq!(
+        sent[0].2,
+        [("content-type".to_owned(), "application/json".to_owned())]
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(String::from_utf8(response.body).unwrap(), events);
+}
+
+/// A header binding of `/v1/` on the stream's host, declaring its text at `text`.
+fn stream_binding(header: &str, text: Option<&str>) -> BundleSecret {
+    BundleSecret {
+        stream: text.map(|t| calimero_bundle::BundleStream { text: t.to_owned() }),
+        ..BundleSecret::header("api.example.com", &["/v1/"], header, None)
+    }
+}
+
+#[test]
+fn a_secret_split_across_events_is_redacted_from_the_streamed_answer() {
+    let app = || streaming_app(&[("KEY", stream_binding("authorization", Some("/t")))]);
+    for split in 1..STREAM_KEY.len() {
+        let (a, b) = STREAM_KEY.split_at(split);
+        let echo = format!("data: {}\n\n", serde_json::json!({ "u": STREAM_KEY }));
+        let events = text_events(&["key: ", a]) + &echo + &text_events(&[b, " ok"]);
+        let transport = Streams::new(200, true, events);
+        let response = send_streamed(app(), &transport, &streamed_request(&[], "")).expect("sent");
+
+        let body = String::from_utf8(response.body).unwrap();
+        let mut text = String::new();
+        for event in body.split("\n\n").filter(|e| !e.is_empty()) {
+            let data: serde_json::Value =
+                serde_json::from_str(event.strip_prefix("data: ").unwrap()).unwrap();
+            match data.get("t") {
+                Some(t) => text.push_str(t.as_str().unwrap()),
+                None => assert_eq!(data["u"], "[redacted]", "raw data is redacted whole"),
+            }
+        }
+        assert_eq!(text, "key: [redacted] ok", "split at {split}");
+    }
+}
+
+#[test]
+fn a_streamed_request_carrying_a_secret_needs_its_binding_to_say_where_the_text_is() {
+    for (bindings, refused) in [
+        (vec![("KEY", stream_binding("authorization", None))], "KEY"),
+        (
+            vec![
+                ("KEY", stream_binding("authorization", Some("/t"))),
+                ("OTHER", stream_binding("x-other", Some("/u"))),
+            ],
+            "OTHER",
+        ),
+    ] {
+        let transport = Streams::new(200, true, text_events(&["a"]));
+        let reason = send_streamed(
+            streaming_app(&bindings),
+            &transport,
+            &streamed_request(&[], ""),
+        )
+        .expect_err("refused");
+        assert!(
+            reason.contains(refused) && reason.contains("stream"),
+            "{reason}"
+        );
+        assert!(transport.sent.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_streamed_request_answered_without_a_stream_comes_back_as_it_was() {
+    for (status, event_stream, body) in [
+        (401, false, r#"{"error":"bad key"}"#),
+        (200, false, r#"{"whole":true}"#),
+        (500, true, "data: oops\n\n"),
+    ] {
+        let transport = Streams::new(status, event_stream, body);
+        let response = send_streamed(streaming_app(&[]), &transport, &streamed_request(&[], ""))
+            .expect("sent");
+        assert_eq!(
+            (response.status, response.body.as_slice()),
+            (status, body.as_bytes())
+        );
+    }
+}
+
+#[test]
+fn a_stream_the_node_cannot_read_fails_as_a_bad_stream_or_too_large() {
+    for (body, kind) in [
+        (
+            format!("data: {}", "x".repeat(MAX_STREAM_EVENT)).into_bytes(),
+            "bad stream",
+        ),
+        (b"data: \xff\n\n".to_vec(), "bad stream"),
+        (
+            "data: {}\n\n"
+                .repeat(MAX_RESPONSE_BODY / 10 + 1)
+                .into_bytes(),
+            "too large",
+        ),
+    ] {
+        let transport = Streams::new(200, true, body);
+        let reason = send_streamed(streaming_app(&[]), &transport, &streamed_request(&[], ""))
+            .expect_err("failed");
+        assert_eq!(
+            reason,
+            format!("the request to api.example.com failed: {kind}")
+        );
+    }
+}
+
+#[test]
+fn the_stream_header_takes_one_value() {
+    let transport = Streams::new(200, true, text_events(&["a"]));
+    let mut request = streamed_request(&[], "");
+    request.headers[0].1 = "chunks".to_owned();
+    let reason = send_streamed(streaming_app(&[]), &transport, &request).expect_err("refused");
+    assert!(reason.contains(STREAM_SSE), "{reason}");
+    assert!(transport.sent.lock().unwrap().is_empty());
 }

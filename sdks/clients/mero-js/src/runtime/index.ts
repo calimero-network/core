@@ -14,11 +14,18 @@
 
 export {
   DEFAULT_RETRY,
+  LEADER_HEADER,
+  MAX_FOLLOWED_METHODS,
+  MAX_LEADER_HINTS,
+  PROBE_EVERY,
   NodeTransport,
   directoryTransport,
+  LeaderRoute,
+  leaderCall,
   newIdempotencyKey,
   queryString,
   refusal,
+  resendable,
   retryDelayMs,
   routePath,
   sseFrames,

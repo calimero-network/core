@@ -27,6 +27,7 @@ mod apps;
 pub mod cluster_version;
 mod compute;
 mod deployments;
+pub mod effects;
 mod fleet;
 mod orgs;
 mod packages;
@@ -633,6 +634,11 @@ pub struct PackageVersion {
     /// only from `Feature::PinnedLineage`.
     #[serde(default, skip_serializing_if = "calimero_bundle::Lineage::is_free")]
     pub lineage: calimero_bundle::Lineage,
+    /// The origins its served page may also connect to, from its signed manifest
+    /// (`frontend.connect`); left out when empty. A release that declares any is installed
+    /// only from `Feature::FrontendConnect`, so every node's update check counts them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frontend_connect: Vec<String>,
     /// The oldest runtime its signed manifest says it runs on
     /// (`minRuntimeVersion`), kept so placement and the reports judge it
     /// without the `.mpk` ([`crate::runtime`]). Absent in releases recorded
@@ -9461,6 +9467,8 @@ pub struct SystemMachine {
     /// once root's registries may have moved. Local to this process, never
     /// logged or snapshotted: apply reads nothing from it.
     registries_epoch: u64,
+    /// What each applied entry may change for live views ([`effects`]), while anyone watches.
+    pub effects: effects::EffectsTx,
     /// Unit tests only: a machine made with `default()` applies every shard's
     /// commands, so one machine exercises every area's rules; one made with
     /// [`Self::new`] checks its role as a node's does.
@@ -9828,10 +9836,21 @@ impl Machine for SystemMachine {
         // Whatever the entry changes, what was derived from the state goes.
         self.routing.forget();
         match decode_cmd(command) {
-            Ok(cmd) => match self.run(cmd) {
-                Ok(v) => ok(v),
-                Err(e) => err(&e),
-            },
+            Ok(cmd) => {
+                let effect = match &cmd {
+                    SystemCmd::MirrorTenant { org, records, .. } => {
+                        effects::mirror_effect(&self.state, org, records)
+                    }
+                    _ => effects::effect_of(&cmd),
+                };
+                match self.run(cmd) {
+                    Ok(v) => {
+                        self.effects.send(index, effect);
+                        ok(v)
+                    }
+                    Err(e) => err(&e),
+                }
+            }
             Err(e) => {
                 // A feature gate keeps every entry within what each node
                 // applies (`cluster_version`): one that does not decode here
@@ -9873,6 +9892,7 @@ impl Machine for SystemMachine {
         crate::metrics::system_state_bytes(data.len());
         self.routing.forget();
         self.registries_epoch = next_registries_epoch();
+        self.effects.send(self.index, effects::SysEffect::All);
         Ok(())
     }
 }
