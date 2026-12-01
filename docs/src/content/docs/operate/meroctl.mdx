@@ -168,21 +168,35 @@ bundle needs no origin here.
 
 ## cloud
 
-Calimero Cloud's manager API (mdma). Its organizations and clusters take a
-console session (Google sign-in): `cloud login` checks and keeps the session
-token a signed-in console sends, in `{home}/meroctl/cloud.json` (mode `0600`),
-and saves the fresh one the manager sends back on each answer
-(`X-MDMA-Session-Refresh`). No node. The manager (and, for `app publish`, the
+Calimero Cloud's manager API (mdma). It takes one of two credentials, which
+`cloud login` checks and keeps in `{home}/meroctl/cloud.json` (mode `0600`):
+
+- a **console session** (Google sign-in), the token a signed-in console sends;
+  meroctl saves the fresh one the manager sends back on each answer
+  (`X-MDMA-Session-Refresh`);
+- an **organization API key** (`ck_live_…`) for an agent or CI, made with
+  `cloud keys create`. It acts only in its organization and within its scopes,
+  never renews, and is refused (`401`) on a route the manager keeps for a
+  person, such as making keys. `CALIMERO_CLOUD_API_KEY` uses one without
+  `login` and wins over what is saved; nothing is written.
+
+No node. The manager (and, for `app publish`, the
 registry) is called at `/api/...` only; one that serves nothing but
 `/api/v2/...` answers `404`.
 
 | Command | Route | Meaning |
 | --- | --- | --- |
 | `cloud login --token TOKEN [--url URL]` | `GET /api/orgs` | Check and keep the session. `CALIMERO_CLOUD_TOKEN` and `CALIMERO_CLOUD_URL` (default `https://cloud.calimero.network`) work too. |
-| `cloud logout` | | Forget the saved session. |
+| `cloud login --api-key KEY [--url URL]` | `GET /api/clusters` | Check and keep an organization's API key instead (it needs `clusters:read`). |
+| `cloud logout` | | Forget the saved credential. |
+| `cloud keys list [--org ORG]` (`ls`) | `GET /api/orgs/{org}/api-keys` | The organization's live keys (default: your personal one): name, prefix, scopes, creator, last use. Never the secret. |
+| `cloud keys create NAME --scope S[,S...] [--expires-in-days N] [--org ORG]` | `POST /api/orgs/{org}/api-keys` | A new key (an organization admin, with a session), acting as you in that organization only. The secret is in this answer only. `clusters:read` lists the organization's dedicated clusters, `clusters:create` creates them (billed to you, within its quota) and `clusters:scale` adds and removes their nodes (adding only within the node quota); no scope deletes a cluster or reaches the operator's routes. A scope the Cloud does not offer is refused with the list it does. Without `--expires-in-days` (1 to 3650) the key works until revoked. |
+| `cloud keys revoke ID [--org ORG]` | `DELETE /api/orgs/{org}/api-keys/{id}` | Revoke a key: every request with it is refused from now on. |
 | `cloud orgs` | `GET /api/orgs` | Your organizations, the personal one first. |
 | `cloud clusters list` (`ls`) | `GET /api/clusters` | Your dedicated clusters, each with its nodes' `public_url`. |
 | `cloud clusters create NAME --size SIZE [--org ORG] [--region R]` | `POST /api/clusters` | A new dedicated cluster: an organization admin, within quota, with a payment method (`402` otherwise). |
+| `cloud clusters add-nodes CLUSTER [--count N] [--role replica\|job] [--zone Z]` | `POST /api/dedicated/{id}/nodes` | More nodes for a dedicated cluster (its id, or its name, looked up with `GET /api/clusters`), billed per hour as extra nodes. A `job` node runs compute only. Only within the nodes Calimero approved for it (the organization's node quota, `node_quota` in `clusters list`), with a session or an API key (`clusters:scale`): past it the Cloud answers `409`, and more nodes need Calimero's approval. |
+| `cloud clusters remove-node CLUSTER NODE` | `DELETE /api/dedicated/{id}/nodes/{node}` | Remove a node added to the cluster: its app replicas move to the other nodes, then its VM is deleted and its billing stops. A founding node stays (`409`). |
 | `cloud use CLUSTER [--as NAME]` | `GET /api/clusters` | Save the cluster's node as a meroctl node (default: named after the cluster) and make it the default, attested as a real node (no `--allow-mock`). |
 
 ## cloud compute pipeline
