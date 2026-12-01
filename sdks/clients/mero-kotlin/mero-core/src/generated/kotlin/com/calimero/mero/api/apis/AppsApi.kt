@@ -4288,7 +4288,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/pipeline-runs/{run}/export
      * Export a pipeline run&#39;s outputs
-     * The owner and the organization&#39;s members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to &#x60;recipient&#x60; as a file export answers it. However many files, one export of the account&#39;s 30 a minute.  **Who:** signed in (a session or an API key).
+     * The run&#39;s starter, its organization&#39;s owners and the accounts granted it, who also handle the app&#39;s files (&#x60;403 FORBIDDEN&#x60; otherwise). For an ended run: every file its steps made, cached ones included, each with its data key wrapped to &#x60;recipient&#x60; as a file export answers it. However many files, one export of the account&#39;s 30 a minute.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param run 
      * @param exportsExportRunRequest 
@@ -4322,7 +4322,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/pipeline-runs/{run}/export
      * Export a pipeline run&#39;s outputs
-     * The owner and the organization&#39;s members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to &#x60;recipient&#x60; as a file export answers it. However many files, one export of the account&#39;s 30 a minute.  **Who:** signed in (a session or an API key).
+     * The run&#39;s starter, its organization&#39;s owners and the accounts granted it, who also handle the app&#39;s files (&#x60;403 FORBIDDEN&#x60; otherwise). For an ended run: every file its steps made, cached ones included, each with its data key wrapped to &#x60;recipient&#x60; as a file export answers it. However many files, one export of the account&#39;s 30 a minute.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param run 
      * @param exportsExportRunRequest 

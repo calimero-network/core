@@ -436,7 +436,7 @@ A step's `reason` is cut at 512 bytes and holds no control character, in the run
 A reader who does not handle the app's files (a granted account on an `anyone` app) gets the output file ids and no size, hash or result, as master does.
 
 The view rule needs no cluster version, since it changes no replicated data: the node that serves the request applies it to the leader's answer.
-`GET /apps/{app}/pipeline-runs/{run}`, the list, the events stream and the receipt (`403` for a caller who does not read the run in full) all follow it.
+`GET /apps/{app}/pipeline-runs/{run}`, the list, the events stream, the receipt and the whole-run export (`POST /apps/{app}/pipeline-runs/{run}/export`, `403` for a caller who does not read the run in full) all follow it; the export's files are those of the run the caller reads, so they need no second private-file check.
 A retry (`403`) is the starter's and the organization owners' alone, since it starts a run on the original's inputs: a granted reader reads a run and does not act on it.
 A pipeline step's compute run (`<run>.<step>.<index>`) is the pipeline run's data too: in `GET /apps/{app}/runs/{run}` and `GET /apps/{app}/runs` a caller who does not read its pipeline run (or whose pipeline run's record is dropped, unless an owner) sees its state and start time, with no input or output, hash, fuel, usage, attempt, progress or failure text.
 The app's leader judges that one, so on a leader of an earlier release it applies once the leader is upgraded.
@@ -473,7 +473,7 @@ A run's view shows the `result` and `results` of the steps it hands out only, as
 Steps still read held files as inputs inside the run.
 An output leaves the cluster sealed to a key its requester holds: `POST /apps/{app}/files/{id}/export { recipient }` (an X25519 public key, 64 hex) answers `{ app, id, size, sha256, segments, ephemeral, wrapped }`, the file's data key wrapped to `recipient`, and the segments come from `GET /apps/{app}/files/{id}/segments/{k}`.
 The client checks every segment against the list and the plaintext's size and SHA-256 before it accepts the file (`meroctl cloud compute pipeline download` writes `<target>.part` and moves it into place only then).
-`POST /apps/{app}/pipeline-runs/{run}/export { recipient }` answers `{ files }`, one such entry for every file an ended run's steps made, cached ones included (`409 RUN_NOT_ENDED` before the run ends); it takes the caller who may read the run and handles the app's files.
+`POST /apps/{app}/pipeline-runs/{run}/export { recipient }` answers `{ files }`, one such entry for every file an ended run's steps made, cached ones included (`409 RUN_NOT_ENDED` before the run ends); it takes the caller who reads the run in full ([Pipeline run access](#pipeline-run-access)) and handles the app's files.
 An account may export 30 times a minute per node (`429 TOO_MANY_EXPORTS`); a run export is one of them however many files it answers, so downloading or verifying a run is one export.
 `meroctl cloud compute pipeline download` and `receipt --verify` use it, and against a node of a release without the route export each file on its own.
 

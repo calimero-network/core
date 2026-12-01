@@ -871,7 +871,7 @@ export interface paths {
         put?: never;
         /**
          * Export a pipeline run's outputs
-         * @description The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+         * @description The run's starter, its organization's owners and the accounts granted it, who also handle the app's files (`403 FORBIDDEN` otherwise). For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
          *
          *     **Who:** signed in (a session or an API key).
          */
