@@ -427,4 +427,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         )
         .route("/apps/{app}/files/{id}/export", post(exports::export))
         .route("/apps/{app}/files/{id}/segments/{k}", get(exports::segment))
+        .route(
+            "/apps/{app}/pipeline-runs/{run}/export",
+            post(exports::export_run),
+        )
 }

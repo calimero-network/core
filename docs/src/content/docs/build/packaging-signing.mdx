@@ -294,6 +294,15 @@ detail.
    this release (`409 CLUSTER_NOT_UPGRADED`). `meroctl package pipelines PACKAGE`
    prints what a version registered.
 
+   A release may ship only pipelines: `meroctl app pack --pipeline daily.yaml` with no `--wasm`, `--compute` or DIR.
+   It has no `self` module, so every step names a module (`MISSING_MODULE` otherwise), and its apps only run those pipelines.
+
+   A release may also ship recipes: pipeline files kept for others to start from.
+   `--recipe daily.yaml` (repeatable) packs each file as `recipes/<name>.yaml`, and the manifest lists it under `recipes` (at most 32 per package, each at most 64 KiB), signed and digest-checked like every artifact.
+   The node never compiles or resolves a recipe at install, so one may name modules that are not installed; a recipe that is not UTF-8 text, or whose bytes differ from the signed hash, refuses the release.
+   `GET /packages/{package}/{version}/recipes` answers each recipe's `hash` and `source` by name, from a listing the node keeps at install.
+   A node before recipes verifies the manifest (the signature covers `recipes`) and ignores the field.
+
 4. **Install it.**
 
    A real cluster installs releases from its operator's registry
@@ -340,6 +349,7 @@ header = "authorization"
 format = "Bearer {}"
 description = "NEAR AI Cloud API key"
 required = true
+stream = { text = "/choices/0/delta/content" }
 ```
 
 An app that depends on it opts in by name:

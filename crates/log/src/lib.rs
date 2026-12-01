@@ -598,6 +598,13 @@ impl<M: Machine> Group<M> {
         }
     }
 
+    /// Whether this group's leader may serve strong reads from a lease
+    /// ([`Group::set_read_lease`]), as last set.
+    #[must_use]
+    pub fn read_lease(&self) -> bool {
+        self.reopen.read_lease.load(Ordering::Acquire)
+    }
+
     /// This node's leadership as its Raft core holds it now: whether it leads, its term, its
     /// commit index and the log index of its effective membership. Asks the local core, no
     /// round to the followers.

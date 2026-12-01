@@ -628,28 +628,30 @@ fn bytes_past_the_runs_mib_are_a_typed_error() {
     assert_eq!(t.as_("owner").view("len", json!({})).unwrap(), json!(0));
 }
 
-/// Within the run's 1 MiB, a value whose log entry (JSON, values in base64) passes the
-/// log's 1 MiB is refused as a node refuses it: `HostDenied`, nothing kept.
+/// Within the run's 1 MiB, a call whose log entry (its arguments and its writes, as CBOR)
+/// passes the log's 1 MiB is refused as a node refuses it: `HostDenied`, nothing kept.
+/// A value alone cannot pass it, so the value travels in the arguments too.
 #[test]
 fn a_run_whose_log_entry_passes_the_cap_is_host_denied() {
     let mut t = app();
     let e = t
         .as_("owner")
-        .call("fillQuiet", json!({ "n": 1, "size": 900 * 1024 }))
+        .call("put", json!({ "key": "big", "value": "x".repeat(524_200) }))
         .unwrap_err();
     assert_eq!(
         e,
         Failure::Trap(calimero_sdk::testing::TrapKind::HostDenied)
     );
     assert_eq!(
-        t.as_("owner")
-            .view("get", json!({ "key": "quiet-0" }))
-            .unwrap(),
+        t.as_("owner").view("get", json!({ "key": "big" })).unwrap(),
         json!(null)
     );
-    // Its encoding within the cap, the same kind of write commits.
+    // Its entry within the cap, the same kind of write commits.
     t.as_("owner")
-        .call("fillQuiet", json!({ "n": 1, "size": 600 * 1024 }))
+        .call(
+            "put",
+            json!({ "key": "big", "value": "x".repeat(400 * 1024) }),
+        )
         .unwrap();
 }
 

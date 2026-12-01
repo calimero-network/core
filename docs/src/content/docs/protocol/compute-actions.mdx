@@ -297,6 +297,11 @@ A record 1.0.0-rc.19 wrote, with the per-run data inline, is still read.
 **Modules.** A step may run a compute method of another package (`module: <package>[@<version>]`), pinned to the release resolved at install, so a newer release of the module changes nothing until the pipeline's own package is released again; uninstalling a pinned release is `409 MODULE_IN_USE`.
 The step runs under the app's owner, payer and file keys; only the compute component and its caps are the module's.
 
+**Pipelines only.** A package may ship pipeline files and no WASM at all: no app component and no compute component.
+It has no `self` module, so every step (or the pipeline) must name a module, and a step that names none is `MISSING_MODULE` at install; a module that is not installed is `UNKNOWN_MODULE`.
+Such a release is recorded as a compute-only one whose single part is its own `.mpk`, so an app of it has nothing to call, view or tick, answers no ABI, and runs its pipelines in the pinned modules.
+A package with an app component and pipelines but no compute component is held to the same rule.
+
 ### Fan-out
 
 `forEach: inputs.x` makes one item per file of that input, `forEach: <step>.outputs` one per output file of that step in item order, and `forEach: <step>.results` one per result of that fan-out step (each a JSON value).
@@ -444,7 +449,10 @@ A run's view shows the `result` and `results` of the steps it hands out only, as
 Steps still read held files as inputs inside the run.
 An output leaves the cluster over its requester's attested sealed channel: `POST /apps/{app}/files/{id}/export` (no body) answers `{ app, id, size, sha256, segments }`, and the segments, the file's bytes, come from `GET /apps/{app}/files/{id}/segments/{k}`.
 The client checks the segment list against the id, every segment against its hash, and the size and SHA-256 at the end before it accepts the file (`meroctl cloud compute pipeline download` writes `<target>.part` and moves it into place only then).
-An account may export 30 times a minute per node (`429 TOO_MANY_EXPORTS`). Someone else exports only with an [export grant](/protocol/blobs/#export-grants) one of the app's runs made for them.
+`POST /apps/{app}/pipeline-runs/{run}/export` (no body) answers `{ files }`, one such record for every file an ended run's steps made, cached ones included (`409 RUN_NOT_ENDED` before the run ends); it takes the caller who may read the run and handles the app's files.
+An account may export 30 times a minute per node (`429 TOO_MANY_EXPORTS`); a run export is one of them however many files it answers, so downloading or verifying a run is one export.
+`meroctl cloud compute pipeline download` and `receipt --verify` use it, and against a node of a release without the route export each file on its own.
+Someone else exports only with an [export grant](/protocol/blobs/#export-grants) one of the app's runs made for them.
 
 ## Usage and billing
 
@@ -572,7 +580,7 @@ A node registered as a replica becomes a learner only after it attests its trans
 #### The job node process
 
 `merod run --job-node` calls `run_job(JobConfig)`: no store, K_c, KMS, Raft or system group.
-It serves `/health`, `/attestation` and `GET /job/load` (`{ running, capacity }`; capacity is `--job-slots`, default `RUNS_PER_JOB_NODE`).
+It serves `/health`, `/attestation` and `GET /job/load` (`{ running, capacity }`; capacity is `--job-slots`, default `RUNS_PER_JOB_NODE`; a signature the cluster identity made for this node is checked, `403 BAD_SIGNATURE` if it is wrong; a request without one is still answered, until a later release requires it).
 `/attestation` answers only `purpose=jobs`; any other purpose, or none, is `404`.
 Its Ed25519 job key is made in memory at start.
 

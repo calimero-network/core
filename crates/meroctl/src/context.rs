@@ -199,11 +199,12 @@ pub enum ContextCmd {
     Origins(InstanceOriginsCmd),
 }
 
-/// A `--grant`: `org`, `anyone`, `team:<TEAM>`, `account:<ACCOUNT>[=<SCOPE JSON>]`.
+/// A `--grant`: `org`, `anyone`, `site`, `team:<TEAM>`, `account:<ACCOUNT>[=<SCOPE JSON>]`.
 fn parse_grant(spec: &str) -> Result<Grant, String> {
     match spec {
         "org" => return Ok(Grant::Org),
         "anyone" => return Ok(Grant::Anyone),
+        "site" => return Ok(Grant::Site),
         _ => {}
     }
     if let Some(team) = spec.strip_prefix("team:") {
@@ -212,7 +213,9 @@ fn parse_grant(spec: &str) -> Result<Grant, String> {
         });
     }
     let Some(rest) = spec.strip_prefix("account:") else {
-        return Err("a grant is org, anyone, team:<TEAM> or account:<ACCOUNT>[=<SCOPE>]".into());
+        return Err(
+            "a grant is org, anyone, site, team:<TEAM> or account:<ACCOUNT>[=<SCOPE>]".into(),
+        );
     };
     let (account, scope) = match rest.split_once('=') {
         Some((account, scope)) => (

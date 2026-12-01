@@ -41,6 +41,13 @@ export interface Item {
   status: Status;
 }
 
+/** The app type `Json`. */
+export type Json =
+  | null
+  | string
+  | Json[]
+  | { [key: string]: Json };
+
 /** The app type `Marker`. */
 export type Marker = null;
 
@@ -131,8 +138,8 @@ export interface EverythingArgs {
   names: string[];
   pair: [number, string];
   digest: number[];
-  scores: Record<string, number>;
-  byId: Record<string, string>;
+  scores: { [key: string]: number };
+  byId: { [key: string]: string };
   unique: string[];
   item: Item;
   page: Page<Item>;
@@ -170,6 +177,7 @@ export interface ShapesArgs {
   tree: Tree;
   expr: Expr;
   choice: Choice<Item>;
+  json: Json;
 }
 
 /** The arguments of `wipe`. */

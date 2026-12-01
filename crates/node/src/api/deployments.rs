@@ -58,7 +58,7 @@ async fn judged(
 /// Refused `403` once the cluster's owner grants its deployers: the
 /// operator no longer may.
 async fn operator_grants_deployers(node: &Node) -> Result<(), ApiError> {
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     if node.sys(|s| s.deployers_owner().is_some()) {
         return Err(ApiError::forbidden(
             "this cluster's owner grants its deployers, not its operator",
@@ -73,7 +73,7 @@ async fn operator_grants_deployers(node: &Node) -> Result<(), ApiError> {
 async fn owner_granting(node: &Node, headers: &HeaderMap) -> Result<Principal, ApiError> {
     let p = holder(node, headers).await?;
     let account = p.account()?;
-    let _caught_up = node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let judged = judged(node, &account, None, &[]).await;
     node.sys(|s| match s.deployers_owner() {
         None => Err(ApiError::forbidden(
@@ -161,7 +161,7 @@ async fn ops_deployments_granted(
 ) -> ApiResult {
     operator(&node, &headers)?;
     let body = ops_proof_body(&body)?;
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     if node.sys(|s| s.governance().deployments == Deployments::Granted) {
         return Err(ApiError::conflict(
             "this cluster's deployments are granted already",
@@ -188,7 +188,7 @@ async fn ops_cluster_owner(
     Json(body): Json<ClusterOwnerBody>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| {
         if s.governance().deployers != Deployers::Owner {
             return Err(ApiError::conflict(
@@ -309,7 +309,7 @@ async fn deployer_list(
             ));
         }
     } else {
-        let _caught_up = node.sys_fresh().await;
+        crate::node::require_caught_up(node.sys_fresh().await)?;
     }
     Ok(Json(node.sys(|s| {
         let g = s.governance();
@@ -370,7 +370,7 @@ pub(super) struct OfferBody {
 async fn managed_deployment(node: &Node, p: &Principal, id: &str) -> Result<Deployment, ApiError> {
     let account = p.account()?;
     let account = account.as_str();
-    let _caught_up = node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let judged = judged(node, account, Some(id), &[]).await;
     node.sys(|s| {
         let d = s
@@ -651,7 +651,7 @@ async fn deployment_create(
     deployment_name_fits(&body.name).map_err(malformed)?;
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    let _caught_up = node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let standings = node
         .deployment_standings(&[&account], None, &[&body.owner])
         .await;
@@ -885,7 +885,7 @@ async fn deployment_transfer_accept(
     let account = p.account()?;
     node.require_features(&[crate::system::cluster_version::Feature::DeploymentTransfer])
         .await?;
-    let _caught_up = node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let at = now_secs();
     let standings = node
         .deployment_standings(&[&account], Some(&id), &[&body.to])
@@ -961,7 +961,7 @@ async fn deployment_transfer_cancel(
     let account = p.account()?;
     node.require_features(&[crate::system::cluster_version::Feature::DeploymentTransfer])
         .await?;
-    let _caught_up = node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
     let judged = crate::system::SystemState::judged_orgs(standings.clone());
     node.sys(|s| {

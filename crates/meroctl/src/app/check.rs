@@ -252,6 +252,32 @@ struct AtHand<'a> {
     env: Option<&'a Env>,
 }
 
+/// A release as the node's capability card describes it. The card's fields are the signed
+/// manifest's (`capability_card`); the origins its page may connect to ride on the card,
+/// where the manifest rebuilt here has no frontend to carry them.
+fn card_release(card: &calimero_client::types::CapabilityCard) -> eyre::Result<Read> {
+    let mut manifest = json!({
+        "version": "1.0",
+        "package": card.package,
+        "appVersion": card.version,
+        "minRuntimeVersion": "0.0.0",
+        "outbound": card.outbound,
+    });
+    for (key, value) in [("secrets", &card.secrets), ("uses", &card.uses)] {
+        if !value.is_null() {
+            manifest[key] = value.clone();
+        }
+    }
+    let manifest: BundleManifest = serde_json::from_value(manifest)?;
+    let abi = (!card.abi.is_null()).then_some(&card.abi);
+    let mut release = Release::new(&manifest, &card.signer, abi);
+    release.connect = card.connect.iter().flatten().cloned().collect();
+    Ok(Read {
+        release,
+        uses: manifest.uses.clone().unwrap_or_default(),
+    })
+}
+
 impl AtHand<'_> {
     /// Release `version` of `package` from the node's card of it.
     async fn on_node(
@@ -269,26 +295,7 @@ impl AtHand<'_> {
             .capabilities(package, version, service)
             .await
             .wrap_err_with(|| format!("reading {package}@{version} from the node"))?;
-        // The card's fields are the signed manifest's (`capability_card`).
-        let mut manifest = json!({
-            "version": "1.0",
-            "package": card.package,
-            "appVersion": card.version,
-            "minRuntimeVersion": "0.0.0",
-            "outbound": card.outbound,
-        });
-        for (key, value) in [("secrets", &card.secrets), ("uses", &card.uses)] {
-            if !value.is_null() {
-                manifest[key] = value.clone();
-            }
-        }
-        let manifest: BundleManifest = serde_json::from_value(manifest)
-            .wrap_err_with(|| format!("{package}@{version}'s card does not read"))?;
-        let abi = (!card.abi.is_null()).then_some(&card.abi);
-        Ok(Read {
-            release: Release::new(&manifest, &card.signer, abi),
-            uses: manifest.uses.clone().unwrap_or_default(),
-        })
+        card_release(&card).wrap_err_with(|| format!("{package}@{version}'s card does not read"))
     }
 
     async fn release(&self, package: &str, version: &str) -> eyre::Result<Read> {
@@ -855,5 +862,28 @@ mod tests {
         assert!(against_is_file("dist/notes-1.3.0.mpk"));
         assert!(against_is_file("prev.MPK"));
         assert!(!against_is_file("1.3.0"));
+    }
+
+    /// A release read from the node's card keeps the origins its page may connect to, so
+    /// a candidate with the same origins is not reported as adding them.
+    #[test]
+    fn a_release_from_the_nodes_card_keeps_its_page_origins() {
+        let card = calimero_client::types::CapabilityCard {
+            package: "com.example.notes".into(),
+            version: "1.0.0".into(),
+            signer: "did:key:z6Mk".into(),
+            connect: Some(vec!["https://models.example.com".into()]),
+            ..Default::default()
+        };
+        let installed = card_release(&card).unwrap().release;
+        // The candidate as its `.mpk` reads: the same origins, from its manifest's frontend.
+        let candidate = Release {
+            version: "1.0.1".into(),
+            connect: ["https://models.example.com".to_owned()].into(),
+            ..installed.clone()
+        };
+        let c = classify(&Unit::of(installed), &Unit::of(candidate));
+        assert_eq!(c.class, Class::Green, "{c:?}");
+        assert!(c.egress.added.is_empty(), "{c:?}");
     }
 }

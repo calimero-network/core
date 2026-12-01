@@ -186,6 +186,33 @@ A credential that cannot be valid costs no round (`api::credential`, D4): an API
 token its issuer did not sign; a missing key waits (`sys_until`) only when the round did not catch
 up.
 
+### Rounds of several groups
+
+(`Node::leader_index`, `node/read_index.rs`; `led_read_index`; `internal/read-index`.)
+
+With the control plane sharded, a request's access check takes a read index of root and of its
+session group (`api::credential` runs the two rounds at once), or of root and its organization's
+tenant group (`Node::org_fresh_from`). Each group has its own `ReadRounds` on each node.
+A node that does not lead a group asks its leader. Every round of every group used to be its own
+sealed request (`internal/system/index`, `internal/session/index`, `internal/tenant/index`). Now a
+round's request is queued for the leader's address. While no request to that leader is in flight,
+the queue goes at once as one `internal/read-index` naming every group in it, at most
+`MAX_READ_INDEXES`. Requests that arrive while one is in flight go together as the next.
+A queue of one still goes by the group's own route.
+A peer without `internal/read-index` (a release before it, through a rollout) answers `404`. The
+queue is then asked group by group, and so is that peer for `NO_BATCH_FOR`.
+The leader answers each group from a round of that group begun after the request arrived, so each
+index is as fresh as a request of its own would have named.
+A group's leader also shares its rounds with the peers asking it (`led_read_index`, behind the
+three per-group routes and `internal/read-index`), as `internal/app/index` does. Peers that ask
+together, and this node's own callers, take one confirmation.
+A node whose metrics say it does not lead answers from a round of its own before joining
+(`NotLeader` at once), so two nodes never wait on each other's rounds.
+`Node::leader_index_counts` counts the requests, the groups they asked for, and the groups no index
+came back for.
+Regressions: `read_indexes::a_follower_asks_one_leader_about_several_groups_in_one_request`,
+`read_indexes::a_peer_without_the_route_is_asked_group_by_group`.
+
 ### Strong views share their rounds
 
 (`Node::app_read_round`, `Node::app_round`, `ReadRounds::round`.)
@@ -198,6 +225,12 @@ the system group's: a view takes the answer of a round begun after it arrived, n
 under way (that round could predate a write the view must see), so it stays linearizable.
 A leader answering `internal/app/index` shares its rounds the same way, across the replicas
 asking.
+A replica that does not lead answers `internal/app/index` `421` before it joins its rounds: in a
+leadership change two replicas can each believe the other leads, and each one's round, forwarded
+to the other, would wait on the other's round until the forward's timeout (5 s). The test hook
+`testing::mislead_read_rounds` makes two replicas do that, and their strong views still answer
+within `read_wait` (`strong_reads::replicas_forwarding_rounds_to_each_other_answer_within_read_wait`;
+5.3 s without the early `421`).
 Without a lease (below), every view waits for a round of its own or one it joined.
 `Node::app_read_rounds` counts the rounds; with 32 strong views sent together, through the leader
 or through a follower, they are fewer than 32 (`strong_reads::strong_views_sent_together_share_read_index_rounds`;
@@ -233,7 +266,10 @@ Two things it rests on, and how each is kept:
   leases on only while every registered node reports `tsc`
   (`/sys/devices/system/clocksource/clocksource0/current_clocksource`, asked through
   `internal/clock` every minute; a node that does not answer counts as not `tsc`); `on` and `off`
-  decide for the operator.
+  decide for the operator. With one node on `kvm-clock`, no app group on any node leases, and once
+  it reports `tsc` every group does within the next ask
+  (`strong_reads::one_node_off_tsc_keeps_every_app_group_from_a_read_lease_until_it_reports_tsc`,
+  each node's clock set by `testing::report_clock_source`).
 
 It turns on once the logged cluster version brings `appReadLease` (every node then answers
 `internal/clock`; `Node::app_read_lease_now`, applied as each app group starts and on every

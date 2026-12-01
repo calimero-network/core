@@ -605,6 +605,26 @@ enum Action {
     },
 }
 
+impl Action {
+    /// The organization whose own state the action's checks read, if any.
+    fn org_read(&self) -> Option<&str> {
+        match self {
+            Self::Org(a) => Some(a.org()),
+            Self::UpdatePolicy { org, .. } => Some(org),
+            Self::Updates { org } => org.as_deref(),
+            Self::Release {
+                scope: ReleaseScope::Org { org },
+                ..
+            }
+            | Self::Outbound {
+                scope: ReleaseScope::Org { org },
+                ..
+            } => Some(org),
+            _ => None,
+        }
+    }
+}
+
 /// What a release request changes.
 #[derive(Clone, Debug)]
 enum ReleaseChange {
@@ -834,7 +854,7 @@ async fn release_facts(
         return Ok(f);
     }
     let mpk = node.release_mpk(package, v).await?;
-    let (bundle, wasm) = crate::packages::verify(mpk).await?;
+    let (bundle, wasm, _recipes) = crate::packages::verify(mpk).await?;
     Ok(remember(node, &v.mpk, &bundle, &wasm))
 }
 
@@ -3655,6 +3675,9 @@ async fn approve(node: &Arc<Node>, id: &str, body: &[u8]) -> Result<Value, ApiEr
         ));
     }
     let (sys_index, _caught_up) = node.sys_fresh_index().await;
+    // The facts the page counted live in the organization's own group: a stale page is
+    // judged on it as of now, not on a replica that has not applied the latest change.
+    node.require_fresh(req.action.org_read()).await?;
     still_current(node, &req)?;
     let req = with_chosen_org(node, req, body.org)?;
     let confirmed = body.confirm.is_some();
@@ -3808,6 +3831,7 @@ async fn act(
                 consent(node, &p, &account_subject, "__create_org", &args, confirm).await?;
             let Json(v) = create_org(
                 node,
+                None,
                 req.account.clone(),
                 name.clone(),
                 None,

@@ -588,23 +588,69 @@ pub struct TickEntry {
     pub outcome: Outcome,
 }
 
-/// The entry format this release writes, and the newest it reads ([`entry_format`]).
-/// Format 1 is every entry logged so far, which carries no marker. A change to what an entry
-/// holds that a replica on the release before cannot apply as the leader meant it (a field it
-/// would ignore, a meaning that changes) raises it; the release that raises it keeps applying
-/// format 1, and writes the new format only once every replica of the group reads it.
-pub const ENTRY_FORMAT: u32 = 1;
+/// The entry format this release writes, and the only one it reads ([`entry_format`]).
+/// Format 1 was JSON; format 2 is CBOR (`crate::stored::entry`) after a one-byte marker, a hard
+/// cutover: a format 1 entry stops the group, as any format this release does not read does. A
+/// change to what an entry holds that a replica on the release before cannot apply as the
+/// leader meant it raises it, as a gated rollout or a declared cutover
+/// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions)).
+pub const ENTRY_FORMAT: u32 = 2;
+// The marker is one byte: a CBOR unsigned integer below 24.
+const _: () = assert!(ENTRY_FORMAT < 24);
 
-/// The format of a component entry: `{"v":N,` as the start of an entry marks format `N` (the
-/// writer puts the marker first, so a replica reads it without decoding the entry); no marker
-/// is format 1; `None` for a marker that is not a number.
+/// The format of a component entry, read from its first byte without decoding the entry: a
+/// CBOR entry starts with its format, a CBOR unsigned integer below 24; a JSON one (format 1)
+/// with `{`, where `{"v":N,` marked format `N`. `None` for anything else.
 #[must_use]
 pub fn entry_format(command: &[u8]) -> Option<u32> {
-    let Some(rest) = command.strip_prefix(b"{\"v\":") else {
-        return Some(1);
-    };
-    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-    std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()
+    match *command.first()? {
+        n @ 0..=23 => Some(u32::from(n)),
+        b'{' => {
+            let Some(rest) = command.strip_prefix(b"{\"v\":") else {
+                return Some(1);
+            };
+            let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+            std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+/// A component log entry as the bytes it is logged as: the [`ENTRY_FORMAT`] marker, then the
+/// command as CBOR.
+///
+/// Every field of a `ComponentCmd` is a string, an integer, a boolean, a JSON value, bytes,
+/// or a list, option or string- or integer-keyed map of those, none of which holds a NaN (a
+/// JSON value cannot), so it always encodes. The fallback this replaces (`unwrap_or_default`)
+/// would have logged an empty entry that every replica skips as undecodable, losing the
+/// command without a trace.
+#[must_use]
+pub fn encode_entry(cmd: &ComponentCmd) -> Vec<u8> {
+    // SAFETY: guaranteed by the shape stated above.
+    let body = crate::stored::entry(cmd).expect("a component log entry always encodes");
+    let mut out = Vec::with_capacity(1 + body.len());
+    out.push(ENTRY_FORMAT as u8);
+    out.extend_from_slice(&body);
+    out
+}
+
+/// The command of an entry of this release's [`ENTRY_FORMAT`]; `None` for any other entry.
+fn entry_body(command: &[u8]) -> Option<&[u8]> {
+    (entry_format(command) == Some(ENTRY_FORMAT)).then(|| &command[1..])
+}
+
+/// The command a component log entry holds.
+///
+/// # Errors
+/// When it is not an entry of [`ENTRY_FORMAT`], or does not decode.
+pub fn decode_entry(command: &[u8]) -> Result<ComponentCmd, calimero_cbor::Error> {
+    let body = entry_body(command).ok_or_else(|| {
+        calimero_cbor::Error::Custom(format!(
+            "an entry of format {:?}, not {ENTRY_FORMAT}",
+            entry_format(command)
+        ))
+    })?;
+    crate::stored::read(body)
 }
 
 /// A component app's entries. Their `op` names are not a wasmer app's
@@ -776,11 +822,12 @@ impl ComponentCmd {
     #[must_use]
     pub fn is_init(command: &[u8]) -> bool {
         #[derive(Deserialize)]
-        struct Op<'a> {
-            #[serde(borrow)]
-            op: &'a str,
+        struct Op {
+            op: String,
         }
-        serde_json::from_slice::<Op<'_>>(command).is_ok_and(|o| o.op == "componentInit")
+        entry_body(command)
+            .and_then(|b| crate::stored::read::<Op>(b).ok())
+            .is_some_and(|o| o.op == "componentInit")
     }
 
     /// Whether `command` is any component entry: before the group's state names an
@@ -789,24 +836,13 @@ impl ComponentCmd {
     #[must_use]
     pub fn is_component(command: &[u8]) -> bool {
         #[derive(Deserialize)]
-        struct Op<'a> {
-            #[serde(borrow)]
-            op: &'a str,
+        struct Op {
+            op: String,
         }
-        serde_json::from_slice::<Op<'_>>(command).is_ok_and(|o| o.op.starts_with("component"))
+        entry_body(command)
+            .and_then(|b| crate::stored::read::<Op>(b).ok())
+            .is_some_and(|o| o.op.starts_with("component"))
     }
-}
-
-/// A component log entry as the bytes it is logged as.
-///
-/// Every field of a `ComponentCmd` is a string, an integer, a boolean, a JSON value, bytes,
-/// or a list, option or string- or integer-keyed map of those, which serde_json always
-/// writes. The fallback this replaces (`unwrap_or_default`) would have logged an empty
-/// entry that every replica skips as undecodable, losing the command without a trace.
-#[must_use]
-pub fn entry_json(cmd: &ComponentCmd) -> Vec<u8> {
-    // SAFETY: guaranteed by the shape stated above.
-    serde_json::to_vec(cmd).expect("a component log entry always serializes")
 }
 
 /// What `apply` answers for a component's entry.
@@ -873,7 +909,7 @@ const IDEM_ROWS: idempotency::Rows = idempotency::Rows {
 
 /// `(expires_ms, index)` of a stored component record.
 fn stamps(raw: &[u8]) -> Option<(u64, u64)> {
-    serde_json::from_slice::<IdemRecord>(raw)
+    crate::stored::read::<IdemRecord>(raw)
         .ok()
         .map(|r| (r.expires_ms, r.applied.index))
 }
@@ -1171,7 +1207,7 @@ impl AppMachine {
             .kv
             .group()?
             .get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
-        serde_json::from_slice::<IdemRecord>(&raw)
+        crate::stored::read::<IdemRecord>(&raw)
             .ok()
             .map(|r| r.applied)
     }
@@ -1196,7 +1232,7 @@ impl AppMachine {
             .kv
             .group()?
             .get_hidden(rows::CACT, &action::action_key(id))?;
-        serde_json::from_slice(&raw).ok()
+        crate::stored::read(&raw).ok()
     }
 
     /// Days a pipeline run's final outputs are held after it ends.
@@ -1259,7 +1295,7 @@ impl AppMachine {
             .kv
             .group()?
             .get_hidden(rows::COUT, &xcall::outbox_key(seq))?;
-        serde_json::from_slice(&raw).ok()
+        crate::stored::read(&raw).ok()
     }
 
     /// The app's dead letters, oldest first.
@@ -1271,7 +1307,7 @@ impl AppMachine {
         };
         (h.dead_first..h.dead_next)
             .filter_map(|n| group.get_hidden(rows::CDEAD, &xcall::dead_key(n)))
-            .filter_map(|raw| serde_json::from_slice(&raw).ok())
+            .filter_map(|raw| crate::stored::read(&raw).ok())
             .collect()
     }
 
@@ -1350,6 +1386,11 @@ impl AppMachine {
                 }
                 deltas.retain(|_, d| *d != 0);
                 c.blobs.count(tx, &deltas, ts_ms);
+                if self.changes_tx.receiver_count() > 0 {
+                    // Sent with the entry's other changes once it applied (`AppMachine::apply`).
+                    self.changed_keys
+                        .extend(outcome.diff.iter().map(|w| w.key.0.clone()));
+                }
             }
             self.apply_run_changes(tx, ts_ms, starter, outcome);
             self.note_touched(index, touched);
@@ -1424,7 +1465,7 @@ impl AppMachine {
             applied: applied.clone(),
             expires_ms: ts_ms.saturating_add(idempotency::ttl_ms(class)),
         };
-        match serde_json::to_vec(&record) {
+        match crate::stored::row(&record) {
             Ok(v) => idempotency::record(
                 tx,
                 &IDEM_ROWS,
@@ -1524,7 +1565,7 @@ impl AppMachine {
         // An entry a later release wrote in a newer format is not applied in part: it answers
         // as a malformed one does (the same on every replica of this release), and says why.
         match entry_format(command) {
-            Some(format) if format <= ENTRY_FORMAT => {}
+            Some(ENTRY_FORMAT) => {}
             format => {
                 // Applied as a no-op, it would leave this replica on a state the
                 // replicas that read it no longer have: the group stops instead.
@@ -1538,15 +1579,17 @@ impl AppMachine {
                 tx.fail(format_args!(
                     "app entry {index} is in format {format:?}, which this release does not read"
                 ));
-                let detail = format.map_or_else(
-                    || "entry format marker is not a number".to_owned(),
-                    |f| {
-                        format!(
-                            "entry format {f}, which a later release wrote; this release \
-                             reads entry formats up to {ENTRY_FORMAT}"
-                        )
-                    },
-                );
+                let detail = match format {
+                    None => "entry format marker is not a number".to_owned(),
+                    Some(f) if f > ENTRY_FORMAT => format!(
+                        "entry format {f}, which a later release wrote; this release reads \
+                         entry format {ENTRY_FORMAT}"
+                    ),
+                    Some(f) => format!(
+                        "entry format {f}, from before a hard cutover (format {ENTRY_FORMAT}: \
+                         CBOR entries); this release reads entry format {ENTRY_FORMAT}"
+                    ),
+                };
                 return crate::app::applied_bytes(
                     index,
                     &Applied {
@@ -1563,7 +1606,7 @@ impl AppMachine {
         }
         // The state this entry applies on, before it writes anything.
         let digest_before = tx.digest();
-        let cmd = serde_json::from_slice::<ComponentCmd>(command);
+        let cmd = decode_entry(command);
         let entry_ts_ms = match &cmd {
             Ok(ComponentCmd::Init { ts_ms, .. }) => Some(*ts_ms),
             Ok(ComponentCmd::Call(call)) => Some(call.ts_ms),
@@ -1881,11 +1924,11 @@ impl AppMachine {
                 // every entry within what each replica applies, so one this replica cannot
                 // decode was written by a later release. Skipped, it would leave this replica
                 // on a state the others no longer have: the group stops on it instead.
-                // The log names the error, never its words: serde_json quotes the entry
-                // (a call's arguments), and this line, and the group's stop reason built
+                // The log names the error, never its words: a decoder's words can quote the
+                // entry (a call's arguments), and this line, and the group's stop reason built
                 // from `fail`, reach the operator.
                 let n = crate::metrics::undecodable_entry(crate::metrics::LogKind::App);
-                let named = crate::log_safe::serde(&e);
+                let named = crate::log_safe::cbor(&e);
                 error!(index, error_kind = %named, undecodable = n,
                     "an app entry this node cannot decode: the group stops here; run a release that reads it");
                 tx.fail(format_args!("app entry {index} does not decode: {named}"));
@@ -1929,12 +1972,12 @@ fn decode_in<T: serde::de::DeserializeOwned>(
     family: u8,
     raw: &[u8],
 ) -> Option<T> {
-    match serde_json::from_slice(raw) {
+    match crate::stored::read(raw) {
         Ok(v) => Some(v),
         Err(e) => {
             tx.fail(format_args!(
                 "a row of family {family} does not decode: {}",
-                crate::log_safe::serde(&e)
+                crate::log_safe::cbor(&e)
             ));
             None
         }
@@ -1965,9 +2008,9 @@ pub(crate) fn parse_hex32(id: &str) -> Option<[u8; 32]> {
     (hex::encode(raw) == id).then_some(raw)
 }
 
-/// A hidden row of `family` read as JSON; none when absent. One that cannot be read
+/// A hidden row of `family` read (`crate::stored::read`); none when absent. One that cannot be read
 /// or decoded fails the batch (see `decode_in`).
-pub(crate) fn get_json<T: serde::de::DeserializeOwned>(
+pub(crate) fn get_row<T: serde::de::DeserializeOwned>(
     tx: &StateTx<'_>,
     family: u8,
     key: &str,
@@ -1975,9 +2018,9 @@ pub(crate) fn get_json<T: serde::de::DeserializeOwned>(
     decode_in(tx, family, &tx.get_hidden(family, key.as_bytes())?)
 }
 
-/// Writes `value` as the JSON hidden row `key` of `family`.
-pub(crate) fn put_json<T: Serialize>(tx: &mut StateTx<'_>, family: u8, key: &str, value: &T) {
-    match serde_json::to_vec(value) {
+/// Writes `value` as the hidden row `key` of `family` (`crate::stored::row`).
+pub(crate) fn put_row<T: Serialize>(tx: &mut StateTx<'_>, family: u8, key: &str, value: &T) {
+    match crate::stored::row(value) {
         Ok(row) => tx.put_hidden(family, key.as_bytes(), &row),
         Err(e) => tx.fail(e),
     }
@@ -2068,7 +2111,7 @@ fn put_instance_secrets(tx: &mut StateTx<'_>, all: &InstanceSecrets) {
         tx.delete_hidden(rows::CSECRET, SECRETS_ROW);
         return;
     }
-    match serde_json::to_vec(all) {
+    match crate::stored::row(all) {
         Ok(v) => tx.put_hidden(rows::CSECRET, SECRETS_ROW, &v),
         Err(e) => tx.fail(e),
     }
@@ -2082,7 +2125,7 @@ impl AppMachine {
             .kv
             .group()
             .and_then(|g| g.get_hidden(rows::CSECRET, SECRETS_ROW))
-            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .and_then(|raw| crate::stored::read(&raw).ok())
             .unwrap_or_default()
     }
 }
@@ -2252,6 +2295,24 @@ pub struct XcallsReport {
 mod tests {
     use super::*;
 
+    /// A command as its log entry, as a `Result` for the tests' `.unwrap()`s.
+    fn enc(cmd: &ComponentCmd) -> Result<Vec<u8>, std::convert::Infallible> {
+        Ok(encode_entry(cmd))
+    }
+
+    /// Any value as an entry of this release's format: an entry no command encodes to (a
+    /// field missing, another type), as another writer or an earlier shape would log it.
+    fn raw_entry<T: Serialize>(v: &T) -> Vec<u8> {
+        let mut out = vec![ENTRY_FORMAT as u8];
+        out.extend_from_slice(&crate::stored::entry(v).unwrap());
+        out
+    }
+
+    /// An entry as a JSON value, to change it.
+    fn entry_value(entry: &[u8]) -> Value {
+        crate::stored::read(&entry[1..]).unwrap()
+    }
+
     mod pipelines;
     mod runs;
     use crate::component::blobs::BLOB_IDLE_MS;
@@ -2341,6 +2402,7 @@ mod tests {
                 writes: 2,
                 peak_memory: 0,
             },
+            read_set: None,
         };
         let failed = |status| host::Outcome {
             status,
@@ -2427,7 +2489,7 @@ mod tests {
                 };
                 assert_eq!(
                     calimero_app_host::entry_bytes(of, ids, out),
-                    entry_json(&cmd).len(),
+                    encode_entry(&cmd).len(),
                     "{:?} by {caller:?}",
                     out.status
                 );
@@ -2444,7 +2506,7 @@ mod tests {
             };
             assert_eq!(
                 calimero_app_host::entry_bytes(EntryOf::Init { bundle: &bundle }, ids, out),
-                entry_json(&cmd).len()
+                encode_entry(&cmd).len()
             );
             for previous_ms in [None, Some(1_000)] {
                 let cmd = ComponentCmd::Tick(Box::new(TickEntry {
@@ -2464,7 +2526,7 @@ mod tests {
                 };
                 assert_eq!(
                     calimero_app_host::entry_bytes(of, ids, out),
-                    entry_json(&cmd).len()
+                    encode_entry(&cmd).len()
                 );
             }
         }
@@ -2566,6 +2628,7 @@ mod tests {
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             usage: host::Usage::default(),
+            read_set: None,
         });
         let entry: Outcome = serde_json::from_slice(&serde_json::to_vec(&out).unwrap()).unwrap();
         assert_eq!(entry.http.len(), 1);
@@ -2604,6 +2667,7 @@ mod tests {
                 }],
             }],
             usage: host::Usage::default(),
+            read_set: None,
         };
         let ok = Outcome::from_host(run(host::Status::Ok));
         assert_eq!(ok.files, [mark(1)]);
@@ -2636,6 +2700,7 @@ mod tests {
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             usage: host::Usage::default(),
+            read_set: None,
         };
         let statuses = [
             host::Status::Ok,
@@ -2650,7 +2715,7 @@ mod tests {
         ];
         for status in statuses {
             let outcome = Outcome::from_host(run(status));
-            let call = serde_json::to_vec(&ComponentCmd::Call(Box::new(CallEntry {
+            let call = enc(&ComponentCmd::Call(Box::new(CallEntry {
                 base_digest: None,
                 method: "m".into(),
                 args: Value::Null,
@@ -2667,7 +2732,7 @@ mod tests {
                 xcall: None,
             })))
             .unwrap();
-            let timer = serde_json::to_vec(&ComponentCmd::Tick(Box::new(TickEntry {
+            let timer = enc(&ComponentCmd::Tick(Box::new(TickEntry {
                 timer: "beat".into(),
                 scheduled_ms: 1,
                 previous_ms: None,
@@ -2679,19 +2744,19 @@ mod tests {
             })))
             .unwrap();
             for bytes in [call, timer] {
-                let text = String::from_utf8(bytes).unwrap();
-                assert!(!text.contains(LINE), "{text}");
-                assert!(!text.contains("\"logs\""), "{text}");
+                let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+                assert!(!has(LINE.as_bytes()), "{bytes:02x?}");
+                assert!(!has(b"logs"), "{bytes:02x?}");
             }
         }
-        // An entry an earlier release logged, lines and all, still reads and applies.
-        let old = br#"{"op":"componentCall","method":"m","args":null,
+        // An entry that carries a `logs` field (as entries once did) reads, the field ignored.
+        let old = raw_entry(&json!({"op":"componentCall","method":"m","args":null,
             "caller":{"kind":"account","account":"a"},"tsMs":1,"baseIndex":1,"idTerm":1,"idSeq":1,
             "outcome":{"status":"ok","result":null,"error":null,"diff":[],"events":[],
-            "logs":["user typed: my secret diagnosis"]}}"#;
+            "logs":["user typed: my secret diagnosis"]}}));
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        assert!(!r.apply(2, old).conflict);
+        assert!(!r.apply(2, &old).conflict);
     }
 
     #[test]
@@ -2739,7 +2804,7 @@ mod tests {
         tx.commit().unwrap();
 
         let tx = StateTx::new(&state);
-        assert!(get_json::<RunRecord>(&tx, rows::CRUN, "run-1").is_none());
+        assert!(get_row::<RunRecord>(&tx, rows::CRUN, "run-1").is_none());
         assert!(
             tx.failed(),
             "an undecodable run record reads as an unknown run"
@@ -2754,7 +2819,7 @@ mod tests {
         );
 
         let tx = StateTx::new(&state);
-        assert!(get_json::<RunRecord>(&tx, rows::CRUN, "run-2").is_none());
+        assert!(get_row::<RunRecord>(&tx, rows::CRUN, "run-2").is_none());
         assert!(!tx.failed(), "an absent row is no fault");
     }
 
@@ -2862,7 +2927,7 @@ mod tests {
     }
 
     fn init(base: u64) -> Vec<u8> {
-        serde_json::to_vec(&ComponentCmd::Init {
+        enc(&ComponentCmd::Init {
             bundle: "b".into(),
             compute_bundle: None,
             base_index: base,
@@ -2875,7 +2940,7 @@ mod tests {
     }
 
     fn call(index_base: u64, key: Option<&str>, diff: Vec<Write>) -> Vec<u8> {
-        serde_json::to_vec(&ComponentCmd::Call(Box::new(CallEntry {
+        enc(&ComponentCmd::Call(Box::new(CallEntry {
             base_digest: None,
             method: "m".into(),
             args: Value::Null,
@@ -2898,7 +2963,7 @@ mod tests {
     }
 
     fn tick(base: u64, slot: u64, status: Status, diff: Vec<Write>) -> Vec<u8> {
-        serde_json::to_vec(&ComponentCmd::Tick(Box::new(TickEntry {
+        enc(&ComponentCmd::Tick(Box::new(TickEntry {
             timer: "beat".into(),
             scheduled_ms: slot,
             previous_ms: None,
@@ -2936,16 +3001,11 @@ mod tests {
 
     /// A stored value that is a `BlobRef` to the blob with id `id`.
     fn blob_ref(id: [u8; 32]) -> Vec<u8> {
-        let mut out = Vec::new();
-        ciborium::into_writer(
-            &ciborium::Value::Tag(
-                calimero_app_host::BLOB_REF_TAG,
-                Box::new(ciborium::Value::Bytes(id.to_vec())),
-            ),
-            &mut out,
-        )
-        .unwrap();
-        out
+        calimero_cbor::to_vec(&calimero_cbor::Value::Tag(
+            calimero_app_host::BLOB_REF_TAG,
+            Box::new(calimero_cbor::Value::Bytes(id.to_vec())),
+        ))
+        .unwrap()
     }
 
     /// A write of a `BlobRef` to file `n`.
@@ -2974,13 +3034,13 @@ mod tests {
         files: Vec<FileMark>,
         diff: Vec<Write>,
     ) -> Vec<u8> {
-        let mut cmd: ComponentCmd = serde_json::from_slice(&call(base, None, diff)).unwrap();
+        let mut cmd: ComponentCmd = decode_entry(&call(base, None, diff)).unwrap();
         if let ComponentCmd::Call(c) = &mut cmd {
             c.ts_ms = ts_ms;
             c.outcome.status = status;
             c.outcome.files = files;
         }
-        serde_json::to_vec(&cmd).unwrap()
+        encode_entry(&cmd)
     }
 
     /// The hex of file `n`'s only segment.
@@ -3003,28 +3063,33 @@ mod tests {
         sorted(r.machine.state.component.head.collect.clone())
     }
 
-    /// Every entry logged so far carries no format marker: format 1, applied as before. One a
-    /// later release marks newer is applied as a no-op that names its format, so a replica
-    /// still on this release never applies part of it.
+    /// This release writes and applies format 2 only. A format 1 entry (JSON, from before the
+    /// cutover), one a later release marks newer, and one whose first byte is no marker each
+    /// stop the group, so a replica never applies part of one; the next entry of format 2 then
+    /// applies.
     #[test]
-    fn an_entry_in_a_later_format_stops_the_group_and_an_unmarked_one_applies() {
-        assert_eq!(entry_format(&init(0)), Some(1));
+    fn an_entry_of_another_format_stops_the_group() {
+        assert_eq!(entry_format(&init(0)), Some(ENTRY_FORMAT));
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let unmarked = file_call(1, 1, Status::Ok, vec![mark(1)], vec![]);
-        let newer = [&b"{\"v\":2,"[..], &unmarked[1..]].concat();
-        assert_eq!(entry_format(&newer), Some(2));
-        assert!(
-            r.apply_stops(2, &newer),
-            "applied as a no-op, the replica would go on without what the others applied"
-        );
-        assert!(held(&r).is_empty(), "nothing of it applied");
-        assert_eq!(r.machine.state.last_index, 1, "the group stopped before it");
-        let garbled = [&b"{\"v\":\"x\","[..], &unmarked[1..]].concat();
-        assert_eq!(entry_format(&garbled), None);
-        assert!(r.apply_stops(2, &garbled));
-        let ok = file_call(1, 1, Status::Ok, vec![mark(1)], vec![]);
-        assert!(!r.apply(2, &ok).conflict);
+        let current = file_call(1, 1, Status::Ok, vec![mark(1)], vec![]);
+        let json = br#"{"op":"componentBarrier"}"#;
+        let newer = [&[ENTRY_FORMAT as u8 + 1][..], &current[1..]].concat();
+        let garbled = [&[0xff][..], &current[1..]].concat();
+        for (entry, format) in [
+            (&json[..], Some(1)),
+            (&newer, Some(ENTRY_FORMAT + 1)),
+            (&garbled, None),
+        ] {
+            assert_eq!(entry_format(entry), format);
+            assert!(
+                r.apply_stops(2, entry),
+                "applied as a no-op, the replica would go on without what the others applied"
+            );
+            assert!(held(&r).is_empty(), "nothing of it applied");
+            assert_eq!(r.machine.state.last_index, 1, "the group stopped before it");
+        }
+        assert!(!r.apply(2, &current).conflict);
         assert_eq!(held(&r), [fid(1)]);
     }
 
@@ -3035,9 +3100,9 @@ mod tests {
     fn an_entry_this_replica_cannot_decode_stops_the_group() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let later = br#"{"op":"aCommandOfALaterRelease","baseIndex":1}"#;
+        let later = raw_entry(&json!({ "op": "aCommandOfALaterRelease", "baseIndex": 1 }));
         assert!(
-            r.apply_stops(2, later),
+            r.apply_stops(2, &later),
             "the batch committed: the replica skipped the entry and goes on"
         );
         assert_eq!(r.machine.state.last_index, 1, "the group stopped before it");
@@ -3053,9 +3118,9 @@ mod tests {
         const USER: &str = "alice@example.com";
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let mut entry: Value = serde_json::from_slice(&init(1)).unwrap();
+        let mut entry = entry_value(&init(1));
         entry["base_index"] = json!(USER);
-        let entry = serde_json::to_vec(&entry).unwrap();
+        let entry = raw_entry(&entry);
         let (committed, log) = crate::log_safe::tests::logged(|| {
             let state = r.engine.group_state(5);
             let mut tx = StateTx::new(&state);
@@ -3067,7 +3132,7 @@ mod tests {
             log.contains("an app entry this node cannot decode"),
             "{log}"
         );
-        assert!(log.contains("a JSON data error"), "{log}");
+        assert!(log.contains("a CBOR data error"), "{log}");
         assert!(
             !log.contains(USER),
             "the operator's log carries the entry:\n{log}"
@@ -3136,7 +3201,7 @@ mod tests {
     }
 
     fn file_by(n: u8, ts_ms: u64, key: Option<&str>, uploader: Option<&str>) -> Vec<u8> {
-        serde_json::to_vec(&ComponentCmd::File {
+        enc(&ComponentCmd::File {
             mark: mark(n),
             ts_ms,
             key: key.map(str::to_owned),
@@ -3180,7 +3245,7 @@ mod tests {
     }
 
     fn collected(ids: &[String]) -> Vec<u8> {
-        serde_json::to_vec(&ComponentCmd::BlobsCollected { ids: ids.to_vec() }).unwrap()
+        enc(&ComponentCmd::BlobsCollected { ids: ids.to_vec() }).unwrap()
     }
 
     #[test]
@@ -3316,14 +3381,12 @@ mod tests {
 
     /// A call stamped `ts_ms` on `base`, which ended with `status` and `diff`.
     fn call_ending(base: u64, ts_ms: u64, status: Status, diff: Vec<Write>) -> Vec<u8> {
-        let ComponentCmd::Call(mut entry) =
-            serde_json::from_slice(&call(base, None, diff)).unwrap()
-        else {
+        let ComponentCmd::Call(mut entry) = decode_entry(&call(base, None, diff)).unwrap() else {
             panic!("not a call");
         };
         entry.ts_ms = ts_ms;
         entry.outcome.status = status;
-        serde_json::to_vec(&ComponentCmd::Call(entry)).unwrap()
+        enc(&ComponentCmd::Call(entry)).unwrap()
     }
 
     /// The last write is the timestamp of the newest entry that wrote the app's
@@ -3386,17 +3449,17 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_logged_before_files_existed_still_decodes_and_applies() {
-        let old = br#"{"op":"componentCall","method":"m","args":null,
+    fn an_entry_without_files_decodes_and_applies() {
+        let old = raw_entry(&json!({"op":"componentCall","method":"m","args":null,
             "caller":{"kind":"account","account":"a"},"tsMs":1,"baseIndex":1,"idTerm":1,"idSeq":1,
-            "outcome":{"status":"ok","result":null,"error":null,"diff":[],"events":[],"logs":[]}}"#;
-        let ComponentCmd::Call(entry) = serde_json::from_slice(old).unwrap() else {
+            "outcome":{"status":"ok","result":null,"error":null,"diff":[],"events":[]}}));
+        let ComponentCmd::Call(entry) = decode_entry(&old).unwrap() else {
             panic!("not a call");
         };
         assert!(entry.outcome.files.is_empty());
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        assert!(!r.apply(2, old).conflict);
+        assert!(!r.apply(2, &old).conflict);
     }
 
     #[test]
@@ -3454,13 +3517,13 @@ mod tests {
     fn the_highest_id_is_kept_even_from_a_conflicted_entry() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let mut cmd: ComponentCmd = serde_json::from_slice(&call(1, None, Vec::new())).unwrap();
+        let mut cmd: ComponentCmd = decode_entry(&call(1, None, Vec::new())).unwrap();
         if let ComponentCmd::Call(c) = &mut cmd {
             c.id_term = 5;
             c.id_seq = 9;
             c.base_index = 7; // not the app's last entry: a conflict
         }
-        assert!(r.apply(2, &serde_json::to_vec(&cmd).unwrap()).conflict);
+        assert!(r.apply(2, &encode_entry(&cmd)).conflict);
         assert_eq!(r.machine.state.component.head.last_id, (5, 9));
         let _a = r.apply(3, &call(2, None, Vec::new()));
         assert_eq!(
@@ -3477,18 +3540,15 @@ mod tests {
     fn a_restored_state_makes_ids_past_its_highest_term() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let mut cmd: ComponentCmd = serde_json::from_slice(&call(1, None, Vec::new())).unwrap();
+        let mut cmd: ComponentCmd = decode_entry(&call(1, None, Vec::new())).unwrap();
         if let ComponentCmd::Call(c) = &mut cmd {
             c.id_term = 5;
             c.id_seq = 9;
         }
-        let _a = r.apply(2, &serde_json::to_vec(&cmd).unwrap());
+        let _a = r.apply(2, &encode_entry(&cmd));
         assert_eq!(r.machine.state.component.head.id_term_base, 0);
-        let restored = serde_json::to_vec(&ComponentCmd::Restored { from_index: 2 }).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&restored).unwrap()["op"],
-            "componentRestored"
-        );
+        let restored = enc(&ComponentCmd::Restored { from_index: 2 }).unwrap();
+        assert_eq!(entry_value(&restored)["op"], "componentRestored");
         let a = r.apply(3, &restored);
         assert_eq!(a.status, Status::Ok);
         assert_eq!(r.machine.state.component.head.id_term_base, 5);
@@ -3609,11 +3669,11 @@ mod tests {
     }
 
     fn with_ts(raw: &[u8], ts_ms: u64) -> Vec<u8> {
-        let mut cmd: ComponentCmd = serde_json::from_slice(raw).unwrap();
+        let mut cmd: ComponentCmd = decode_entry(raw).unwrap();
         if let ComponentCmd::Call(c) = &mut cmd {
             c.ts_ms = ts_ms;
         }
-        serde_json::to_vec(&cmd).unwrap()
+        encode_entry(&cmd)
     }
 
     /// A keyed call at `ts_ms` on base `base`, as account `a`.
@@ -3903,7 +3963,7 @@ mod tests {
 
     /// An entry with `usage` and `ts_ms` set on its outcome.
     fn with_usage(cmd: &[u8], ts_ms: u64, usage: RunUsage) -> Vec<u8> {
-        let mut cmd: ComponentCmd = serde_json::from_slice(cmd).unwrap();
+        let mut cmd: ComponentCmd = decode_entry(cmd).unwrap();
         match &mut cmd {
             ComponentCmd::Init {
                 outcome, ts_ms: t, ..
@@ -3921,7 +3981,7 @@ mod tests {
             }
             other => panic!("not a run's entry: {other:?}"),
         }
-        serde_json::to_vec(&cmd).unwrap()
+        encode_entry(&cmd)
     }
 
     fn cost(fuel: u64, wall_ms: u64) -> RunUsage {
@@ -4045,9 +4105,9 @@ mod tests {
     #[test]
     fn an_entry_written_before_usage_counts_a_run_of_nothing() {
         let mut r = Rig::new();
-        let mut old: Value = serde_json::from_slice(&init(0)).unwrap();
+        let mut old = entry_value(&init(0));
         let _gone = old["outcome"].as_object_mut().unwrap().remove("usage");
-        assert!(!r.apply(1, &serde_json::to_vec(&old).unwrap()).conflict);
+        assert!(!r.apply(1, &raw_entry(&old)).conflict);
         let day = r.machine.state.component.head.usage.on(utc_day(1));
         assert_eq!(
             day,
@@ -4079,7 +4139,7 @@ mod tests {
     #[test]
     fn the_compute_component_changes_with_the_bundle_in_one_entry() {
         let upgrade = |bundle: &str, compute: Option<&str>, base: u64| {
-            serde_json::to_vec(&ComponentCmd::Upgrade {
+            enc(&ComponentCmd::Upgrade {
                 bundle: bundle.into(),
                 compute_bundle: compute.map(str::to_owned),
                 base_index: base,
@@ -4087,7 +4147,7 @@ mod tests {
             .unwrap()
         };
         let mut rig = Rig::new();
-        let init = serde_json::to_vec(&ComponentCmd::Init {
+        let init = enc(&ComponentCmd::Init {
             bundle: "b1".into(),
             compute_bundle: Some("c1".into()),
             base_index: 0,
@@ -4109,7 +4169,7 @@ mod tests {
         assert_eq!(pair(&rig), (Some("b3".into()), Some("c3".into())));
         // An entry logged before the field existed names no compute component.
         let old = json!({ "op": "componentUpgrade", "bundle": "b4", "base_index": 3 });
-        let _ = rig.apply(4, &serde_json::to_vec(&old).unwrap());
+        let _ = rig.apply(4, &raw_entry(&old));
         assert_eq!(pair(&rig), (Some("b4".into()), None));
     }
 
@@ -4142,16 +4202,16 @@ mod tests {
 
     /// A call by `a` at `base` whose run sent `xcalls` and started `actions`.
     fn sending(base: u64, xcalls: Vec<XcallOut>, actions: Vec<ActionOut>) -> Vec<u8> {
-        let mut cmd: ComponentCmd = serde_json::from_slice(&call(base, None, vec![])).unwrap();
+        let mut cmd: ComponentCmd = decode_entry(&call(base, None, vec![])).unwrap();
         if let ComponentCmd::Call(c) = &mut cmd {
             c.outcome.xcalls = xcalls;
             c.outcome.actions = actions;
         }
-        serde_json::to_vec(&cmd).unwrap()
+        encode_entry(&cmd)
     }
 
     fn host_cmd(cmd: &ComponentCmd) -> Vec<u8> {
-        serde_json::to_vec(cmd).unwrap()
+        encode_entry(cmd)
     }
 
     /// What a replica holds after `cmds` (`init` first, at index 1): its answers, host
@@ -4234,8 +4294,7 @@ mod tests {
         };
         let full = usize::try_from(xcall::MAX_OUTBOX).unwrap();
         let send = |base, xcalls| {
-            let mut cmd: ComponentCmd =
-                serde_json::from_slice(&sending(base, xcalls, vec![])).unwrap();
+            let mut cmd: ComponentCmd = decode_entry(&sending(base, xcalls, vec![])).unwrap();
             if let ComponentCmd::Call(c) = &mut cmd {
                 c.outcome.keep_queue = keep_queue;
             }
@@ -4335,5 +4394,40 @@ mod tests {
             file_cmd(1, 3, Some("k")),
         ]);
         assert_eq!(r["remembered"]["status"], json!("ok"), "{r}");
+    }
+
+    /// Watched views hear of every applied entry, once: a write by its keys, one that wrote
+    /// nothing still moves the clock and index a view reads, and an upgrade changes the code
+    /// every view runs.
+    #[test]
+    fn every_applied_entry_reaches_watched_views_once() {
+        let mut r = Rig::new();
+        let mut rx = r.machine.changes_tx.subscribe();
+        let _ = r.apply(1, &init(0));
+        while rx.try_recv().is_ok() {}
+
+        let _ = r.apply(2, &file_call(1, 50, Status::Ok, Vec::new(), Vec::new()));
+        let c = rx.try_recv().expect("an entry that wrote nothing");
+        assert_eq!(c.index, 2);
+        assert_eq!(c.keys.as_deref(), Some(&[][..]));
+
+        let _ = r.apply(
+            3,
+            &file_call(2, 60, Status::Ok, Vec::new(), vec![w("k", "v")]),
+        );
+        let c = rx.try_recv().expect("a write");
+        assert_eq!(c.index, 3);
+        assert_eq!(c.keys.as_deref(), Some(&[b"k".to_vec()][..]));
+        assert!(rx.try_recv().is_err(), "one change per entry");
+
+        let upgrade = encode_entry(&ComponentCmd::Upgrade {
+            bundle: "b2".into(),
+            compute_bundle: None,
+            base_index: 3,
+        });
+        let _ = r.apply(4, &upgrade);
+        let c = rx.try_recv().expect("an upgrade");
+        assert_eq!(c.index, 4);
+        assert!(c.keys.is_none());
     }
 }
