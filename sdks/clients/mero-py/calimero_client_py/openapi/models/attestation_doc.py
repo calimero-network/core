@@ -24,8 +24,9 @@ T = TypeVar("T", bound="AttestationDoc")
 class AttestationDoc:
     """A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and
     `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with
-    `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` only
-    from a job node, never from this API.
+    `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and
+    `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, or `memory`) only from a job node, never from
+    this API.
 
         Attributes:
             quote (str):
@@ -47,6 +48,7 @@ class AttestationDoc:
             interval (Union[Unset, IntervalProof]): With `form=interval`: the node's interval key (Ed25519, hex) that its
                 quote binds, the quote's own nonce (hex) and when it was made (Unix seconds), and that key's signature (hex)
                 over the request's nonce, app hash and transport key.
+            scratch (Union[Unset, str]):
     """
 
     quote: str
@@ -63,6 +65,7 @@ class AttestationDoc:
     job_key: Union[Unset, str] = UNSET
     cluster_identity: Union[Unset, str] = UNSET
     interval: Union[Unset, "IntervalProof"] = UNSET
+    scratch: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -105,6 +108,8 @@ class AttestationDoc:
         if not isinstance(self.interval, Unset):
             interval = self.interval.to_dict()
 
+        scratch = self.scratch
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -131,6 +136,8 @@ class AttestationDoc:
             field_dict["clusterIdentity"] = cluster_identity
         if interval is not UNSET:
             field_dict["interval"] = interval
+        if scratch is not UNSET:
+            field_dict["scratch"] = scratch
 
         return field_dict
 
@@ -185,6 +192,8 @@ class AttestationDoc:
         else:
             interval = IntervalProof.from_dict(_interval)
 
+        scratch = d.pop("scratch", UNSET)
+
         attestation_doc = cls(
             quote=quote,
             transport_key=transport_key,
@@ -200,6 +209,7 @@ class AttestationDoc:
             job_key=job_key,
             cluster_identity=cluster_identity,
             interval=interval,
+            scratch=scratch,
         )
 
         attestation_doc.additional_properties = d

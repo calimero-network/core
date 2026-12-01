@@ -1149,10 +1149,9 @@ async fn a_leader_sends_no_work_to_a_job_node_whose_files_are_on_a_plain_disk() 
     let mut metrics = String::new();
     calimero_node::metrics::render(&mut metrics);
     assert!(
-        metrics
-            .lines()
-            .any(|l| l.starts_with("calimero_job_nodes_refused_unprotected_scratch_total ")
-                && !l.ends_with(" 0")),
+        metrics.lines().any(|l| l
+            .starts_with("calimero_job_nodes_refused_unprotected_scratch_total ")
+            && !l.ends_with(" 0")),
         "the refusal is counted"
     );
 

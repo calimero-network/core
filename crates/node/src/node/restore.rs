@@ -50,9 +50,6 @@ use crate::error::ApiError;
 use crate::system::{normalize_addr, SystemCmd, SystemState};
 use crate::types::{AppRecord, NodeRecord, NodeRole};
 
-/// The file key a recovery file's data keys are wrapped under, and this cluster's.
-pub(crate) type RewrapKeys = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>);
-
 /// How long the seed waits for its new group to elect it, for a snapshot and
 /// for the purge.
 pub const SEED_WAIT: Duration = Duration::from_secs(30);

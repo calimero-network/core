@@ -13793,7 +13793,7 @@ public enum Components {
                 case profile
             }
         }
-        /// A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` only from a job node, never from this API.
+        /// A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, or `memory`) only from a job node, never from this API.
         ///
         /// - Remark: Generated from `#/components/schemas/AttestationDoc`.
         public struct AttestationDoc: Codable, Hashable, Sendable {
@@ -13825,6 +13825,8 @@ public enum Components {
             public var clusterIdentity: Swift.String?
             /// - Remark: Generated from `#/components/schemas/AttestationDoc/interval`.
             public var interval: Components.Schemas.IntervalProof?
+            /// - Remark: Generated from `#/components/schemas/AttestationDoc/scratch`.
+            public var scratch: Swift.String?
             /// Creates a new `AttestationDoc`.
             ///
             /// - Parameters:
@@ -13842,6 +13844,7 @@ public enum Components {
             ///   - jobKey:
             ///   - clusterIdentity:
             ///   - interval:
+            ///   - scratch:
             public init(
                 quote: Swift.String,
                 transportKey: Swift.String,
@@ -13856,7 +13859,8 @@ public enum Components {
                 kms: Components.Schemas.KmsKeys? = nil,
                 jobKey: Swift.String? = nil,
                 clusterIdentity: Swift.String? = nil,
-                interval: Components.Schemas.IntervalProof? = nil
+                interval: Components.Schemas.IntervalProof? = nil,
+                scratch: Swift.String? = nil
             ) {
                 self.quote = quote
                 self.transportKey = transportKey
@@ -13872,6 +13876,7 @@ public enum Components {
                 self.jobKey = jobKey
                 self.clusterIdentity = clusterIdentity
                 self.interval = interval
+                self.scratch = scratch
             }
             public enum CodingKeys: String, CodingKey {
                 case quote
@@ -13888,6 +13893,7 @@ public enum Components {
                 case jobKey
                 case clusterIdentity
                 case interval
+                case scratch
             }
         }
         /// With `form=interval`: the node's interval key (Ed25519, hex) that its quote binds, the quote's own nonce (hex) and when it was made (Unix seconds), and that key's signature (hex) over the request's nonce, app hash and transport key.

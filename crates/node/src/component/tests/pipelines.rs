@@ -2644,7 +2644,10 @@ fn a_run_whose_input_scope_is_gone_can_never_read_it() {
     let end = end_ms(&w, "first");
     let _w = sweep(&mut w, end + DAY);
     assert!(w.r.machine.run_scope("first").is_none());
-    assert!(w.r.machine.inputs_lost(&w.record(step)), "the scope is gone");
+    assert!(
+        w.r.machine.inputs_lost(&w.record(step)),
+        "the scope is gone"
+    );
 }
 
 #[test]
@@ -2710,10 +2713,7 @@ fn an_output_of_another_scope_than_its_steps_is_refused() {
         let mut entry = done_with(&w, "first.a.0", &signer, 3);
         entry.outputs[0].scope = scope.map(str::to_owned);
         let fin = w.finish(entry);
-        assert_eq!(
-            why(&fin),
-            "output goes with another scope than its step's"
-        );
+        assert_eq!(why(&fin), "output goes with another scope than its step's");
     }
 }
 
@@ -2731,7 +2731,10 @@ fn an_input_the_app_stored_a_reference_to_survives_the_scope_and_stays_the_apps(
     let _s = decide(&mut w, "first", "a", StepVerdict::Skipped);
     let end = end_ms(&w, "first");
     let _w = sweep(&mut w, end + DAY + HOUR + 1);
-    assert!(w.r.machine.run_scope("first").is_none(), "the scope is gone");
+    assert!(
+        w.r.machine.run_scope("first").is_none(),
+        "the scope is gone"
+    );
     assert!(
         has_file(&w, INPUT),
         "the app's own reference holds the file"
@@ -2780,7 +2783,10 @@ fn another_runs_final_output_taken_as_an_input_stays_the_apps_and_survives_the_r
     let _s = decide(&mut w, "second", "a", StepVerdict::Skipped);
     let end = end_ms(&w, "second");
     let _w = sweep(&mut w, end + DAY);
-    assert!(w.r.machine.run_scope("second").is_none(), "B's scope is gone");
+    assert!(
+        w.r.machine.run_scope("second").is_none(),
+        "B's scope is gone"
+    );
     assert_eq!(scope_of(&w, 3), None);
 }
 

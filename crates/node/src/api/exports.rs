@@ -30,7 +30,6 @@ const MAX_TRACKED_ACCOUNTS: usize = 4096; // accounts and apps whose bucket is k
 
 const TOO_MANY_EXPORTS: &str = "TOO_MANY_EXPORTS";
 const NO_SUCH_SEGMENT: &str = "NO_SUCH_SEGMENT";
-const FILE_LOST: &str = "FILE_LOST";
 
 /// A token bucket per account (`MAX_EXPORTS_PER_MINUTE`) and per app whose grants are used
 /// (`app:<id>`, `MAX_GRANT_EXPORTS_PER_MINUTE`), each refilled evenly over a minute.

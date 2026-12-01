@@ -844,6 +844,7 @@ mod tests {
                 job_key: None,
                 cluster_identity: None,
                 interval,
+                scratch: None,
             })
         }
 

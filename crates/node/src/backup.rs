@@ -744,7 +744,11 @@ mod tests {
             hidden(rows::CPIPE, b"run-1", b"{\"pipeline\":1}"),
         ];
         let mut all = kept.clone();
-        all.push(hidden(rows::CRUNSCOPE, b"run-1", b"{\"holders\":[\"run-1\"]}"));
+        all.push(hidden(
+            rows::CRUNSCOPE,
+            b"run-1",
+            b"{\"holders\":[\"run-1\"]}",
+        ));
         let dir = backed_up_rows(&key, "app", &name, &all);
         let found = find(dir.path(), &key, "app", None).unwrap();
         let mut seen = Vec::new();
@@ -760,7 +764,10 @@ mod tests {
                 calimero_log::PortableRow::Plain { .. } => None,
             })
             .collect();
-        assert!(!tags.contains(&rows::CRUNSCOPE), "a run scope is in the backup");
+        assert!(
+            !tags.contains(&rows::CRUNSCOPE),
+            "a run scope is in the backup"
+        );
         assert_eq!(seen.len(), kept.len(), "{seen:?}");
         assert!(tags.contains(&rows::CBLOB) && tags.contains(&rows::CPIPE));
     }

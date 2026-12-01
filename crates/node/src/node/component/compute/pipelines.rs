@@ -1240,10 +1240,9 @@ impl Node {
                         serde_json::from_value::<PipelineStartEntry>(req.args.clone()).map(|e| {
                             let final_steps =
                                 e.final_steps.clone().filter(|_| self.holds_run_files());
-                            let run_scope = (scoped
-                                && e.retention.is_some()
-                                && final_steps.is_some())
-                            .then(|| Self::run_scope_grant(m, &e));
+                            let run_scope =
+                                (scoped && e.retention.is_some() && final_steps.is_some())
+                                    .then(|| Self::run_scope_grant(m, &e));
                             let retention = e.retention.filter(|_| retains);
                             ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
                                 ts_ms,

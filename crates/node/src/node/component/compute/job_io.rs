@@ -8,6 +8,7 @@ use futures_util::future::join_all;
 use reqwest::Method;
 use serde::Deserialize;
 use tracing::debug;
+use zeroize::Zeroizing;
 
 use super::{run_path, Drive};
 use crate::component::blobs::Blobs;

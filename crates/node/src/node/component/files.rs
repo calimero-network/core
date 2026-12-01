@@ -284,6 +284,7 @@ impl Default for Probes {
             barrier_fault: std::sync::atomic::AtomicBool::new(false),
             push_hold: std::sync::Mutex::new(None),
             deletion_hold: std::sync::Mutex::new(None),
+            strict_job_scratch: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -490,7 +491,7 @@ impl Files for NodeFiles {
             let node = self.node.upgrade().ok_or(FileError::Unavailable)?;
             let lost = node
                 .hosted(&self.app_id)
-                .is_none_or(|g| g.read_local(|m, _| m.scope_lost(&seal)));
+                .is_none_or(|g| g.read_local(|m, _| m.scope_lost(seal)));
             if lost {
                 return Err(FileError::Failed(LOST_IN_RESTORE.to_owned()));
             }
@@ -1667,7 +1668,7 @@ mod tests {
 
     /// A `NodeFiles` over one sealed file that is a run output with the given hold state.
     fn files_with(held: bool, final_refs: u32) -> (NodeFiles, String) {
-        let (_segments, mark, _key) = sealed(b"plain");
+        let (_segments, mark) = sealed(b"plain");
         let (id, mut record) = BlobRecord::sealed(&mark, 0).unwrap();
         let seal = record.file.as_mut().unwrap();
         (seal.output, seal.held, seal.final_refs) = (true, held, final_refs);
