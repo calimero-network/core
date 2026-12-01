@@ -134,7 +134,7 @@ async fn a_file_is_public_only_once_a_person_approves_the_apps_request() {
     let row = &listed.files[0];
     assert_eq!((row.id.as_str(), row.size), (file.as_str(), size));
     assert_eq!(row.content_type, Some(Some("image/png".to_owned())));
-    assert!(row.approved_by.flatten().is_none(), "pending");
+    assert!(row.approved_by.clone().flatten().is_none(), "pending");
 
     let e = bob.apps().public_files_list(&app).await.unwrap_err();
     assert!(

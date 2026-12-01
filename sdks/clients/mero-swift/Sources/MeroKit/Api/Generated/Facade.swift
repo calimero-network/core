@@ -728,7 +728,7 @@ extension CalimeroClient {
 
         /// Upload a file: `POST /apps/{app}/files` (`files_upload`).
         ///
-        /// Up to 16 MiB in one request; the owner and the organization's members.
+        /// Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
@@ -908,6 +908,58 @@ extension CalimeroClient {
             }
         }
 
+        /// Approve a public file: `POST /apps/{app}/files/{id}/public` (`public_files_approve`).
+        ///
+        /// Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id, size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+        ///
+        /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func publicFilesApprove(app: Swift.String, id: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.Logged {
+            let input = Operations.PublicFilesApprove.Input(path: .init(app: app, id: id))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.publicFilesApprove(input).ok.body.json
+            }
+        }
+
+        /// An app's public files: `GET /apps/{app}/files/public` (`public_files_list`).
+        ///
+        /// Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func publicFilesList(app: Swift.String) async throws -> Components.Schemas.PublicFiles {
+            let input = Operations.PublicFilesList.Input(path: .init(app: app))
+            return try await client.perform { api in
+                try await api.publicFilesList(input).ok.body.json
+            }
+        }
+
+        /// Make a file private: `DELETE /apps/{app}/files/{id}/public` (`public_files_make_private`).
+        ///
+        /// The file is private again, or its pending request dropped: the app's owner or an admin of its organization, no passkey. A file the app does not hold is `404`.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func publicFilesMakePrivate(app: Swift.String, id: Swift.String) async throws -> Components.Schemas.Logged {
+            let input = Operations.PublicFilesMakePrivate.Input(path: .init(app: app, id: id))
+            return try await client.perform { api in
+                try await api.publicFilesMakePrivate(input).ok.body.json
+            }
+        }
+
+        /// Read a public file: `GET /apps/{app}/files/{id}/public` (`public_files_read`).
+        ///
+        /// The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+        ///
+        /// **Who:** anyone.
+        @discardableResult
+        public func publicFilesRead(app: Swift.String, id: Swift.String) async throws -> Data {
+            let input = Operations.PublicFilesRead.Input(path: .init(app: app, id: id))
+            return try await client.perform { api in
+                try await Data(collecting: api.publicFilesRead(input).ok.body.any, upTo: .max)
+            }
+        }
+
         /// Make a public link of an instance: `POST /apps/{app}/public-links` (`public_link_create`).
         ///
         /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.33.
@@ -960,12 +1012,12 @@ extension CalimeroClient {
 
         /// Begin a file upload: `POST /apps/{app}/files/uploads` (`upload_begin`).
         ///
-        /// A session for a file of `size` bytes, sent in parts of `partBytes`.
+        /// A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII, at most 127 bytes) is the file's.
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
-        public func uploadBegin(app: Swift.String, size: Swift.Int64) async throws -> Components.Schemas.UploadView {
-            let input = Operations.UploadBegin.Input(path: .init(app: app), body: .json(.init(size: size)))
+        public func uploadBegin(app: Swift.String, size: Swift.Int64, contentType: Swift.String? = nil) async throws -> Components.Schemas.UploadView {
+            let input = Operations.UploadBegin.Input(path: .init(app: app), body: .json(.init(size: size, contentType: contentType)))
             return try await client.perform { api in
                 try await api.uploadBegin(input).ok.body.json
             }
