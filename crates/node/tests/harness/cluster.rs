@@ -15,7 +15,7 @@ use calimero_node::{run, Config, Running};
 pub mod poll;
 
 pub const ORIGIN: &str = "http://localhost:3000";
-const PORTS_FROM: u16 = 12_000; // first port `free_port` hands out
+pub const PORTS_FROM: u16 = 12_000; // first port `free_port` hands out
 const PORTS_SPAN: u16 = 20_000; // how many ports it chooses among, ending below 32768
 
 /// The kv fixture (`apps/fixture-kv`: `set`, `get`, `entries`, `remove`, ...) as a
@@ -361,18 +361,4 @@ pub async fn append_routed(
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     panic!("no node leads the command's shard");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_free_port_is_below_the_range_the_os_gives_outgoing_connections() {
-        for _ in 0..50 {
-            let port = free_port();
-            assert!((PORTS_FROM..32_768).contains(&port), "{port}");
-            assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
-        }
-    }
 }

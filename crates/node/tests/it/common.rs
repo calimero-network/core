@@ -604,3 +604,15 @@ pub fn typed<T: serde::Serialize + serde::de::DeserializeOwned>(body: serde_json
     );
     typed
 }
+
+#[test]
+fn a_free_port_is_below_the_range_the_os_gives_outgoing_connections() {
+    for _ in 0..50 {
+        let port = crate::harness::free_port();
+        assert!(
+            (crate::harness::PORTS_FROM..32_768).contains(&port),
+            "{port}"
+        );
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+    }
+}
