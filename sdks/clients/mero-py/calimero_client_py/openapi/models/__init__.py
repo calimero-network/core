@@ -532,9 +532,6 @@ from .pipeline_run_step_fan import PipelineRunStepFan
 from .pipeline_run_step_status import PipelineRunStepStatus
 from .pipeline_run_view import PipelineRunView
 from .pipeline_run_view_input_files import PipelineRunViewInputFiles
-from .pipeline_run_view_input_files_additional_property import (
-    PipelineRunViewInputFilesAdditionalProperty,
-)
 from .pipeline_run_view_inputs import PipelineRunViewInputs
 from .pipeline_run_view_limits import PipelineRunViewLimits
 from .pipeline_run_view_limits_additional_property import (
@@ -618,6 +615,8 @@ from .release_pipeline_modules_additional_property import (
     ReleasePipelineModulesAdditionalProperty,
 )
 from .release_pipelines import ReleasePipelines
+from .release_recipe import ReleaseRecipe
+from .release_recipes import ReleaseRecipes
 from .rename_org_body import RenameOrgBody
 from .replica_attestation_type_0 import ReplicaAttestationType0
 from .replica_attestation_type_1 import ReplicaAttestationType1
@@ -1290,7 +1289,6 @@ __all__ = (
     "PipelineRunStepStatus",
     "PipelineRunView",
     "PipelineRunViewInputFiles",
-    "PipelineRunViewInputFilesAdditionalProperty",
     "PipelineRunViewInputs",
     "PipelineRunViewLimits",
     "PipelineRunViewLimitsAdditionalProperty",
@@ -1368,6 +1366,8 @@ __all__ = (
     "ReleasePipelineModules",
     "ReleasePipelineModulesAdditionalProperty",
     "ReleasePipelines",
+    "ReleaseRecipe",
+    "ReleaseRecipes",
     "RenameOrgBody",
     "ReplicaAttestationType0",
     "ReplicaAttestationType1",

@@ -20,7 +20,7 @@ use crate::attest::AttestationDoc;
 use crate::component::{PipelineRun, PipelineState, RunInputRef, StepState};
 use crate::error::ApiError;
 use crate::node::{secret_params_key, shown_params, Node, PIPELINE_VIEW};
-use crate::packages::pipelines::SELF_MODULE;
+use crate::packages::pipelines::{NO_OWN_COMPUTE, SELF_MODULE};
 
 const RUN_NOT_ENDED: &str = "RUN_NOT_ENDED";
 const BAD_VERSION: &str = "BAD_VERSION";
@@ -94,7 +94,9 @@ pub fn build_receipt(
     let run = &source.run;
     let proofs = &source.proofs;
     let mut modules = run.modules.clone();
-    let _prev = modules.insert(SELF_MODULE.to_owned(), run.compute_bundle.clone());
+    if run.compute_bundle != NO_OWN_COMPUTE {
+        let _prev = modules.insert(SELF_MODULE.to_owned(), run.compute_bundle.clone());
+    }
     PipelineReceipt {
         version,
         cluster: cluster.to_owned(),

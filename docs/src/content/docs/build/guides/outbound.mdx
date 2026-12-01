@@ -270,6 +270,7 @@ So the node runs one redaction over the text at that pointer across all events, 
 Every binding the request carries must declare the same pointer; without one the request is refused.
 A release with a binding that declares `stream` installs only on a cluster at 1.0.0-rc.40 or later.
 The node knows no API's events: a [connector](/build/guides/connectors/) declares its API's pointer, asks for the stream, and reads the events.
+In an action, the account that started it can watch the redacted text arrive on `GET /apps/{app}/actions/{id}/stream` ([Watching an action](/protocol/execution/#watching-an-action)).
 
 ## Approving the prefixes
 

@@ -9,7 +9,7 @@ import SeqDiagram from '../../../components/SeqDiagram.astro';
 import ProtoEntryLife from '../../../components/diagrams/ProtoEntryLife.astro';
 
 Every group — the system group and each app instance's group — is a Raft log
-on [openraft](https://docs.rs/openraft) 0.9, run by `calimero-log`. One
+on [openraft](https://docs.rs/openraft) 0.10, run by `calimero-log`. One
 `Engine` per node hosts all of that node's groups over one RocksDB database;
 a `Group<M>` is one log with its state machine `M`.
 
@@ -294,7 +294,7 @@ rest, deleting their data from that node.
   each later app moves one node along. It is ordered on the leader, before the
   entry, so every node applies the same order and apply never recomputes it; the
   order spreads the initial leadership only, since core moves leadership no
-  further (openraft 0.9 has no leader transfer), and ongoing balance is the
+  further (`Group::transfer_leader` is not implemented), and ongoing balance is the
   cluster manager's. The first replica stays one that holds the group: a
   move keeps the current replicas first in every list it records, and the
   nodes it adds after them, so a node that has not joined yet never forms a
@@ -425,7 +425,7 @@ nodes; the first app a cluster creates is unchanged (its lowest-id replica still
 later app moves one along. The leader orders the set before it records it in the entry, so apply
 never recomputes it and no node disagrees across a mixed-version rollout. It changes the order only,
 never the set, and never a group that already exists: core does not move a live group's leadership
-(openraft 0.9 has no leader transfer), so evening out leadership after failovers, or as the fleet
+(`Group::transfer_leader` is not implemented), so evening out leadership after failovers, or as the fleet
 grows, is the cluster manager's through replica moves.
 
 ### Joining nodes
@@ -446,6 +446,31 @@ two learners, then goes from 1 to 3; never past 3 on its own (5 would be a later
 while an app keeps a replica there) and changes the system group's voters, promoting a registered
 learner while fewer than 3 are left; `SystemState::removed_nodes` records it; only the operator's
 signed `/ops/nodes` registers it again.
+
+Tenant and session groups are placed across the fleet once the cluster version brings
+`placedSystemGroups` (below it they vote on the system voters and follow them):
+
+- **Founding.** A new group is founded on three voters `placement::family_voters` picks among the
+  system group's members: registered replica nodes, not draining, zones first, then the fewest
+  such groups voted in, the founder (its first leader) rotated by group id. Root logs them
+  (`FoundGroup`), so every node that founds it uses the same voters. A node places one group at a
+  time, counting the voters root recorded for groups not yet formed.
+- **Keeping.** Its leader keeps its voters (`Node::tend_placed_voters`): one removed or draining is
+  replaced (a learner first, then the voter change), a group with fewer than three is topped up as
+  nodes join, one with more keeps three (the session groups, founded with the cluster on a larger
+  system group). A voter that is down stays, as an app replica does. A leader that voted itself
+  out changes nothing more. Every other system member is the group's learner.
+- **Removing a node** first drains it: while a tenant or session group still votes on the node or
+  is led by it, `DELETE /ops/nodes/{id}` writes `DrainNode` on the removal's signature (unspent;
+  refused, as the removal is, while an app keeps a replica there) and answers `503` naming the
+  groups. Each group's leader moves its vote; the same request then removes the node. Placement
+  never picks a draining node, for these groups or for an app. Registering it again ends the
+  drain.
+
+Tests: `system_placement::new_groups_vote_on_nodes_across_the_fleet`,
+`system_placement::a_node_is_drained_of_its_votes_before_it_is_removed`,
+`system_placement::below_the_feature_groups_stay_on_the_system_voters`
+([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
 
 ### Ops replica moves
 

@@ -541,6 +541,13 @@ pub trait Transport: Send + Sync + fmt::Debug {
     }
 }
 
+/// Where a run's streamed answers go as the node reads them: the text at each binding's
+/// declared pointer, redacted, in the pieces the redaction releases.
+pub trait TextSink: Send + Sync + fmt::Debug {
+    /// The next piece of text.
+    fn text(&self, text: &str);
+}
+
 /// Where a streamed response goes as it arrives.
 pub trait ResponseSink {
     /// The status, and whether the body is `text/event-stream`; before any chunk.
@@ -689,6 +696,7 @@ impl OutboundService {
             Arc::default(),
             Arc::default(),
             Duration::from_millis(TIMEOUT_MS),
+            None,
         )
     }
 
@@ -696,7 +704,8 @@ impl OutboundService {
     /// transport: a refused or malformed request left nothing and counts
     /// nothing. Every request the run hands it, sent or refused, is recorded in
     /// `audit` under `context` (the node's per-instance outbound audit). Each
-    /// waits at most `timeout`.
+    /// waits at most `timeout`, and the redacted text of each streamed answer goes
+    /// to `texts` as it is read.
     #[must_use]
     #[allow(
         clippy::too_many_arguments,
@@ -711,6 +720,7 @@ impl OutboundService {
         sent: Arc<AtomicU64>,
         audit: Arc<OutboundAudit>,
         timeout: Duration,
+        texts: Option<Arc<dyn TextSink>>,
     ) -> Option<Arc<dyn OutboundHost>> {
         self.for_run_metered(
             app,
@@ -721,6 +731,7 @@ impl OutboundService {
             Arc::default(),
             audit,
             timeout,
+            texts,
         )
     }
 
@@ -742,6 +753,7 @@ impl OutboundService {
         bytes: Arc<OutboundBytes>,
         audit: Arc<OutboundAudit>,
         timeout: Duration,
+        texts: Option<Arc<dyn TextSink>>,
     ) -> Option<Arc<dyn OutboundHost>> {
         let declared: BTreeSet<String> = declared
             .into_iter()
@@ -760,6 +772,7 @@ impl OutboundService {
             bytes,
             audit,
             timeout,
+            texts,
         }))
     }
 
@@ -1124,6 +1137,8 @@ struct RunOutbound {
     /// The node's outbound audit, recorded under `context`.
     audit: Arc<OutboundAudit>,
     timeout: Duration,
+    /// Where the run's streamed text goes as it is read.
+    texts: Option<Arc<dyn TextSink>>,
 }
 
 impl OutboundHost for RunOutbound {
@@ -1171,15 +1186,7 @@ impl OutboundHost for RunOutbound {
                 }
             };
         entry.secrets = audit::secret_names(&prepared.attached);
-        let answer = self.service.transmit(
-            &self.app,
-            &self.context,
-            &self.sent,
-            &self.bytes,
-            &self.declared,
-            &prepared,
-            started,
-        );
+        let answer = self.service.transmit(self, &prepared, started);
         match answer {
             Ok((status, body)) => {
                 // The size the run gets: `transmit` already redacted the body.
@@ -1202,25 +1209,30 @@ impl OutboundService {
     /// Sends a prepared request, counts it in `sent` and its body bytes in
     /// `bytes`, logs it (with the prefix of `declared` that covers it, never its
     /// path) and redacts its secrets from the answer: every request ends here.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one call site, each argument a different part of the run's client"
-    )]
     fn transmit(
         &self,
-        app: &AppIdentity,
-        context: &str,
-        sent: &AtomicU64,
-        bytes: &OutboundBytes,
-        declared: &BTreeSet<String>,
+        run: &RunOutbound,
         prepared: &Prepared,
         started: Instant,
     ) -> Result<(u16, Vec<u8>), String> {
+        let RunOutbound {
+            app,
+            context,
+            sent,
+            bytes,
+            declared,
+            texts,
+            ..
+        } = run;
         let _before = sent.fetch_add(1, Ordering::Relaxed);
         // The answer and the body bytes the host sent: an event stream's run gets only the
         // text its events carry, but every byte the host sent was received.
         let answer = if prepared.stream {
-            let mut streamed = Streamed::new(&prepared.redactor, prepared.text.as_deref());
+            let mut streamed = Streamed::new(
+                &prepared.redactor,
+                prepared.text.as_deref(),
+                texts.as_deref(),
+            );
             self.transport
                 .send_streamed(prepared, &mut streamed)
                 .and_then(|()| {

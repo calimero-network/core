@@ -94,15 +94,18 @@ the string there goes through one `StreamRedactor` across events, which holds ba
 whole as any other (`stream_text`, test
 `a_secret_split_across_events_is_redacted_from_the_streamed_answer`). Any other answer passes
 through as it came; an event too long or not UTF-8 fails as `FailureKind::Stream`.
+A run made with a `TextSink` (`for_run_counted`'s `texts`) also gets each piece of text that
+`StreamRedactor` releases, so a secret split across events never reaches it (test
+`a_runs_sink_gets_the_streamed_text_redacted_with_the_secret_split_at_every_offset`).
 `read_event_stream` answers a recorded stream as the node would, for a connector's tests.
 
 - `OutboundService::from_settings` → `for_run(app, declared, approval, context)`;
-  `for_run_counted(.., sent, audit, timeout)` also counts each request handed to the transport
-  (the node's `calimero_app_outbound_requests_total`); `for_run_metered(.., sent, bytes,
-  audit, timeout)` also adds the body bytes sent (by the answer's class, or unanswered) and
-  received before redaction to an `OutboundBytes` (the node's
-  `calimero_app_outbound_bytes_total` and `calimero_app_egress_bytes_total{via="outbound"}`).
-  The audit ring is unchanged.
+  `for_run_counted(.., sent, audit, timeout, texts)` also counts each request handed to the
+  transport (the node's `calimero_app_outbound_requests_total`); `for_run_metered(.., sent,
+  bytes, audit, timeout, texts)` also adds the body bytes sent (by the answer's class, or
+  unanswered) and received before redaction (a streamed answer's every byte) to an
+  `OutboundBytes` (the node's `calimero_app_outbound_bytes_total` and
+  `calimero_app_egress_bytes_total{via="outbound"}`). The audit ring is unchanged.
 - `merge_approval` computes the approval an owner's selection leaves.
 - `OutboundAudit` (`audit.rs`): each request a `for_run_counted` client is handed,
   sent or refused, as an `AuditEntry` under the run's `context` (the instance): time,

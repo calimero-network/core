@@ -2185,6 +2185,52 @@ async fn only_those_who_handle_the_apps_files_start_cancel_or_retry_a_pipeline()
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
 }
 
+/// An account that may not handle the app's files reads a run without its input files' sizes and
+/// hashes, as it reads a compute run; the app's own handler still sees them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_hides_its_input_sizes_and_hashes_from_those_who_cannot_handle_files() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let public = rig
+        .alice
+        .apps().create(typed(json!({ "name": "open", "package": "com.test.job", "version": "1.0.0", "grants": [{ "kind": "anyone" }] })))
+        .await.map(|a| a.app_id)
+        .unwrap();
+    let doc = rig
+        .alice
+        .upload_bytes(&public, b"private".to_vec())
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (bob, _pk) = signed_up(&rig.c, 1, "bob").await;
+    let run = rig
+        .alice
+        .start_pipeline_run(&public, "chain", json!({ "docs": [doc] }), json!({}))
+        .await
+        .unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let own = rig.alice.pipeline_run(&public, &run).await.unwrap();
+    let held = own["inputFiles"][&doc].clone();
+    assert_eq!(held["size"], json!(7), "{own}");
+    assert_eq!(held["sha256"], json!(sha256_hex(b"private")), "{own}");
+
+    let listed = bob.pipeline_runs(&public).await.unwrap();
+    let seen = [
+        bob.pipeline_run(&public, &run).await.unwrap(),
+        listed["runs"][0].clone(),
+    ];
+    for seen in seen {
+        assert_eq!(seen["id"], json!(run), "{seen}");
+        let shown = &seen["inputFiles"][&doc];
+        assert!(shown["size"].is_null(), "{seen}");
+        assert!(shown["sha256"].is_null(), "{seen}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn cancel_stops_a_running_pipeline() {
     let rig = Rig::start(&[JOB_A]).await;
@@ -3630,6 +3676,88 @@ async fn a_step_runs_another_packages_module_under_the_callers_keys_and_payer() 
     let again = rig.ended(retried["run"].as_str().unwrap()).await;
     assert_eq!(again["state"], "succeeded", "{again}");
     assert_eq!(again["modules"], done["modules"], "{again}");
+}
+
+const VIA_MODULE_ONLY: &str = "apiVersion: compute.calimero.network/v1
+kind: Pipeline
+name: via-module-only
+inputs:
+  docs: { kind: files }
+steps:
+  a: { module: com.test.module@1.0.0, method: digest, inputs: [inputs.docs] }
+  b: { module: com.test.module@1.0.0, method: digest, inputs: [a.outputs] }
+";
+
+/// A package that ships only pipelines has no component of its own: its app runs steps in the
+/// registry module they name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_package_of_only_pipelines_runs_a_registry_modules_methods() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+    let module = calimero_app_build::with_abi(&rig.compute, &{
+        let mut abi = calimero_app_build::abi_of(&rig.compute).unwrap().unwrap();
+        abi["build"] = json!(7);
+        abi
+    })
+    .unwrap();
+    let _module = rig
+        .alice
+        .packages()
+        .upload(
+            common::mpk_parts(
+                "com.test.module",
+                "1.0.0",
+                None,
+                Some(&module),
+                "0.1.0",
+                &key,
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let _recipes = rig
+        .alice
+        .packages()
+        .upload(
+            mpk_with_pipelines(
+                "com.test.recipes",
+                "1.0.0",
+                None,
+                None,
+                &[("pipelines/via-module-only.yaml", VIA_MODULE_ONLY)],
+                &key,
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    rig.app = rig
+        .alice
+        .apps()
+        .create(typed(
+            json!({ "name": "recipes", "package": "com.test.recipes", "version": "1.0.0" }),
+        ))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+
+    let file = rig.upload(&vec![5u8; 4096]).await;
+    let run = rig
+        .start_run("via-module-only", json!({ "docs": [file] }), json!({}))
+        .await;
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let theirs = sha256_hex(&module);
+    assert_eq!(
+        done["modules"],
+        json!({ "com.test.module@1.0.0": theirs }),
+        "{done}"
+    );
+    for step in ["a", "b"] {
+        let record = rig.record(&step_run(&done, step));
+        assert_eq!(record.compute_bundle.as_deref(), Some(theirs.as_str()));
+    }
 }
 
 async fn two_pools(rig: &mut Rig, extra: &[(u64, &str, Option<&str>)]) {

@@ -1193,6 +1193,17 @@ async fn internal_events(
         .into_response())
 }
 
+async fn internal_action_stream(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Query(q): Query<super::actions::InternalStream>,
+) -> Result<Response, ApiError> {
+    let caller = peer(&node, &headers, key).await?;
+    caller_may_hold_app(&node, &caller, &q.app).await?;
+    super::actions::internal(&node, q).await
+}
+
 /// This area's routes, merged into [`super::router`].
 pub(super) fn routes() -> Router<Arc<Node>> {
     Router::new()
@@ -1246,4 +1257,5 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/view", post(internal_view))
         .route("/internal/app-ready", post(internal_app_ready))
         .route("/internal/events", get(internal_events))
+        .route("/internal/action-stream", get(internal_action_stream))
 }

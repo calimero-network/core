@@ -499,6 +499,24 @@ impl Client {
         );
         self.transport.events(req).await
     }
+
+    /// The live answer of action `id`, for the account that started it: `delta` (`{ text }`),
+    /// `reset` (`{}`) when a retry starts over, then `end` (`{ failed }`).
+    pub async fn action_stream(
+        &self,
+        app: &str,
+        id: &str,
+    ) -> Result<impl Stream<Item = (String, String, Value)>> {
+        let req = Request::new(
+            Method::GET,
+            format!(
+                "apps/{}/actions/{}/stream",
+                path_segment(app),
+                path_segment(id)
+            ),
+        );
+        self.transport.events(req).await
+    }
 }
 
 /// The pipeline flows over the generated routes: their bodies as JSON in and

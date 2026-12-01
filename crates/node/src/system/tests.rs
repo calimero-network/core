@@ -3524,6 +3524,7 @@ fn a_refusals_status_comes_from_its_kind_not_its_wording() {
             org: "no-such-org".into(),
             actor: "alice".into(),
             consent: Value::Null,
+            at: 0,
         })
         .unwrap_err();
     assert_eq!(
@@ -3621,6 +3622,7 @@ fn an_org_commands_refusals_keep_their_wording_and_code() {
                 org: "nope".into(),
                 actor: "alice".into(),
                 consent: Value::Null,
+                at: 0,
             },
             "no such organization",
         ),
@@ -7909,6 +7911,73 @@ fn the_fleet_and_quotas_need_the_operators_signature() {
     assert_eq!(m.state.quotas.max_accounts, 7);
 }
 
+/// A removal is signed once: `DrainNode` applies with the removal's own signature and leaves
+/// it unspent, the `RemoveNode` that ends the removal spends it, and the drain replayed after it
+/// is refused. A drain without a signature, or with one for another node, is refused.
+#[test]
+fn a_drain_takes_the_removals_signature_without_spending_it() {
+    let (mut m, ..) = proven_cluster();
+    let drain = |proof: &serde_json::Value| SystemCmd::DrainNode {
+        id: 4,
+        proof: proof.clone(),
+    };
+    assert!(m.run(drain(&serde_json::Value::Null)).is_err());
+    let other = signed("cluster", "__remove_node", &json!({ "id": 3 }));
+    assert!(m.run(drain(&other)).is_err());
+    assert!(m.state.draining_nodes.is_empty());
+
+    let proof = signed("cluster", "__remove_node", &json!({ "id": 4 }));
+    m.run(drain(&proof)).unwrap();
+    assert!(m.state.draining_nodes.contains(&4));
+    // Unspent: the drain can be written again, and the removal still takes the signature.
+    m.run(drain(&proof)).unwrap();
+    m.run(SystemCmd::RemoveNode {
+        id: 4,
+        proof: proof.clone(),
+    })
+    .unwrap();
+    assert!(
+        m.state.draining_nodes.is_empty(),
+        "a removed node drains no more"
+    );
+    assert!(
+        m.run(drain(&proof)).is_err(),
+        "the removal spent the signature"
+    );
+}
+
+/// Registering a draining node again ends its drain; a node that is not registered cannot be
+/// drained.
+#[test]
+fn registering_a_draining_node_again_ends_the_drain() {
+    let mut m = SystemMachine::default();
+    register(&mut m, 1, "replica");
+    assert!(m
+        .run_authorized(SystemCmd::DrainNode {
+            id: 2,
+            proof: serde_json::Value::Null,
+        })
+        .is_err());
+    m.run_authorized(SystemCmd::DrainNode {
+        id: 1,
+        proof: serde_json::Value::Null,
+    })
+    .unwrap();
+    assert!(m.state.draining_nodes.contains(&1));
+    register(&mut m, 1, "replica");
+    assert!(m.state.draining_nodes.is_empty());
+}
+
+/// A node an app keeps a replica on is not drained, as it would not be removed.
+#[test]
+fn a_node_an_app_keeps_a_replica_on_is_not_drained() {
+    let (mut m, ..) = proven_cluster();
+    let proof = signed("cluster", "__remove_node", &json!({ "id": 1 }));
+    let refused = m.run(SystemCmd::DrainNode { id: 1, proof }).unwrap_err();
+    assert!(refused.message().contains("replica"), "{refused:?}");
+    assert!(m.state.draining_nodes.is_empty());
+}
+
 /// A move is signed once, over its target: the union step applies with
 /// the signature and leaves it unspent, the target spends it, and the
 /// union replayed after the move is refused.
@@ -8631,6 +8700,7 @@ fn a_deleted_organization_takes_its_publisher_bindings_with_it() {
             org: "pub".into(),
             actor: "pam".into(),
             consent: Value::Null,
+            at: 0,
         })
         .unwrap();
     let _ok = m
@@ -11113,6 +11183,7 @@ fn deployments_are_their_managers_and_keep_what_they_offer() {
         org: "org".into(),
         actor: "alice".into(),
         consent: serde_json::Value::Null,
+        at: 0,
     };
     assert!(m.run_unproven(delete_org).is_err());
 
@@ -12380,6 +12451,7 @@ fn deleting_an_app_or_an_org_frees_its_files() {
             org: "org".into(),
             actor: "alice".into(),
             consent: serde_json::Value::Null,
+            at: 0,
         })
         .unwrap();
     assert_eq!(m.state.file_bytes("org"), 0);
@@ -18222,6 +18294,56 @@ fn each_audience_reaches_only_who_it_names() {
     assert_eq!(who(&m, &members), ["alice", "carol", "dave"]);
     assert_eq!(who(&m, &admins), ["alice"], "carol was demoted");
     assert!(who(&m, &accounts).contains(&"carol"));
+}
+
+/// Creating and deleting organizations in a loop keeps no more tenant groups
+/// alive than the owner's quota: a deleted organization counts against
+/// `maxOrgsPerAccount` for `DELETED_ORG_HOLD_SECS`, while every node drops its
+/// group, and stops counting after. A deletion an earlier release logged (no
+/// time) frees its place at once, as it did.
+#[test]
+fn a_deleted_organization_counts_against_its_owner_while_its_group_is_dropped() {
+    let (mut m, _alice, _bob, _carol) = proven_cluster();
+    let owned = m
+        .state
+        .orgs
+        .values()
+        .filter(|o| !o.personal && o.role("alice") == Some(OrgRole::Owner))
+        .count();
+    m.state.quotas.max_orgs_per_account = u32::try_from(owned + 1).unwrap();
+    let create = |id: &str, at: u64| SystemCmd::CreateOrg {
+        org_id: id.into(),
+        name: "Team".into(),
+        actor: "alice".into(),
+        release: None,
+        recovery_key: None,
+        at,
+        name_fits: true,
+        personal: false,
+        app_team: None,
+        capabilities: None,
+    };
+    let delete = |id: &str, at: u64| SystemCmd::DeleteOrg {
+        org: id.into(),
+        actor: "alice".into(),
+        consent: Value::Null,
+        at,
+    };
+    let t = 1_000;
+    let _ok = m.run_unproven(create("loop1", t)).unwrap();
+    let _ok = m.run_unproven(delete("loop1", t + 1)).unwrap();
+    let held = m.run_unproven(create("loop2", t + 2)).unwrap_err();
+    assert_eq!(held.kind(), super::RejectionKind::QuotaExceeded, "{held:?}");
+    let _ok = m
+        .run_unproven(create("loop2", t + 1 + super::DELETED_ORG_HOLD_SECS))
+        .unwrap();
+    assert!(
+        m.state.held_deleted_orgs.is_empty(),
+        "a hold past its time is forgotten"
+    );
+    // An earlier release's deletion, with no time, holds nothing.
+    let _ok = m.run_unproven(delete("loop2", 0)).unwrap();
+    let _ok = m.run_unproven(create("loop3", 0)).unwrap();
 }
 
 /// A root write that changes no registry (a sign-up without an invite) keeps

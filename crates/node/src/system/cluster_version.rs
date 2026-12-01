@@ -348,6 +348,21 @@ pub enum Feature {
     /// (`calimero_bundle::BundleStream`): an earlier release refuses the unknown field, so it
     /// could not decode the entry.
     SecretStreams,
+    /// `InstallPackage` of a release that ships only pipelines (`PackageVersion::pipelines_only`):
+    /// an earlier release would hold it as a compute component it cannot load, so its apps
+    /// could neither be created nor start a run.
+    PipelinesOnly,
+    /// `at` on `DeleteOrg`: the deleted organization still counts against its owner's
+    /// `maxOrgsPerAccount` while every node drops its tenant group
+    /// (`SystemState::held_deleted_orgs`). An earlier release drops the field and would
+    /// let the owner create another at once.
+    HeldDeletedOrgs,
+    /// Tenant and session groups founded on voters placed across the fleet, kept there
+    /// rather than following the system voters, and `DrainNode`: an earlier release's
+    /// group leader would move a placed group back onto the system voters, and cannot
+    /// decode `DrainNode`
+    /// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
+    PlacedSystemGroups,
 }
 
 /// Every feature, oldest first.
@@ -427,6 +442,9 @@ pub const FEATURES: &[Feature] = &[
     Feature::SiteGrants,
     Feature::FrontendConnect,
     Feature::SecretStreams,
+    Feature::PipelinesOnly,
+    Feature::HeldDeletedOrgs,
+    Feature::PlacedSystemGroups,
 ];
 
 impl Feature {
@@ -509,6 +527,9 @@ impl Feature {
             Self::SiteGrants => "siteGrants",
             Self::FrontendConnect => "frontendConnect",
             Self::SecretStreams => "secretStreams",
+            Self::PipelinesOnly => "pipelinesOnly",
+            Self::HeldDeletedOrgs => "heldDeletedOrgs",
+            Self::PlacedSystemGroups => "placedSystemGroups",
         }
     }
 
@@ -615,7 +636,9 @@ impl Feature {
             | Self::PasskeyScopes
             | Self::SiteGrants
             | Self::FrontendConnect
-            | Self::SecretStreams => "1.0.0-rc.40",
+            | Self::SecretStreams
+            | Self::PipelinesOnly => "1.0.0-rc.40",
+            Self::HeldDeletedOrgs | Self::PlacedSystemGroups => "1.0.0-rc.41",
         }
     }
 }
@@ -867,6 +890,7 @@ impl SystemCmd {
     pub fn features(&self) -> Vec<Feature> {
         match self {
             Self::SetClusterVersion { .. } => vec![Feature::ClusterVersion],
+            Self::DrainNode { .. } => vec![Feature::PlacedSystemGroups],
             Self::StartUpgradeRun {
                 by_release,
                 run,
@@ -1049,6 +1073,7 @@ impl SystemCmd {
             } => vec![Feature::TeamCloseDropsBelow],
             Self::SetAllApps { .. } => vec![Feature::AllApps],
             Self::RestoreApp { .. } | Self::FinishRestore { .. } => vec![Feature::RestoreApp],
+            Self::DeleteOrg { at, .. } if *at > 0 => vec![Feature::HeldDeletedOrgs],
             Self::RenameOrg { .. } => vec![Feature::RenameOrg],
             Self::AttributeByRelease => vec![Feature::AttributeByRelease],
             Self::RequireCurrentRules => vec![Feature::CurrentRules],
@@ -1167,6 +1192,9 @@ impl SystemCmd {
                 }
                 if release.secrets.values().any(|s| s.stream.is_some()) {
                     f.push(Feature::SecretStreams);
+                }
+                if release.pipelines_only() {
+                    f.push(Feature::PipelinesOnly);
                 }
                 f
             }
@@ -1360,6 +1388,7 @@ mod tests {
     const RC38: &str = "1.0.0-rc.38";
     const RC39: &str = "1.0.0-rc.39";
     const RC40: &str = "1.0.0-rc.40";
+    const RC41: &str = "1.0.0-rc.41";
 
     /// An `ImportHolder` of a slice whose app record, or whose package's release, carries a
     /// lineage: an earlier release drops both.
@@ -1635,6 +1664,10 @@ mod tests {
                 pools: BTreeMap::new(),
                 proof: Value::Null,
             },
+            Feature::PlacedSystemGroups => SystemCmd::DrainNode {
+                id: 2,
+                proof: Value::Null,
+            },
             Feature::TeamCloseDropsBelow => SystemCmd::UpdateTeam {
                 org: "org".into(),
                 team: "team".into(),
@@ -1740,6 +1773,12 @@ mod tests {
             Feature::FrontendConnect => {
                 install(json!({ "frontendConnect": ["https://models.example.com"] }))
             }
+            Feature::PipelinesOnly => install(json!({
+                "components": "computeOnly", "compute": { "": "h" },
+                "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
+            })),
+            Feature::HeldDeletedOrgs => entry(json!({ "op": "deleteOrg", "org": "org",
+                "actor": "alice", "at": 1 })),
             Feature::Pipelines => install(json!({
                 "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
             })),
@@ -2070,7 +2109,7 @@ mod tests {
             .partition(|f| {
                 ![
                     RC19, RC20, RC22, RC24, RC29, RC31, RC32, RC33, RC34, RC35, RC36, RC38, RC39,
-                    RC40,
+                    RC40, RC41,
                 ]
                 .contains(&f.since())
             });
@@ -2168,8 +2207,10 @@ mod tests {
             later.into_iter().partition(|f| f.since() == RC36);
         let (rc38, later): (Vec<Feature>, Vec<Feature>) =
             later.into_iter().partition(|f| f.since() == RC38);
-        let (rc39, rc40): (Vec<Feature>, Vec<Feature>) =
+        let (rc39, later): (Vec<Feature>, Vec<Feature>) =
             later.into_iter().partition(|f| f.since() == RC39);
+        let (rc40, rc41): (Vec<Feature>, Vec<Feature>) =
+            later.into_iter().partition(|f| f.since() == RC40);
         for &feature in &rc22 {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
@@ -2470,7 +2511,8 @@ mod tests {
                 Feature::PasskeyScopes,
                 Feature::SiteGrants,
                 Feature::FrontendConnect,
-                Feature::SecretStreams
+                Feature::SecretStreams,
+                Feature::PipelinesOnly
             ]
         );
         for &feature in &rc40 {
@@ -2489,6 +2531,32 @@ mod tests {
         };
         propose(&mut nodes, &raise).unwrap();
         for &feature in &rc40 {
+            propose(&mut nodes, &uses(feature)).unwrap();
+        }
+        // rc.41's wait past rc.40: an rc.40 node drops `DeleteOrg`'s time (a deleted
+        // organization held against its owner's quota), and its group leaders would move a
+        // placed tenant or session group back onto the system voters and cannot decode
+        // `DrainNode`.
+        assert_eq!(
+            rc41,
+            [Feature::HeldDeletedOrgs, Feature::PlacedSystemGroups]
+        );
+        for &feature in &rc41 {
+            let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
+            assert_eq!(
+                (refused.feature, refused.active.as_deref()),
+                (feature, Some(RC40))
+            );
+        }
+        for n in &mut nodes {
+            n.release = RC41;
+        }
+        let raise = SystemCmd::SetClusterVersion {
+            version: RC41.into(),
+            nodes: (1..=3).map(|id| (id, RC41.to_owned())).collect(),
+        };
+        propose(&mut nodes, &raise).unwrap();
+        for &feature in &rc41 {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
         assert!(same_state(&nodes));

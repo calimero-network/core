@@ -6,7 +6,7 @@ use std::path::Path;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use openraft::CommittedLeaderId;
+use openraft::impls::leader_id_adv::LeaderId as CommittedLeaderId;
 
 use super::*;
 use crate::testing::{build_waiting, hold_build, release_build, BuildPoint};
@@ -41,7 +41,13 @@ fn new_state(rows: &[(&str, &str)]) -> State {
 
 fn entry(index: u64, command: &str) -> Entry {
     Entry {
-        log_id: LogId::new(CommittedLeaderId::new(1, 1), index),
+        log_id: LogId::new(
+            CommittedLeaderId {
+                term: 1,
+                node_id: 1,
+            },
+            index,
+        ),
         payload: EntryPayload::Normal(Bytes(command.as_bytes().to_vec())),
     }
 }
@@ -51,18 +57,18 @@ async fn machine_with(dir: &Path, commands: &[&str]) -> StateMachine<Rows> {
     let db = Db::open(dir, &KEY).unwrap();
     let mut sm = StateMachine::open(GROUP, db, Rows, Arc::new(watch::channel(0).0)).unwrap();
     let entries = (1..).zip(commands).map(|(i, c)| entry(i, c));
-    let _ = sm.apply(entries.collect::<Vec<_>>()).await.unwrap();
+    sm.apply_entries(entries.collect::<Vec<_>>()).await.unwrap();
     sm
 }
 
 /// The index and rows of a snapshot a build handed to openraft.
-async fn built(db: &Db, snapshot: Snapshot<TypeConfig>) -> (u64, State) {
-    let file = snapshot.snapshot.into_std().await;
+async fn built(db: &Db, snapshot: Snapshot) -> (u64, State) {
+    let file = std::fs::File::open(&snapshot.snapshot.path).unwrap();
     let mut rows = Vec::new();
     read_frames(
         &db.snapshot_sealer,
         GROUP,
-        &snapshot.meta.snapshot_id,
+        &snapshot.snapshot.id,
         file,
         |k, sealed| {
             let v = db.open_state(GROUP, k, sealed)?;
@@ -101,7 +107,7 @@ async fn held_build(
     sm: &mut StateMachine<Rows>,
     dir: &Path,
     at: BuildPoint,
-) -> JoinHandle<Snapshot<TypeConfig>> {
+) -> JoinHandle<Snapshot> {
     hold_build(dir, GROUP, at);
     let mut builder = sm.get_snapshot_builder().await;
     let build = std::thread::spawn(move || builder.inner.build().unwrap());
@@ -114,21 +120,23 @@ async fn held_build(
 
 /// A leader at index 10 with `x=new, y=new`, a follower at index 2 with
 /// `x=old`, and the leader's snapshot received by the follower (not yet
-/// installed): its meta.
+/// installed): its meta and the received file.
 async fn follower_receiving(
     leader_dir: &Path,
     follower_dir: &Path,
-) -> (StateMachine<Rows>, SnapshotMeta) {
+) -> (StateMachine<Rows>, SnapshotMeta, SnapshotFile) {
     let mut commands = vec!["x=new"];
     commands.resize(10, "y=new");
     let mut leader = machine_with(leader_dir, &commands).await;
     let snapshot = leader.build().unwrap();
-    let mut follower = machine_with(follower_dir, &["x=old", "x=old"]).await;
+    let follower = machine_with(follower_dir, &["x=old", "x=old"]).await;
     let received = follower.snapshot_path(&format!("g{GROUP}-recv-test.snap"));
-    let sent = leader.snapshot_path(&format!("g{GROUP}-{}.snap", snapshot.meta.snapshot_id));
-    let _bytes = std::fs::copy(sent, &received).unwrap();
-    follower.receiving = Some(received);
-    (follower, snapshot.meta)
+    let _bytes = std::fs::copy(&snapshot.snapshot.path, &received).unwrap();
+    let file = SnapshotFile {
+        id: snapshot.snapshot.id,
+        path: received,
+    };
+    (follower, snapshot.meta, file)
 }
 
 /// openraft spawns a build, then installs a snapshot on the same worker; the
@@ -140,10 +148,12 @@ async fn follower_receiving(
 async fn a_snapshot_built_across_an_install_holds_the_state_at_its_index() {
     let leader_dir = tempfile::tempdir().unwrap();
     let follower_dir = tempfile::tempdir().unwrap();
-    let (mut follower, meta) = follower_receiving(leader_dir.path(), follower_dir.path()).await;
+    let (mut follower, meta, file) =
+        follower_receiving(leader_dir.path(), follower_dir.path()).await;
+    let id = file.id.clone();
     let build = held_build(&mut follower, follower_dir.path(), BuildPoint::Read).await;
 
-    follower.install(&meta).unwrap();
+    follower.install(&meta, file).unwrap();
     release_build(follower_dir.path(), GROUP);
     let snapshot = build.join().unwrap();
 
@@ -153,7 +163,7 @@ async fn a_snapshot_built_across_an_install_holds_the_state_at_its_index() {
         (10, leader_state.clone()),
         "the build holds the state at the index it names"
     );
-    assert_eq!(served(&follower.db), (meta.snapshot_id, 10, leader_state));
+    assert_eq!(served(&follower.db), (id, 10, leader_state));
 }
 
 /// A build that read the follower's own state (index 2) and finishes writing
@@ -163,17 +173,19 @@ async fn a_snapshot_built_across_an_install_holds_the_state_at_its_index() {
 async fn a_build_that_ends_after_an_install_never_replaces_the_installed_snapshot() {
     let leader_dir = tempfile::tempdir().unwrap();
     let follower_dir = tempfile::tempdir().unwrap();
-    let (mut follower, meta) = follower_receiving(leader_dir.path(), follower_dir.path()).await;
+    let (mut follower, meta, file) =
+        follower_receiving(leader_dir.path(), follower_dir.path()).await;
+    let id = file.id.clone();
     let build = held_build(&mut follower, follower_dir.path(), BuildPoint::Record).await;
 
-    follower.install(&meta).unwrap();
+    follower.install(&meta, file).unwrap();
     release_build(follower_dir.path(), GROUP);
     let snapshot = build.join().unwrap();
 
     let leader_state = new_state(&[("x", "new"), ("y", "new")]);
     assert_eq!(
         served(&follower.db),
-        (meta.snapshot_id, 10, leader_state.clone()),
+        (id, 10, leader_state.clone()),
         "the installed snapshot is still the one served"
     );
     assert_eq!(
@@ -191,7 +203,7 @@ async fn a_build_that_ends_after_a_replace_never_serves_the_state_before() {
     let dir = tempfile::tempdir().unwrap();
     let mut source = machine_with(backup_dir.path(), &["x=new", "y=new"]).await;
     let backup = source.build().unwrap();
-    let backup_path = source.snapshot_path(&format!("g{GROUP}-{}.snap", backup.meta.snapshot_id));
+    let backup_path = backup.snapshot.path.clone();
     let mut sm = machine_with(dir.path(), &["x=old", "x=old", "x=old"]).await;
     let build = held_build(&mut sm, dir.path(), BuildPoint::Record).await;
 
@@ -199,7 +211,7 @@ async fn a_build_that_ends_after_a_replace_never_serves_the_state_before() {
         &sm.state,
         &sm.shared,
         GROUP,
-        &backup.meta.snapshot_id,
+        &backup.snapshot.id,
         &backup_path,
     )
     .unwrap();
