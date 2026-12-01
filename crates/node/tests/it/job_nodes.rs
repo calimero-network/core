@@ -194,6 +194,11 @@ async fn the_leader_attests_a_job_node_and_asks_its_load() {
     assert_eq!(peer.release, "1.0.0");
     assert_eq!(peer.job_key, job.running.job_key);
     assert_eq!(node.job_load(&peer).await.unwrap(), (0, 2));
+    assert_eq!(
+        job.running.load_signatures_seen(),
+        [Some(node.sign_load(JOB))],
+        "the leader signs the load request for this job node"
+    );
 
     // A verified answer is kept: it still holds with the job node gone.
     job.running.stop().await;
