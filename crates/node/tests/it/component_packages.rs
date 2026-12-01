@@ -1410,7 +1410,8 @@ async fn a_pipelines_only_package_cannot_be_named_as_a_module() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_pipelines_only_app_moves_between_replica_sets_and_releases() {
-    let (c, owner, mut pk) = compute_cluster().await;
+    let c = Cluster::start_with(4, |cfg| cfg.allow_unsigned_bundles = false).await;
+    let (owner, mut pk) = signed_up(&c, 0, "owner").await;
     install_module(&owner, "1.0.0", 1).await;
     let reference = format!("{MODULE_PACKAGE}@1.0.0");
     install_pipelines_only(&owner, &all_in_module(&reference))
@@ -1420,21 +1421,19 @@ async fn a_pipelines_only_app_moves_between_replica_sets_and_releases() {
     let node = &c.nodes[0].as_ref().unwrap().node;
 
     // A node that never held it takes it as a replica: there are no bytes to hand over.
+    let held = sorted(node.app(&app).await.unwrap().replicas);
+    let fresh = (1..=4).find(|n| !held.contains(n)).unwrap();
+    let moved = sorted([&held[1..], &[fresh]].concat());
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
-    for replicas in [json!([1]), json!([1, 2, 3])] {
-        common::ops_signed(
-            &ops,
-            &format!("ops/apps/{app}/replicas"),
-            json!({ "replicas": replicas }),
-        )
-        .await
-        .unwrap();
-    }
-    assert_eq!(
-        sorted(node.app(&app).await.unwrap().replicas),
-        vec![1, 2, 3]
-    );
+    common::ops_signed(
+        &ops,
+        &format!("ops/apps/{app}/replicas"),
+        json!({ "replicas": moved }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sorted(node.app(&app).await.unwrap().replicas), moved);
 
     // To a newer pipelines-only release, then to a release with a real compute component, and back.
     let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
