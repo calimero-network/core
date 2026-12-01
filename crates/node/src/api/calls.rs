@@ -188,7 +188,12 @@ async fn component_intents(
         }
         other => other?,
     };
-    Ok(component_answer(node, &app_id, &p, applied))
+    // A call (never a view, which a replica answers itself) names the app's leader.
+    Ok(with_leader_hint(
+        node,
+        app,
+        component_answer(node, &app_id, &p, applied),
+    ))
 }
 
 /// A confirm method's call under a consent already verified (an API key's

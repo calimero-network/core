@@ -51,6 +51,7 @@ mod instance_orgs;
 mod job_nodes;
 mod job_runs;
 mod key_follow_ups;
+mod leader_hints;
 mod lineage;
 mod move_app;
 mod org_app_teams;
