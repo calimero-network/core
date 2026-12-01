@@ -20,7 +20,7 @@ async fn frame(s: &mut WatchStream, secs: u64) -> Option<(String, String, Value)
         .flatten()
 }
 
-/// Every frame that arrives within `secs`.
+/// Every frame that arrives within `ms` milliseconds.
 async fn frames_for(s: &mut WatchStream, ms: u64) -> Vec<(String, String, Value)> {
     let until = tokio::time::Instant::now() + Duration::from_millis(ms);
     let mut out = Vec::new();
@@ -736,7 +736,7 @@ async fn another_caller_cannot_delete_use_or_resume_a_watch_stream() {
     let index = set(&alice, &app, "a", "1").await;
     let (id, kind, data) = frame(&mut s, 3).await.expect("Alice's notice");
     assert_eq!(result_of(&kind, &id, &data, &w.sub), (index, json!("1")));
-    assert!(frames_for(&mut taken, 2).await.is_empty());
+    assert!(frames_for(&mut taken, 2000).await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -789,7 +789,7 @@ async fn another_session_cannot_resume_or_add_to_a_watch_stream() {
     let (_id, kind, _data) = frame(&mut taken, 3).await.expect("a reset");
     assert_eq!(kind, "watch-reset");
     let _i = set(&phone, &app, "a", "1").await;
-    assert!(frames_for(&mut taken, 2).await.is_empty());
+    assert!(frames_for(&mut taken, 2000).await.is_empty());
     // The laptop signs out: nothing of the phone's goes with it, and the phone resumes.
     let _r = laptop.auth().logout().await.unwrap();
     let mut back = phone
@@ -943,7 +943,7 @@ async fn a_revoked_api_key_ends_its_watches() {
         .apikey_revoke(&made.key_id, Some(&mut pk))
         .await
         .unwrap();
-    let got = frames_for(&mut s, 4).await;
+    let got = frames_for(&mut s, 4000).await;
     assert_eq!(
         got.iter()
             .map(|(_, k, d)| (k.clone(), d.clone()))
@@ -954,5 +954,5 @@ async fn a_revoked_api_key_ends_its_watches() {
         )],
     );
     let _i = set(&alice, &app, "a", "1").await;
-    assert!(frames_for(&mut s, 2).await.is_empty());
+    assert!(frames_for(&mut s, 2000).await.is_empty());
 }
