@@ -2533,9 +2533,14 @@ mod tests {
         for &feature in &rc40 {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
-        // rc.41's (a deleted organization held against its owner's quota) waits past
-        // rc.40, which drops `DeleteOrg`'s time.
-        assert_eq!(rc41, [Feature::HeldDeletedOrgs, Feature::PlacedSystemGroups]);
+        // rc.41's wait past rc.40: an rc.40 node drops `DeleteOrg`'s time (a deleted
+        // organization held against its owner's quota), and its group leaders would move a
+        // placed tenant or session group back onto the system voters and cannot decode
+        // `DrainNode`.
+        assert_eq!(
+            rc41,
+            [Feature::HeldDeletedOrgs, Feature::PlacedSystemGroups]
+        );
         for &feature in &rc41 {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
             assert_eq!(
