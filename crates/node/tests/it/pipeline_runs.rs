@@ -4809,9 +4809,9 @@ async fn a_runs_outputs_text_and_results_are_read_by_its_starter_owner_and_grant
         &carol.pipeline_run(&rig.app, &run).await.unwrap(),
         "granted",
     );
-    assert_status_only(
+    assert_full(
         &carol_key.pipeline_run(&rig.app, &run).await.unwrap(),
-        "the grantee's read-only key",
+        "the grantee's own read-only key",
     );
     assert_eq!(
         set_reader(&rig, &rig.alice, &run, &carol_id, false).await,
@@ -5155,4 +5155,237 @@ async fn a_pipeline_steps_compute_run_is_read_by_the_pipeline_runs_readers_only(
         seen["final"]["outputs"][0]["sha256"].is_string(),
         "granted: {seen}"
     );
+}
+
+/// A pipeline key of an organization's owner shares no run, even of a pipeline it does not name;
+/// the owner's session and a plain key of the owner still do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_grants_and_revokes_no_reader() {
+    let mut rig = Rig::start(&[]).await;
+    let carol = member(&mut rig, 1, "carol").await;
+    let carol_id = account_id(&carol).await;
+    let run = rig.start_run("slow", json!({}), json!({})).await;
+    let scoped = json!({ "apps": [rig.app], "pipelines": ["empty"] });
+    let scoped = rig.key_client(scoped).await.unwrap();
+    for grant in [true, false] {
+        let status = set_reader(&rig, &scoped, &run, &carol_id, grant).await;
+        assert_eq!(status, 403, "a pipeline key of the owner, grant={grant}");
+    }
+    let plain = rig.key_client(json!({ "apps": [rig.app] })).await.unwrap();
+    assert_eq!(set_reader(&rig, &plain, &run, &carol_id, true).await, 200);
+    assert_eq!(
+        set_reader(&rig, &rig.alice, &run, &carol_id, false).await,
+        200
+    );
+}
+
+/// A plain API key reads as its account does, so a member's key reads the member's own run; a
+/// pipeline key stays the starter only of what it started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_plain_key_reads_as_its_account_and_a_pipeline_key_only_as_itself() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let (bob, mut bob_pk) = member_with_passkey(&mut rig, 1, "bob").await;
+    let doc = bob.upload_bytes(&rig.app, vec![5u8; 4096]).await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = bob
+        .start_pipeline_run(&rig.app, "chain", json!({ "docs": [doc] }), json!({}))
+        .await
+        .unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _done = rig.ended(&run).await;
+    let plain = key_for(&rig, &bob, &mut bob_pk, 1, true).await;
+    assert_full(
+        &plain.pipeline_run(&rig.app, &run).await.unwrap(),
+        "plain key",
+    );
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let req = Request::new(Method::POST, "auth/apikeys").json(body);
+    let made = bob.transport().confirmed(req, &mut bob_pk).await.unwrap();
+    let scoped = rig.c.client(2);
+    scoped.use_api_key(made["key"].as_str().unwrap()).await;
+    let seen = scoped.pipeline_run(&rig.app, &run).await.unwrap();
+    assert_status_only(&seen, "a pipeline key of the starter's account");
+}
+
+/// A step's reason holds no control character in the run view and in the receipt that is signed,
+/// whatever the log holds (the 512-byte cap is out of reach here: apply keeps a reason short).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_steps_reason_holds_no_control_character_in_the_run_and_its_receipt() {
+    use calimero_node::component::{ComponentCmd, StepDecisionEntry, StepVerdict};
+    let rig = Rig::start(&[]).await;
+    let run = rig.start_run("slow", json!({}), json!({})).await;
+    // Apply keeps the first characters of a reason, so the escape sits at its start.
+    let reason = "\u{1b}[31mfailed\n".to_owned() + &"é".repeat(40);
+    let cmd = ComponentCmd::PipelineStep(Box::new(StepDecisionEntry {
+        run: run.clone(),
+        step: "b".to_owned(),
+        decision: StepVerdict::Failed { reason },
+        ts_ms: 0,
+    }));
+    let bytes = serde_json::to_vec(&cmd).unwrap();
+    let group = rig.leader().hosted(&rig.app).unwrap();
+    let _logged = group
+        .propose_led(|_, _, _| calimero_log::Proposal::Append(bytes.clone()))
+        .await
+        .unwrap();
+    let _c = rig.alice.cancel_pipeline_run(&rig.app, &run).await.unwrap();
+    let done = rig.ended(&run).await;
+    let answer = rig.alice.pipeline_receipt(&rig.app, &run).await.unwrap();
+    let shown = [
+        done["steps"]["b"]["reason"].clone(),
+        answer.receipt["steps"]["b"]["reason"].clone(),
+    ];
+    for (what, reason) in ["run", "receipt"].into_iter().zip(shown) {
+        let text = reason
+            .as_str()
+            .unwrap_or_else(|| panic!("{what}: no reason in {done}"));
+        assert!(
+            text.len() <= 512,
+            "the {what}'s reason is {} bytes",
+            text.len()
+        );
+        assert!(
+            text.chars().all(|c| !c.is_control()),
+            "the {what}'s reason: {text:?}"
+        );
+        assert!(text.contains("[31mfailed"), "the {what}'s reason: {text:?}");
+    }
+}
+
+/// A reader who does not handle the app's files (a granted account on an `anyone` app) gets the
+/// output ids, as on master, and no size, hash or result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_granted_outsider_gets_output_ids_but_no_sizes_or_hashes() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let open = rig
+        .alice
+        .apps()
+        .create(typed(json!({ "name": "open", "package": "com.test.job", "version": "1.0.0", "grants": [{ "kind": "anyone" }] })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let doc = rig
+        .alice
+        .upload_bytes(&open, vec![5u8; 4096])
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = rig
+        .alice
+        .start_pipeline_run(&open, "chain", json!({ "docs": [doc] }), json!({}))
+        .await
+        .unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    crate::harness::poll::eventually(WAIT, "the run ended", || async {
+        let v = rig.alice.pipeline_run(&open, &run).await.unwrap();
+        if v["state"] == "running" {
+            Err(v)
+        } else {
+            Ok(v)
+        }
+    })
+    .await;
+    let (zed, _pk) = signed_up(&rig.c, 1, "zed").await;
+    let zed_id = account_id(&zed).await;
+    let path = format!("apps/{open}/pipeline-runs/{run}/readers/{zed_id}");
+    let resp = rig
+        .alice
+        .transport()
+        .send(Request::new(Method::PUT, path))
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let seen = zed.pipeline_run(&open, &run).await.unwrap();
+    let out = &seen["steps"]["b"]["outputs"][0];
+    assert!(out["id"].is_string(), "{seen}");
+    for hidden in ["sha256", "size"] {
+        assert!(
+            out.get(hidden).is_none_or(Value::is_null),
+            "{hidden}: {seen}"
+        );
+    }
+    assert!(seen["steps"]["b"]["result"].is_null(), "{seen}");
+}
+
+/// A granted reader reads a run but does not act on it: a retry starts a new run on the same
+/// inputs, so only the run's starter and the organization's owners retry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_granted_reader_reads_a_run_but_does_not_retry_it() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let (bob, _bob_pk) = member_with_passkey(&mut rig, 1, "bob").await;
+    let carol = member(&mut rig, 2, "carol").await;
+    let doc = bob.upload_bytes(&rig.app, vec![5u8; 4096]).await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = bob
+        .start_pipeline_run(&rig.app, "chain", json!({ "docs": [doc] }), json!({}))
+        .await
+        .unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _done = rig.ended(&run).await;
+    let carol_id = account_id(&carol).await;
+    assert_eq!(
+        set_reader(&rig, &rig.alice, &run, &carol_id, true).await,
+        200
+    );
+    assert_full(
+        &carol.pipeline_run(&rig.app, &run).await.unwrap(),
+        "granted",
+    );
+    let e = carol
+        .retry_pipeline_run(&rig.app, &run, json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("FORBIDDEN"), "a reader does not retry: {e}");
+    let _starter = bob
+        .retry_pipeline_run(&rig.app, &run, json!({}))
+        .await
+        .unwrap();
+}
+
+/// A plain key of an account reads a run that account's pipeline key started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_plain_key_reads_a_run_its_accounts_pipeline_key_started() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    set_prices(&rig).await;
+    let (bob, mut bob_pk) = member_with_passkey(&mut rig, 1, "bob").await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let req = Request::new(Method::POST, "auth/apikeys").json(body);
+    let made = bob.transport().confirmed(req, &mut bob_pk).await.unwrap();
+    let scoped = rig.c.client(2);
+    scoped.use_api_key(made["key"].as_str().unwrap()).await;
+    // A pipeline key reaches only the files it uploaded itself.
+    let doc = scoped
+        .upload_bytes(&rig.app, vec![5u8; 4096])
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body = json!({ "inputs": { "docs": [doc] }, "maxCost": "100000000" });
+    let run = scoped
+        .start_pipeline_run_with(&rig.app, "chain", body)
+        .await
+        .unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _done = rig.ended(&run).await;
+    let plain = key_for(&rig, &bob, &mut bob_pk, 1, true).await;
+    assert_full(
+        &plain.pipeline_run(&rig.app, &run).await.unwrap(),
+        "plain key",
+    );
+    assert_full(&bob.pipeline_run(&rig.app, &run).await.unwrap(), "account");
 }
