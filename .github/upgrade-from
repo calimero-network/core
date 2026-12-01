@@ -11,4 +11,4 @@
 # cutover: replace the version line with `hard-cutover: <PR> <why>` in that PR, title
 # it with `!`, and add it to mdma's release_compat CUTOVERS. The job then
 # reports the cutover instead of running, until the next release puts a version back.
-1.0.0-rc.40
+hard-cutover: 5691 openraft 0.10: an rc.40 node and a later one share no group (the Raft messages change shape), and the stored vote and snapshot record change (store format 5): clusters are recreated, not rolled
