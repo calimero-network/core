@@ -4670,3 +4670,149 @@ async fn after_a_restore_the_final_outputs_open_and_the_inputs_and_intermediates
         .unwrap_err();
     assert_eq!(e.code(), Some("INPUT_EXPIRED"), "the lost input: {e}");
 }
+
+/// What a prepared run's routes answer: the status and the JSON body.
+async fn answer(rig: &Rig, who: &Client, req: Request) -> (u16, Value) {
+    let _ = rig;
+    let resp = who.transport().send(req).await.unwrap();
+    let status = resp.status().as_u16();
+    (status, resp.json().await.unwrap_or(Value::Null))
+}
+
+/// `who` prepares a run of the app and answers its id.
+async fn prepare(rig: &Rig, who: &Client) -> (u16, Value) {
+    let req = Request::new(
+        Method::POST,
+        format!("apps/{}/pipeline-runs/prepare", rig.app),
+    );
+    answer(rig, who, req).await
+}
+
+/// `who` uploads `bytes` into the prepared run `run`.
+async fn upload_into(rig: &Rig, who: &Client, run: &str, bytes: &[u8]) -> (u16, Value) {
+    let req = Request::new(Method::POST, format!("apps/{}/files", rig.app))
+        .query("run", run)
+        .bytes("application/octet-stream", bytes.to_vec());
+    answer(rig, who, req).await
+}
+
+/// `who` starts `chain` over `file` as the prepared run `run`.
+async fn start_prepared(rig: &Rig, who: &Client, run: &str, file: &str) -> (u16, Value) {
+    let req = Request::new(
+        Method::POST,
+        format!("apps/{}/pipelines/chain/runs", rig.app),
+    )
+    .json(json!({ "inputs": { "docs": [file] }, "params": {}, "run": run }));
+    answer(rig, who, req).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_prepared_run_takes_its_uploads_and_starts_under_its_own_id() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let (status, prepared) = prepare(&rig, &rig.alice).await;
+    assert_eq!(status, 200, "{prepared}");
+    let run = prepared["run"].as_str().unwrap().to_owned();
+    let (status, up) = upload_into(&rig, &rig.alice, &run, &vec![5u8; 4096]).await;
+    assert_eq!(status, 200, "{up}");
+    let file = up["file"]["id"].as_str().unwrap().to_owned();
+    let (status, started) = start_prepared(&rig, &rig.alice, &run, &file).await;
+    assert_eq!(status, 200, "{started}");
+    assert_eq!(
+        started["run"],
+        json!(run),
+        "the run starts under its prepared id"
+    );
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    // A prepared run starts once.
+    let (status, again) = start_prepared(&rig, &rig.alice, &run, &file).await;
+    assert_ne!(status, 200, "{again}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_taken_after_the_upload_and_before_the_start_cannot_read_the_input() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let (status, prepared) = prepare(&rig, &rig.alice).await;
+    assert_eq!(status, 200, "{prepared}");
+    let run = prepared["run"].as_str().unwrap().to_owned();
+    let (status, up) = upload_into(&rig, &rig.alice, &run, &vec![5u8; 4096]).await;
+    assert_eq!(status, 200, "{up}");
+    let file = up["file"]["id"].as_str().unwrap().to_owned();
+
+    let leader = rig.leader();
+    let _written = leader.backup().await.unwrap();
+    let dir = leader.config.backup_dir.clone().unwrap();
+    let (blobs, keyed) = backed_up_blobs(leader, &dir, &rig.app);
+    assert!(!keyed, "a run key is in the backup");
+    let seal = blobs[&file].file.as_ref().expect("a sealed file");
+    assert_eq!(seal.scope.as_deref(), Some(run.as_str()));
+    let file_key = leader.app_file_key(&rig.app);
+    assert!(
+        calimero_node::files::unwrap_key(&file_key, &rig.app, &seal.wrapped_key.0).is_err(),
+        "the cluster's file key opens an input that was never wrapped under it"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_unstarted_prepared_run_expires_and_its_input_is_lost_not_missing() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let (status, prepared) = prepare(&rig, &rig.alice).await;
+    assert_eq!(status, 200, "{prepared}");
+    let run = prepared["run"].as_str().unwrap().to_owned();
+    let (status, up) = upload_into(&rig, &rig.alice, &run, &vec![5u8; 4096]).await;
+    assert_eq!(status, 200, "{up}");
+    let file = up["file"]["id"].as_str().unwrap().to_owned();
+    let alive = || {
+        rig.leader()
+            .hosted(&rig.app)
+            .unwrap()
+            .read_local(|m, _| m.run_key(&run))
+            .is_some()
+    };
+    assert!(alive(), "a prepared run holds a key on the cluster");
+
+    // Past the prepared run's life and short of the file's idle hour: the key is gone, the file is not.
+    let step = i64::try_from(SWEEP_EVERY_MS).unwrap() + 1000;
+    crate::harness::poll::eventually(WAIT, "the prepared run's key was shredded", || async {
+        rig.c.advance_all(step);
+        if alive() {
+            Err(())
+        } else {
+            Ok(())
+        }
+    })
+    .await;
+    assert!(
+        i64::try_from(BLOB_IDLE_MS).unwrap() > 3 * step,
+        "the file outlives the prepared run by more than the steps taken"
+    );
+    let e = rig.alice.export_file(&rig.app, &file).await.unwrap_err();
+    assert_eq!(e.code(), Some("FILE_LOST"), "{e}");
+    let (status, started) = start_prepared(&rig, &rig.alice, &run, &file).await;
+    assert_ne!(
+        status, 200,
+        "an expired prepared run cannot start: {started}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn another_caller_cannot_upload_into_or_start_someone_elses_prepared_run() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let bob = member(&mut rig, 1, "bob").await;
+    let (status, prepared) = prepare(&rig, &rig.alice).await;
+    assert_eq!(status, 200, "{prepared}");
+    let run = prepared["run"].as_str().unwrap().to_owned();
+    let (status, up) = upload_into(&rig, &rig.alice, &run, &vec![5u8; 4096]).await;
+    assert_eq!(status, 200, "{up}");
+    let file = up["file"]["id"].as_str().unwrap().to_owned();
+
+    let (status, refused) = upload_into(&rig, &bob, &run, &vec![6u8; 4096]).await;
+    assert_ne!(
+        status, 200,
+        "bob uploaded into alice's prepared run: {refused}"
+    );
+    let (status, refused) = start_prepared(&rig, &bob, &run, &file).await;
+    assert_ne!(status, 200, "bob started alice's prepared run: {refused}");
+    let (status, started) = start_prepared(&rig, &rig.alice, &run, &file).await;
+    assert_eq!(status, 200, "alice still can: {started}");
+}
