@@ -7914,6 +7914,73 @@ fn the_fleet_and_quotas_need_the_operators_signature() {
     assert_eq!(m.state.quotas.max_accounts, 7);
 }
 
+/// A removal is signed once: `DrainNode` applies with the removal's own signature and leaves
+/// it unspent, the `RemoveNode` that ends the removal spends it, and the drain replayed after it
+/// is refused. A drain without a signature, or with one for another node, is refused.
+#[test]
+fn a_drain_takes_the_removals_signature_without_spending_it() {
+    let (mut m, ..) = proven_cluster();
+    let drain = |proof: &serde_json::Value| SystemCmd::DrainNode {
+        id: 4,
+        proof: proof.clone(),
+    };
+    assert!(m.run(drain(&serde_json::Value::Null)).is_err());
+    let other = signed("cluster", "__remove_node", &json!({ "id": 3 }));
+    assert!(m.run(drain(&other)).is_err());
+    assert!(m.state.draining_nodes.is_empty());
+
+    let proof = signed("cluster", "__remove_node", &json!({ "id": 4 }));
+    m.run(drain(&proof)).unwrap();
+    assert!(m.state.draining_nodes.contains(&4));
+    // Unspent: the drain can be written again, and the removal still takes the signature.
+    m.run(drain(&proof)).unwrap();
+    m.run(SystemCmd::RemoveNode {
+        id: 4,
+        proof: proof.clone(),
+    })
+    .unwrap();
+    assert!(
+        m.state.draining_nodes.is_empty(),
+        "a removed node drains no more"
+    );
+    assert!(
+        m.run(drain(&proof)).is_err(),
+        "the removal spent the signature"
+    );
+}
+
+/// Registering a draining node again ends its drain; a node that is not registered cannot be
+/// drained.
+#[test]
+fn registering_a_draining_node_again_ends_the_drain() {
+    let mut m = SystemMachine::default();
+    register(&mut m, 1, "replica");
+    assert!(m
+        .run_authorized(SystemCmd::DrainNode {
+            id: 2,
+            proof: serde_json::Value::Null,
+        })
+        .is_err());
+    m.run_authorized(SystemCmd::DrainNode {
+        id: 1,
+        proof: serde_json::Value::Null,
+    })
+    .unwrap();
+    assert!(m.state.draining_nodes.contains(&1));
+    register(&mut m, 1, "replica");
+    assert!(m.state.draining_nodes.is_empty());
+}
+
+/// A node an app keeps a replica on is not drained, as it would not be removed.
+#[test]
+fn a_node_an_app_keeps_a_replica_on_is_not_drained() {
+    let (mut m, ..) = proven_cluster();
+    let proof = signed("cluster", "__remove_node", &json!({ "id": 1 }));
+    let refused = m.run(SystemCmd::DrainNode { id: 1, proof }).unwrap_err();
+    assert!(refused.message().contains("replica"), "{refused:?}");
+    assert!(m.state.draining_nodes.is_empty());
+}
+
 /// A move is signed once, over its target: the union step applies with
 /// the signature and leaves it unspent, the target spends it, and the
 /// union replayed after the move is refused.

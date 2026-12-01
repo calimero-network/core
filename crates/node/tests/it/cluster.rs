@@ -4257,12 +4257,22 @@ async fn a_node_is_removed_once_no_app_keeps_a_replica_on_it() {
         .set_replicas(&app, typed(json!(keep)), Some(&harness::operator_sign))
         .await
         .unwrap();
-    let _ = ops(leader)
-        .await
-        .ops()
-        .remove_node(&gone_id.to_string(), Some(&harness::operator_sign))
-        .await
-        .unwrap();
+    // The tenant and session groups that vote on it move off it first (a drain): the removal
+    // answers `503` until none does, as `meroctl ops remove-node` retries it.
+    let ops_leader = ops(leader).await;
+    harness::poll::eventually(
+        Duration::from_secs(60),
+        "the node is drained and removed",
+        || async {
+            ops_leader
+                .ops()
+                .remove_node(&gone_id.to_string(), Some(&harness::operator_sign))
+                .await
+                .map(drop)
+                .map_err(|e| e.to_string())
+        },
+    )
+    .await;
     let node = &c.nodes[leader].as_ref().unwrap().node;
     let st = node.system.status();
     assert!(!st.voters.contains(&gone_id), "{st:?}");
@@ -4377,6 +4387,7 @@ async fn a_cluster_started_on_one_node_grows_and_survives_losing_it() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
     let watch = {
         let seen = std::sync::Arc::clone(&seen);
+        use calimero_log::WatchReceiver as _;
         let mut rx = first.system.raft().metrics();
         let first = std::sync::Arc::clone(&first);
         tokio::spawn(async move {
