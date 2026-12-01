@@ -29,6 +29,7 @@ mod harness;
 
 mod access_gate;
 mod account_proofs;
+mod action_streams;
 mod activity;
 mod app_origins;
 mod approval_bypasses;
@@ -79,6 +80,7 @@ mod slow_compile;
 mod slow_disk;
 mod state_caps;
 mod strong_reads;
+mod system_placement;
 mod tenant_governance;
 mod tenant_shards;
 mod upgrade_keys;

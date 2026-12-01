@@ -69,6 +69,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /apps/{app}/access`.
     /// - Remark: Generated from `#/paths//apps/{app}/access/post(app_access)`.
     func appAccess(_ input: Operations.AppAccess.Input) async throws -> Operations.AppAccess.Output
+    /// An action's live answer as server-sent events
+    ///
+    /// The redacted text of each streamed answer the action reads (an outbound request with `calimero-stream: sse`, at the JSON Pointer its credential's binding declares as `stream.text`), as the node reads it: for the account that started the action only, from any node; anyone else gets the `404` of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, `end` with `failed: "stream too large"`; the app's answer stays whole), and 60 s after the end.
+    ///
+    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/actions/{id}/stream`.
+    /// - Remark: Generated from `#/paths//apps/{app}/actions/{id}/stream/get(actions_stream)`.
+    func actionsStream(_ input: Operations.ActionsStream.Input) async throws -> Operations.ActionsStream.Output
     /// Every replica's receipt-key attestation
     ///
     /// Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any other query parameter is ignored.
@@ -1738,6 +1747,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /packages/{package}/{version}/pipelines`.
     /// - Remark: Generated from `#/paths//packages/{package}/{version}/pipelines/get(package_pipelines)`.
     func packagePipelines(_ input: Operations.PackagePipelines.Input) async throws -> Operations.PackagePipelines.Output
+    /// A release's recipes
+    ///
+    /// The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /packages/{package}/{version}/recipes`.
+    /// - Remark: Generated from `#/paths//packages/{package}/{version}/recipes/get(package_recipes)`.
+    func packageRecipes(_ input: Operations.PackageRecipes.Input) async throws -> Operations.PackageRecipes.Output
     /// Validate a pipeline
     ///
     /// Every problem of `source`; with `package` and `version` (both, a release the caller sees) also against that release's methods, modules and the cluster's pools. Writes nothing.
@@ -1919,6 +1937,23 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// An action's live answer as server-sent events
+    ///
+    /// The redacted text of each streamed answer the action reads (an outbound request with `calimero-stream: sse`, at the JSON Pointer its credential's binding declares as `stream.text`), as the node reads it: for the account that started the action only, from any node; anyone else gets the `404` of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, `end` with `failed: "stream too large"`; the app's answer stays whole), and 60 s after the end.
+    ///
+    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/actions/{id}/stream`.
+    /// - Remark: Generated from `#/paths//apps/{app}/actions/{id}/stream/get(actions_stream)`.
+    public func actionsStream(
+        path: Operations.ActionsStream.Input.Path,
+        headers: Operations.ActionsStream.Input.Headers = .init()
+    ) async throws -> Operations.ActionsStream.Output {
+        try await actionsStream(Operations.ActionsStream.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// Every replica's receipt-key attestation
@@ -5232,6 +5267,23 @@ extension APIProtocol {
             headers: headers
         ))
     }
+    /// A release's recipes
+    ///
+    /// The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /packages/{package}/{version}/recipes`.
+    /// - Remark: Generated from `#/paths//packages/{package}/{version}/recipes/get(package_recipes)`.
+    public func packageRecipes(
+        path: Operations.PackageRecipes.Input.Path,
+        headers: Operations.PackageRecipes.Input.Headers = .init()
+    ) async throws -> Operations.PackageRecipes.Output {
+        try await packageRecipes(Operations.PackageRecipes.Input(
+            path: path,
+            headers: headers
+        ))
+    }
     /// Validate a pipeline
     ///
     /// Every problem of `source`; with `package` and `version` (both, a release the caller sees) also against that release's methods, modules and the cluster's pools. Writes nothing.
@@ -8353,7 +8405,7 @@ public enum Components {
                 case worstCase
             }
         }
-        /// A file a pipeline step made: its size and hash only to those who handle the app's files.
+        /// A file a pipeline step made or a run took in: its size and hash only to those who handle the app's files.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineRunOutput`.
         public struct PipelineRunOutput: Codable, Hashable, Sendable {
@@ -8624,42 +8676,13 @@ public enum Components {
             public var inputs: Components.Schemas.PipelineRunView.InputsPayload
             /// - Remark: Generated from `#/components/schemas/PipelineRunView/inputFiles`.
             public struct InputFilesPayload: Codable, Hashable, Sendable {
-                /// - Remark: Generated from `#/components/schemas/PipelineRunView/inputFiles/additionalProperties`.
-                public struct AdditionalPropertiesPayload: Codable, Hashable, Sendable {
-                    /// - Remark: Generated from `#/components/schemas/PipelineRunView/inputFiles/additionalProperties/id`.
-                    public var id: Swift.String
-                    /// - Remark: Generated from `#/components/schemas/PipelineRunView/inputFiles/additionalProperties/size`.
-                    public var size: Swift.Int64
-                    /// - Remark: Generated from `#/components/schemas/PipelineRunView/inputFiles/additionalProperties/sha256`.
-                    public var sha256: Swift.String
-                    /// Creates a new `AdditionalPropertiesPayload`.
-                    ///
-                    /// - Parameters:
-                    ///   - id:
-                    ///   - size:
-                    ///   - sha256:
-                    public init(
-                        id: Swift.String,
-                        size: Swift.Int64,
-                        sha256: Swift.String
-                    ) {
-                        self.id = id
-                        self.size = size
-                        self.sha256 = sha256
-                    }
-                    public enum CodingKeys: String, CodingKey {
-                        case id
-                        case size
-                        case sha256
-                    }
-                }
                 /// A container of undocumented properties.
-                public var additionalProperties: [String: Components.Schemas.PipelineRunView.InputFilesPayload.AdditionalPropertiesPayload]
+                public var additionalProperties: [String: Components.Schemas.PipelineRunOutput]
                 /// Creates a new `InputFilesPayload`.
                 ///
                 /// - Parameters:
                 ///   - additionalProperties: A container of undocumented properties.
-                public init(additionalProperties: [String: Components.Schemas.PipelineRunView.InputFilesPayload.AdditionalPropertiesPayload] = .init()) {
+                public init(additionalProperties: [String: Components.Schemas.PipelineRunOutput] = .init()) {
                     self.additionalProperties = additionalProperties
                 }
                 public init(from decoder: any Decoder) throws {
@@ -9117,6 +9140,51 @@ public enum Components {
             /// - Parameters:
             ///   - additionalProperties: A container of undocumented properties.
             public init(additionalProperties: [String: Components.Schemas.ReleasePipeline] = .init()) {
+                self.additionalProperties = additionalProperties
+            }
+            public init(from decoder: any Decoder) throws {
+                additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+            }
+            public func encode(to encoder: any Encoder) throws {
+                try encoder.encodeAdditionalProperties(additionalProperties)
+            }
+        }
+        /// A recipe: the SHA-256 of its source (lowercase hex) and the source.
+        ///
+        /// - Remark: Generated from `#/components/schemas/ReleaseRecipe`.
+        public struct ReleaseRecipe: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/ReleaseRecipe/hash`.
+            public var hash: Swift.String
+            /// - Remark: Generated from `#/components/schemas/ReleaseRecipe/source`.
+            public var source: Swift.String
+            /// Creates a new `ReleaseRecipe`.
+            ///
+            /// - Parameters:
+            ///   - hash:
+            ///   - source:
+            public init(
+                hash: Swift.String,
+                source: Swift.String
+            ) {
+                self.hash = hash
+                self.source = source
+            }
+            public enum CodingKeys: String, CodingKey {
+                case hash
+                case source
+            }
+        }
+        /// `GET /packages/{package}/{version}/recipes`: the release's recipes by name.
+        ///
+        /// - Remark: Generated from `#/components/schemas/ReleaseRecipes`.
+        public struct ReleaseRecipes: Codable, Hashable, Sendable {
+            /// A container of undocumented properties.
+            public var additionalProperties: [String: Components.Schemas.ReleaseRecipe]
+            /// Creates a new `ReleaseRecipes`.
+            ///
+            /// - Parameters:
+            ///   - additionalProperties: A container of undocumented properties.
+            public init(additionalProperties: [String: Components.Schemas.ReleaseRecipe] = .init()) {
                 self.additionalProperties = additionalProperties
             }
             public init(from decoder: any Decoder) throws {
@@ -22439,6 +22507,145 @@ public enum Operations {
             public static var allCases: [Self] {
                 [
                     .json
+                ]
+            }
+        }
+    }
+    /// An action's live answer as server-sent events
+    ///
+    /// The redacted text of each streamed answer the action reads (an outbound request with `calimero-stream: sse`, at the JSON Pointer its credential's binding declares as `stream.text`), as the node reads it: for the account that started the action only, from any node; anyone else gets the `404` of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, `end` with `failed: "stream too large"`; the app's answer stays whole), and 60 s after the end.
+    ///
+    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/actions/{id}/stream`.
+    /// - Remark: Generated from `#/paths//apps/{app}/actions/{id}/stream/get(actions_stream)`.
+    public enum ActionsStream {
+        public static let id: Swift.String = "actions_stream"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/actions/{id}/stream/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/actions/{id}/stream/GET/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/actions/{id}/stream/GET/path/id`.
+                public var id: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - id:
+                public init(
+                    app: Swift.String,
+                    id: Swift.String
+                ) {
+                    self.app = app
+                    self.id = id
+                }
+            }
+            public var path: Operations.ActionsStream.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/actions/{id}/stream/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ActionsStream.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ActionsStream.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ActionsStream.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.ActionsStream.Input.Path,
+                headers: Operations.ActionsStream.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/actions/{id}/stream/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/actions/{id}/stream/GET/responses/200/content/text\/event-stream`.
+                    case textEventStream(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.textEventStream`.
+                    ///
+                    /// - Throws: An error if `self` is not `.textEventStream`.
+                    /// - SeeAlso: `.textEventStream`.
+                    public var textEventStream: OpenAPIRuntime.HTTPBody {
+                        get throws {
+                            switch self {
+                            case let .textEventStream(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ActionsStream.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ActionsStream.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Server-sent events: `delta { text }` as the redaction releases it, `reset {}` when a retry starts over, then `end { failed: string | null }`.
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/actions/{id}/stream/get(actions_stream)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ActionsStream.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ActionsStream.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case textEventStream
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "text/event-stream":
+                    self = .textEventStream
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .textEventStream:
+                    return "text/event-stream"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .textEventStream
                 ]
             }
         }
@@ -50850,6 +51057,145 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.PackagePipelines.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// A release's recipes
+    ///
+    /// The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /packages/{package}/{version}/recipes`.
+    /// - Remark: Generated from `#/paths//packages/{package}/{version}/recipes/get(package_recipes)`.
+    public enum PackageRecipes {
+        public static let id: Swift.String = "package_recipes"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/packages/{package}/{version}/recipes/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/{version}/recipes/GET/path/package`.
+                public var package: Swift.String
+                /// - Remark: Generated from `#/paths/packages/{package}/{version}/recipes/GET/path/version`.
+                public var version: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - package:
+                ///   - version:
+                public init(
+                    package: Swift.String,
+                    version: Swift.String
+                ) {
+                    self.package = package
+                    self.version = version
+                }
+            }
+            public var path: Operations.PackageRecipes.Input.Path
+            /// - Remark: Generated from `#/paths/packages/{package}/{version}/recipes/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PackageRecipes.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PackageRecipes.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PackageRecipes.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.PackageRecipes.Input.Path,
+                headers: Operations.PackageRecipes.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/{version}/recipes/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/packages/{package}/{version}/recipes/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.ReleaseRecipes)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.ReleaseRecipes {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PackageRecipes.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PackageRecipes.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//packages/{package}/{version}/recipes/get(package_recipes)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PackageRecipes.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PackageRecipes.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):

@@ -9,7 +9,7 @@ description = "Core Calimero infrastructure and tools"
 # Update workspace metadata (see RELEASING.md, "How a release is cut", for versioning and release)
 [workspace.metadata.workspaces]
 # Shared version of all public crates; bump this when cutting a release.
-version = "1.0.0-rc.39"
+version = "1.0.0-rc.40"
 exclude = [
     "./crates/git-hooks",
     "./crates/build-utils",
@@ -122,7 +122,7 @@ serde_path_to_error = "0.1.20"
 serde_json_canonicalizer = "0.4.1"
 sha2 = "0.11"
 shlex = "1.3.0"
-snow = { version = "0.9.6", default-features = false }
+snow = { version = "0.9.7", default-features = false }
 subtle = "2.6.1"
 syn = { version = "3.0", features = ["full"] }
 tantivy = { version = "0.27.0", default-features = false, features = ["lz4-compression"] }

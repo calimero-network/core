@@ -537,3 +537,38 @@ class StateCaps(DeepCase):
         pola = person(w, "pola")
         made = pola.raw("post", f"orgs/{s['org']}/teams", {"name": "c", "join": "invite"})
         s["teams"] = sorted(s["teams"] + [team_id(made)])
+
+
+@case
+class PlacedGroups(DeepCase):
+    name = "placed-org-groups"
+    area = "Organizations"
+    since = "1.0.0-rc.41"
+    seeds = ("an organization with a member and metadata, made once the cluster version brings "
+             "`placedSystemGroups`, so its tenant group is founded on voters placed across the fleet "
+             "(on a three-node cluster, all three)")
+    verifies = ("the organization's metadata as the owner and the member read it; a second organization made then, "
+                "its metadata written and read; the first organization's metadata written again")
+
+    def populate(self, w):
+        plax, mavro = people(w, "plax", "mavro")
+        org = new_org(plax, "Placed Org")
+        join(plax, org, mavro)
+        plax.raw("post", f"orgs/{org}/metadata", {"metadata": {"placed": 1}})
+        return {"org": org, "meta": {"placed": 1}, "more": []}
+
+    def check(self, w, s):
+        for who in ("plax", "mavro"):
+            o = person(w, who).get(f"orgs/{s['org']}")
+            eq(o.get("metadata"), s["meta"], f"the organization's metadata as {who} reads it")
+        for org, meta in s["more"]:
+            eq(person(w, "plax").get(f"orgs/{org}").get("metadata"), meta, "a later organization's metadata")
+
+    def exercise(self, w, s):
+        plax = person(w, "plax")
+        s["meta"] = {"placed": s["meta"]["placed"] + 1}
+        plax.raw("post", f"orgs/{s['org']}/metadata", {"metadata": s["meta"]})
+        org = new_org(plax, f"Placed Org {len(s['more']) + 2}")
+        meta = {"later": len(s["more"]) + 1}
+        plax.raw("post", f"orgs/{org}/metadata", {"metadata": meta})
+        s["more"].append([org, meta])

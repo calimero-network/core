@@ -301,6 +301,11 @@ A record 1.0.0-rc.19 wrote, with the per-run data inline, is still read.
 **Modules.** A step may run a compute method of another package (`module: <package>[@<version>]`), pinned to the release resolved at install, so a newer release of the module changes nothing until the pipeline's own package is released again; uninstalling a pinned release is `409 MODULE_IN_USE`.
 The step runs under the app's owner, payer and file keys; only the compute component and its caps are the module's.
 
+**Pipelines only.** A package may ship pipeline files and no WASM at all: no app component and no compute component.
+It has no `self` module, so every step (or the pipeline) must name a module, and a step that names none is `MISSING_MODULE` at install; a module that is not installed is `UNKNOWN_MODULE`.
+Such a release is recorded as a compute-only one whose single part is its own `.mpk`, so an app of it has nothing to call, view or tick, answers no ABI, and runs its pipelines in the pinned modules.
+A package with an app component and pipelines but no compute component is held to the same rule.
+
 ### Fan-out
 
 `forEach: inputs.x` makes one item per file of that input, `forEach: <step>.outputs` one per output file of that step in item order, and `forEach: <step>.results` one per result of that fan-out step (each a JSON value).

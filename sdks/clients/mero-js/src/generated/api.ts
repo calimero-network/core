@@ -104,6 +104,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/apps/{app}/actions/{id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An action's live answer as server-sent events
+         * @description The redacted text of each streamed answer the action reads (an outbound request with `calimero-stream: sse`, at the JSON Pointer its credential's binding declares as `stream.text`), as the node reads it: for the account that started the action only, from any node; anyone else gets the `404` of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, `end` with `failed: "stream too large"`; the app's answer stays whole), and 60 s after the end.
+         *
+         *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+         */
+        get: operations["actions_stream"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/apps/{app}/attestation": {
         parameters: {
             query?: never;
@@ -2862,7 +2884,7 @@ export interface paths {
         post?: never;
         /**
          * Remove a node
-         * @description One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group has not yet followed the system voters (a reconcile after the last membership change): nothing is removed, and the same request succeeds once they have, within a reconcile.
+         * @description One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group still votes on the node or is led by it: from cluster version `1.0.0-rc.41` (`placedSystemGroups`) the first such answer drains the node (on the same signature, unspent) and each group's leader moves its vote off it; below it, the wait is for the groups to follow the system voters. Nothing is removed meanwhile, and the same signed request succeeds once no group needs the node, within a reconcile or two.
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -4384,6 +4406,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/packages/{package}/{version}/recipes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A release's recipes
+         * @description The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.
+         *
+         *     **Who:** signed in (a session or an API key).
+         */
+        get: operations["package_recipes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/pipelines/validate": {
         parameters: {
             query?: never;
@@ -5160,7 +5204,7 @@ export interface components {
             /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             worstCase: string;
         };
-        /** @description A file a pipeline step made: its size and hash only to those who handle the app's files. */
+        /** @description A file a pipeline step made or a run took in: its size and hash only to those who handle the app's files. */
         PipelineRunOutput: {
             id: string;
             /** Format: int64 */
@@ -5221,12 +5265,7 @@ export interface components {
                 [key: string]: string[];
             };
             inputFiles?: {
-                [key: string]: {
-                    id: string;
-                    /** Format: int64 */
-                    size: number;
-                    sha256: string;
-                };
+                [key: string]: components["schemas"]["PipelineRunOutput"];
             };
             params: {
                 [key: string]: unknown;
@@ -5373,6 +5412,15 @@ export interface components {
         /** @description `GET /packages/{package}/{version}/pipelines`: the release's pipelines by name. */
         ReleasePipelines: {
             [key: string]: components["schemas"]["ReleasePipeline"];
+        };
+        /** @description A recipe: the SHA-256 of its source (lowercase hex) and the source. */
+        ReleaseRecipe: {
+            hash: string;
+            source: string;
+        };
+        /** @description `GET /packages/{package}/{version}/recipes`: the release's recipes by name. */
+        ReleaseRecipes: {
+            [key: string]: components["schemas"]["ReleaseRecipe"];
         };
         /** @description What `POST /ops/apps/{app}/replicas` answers: the app group's status after, and whether the set was already the one asked for. */
         ReplicasSet: {
@@ -7965,6 +8013,74 @@ export interface operations {
             };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
             421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    actions_stream: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server-sent events: `delta { text }` as the redaction releases it, `reset {}` when a retry starts over, then `end { failed: string | null }`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies or sign-ups (that one with `Retry-After`) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAVAILABLE`: the cluster cannot answer now */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -23488,6 +23604,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReleasePipelines"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    package_recipes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                package: string;
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseRecipes"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */

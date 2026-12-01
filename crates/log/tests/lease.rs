@@ -210,7 +210,7 @@ async fn a_deposed_leader_never_answers_with_a_value_a_new_leader_overwrote() {
 }
 
 /// A read lease rests on this: a Raft core that just restarted still refuses to vote for a
-/// candidate while its leader's lease may run. openraft 0.9 reloads the stored vote with the
+/// candidate while its leader's lease may run. openraft 0.10 reloads the stored vote with the
 /// time it loaded it (`storage::helper`), so a restarted follower that had acknowledged a
 /// leader holds its vote back as a running one does. Kept as a guard on that behaviour: an
 /// openraft that forgot it would let a new leader be elected while the old one still serves

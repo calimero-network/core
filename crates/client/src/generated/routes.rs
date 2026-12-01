@@ -7,7 +7,7 @@
 //! it. Each sends through [`Client::transport`] and answers the operation's
 //! typed success answer, a refusal as [`crate::Error`]. Event streams are
 //! not here: [`Client::events`] and [`Client::presence_stream`] read them.
-//! Left out: GET /apps/{app}/events, GET /apps/{app}/pipeline-runs/{run}/events, GET /apps/{app}/presence/stream.
+//! Left out: GET /apps/{app}/actions/{id}/stream, GET /apps/{app}/events, GET /apps/{app}/pipeline-runs/{run}/events, GET /apps/{app}/presence/stream.
 
 use std::collections::BTreeMap;
 
@@ -3999,6 +3999,21 @@ impl Packages<'_> {
             Method::GET,
             format!(
                 "packages/{}/{}/pipelines",
+                route::segment(package),
+                route::segment(version)
+            ),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// A release's recipes.
+    ///
+    /// `GET /packages/{package}/{version}/recipes` (`package_recipes`). Who: signed in (a session or an API key).
+    pub async fn recipes(self, package: &str, version: &str) -> Result<ReleaseRecipes> {
+        let req = Request::new(
+            Method::GET,
+            format!(
+                "packages/{}/{}/recipes",
                 route::segment(package),
                 route::segment(version)
             ),
