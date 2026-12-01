@@ -18,7 +18,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   leads, a leader serves `read_strong` at its commit index without a round until the round's start
   plus `lease_len` (the shortest election timeout less a tenth, at least 50 ms), while it still
   leads the same term with the same membership. It rests on openraft's followers refusing to vote
-  within their leader lease, a restarted one too (openraft 0.9 reloads the stored vote with the
+  within their leader lease, a restarted one too (openraft 0.10 reloads the stored vote with the
   time it loaded it): `a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run`
   guards that. Regressions: `tests/lease.rs`.
 - Every leadership confirmation (`confirm_leader`: `read_strong`, a `Reply`, a build's term)
