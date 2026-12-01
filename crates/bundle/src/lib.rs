@@ -20,8 +20,8 @@ pub use archive::{
     VerifiedBundle, VerifiedContents, VerifiedWasm, MAX_ARCHIVE_BYTES,
 };
 pub use frontend::{
-    mime_type, verify_frontend_file, BundleFrontend, FrontendError, FRONTEND_ROOT,
-    MAX_FRONTEND_BYTES,
+    is_connect_origin, mime_type, verify_frontend_file, BundleFrontend, FrontendError,
+    FRONTEND_ROOT, MAX_FRONTEND_BYTES, MAX_FRONTEND_CONNECT,
 };
 #[cfg(feature = "html")]
 pub use html::check_frontend_html;

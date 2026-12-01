@@ -2322,12 +2322,16 @@ async fn app_egress(
         .map_or_else(crate::egress::UnitEgress::default, crate::egress::describe);
     // The egress switch, over the destinations: off, none of them is reached.
     let off = node.sys(|s| s.egress_off(&app));
+    let page = node
+        .release_of_app(&app)
+        .map(|r| r.version.frontend_connect)
+        .unwrap_or_default();
     Ok(Json(EgressView {
         unit: described,
         app: app.app_id.clone(),
         egress: if off.is_some() { "off" } else { "on" }.to_owned(),
         off_by: off.map(|by| by.wire().to_owned()),
-        summary: off.map(|_| crate::egress::NO_EGRESS.to_owned()),
+        summary: off.map(|_| crate::egress::no_egress(&page)),
     }))
 }
 

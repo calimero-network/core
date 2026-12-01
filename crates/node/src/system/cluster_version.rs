@@ -339,6 +339,11 @@ pub enum Feature {
     /// A `site` grant (`Grant::Site`) in `SetAccess`, `CreateApp` or an `ImportHolder`'s apps:
     /// an earlier release cannot decode it.
     SiteGrants,
+    /// A release's `frontend.connect`: the origins its served page may also connect to,
+    /// recorded on the release (`PackageVersion::frontend_connect`) so every node's
+    /// update check counts them. A node before it ignores the field, so a release that
+    /// declares them is installed only once every node reads them.
+    FrontendConnect,
 }
 
 /// Every feature, oldest first.
@@ -416,6 +421,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::SignInApprovals,
     Feature::PasskeyScopes,
     Feature::SiteGrants,
+    Feature::FrontendConnect,
 ];
 
 impl Feature {
@@ -496,6 +502,7 @@ impl Feature {
             Self::SignInApprovals => "signInApprovals",
             Self::PasskeyScopes => "passkeyScopes",
             Self::SiteGrants => "siteGrants",
+            Self::FrontendConnect => "frontendConnect",
         }
     }
 
@@ -600,7 +607,8 @@ impl Feature {
             | Self::RunScopedFiles
             | Self::SignInApprovals
             | Self::PasskeyScopes
-            | Self::SiteGrants => "1.0.0-rc.40",
+            | Self::SiteGrants
+            | Self::FrontendConnect => "1.0.0-rc.40",
         }
     }
 }
@@ -1146,6 +1154,9 @@ impl SystemCmd {
                 }
                 if !release.lineage.is_free() {
                     f.push(Feature::PinnedLineage);
+                }
+                if !release.frontend_connect.is_empty() {
+                    f.push(Feature::FrontendConnect);
                 }
                 f
             }
@@ -1716,6 +1727,9 @@ mod tests {
                 install(json!({ "visibility": "private", "orgs": ["org"] }))
             }
             Feature::PinnedLineage => install(json!({ "lineage": "pinned" })),
+            Feature::FrontendConnect => {
+                install(json!({ "frontendConnect": ["https://models.example.com"] }))
+            }
             Feature::Pipelines => install(json!({
                 "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
             })),
@@ -2429,14 +2443,16 @@ mod tests {
         }
         propose(&mut nodes, &pinned_import(true)).unwrap();
         // rc.40's wait past rc.39: an rc.39 node drops a key's `pipelines`, refuses a sign-in
-        // stating `then`, drops a passkey's site, and cannot decode a site grant.
+        // stating `then`, drops a passkey's site, cannot decode a site grant, and drops a
+        // release's page origins, so its update check would not count them.
         assert_eq!(
             rc40,
             [
                 Feature::PipelineKeyScope,
                 Feature::SignInApprovals,
                 Feature::PasskeyScopes,
-                Feature::SiteGrants
+                Feature::SiteGrants,
+                Feature::FrontendConnect
             ]
         );
         for &feature in &rc40 {

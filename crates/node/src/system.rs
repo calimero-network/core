@@ -633,6 +633,11 @@ pub struct PackageVersion {
     /// only from `Feature::PinnedLineage`.
     #[serde(default, skip_serializing_if = "calimero_bundle::Lineage::is_free")]
     pub lineage: calimero_bundle::Lineage,
+    /// The origins its served page may also connect to, from its signed manifest
+    /// (`frontend.connect`); left out when empty. A release that declares any is installed
+    /// only from `Feature::FrontendConnect`, so every node's update check counts them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frontend_connect: Vec<String>,
     /// The oldest runtime its signed manifest says it runs on
     /// (`minRuntimeVersion`), kept so placement and the reports judge it
     /// without the `.mpk` ([`crate::runtime`]). Absent in releases recorded

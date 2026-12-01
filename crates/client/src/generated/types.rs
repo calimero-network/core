@@ -757,7 +757,7 @@ pub struct BackupWritten {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, secrets, `uses` and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+/// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses` and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CapabilityCard {
     pub package: String,
@@ -771,6 +771,8 @@ pub struct CapabilityCard {
     pub name: Option<String>,
     pub author: Option<String>,
     pub outbound: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect: Option<Vec<String>>,
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     pub secrets: Value,
     #[serde(rename = "secretBindings")]

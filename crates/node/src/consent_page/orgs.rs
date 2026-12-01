@@ -1334,6 +1334,9 @@ fn egress(
                 ),
                 "Approvals stay recorded; nothing is approved while the organization's egress is off."
                     .to_owned(),
+                "An app's page can still connect to the origins its release declares \
+                 (`frontend.connect`), as each app's card lists them."
+                    .to_owned(),
             ],
             Vec::new(),
             format!("Once you approve, {what} cannot send data outside the cluster."),
