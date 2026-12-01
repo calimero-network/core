@@ -2449,6 +2449,8 @@ impl Node {
                 (k, v)
             })
             .collect()
+    }
+
     /// What `/metrics` reports of the tenant and session groups this node hosts: per family,
     /// how many it votes in, holds as a learner and leads, and their applied indexes summed
     /// (rising with the entries this node applies of that family).
