@@ -134,11 +134,19 @@ pub(super) fn local_stream(
                 })?;
             let changes = g.read_local(|m, _| m.changes_tx.subscribe());
             let system = node.system.read_local(|m, _| m.effects.subscribe());
+            // A session's sign-out applies on its session group, not on root.
+            let session = stream
+                .holder
+                .session
+                .as_ref()
+                .and_then(|c| node.session_home(&c.session))
+                .map(|g| g.read_local(|m, _| m.effects.subscribe()));
             let _task = tokio::spawn(drive(
                 Arc::clone(node),
                 Arc::clone(&stream),
                 changes,
                 system,
+                session,
             ));
             stream
         }
@@ -209,6 +217,7 @@ async fn drive(
     stream: Arc<WatchStream>,
     mut changes: broadcast::Receiver<Arc<Changed>>,
     mut system: broadcast::Receiver<Arc<(u64, SysEffect)>>,
+    mut session: Option<broadcast::Receiver<Arc<(u64, SysEffect)>>>,
 ) {
     let mut next = None;
     loop {
@@ -235,6 +244,18 @@ async fn drive(
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
+            // Views read root's state: from the session group only an ended session counts.
+            effect = session_effect(&mut session) => match effect {
+                Ok(effect) if effect.1 == SysEffect::Access => {
+                    system_changed(&node, &stream, &SysEffect::Access);
+                }
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    system_changed(&node, &stream, &SysEffect::Access);
+                }
+                // The group left this node: root's copy judges the session from now on.
+                Err(broadcast::error::RecvError::Closed) => session = None,
+            },
             () = tokio::time::sleep_until(wake_at) => {
                 if stream.expired() {
                     break;
@@ -247,6 +268,30 @@ async fn drive(
     node.watches.close(&stream.id);
 }
 
+/// The next effect of the holder's session group, or never when it has none here.
+async fn session_effect(
+    session: &mut Option<broadcast::Receiver<Arc<(u64, SysEffect)>>>,
+) -> Result<Arc<(u64, SysEffect)>, broadcast::error::RecvError> {
+    match session {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Whether this replica's system state still admits the holder to the app
+/// (`Principal::admitted_on`), their session not revoked where it lives (its session group
+/// when this node hosts it, and root's copy).
+fn admitted_here(node: &Node, stream: &WatchStream, principal: &Principal) -> bool {
+    let org = node
+        .sys(|s| s.apps.get(&stream.app).map(|a| a.org.clone()))
+        .and_then(|o| node.org_of(&o));
+    let revoked = principal.session.as_ref().is_some_and(|c| {
+        let revoked = |s: &SystemState| s.revoked_sessions.contains(&c.session);
+        node.session_sys(&c.session, revoked)
+    });
+    !revoked && node.sys(|s| principal.admitted_on(s, &stream.app, now_secs(), org.as_ref()))
+}
+
 /// An applied system entry: unless it is [`SysEffect::Quiet`] (a token refreshed, a sign
 /// count), a holder this replica's system state no longer admits loses every watch at once
 /// (the next frame would judge it on fresh state anyway); the views that read a system fact
@@ -255,11 +300,7 @@ fn system_changed(node: &Node, stream: &WatchStream, effect: &SysEffect) {
     if *effect == SysEffect::Quiet {
         return;
     }
-    let principal = principal_of(&stream.holder);
-    let tenant = node
-        .sys(|s| s.apps.get(&stream.app).map(|a| a.org.clone()))
-        .and_then(|o| node.org_of(&o));
-    if !node.sys(|s| principal.admitted_on(s, &stream.app, now_secs(), tenant.as_ref())) {
+    if !admitted_here(node, stream, &principal_of(&stream.holder)) {
         if let Some(out) = stream.out() {
             for sub in stream.subs() {
                 end(node, stream, &out, sub, EndReason::AccessLost);
@@ -347,7 +388,9 @@ async fn holder_access(
     let org = node
         .sys(|s| s.apps.get(&stream.app).map(|a| a.org.clone()))
         .and_then(|o| node.org_of(&o));
-    if !node.sys(|s| principal.admitted_on(s, &stream.app, now_secs(), org.as_ref())) {
+    if !node.sys(|s| principal.admitted_on(s, &stream.app, now_secs(), org.as_ref()))
+        || !session_live(node, &principal).await
+    {
         return Err(Access::Lost);
     }
     node.sys(|s| s.apps.get(&stream.app).cloned())
@@ -475,9 +518,8 @@ async fn refresh(
     // The holder is judged again before each frame, on a system state at least as new as
     // the one the run read, unless none applied since the flush judged them: a removal
     // committed while the flush waited sends nothing.
-    let principal = principal_of(&stream.holder);
     if node.system.read_local(|_, applied| applied) != judged_at
-        && !node.sys(|s| principal.admitted_on(s, &stream.app, now_secs()))
+        && !admitted_here(node, stream, &principal_of(&stream.holder))
     {
         end(node, stream, out, d.sub.clone(), EndReason::AccessLost);
         return;

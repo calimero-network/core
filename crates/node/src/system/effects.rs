@@ -5,12 +5,94 @@
 //! module does not name is [`SysEffect::All`]: a new command re-runs every view that read the
 //! system until it is classified here, never silently none.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use tokio::sync::broadcast;
 
-use super::SystemCmd;
+use super::tenant_sync::TenantRecord;
+use super::{SystemCmd, SystemState};
 use crate::types::{AccountId, OrgId, TeamId};
+
+/// What root's mirror of tenant `org` (`MirrorTenant`) may change, judged against `root`'s
+/// copy before it applies: the members, teams and grants whose records differ, so a promotion
+/// in an organization's tenant group re-runs only the views that read it. A record created or
+/// removed, or a changed app, is [`SysEffect::All`]; nothing changed is [`SysEffect::Quiet`].
+#[must_use]
+pub fn mirror_effect(root: &SystemState, org: &OrgId, records: &[TenantRecord]) -> SysEffect {
+    let mut touches = Vec::new();
+    let mut changed = false;
+    for record in records {
+        match record {
+            TenantRecord::Org { record } => {
+                let (Some(old), Some(new)) = (root.orgs.get(org), record.as_deref()) else {
+                    return SysEffect::All;
+                };
+                let o = Some(org.clone());
+                let accounts: BTreeSet<&AccountId> = old
+                    .members
+                    .keys()
+                    .chain(new.members.keys())
+                    .chain(old.capabilities.keys())
+                    .chain(new.capabilities.keys())
+                    .chain(old.all_apps.iter())
+                    .chain(new.all_apps.iter())
+                    .collect();
+                for account in accounts {
+                    if old.members.get(account) != new.members.get(account) {
+                        touches.push(SysTouch::Member {
+                            org: o.clone(),
+                            account: account.clone(),
+                        });
+                    }
+                    if old.capabilities.get(account) != new.capabilities.get(account)
+                        || old.all_apps.contains(account) != new.all_apps.contains(account)
+                    {
+                        touches.push(SysTouch::Grant {
+                            org: o.clone(),
+                            account: Some(account.clone()),
+                        });
+                    }
+                }
+                if old.default_capabilities != new.default_capabilities {
+                    touches.push(SysTouch::Grant {
+                        org: o.clone(),
+                        account: None,
+                    });
+                }
+                let teams: BTreeSet<&TeamId> = old.teams.keys().chain(new.teams.keys()).collect();
+                for team in teams {
+                    if old.teams.get(team).map(json) != new.teams.get(team).map(json) {
+                        touches.push(SysTouch::Team {
+                            org: o.clone(),
+                            team: Some(team.clone()),
+                            account: None,
+                        });
+                    }
+                }
+                changed |= json(old) != json(new);
+            }
+            TenantRecord::App { id, record, .. } => {
+                if root.apps.get(id).map(json) != record.as_deref().map(json) {
+                    return SysEffect::All;
+                }
+            }
+            TenantRecord::AppInvite { key, record } => {
+                changed |= root.app_invites.get(key) != record.as_ref();
+            }
+        }
+    }
+    if touches.is_empty() && !changed {
+        SysEffect::Quiet
+    } else {
+        SysEffect::Touches(touches)
+    }
+}
+
+/// A record by its serialized form, to compare records that do not implement `PartialEq`.
+fn json<T: serde::Serialize>(v: &T) -> serde_json::Value {
+    serde_json::to_value(v).unwrap_or_default()
+}
 
 /// Effects one node's system machine buffers for slow watch streams; one that falls behind
 /// treats what it missed as [`SysEffect::All`].
@@ -80,9 +162,17 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::SetAccountRecoveryKey { .. }
         | C::RemoveAccountRecoveryKey { .. }
         | C::StartAccountRecovery { .. }
-        | C::CancelAccountRecovery { .. } => SysEffect::Quiet,
+        | C::CancelAccountRecovery { .. }
+        | C::PutSession { .. }
+        | C::NoteSignIn { .. }
+        // Routing and group topology: where records live, not what they say.
+        | C::BindInvite { .. }
+        | C::UnbindInvite { .. }
+        | C::FoundGroup { .. }
+        | C::MarkGroupsFormed { .. } => SysEffect::Quiet,
         C::RevokeSession { .. }
         | C::RevokeAllSessions { .. }
+        | C::RevokeShardSessions { .. }
         | C::RefreshReused { .. }
         | C::RemovePasskey { .. }
         | C::RevokeApiKey { .. }

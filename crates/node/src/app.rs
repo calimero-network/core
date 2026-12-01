@@ -642,8 +642,8 @@ impl Machine for AppMachine {
     /// A copy that reads `state` (the group's rows with those of the calls in flight over them),
     /// for the leader to run the next call on before the ones ahead of it commit
     /// (`calimero_log::Group::propose_pipelined`). Its storage, blobs and records are shared
-    /// until written (persistent maps, `Arc::make_mut`); its events and changes reach no subscriber, and it
-    /// keeps no search ring.
+    /// until written (persistent maps, `Arc::make_mut`); its events and changes reach no
+    /// subscriber, and it keeps no search ring.
     fn fork(&self, state: GroupState) -> Option<Self> {
         let (events_tx, _) = broadcast::channel(1);
         let (changes_tx, _) = broadcast::channel(1);
@@ -652,6 +652,7 @@ impl Machine for AppMachine {
             state: self.state.clone(),
             events_tx,
             changes_tx,
+            changed_keys: Vec::new(),
             touched: VecDeque::new(),
             touched_since: u64::MAX,
             #[cfg(feature = "testing")]

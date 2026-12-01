@@ -9804,7 +9804,12 @@ impl Machine for SystemMachine {
         self.routing.forget();
         match serde_json::from_slice::<SystemCmd>(command) {
             Ok(cmd) => {
-                let effect = effects::effect_of(&cmd);
+                let effect = match &cmd {
+                    SystemCmd::MirrorTenant { org, records, .. } => {
+                        effects::mirror_effect(&self.state, org, records)
+                    }
+                    _ => effects::effect_of(&cmd),
+                };
                 match self.run(cmd) {
                     Ok(v) => {
                         self.effects.send(index, effect);
