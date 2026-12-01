@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /apps/{app}/storage`: keys, bytes, blobs, and when it last committed a write (Unix seconds; `null` before its first).
+ * `GET /apps/{app}/storage`: keys, bytes, files (`blobs`, `blobBytes`), and when it last committed a write (Unix seconds; `null` before its first).
  *
  * @param propertyKeys 
  * @param bytes 

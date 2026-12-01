@@ -121,9 +121,6 @@ from .backup_key_answer_holder_type_2_kind import BackupKeyAnswerHolderType2Kind
 from .backup_key_answer_key_type_0 import BackupKeyAnswerKeyType0
 from .backup_key_body import BackupKeyBody
 from .backup_written import BackupWritten
-from .blob_list import BlobList
-from .blob_stored import BlobStored
-from .blob_view import BlobView
 from .bundle_release import BundleRelease
 from .bundle_stored import BundleStored
 from .capabilities_body import CapabilitiesBody
@@ -909,9 +906,6 @@ __all__ = (
     "BackupKeyAnswerKeyType0",
     "BackupKeyBody",
     "BackupWritten",
-    "BlobList",
-    "BlobStored",
-    "BlobView",
     "BundleRelease",
     "BundleStored",
     "CapabilitiesBody",

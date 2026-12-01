@@ -161,7 +161,7 @@ impl Redact {
         let Some(policy) = self.policy.get()? else {
             return Err(Error::NoPolicy.into());
         };
-        if file.info().is_none() {
+        if files::info(&file).is_none() {
             return Err(Error::NoSuchFile.into());
         }
         if !is_admin() && files::uploader(&file).as_deref() != Some(&who) {

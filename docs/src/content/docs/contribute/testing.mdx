@@ -232,14 +232,13 @@ hold node-level steps a harness cannot run. A file is an object:
   "accounts": ["alice", "bob"],
   "variables": {},
   "steps": [
-    { "type": "create_org", "account": "alice", "org_name": "Blobs", "outputs": { "org": "orgId" } },
+    { "type": "create_org", "account": "alice", "org_name": "Acme", "outputs": { "org": "orgId" } },
     { "type": "deploy", "account": "alice", "org": "{{org}}",
       "wasm": "{{env.CORE_WASM_DIR}}/kv_store.wasm", "outputs": { "app": "appId" } },
-    { "type": "upload_blob", "account": "bob", "app": "{{app}}", "file_path": "static/test.txt",
-      "outputs": { "blob": "blob_id" } },
-    { "type": "download_blob", "account": "alice", "app": "{{app}}", "blob_id": "{{blob}}",
-      "expected_size": 13 },
-    { "type": "assert", "statements": ["is_set({{blob}})"] }
+    { "type": "call", "account": "bob", "app": "{{app}}", "method": "set",
+      "args": { "key": "k", "value": "v" } },
+    { "type": "view", "account": "alice", "app": "{{app}}", "method": "get",
+      "args": { "key": "k" }, "expect": "v" }
   ]
 }
 ```
@@ -297,7 +296,6 @@ Step types (fields as in merobox; each acting step names an `account`, or an
 | Accounts | `whoami` (adds `publicKey`), `add_device` (another passkey on the account; `device` then acts as it), `create_api_key` |
 | Orgs | `create_org`, `invite` (`role`, `teams`), `redeem_invite`, `remove_member`, `set_role`, `capabilities`, `member_capabilities` |
 | Teams | `create_team` (`team_name`, `join`, `parent`), `team_add` (`members`, `role`, `lead`, `capabilities`), `team_remove`, `team_update` (`join`, `metadata`, `team_name`, `parent`), `team_get`, `team_list`, `team_join`, `team_delete` |
-| Blobs | `upload_blob` (`file_path`: beside the scenario or any directory above it; answers `blobId`, `blob_id`, `size`), `download_blob` (`expected_size`, `expected_sha256`), `list_blobs`, `blob_info`, `delete_blob` |
 | Presence | `publish_presence` (`seq`, `state`), `presence` |
 | Approvals | `transfer_app`, `approve_release`, `approve_outbound`, `upgrade_org`, `upgrade_run`, `retry_upgrade_run` |
 | Raw | `http` (`method`, `path`, `body`; a `412 CONFIRM_REQUIRED` answered with the passkey) |
@@ -468,7 +466,7 @@ the latest published one, against this tree:
    organization with members, a team, an invite not yet redeemed and an app
    team; the release's signed kv package (`kv-store-test-fixture.mpk`) installed
    and an app of it with a history of writes, overwrites, removals and a note;
-   plain blobs, one referenced from the app's state; the compute fixture, built
+   the compute fixture, built
    from the release's tag and signed with its own tools
    (`scripts/build-release-fixtures.sh`), with a file of three segments
    and a compute run finished on the job node.

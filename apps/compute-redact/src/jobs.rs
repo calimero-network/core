@@ -4,7 +4,6 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use calimero_sdk::compute::{ComputeOutcome, ComputeStatus};
-use calimero_sdk::prelude::app;
 use calimero_sdk::{AbiType, BlobRef};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};

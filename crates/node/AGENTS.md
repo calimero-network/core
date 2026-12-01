@@ -119,8 +119,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `api/upgrades.rs`, `api/update_policies.rs`, `api/undo.rs`.
 - **Keys and attestation**: `kms.rs` (K_r), `cluster_key.rs` (K_c), `signing_key.rs` (receipt
   key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs`.
-- **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
-  `node/segments.rs`, `node/disk.rs`, `backup.rs`, `node/restore.rs`, `recovery_disk.rs` and
+- **Storage, code blobs and files**: `files.rs` and `files/wrap.rs`, `node/segments.rs`, `node/disk.rs`, `backup.rs`, `node/restore.rs`, `recovery_disk.rs` and
   `node/recovery_disk.rs`, `node/digests.rs`.
 - **Job nodes**: `job_node.rs` and `job_node/`, `job_wire.rs`, `node/job.rs`.
 - **Accounting and logs**: `usage.rs`, `log_safe.rs`.
@@ -143,7 +142,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 | The consent page | [consent page](../../docs/src/content/docs/protocol/consent-page.mdx) | `consent_page.rs` |
 | Component runs, actions, outbound | [execution](../../docs/src/content/docs/protocol/execution.mdx) | `node/component.rs`, `component/action.rs` |
 | Xcalls and delegation | [xcall](../../docs/src/content/docs/protocol/xcall.mdx) | `component/xcall.rs` |
-| Blobs and files | [blobs](../../docs/src/content/docs/protocol/blobs.mdx) | `component/blobs.rs`, `node/component/files.rs` |
+| Files (an app's only bytes) | [files](../../docs/src/content/docs/protocol/blobs.mdx) | `component/blobs.rs`, `node/component/files.rs` |
 | Compute, job nodes, pipelines | [compute actions](../../docs/src/content/docs/protocol/compute-actions.mdx) | `component/runs.rs`, `job_node.rs` |
 | Quotes, receipts, peer trust | [TEE attestation](../../docs/src/content/docs/protocol/tee-attestation.mdx) | `attest.rs`, `signing_key.rs` |
 | K_r and K_c | [encryption](../../docs/src/content/docs/protocol/encryption.mdx) | `kms.rs`, `cluster_key.rs` |

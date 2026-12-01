@@ -40,7 +40,7 @@ API and the SDKs (v1's names, retired, are listed under
 Output is JSON, pretty-printed: the route's answer as the client reads it,
 with any field the client's types do not name kept as the node sent it.
 Commands that stream (`instance watch`, `cloud compute pipeline watch`,
-`instance presence stream`, `ops metrics`, `blob download` to stdout, `package
+`instance presence stream`, `ops metrics`, `package
 watch`, `local dev`, `deployment usage --csv`) print their own lines, as do `app codegen`, `app abi
 diff`, `app check` and `app signer`. The commands that need no node (`app new`, `app build`,
 `app codegen`, `app abi`, `app signer`, `app pack`, `app sign`, `app inspect`,
@@ -248,7 +248,7 @@ App instances (v1's contexts).
 | `instance use INSTANCE` | `PUT /auth/aliases/default` | Make an instance the default (the alias `default`). |
 | `instance access INSTANCE [--grant GRANT]...` | `POST /apps/{app}/access` | Replace the instance's grants: each `--grant` is `org`, `team:TEAM`, `account:ID` (a member or a guest), `account:ID=SCOPE` (with the app's JSON scope) or `anyone` (any signed-in account; nobody signed out). No `--grant`: only its owner. |
 | `instance metadata INSTANCE JSON` | `POST /apps/{app}/metadata` | Set the instance's metadata; `null` clears it. |
-| `instance storage INSTANCE` | `GET /apps/{app}/storage` | Keys, bytes and blobs the instance holds. |
+| `instance storage INSTANCE` | `GET /apps/{app}/storage` | Keys, bytes and files the instance holds. |
 | `instance outbound-log INSTANCE` | `GET /apps/{app}/outbound-log` | Its recent outbound HTTPS requests, newest first: host, path (no query), status or failure, secret names, sizes; never a value or body. Its owner and its organization's admins only. |
 | `instance abi INSTANCE` | `GET /apps/{app}/abi` | The ABI of the bundle it runs. |
 | `instance origins list INSTANCE` (`ls`) | `GET /apps/{app}/origins` | The web origins registered for the instance, each with its `rpId`. Its managers' only. |
@@ -292,19 +292,6 @@ meroctl call -i INSTANCE METHOD [--args JSON] [--view [--min-index N]]
 
 A call without `--view` is `POST /apps/{app}/intents`. Both answers carry a
 receipt signed by the answering node.
-
-## blob
-
-An instance's blobs. `-i` is `--instance` and `-o` is `--output`.
-
-| Command | Route | Meaning |
-| --- | --- | --- |
-| `blob list -i INSTANCE` (`ls`) | `GET /apps/{app}/blobs` | The instance's blobs. |
-| `blob upload FILE -i INSTANCE` | `POST /apps/{app}/blobs` | Upload a file; prints its id. |
-| `blob download ID -i INSTANCE [-o FILE]` | `GET /apps/{app}/blobs/{id}` | Write a blob to `--output`, or to standard output. |
-| `blob info ID -i INSTANCE` | `GET /apps/{app}/blobs/{id}/info` | A blob's size. |
-| `blob delete ID -i INSTANCE` (`rm`) | `DELETE /apps/{app}/blobs/{id}` | Forget a blob (its owner or an org admin); its bytes go once no other instance holds them. |
-| `blob revoke ID -i INSTANCE` | `POST /apps/{app}/blobs/{id}/revoke` | Invalidate the download grants made so far for a published blob (its owner or an org admin). |
 
 ## file
 

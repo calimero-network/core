@@ -32,12 +32,6 @@ Generated from core's `docs/public/openapi.json`.
 | `access(app, grants)` | `POST /apps/{app}/access` | Set who may reach an app |
 | `approve_upgrade(app, version, unit=…, confirm=None)` | `POST /apps/{app}/upgrade-approvals` | Approve a red update first, for a second approver to apply. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 APPROVAL_PENDING`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `409 NOT_INSTALLED`, `409 ONE_APPROVAL`, `409 OUTSIDE_DEPLOYMENT` |
 | `attestation(app, nonce)` | `GET /apps/{app}/attestation` | Every replica's receipt-key attestation |
-| `blob_delete(app, id)` | `DELETE /apps/{app}/blobs/{id}` | Forget a blob |
-| `blob_download(app, id, grant=…)` | `GET /apps/{app}/blobs/{id}` | Download a blob |
-| `blob_info(app, id)` | `GET /apps/{app}/blobs/{id}/info` | A blob's size. *Refusals:* `409 NOT_SUPPORTED` |
-| `blob_list(app)` | `GET /apps/{app}/blobs` | List an app's blobs |
-| `blob_revoke(app, id)` | `POST /apps/{app}/blobs/{id}/revoke` | Invalidate a blob's grants |
-| `blob_upload(app, sealed=…, body, content_type='application/octet-stream')` | `POST /apps/{app}/blobs` | Upload a blob. *Refusals:* `400 USE_FILES_API`, `429 QUOTA_EXCEEDED` |
 | `call(app, method, args=…, idempotency_key=…, confirm=None)` | `POST /apps/{app}/intents` | Call a method. **passkey** (the method is a `confirm` method of the app's ABI). *Refusals:* `400 RESERVED_IDEMPOTENCY_KEY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 RELEASE_DEADLINE`, `413 ARGS_TOO_LARGE`, `422 APP_ERROR`, `422 TRAP`, `429 QUOTA_EXCEEDED`, `503 TIMEOUT` |
 | `create(name=…, bundle=…, package=…, version=…, service=…, org=…, new_org=…, grants=…, init_args=…, metadata=…, deployment=…)` | `POST /apps` | Create an app instance. *Refusals:* `400 ACCESS_REMOVED`, `400 AMBIGUOUS_COMPUTE`, `400 NOT_OFFERED`, `400 NO_SUCH_SERVICE`, `400 ORG_INSTANCE`, `400 ORG_REQUIRED`, `400 STANDALONE_INSTANCE`, `400 VERSION_REQUIRED`, `403 ACCOUNT_NOT_LINKED`, `409 FEATURE_NOT_ACTIVE`, `409 NO_ORGANIZATION`, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`, `422 INIT_FAILED`, `429 QUOTA_EXCEEDED` |
 | `delegate(app, target, confirm=None)` | `PUT /apps/{app}/delegations/{target}` | Let an app call another as you. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 NOTHING_TO_DELEGATE` |

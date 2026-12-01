@@ -447,7 +447,7 @@ extension CalimeroClient {
 
         /// What an app stores: `GET /apps/{app}/storage` (`app_storage`).
         ///
-        /// Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
+        /// Keys and bytes held, the files held (`blobs`) and their bytes (`blobBytes`), and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
         ///
         /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
         @discardableResult
@@ -584,82 +584,6 @@ extension CalimeroClient {
             let input = Operations.AppXcalls.Input(path: .init(app: app))
             return try await client.perform { api in
                 try await api.appXcalls(input).ok.body.json
-            }
-        }
-
-        /// Forget a blob: `DELETE /apps/{app}/blobs/{id}` (`blob_delete`).
-        ///
-        /// The owner or an organization admin.
-        ///
-        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-        @discardableResult
-        public func blobDelete(app: Swift.String, id: Swift.String) async throws -> Components.Schemas.Logged {
-            let input = Operations.BlobDelete.Input(path: .init(app: app, id: id))
-            return try await client.perform { api in
-                try await api.blobDelete(input).ok.body.json
-            }
-        }
-
-        /// Download a blob: `GET /apps/{app}/blobs/{id}` (`blob_download`).
-        ///
-        /// `{id}` is base58 or hex; `grant` is a link the app made (`BlobRef::grant`).
-        ///
-        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-        @discardableResult
-        public func blobDownload(app: Swift.String, id: Swift.String, grant: Swift.String? = nil) async throws -> Data {
-            let input = Operations.BlobDownload.Input(path: .init(app: app, id: id), query: .init(grant: grant))
-            return try await client.perform { api in
-                try await Data(collecting: api.blobDownload(input).ok.body.any, upTo: .max)
-            }
-        }
-
-        /// A blob's size: `GET /apps/{app}/blobs/{id}/info` (`blob_info`).
-        ///
-        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-        @discardableResult
-        public func blobInfo(app: Swift.String, id: Swift.String) async throws -> Components.Schemas.BlobView {
-            let input = Operations.BlobInfo.Input(path: .init(app: app, id: id))
-            return try await client.perform { api in
-                try await api.blobInfo(input).ok.body.json
-            }
-        }
-
-        /// List an app's blobs: `GET /apps/{app}/blobs` (`blob_list`).
-        ///
-        /// Plain blobs only.
-        ///
-        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-        @discardableResult
-        public func blobList(app: Swift.String) async throws -> Components.Schemas.BlobList {
-            let input = Operations.BlobList.Input(path: .init(app: app))
-            return try await client.perform { api in
-                try await api.blobList(input).ok.body.json
-            }
-        }
-
-        /// Invalidate a blob's grants: `POST /apps/{app}/blobs/{id}/revoke` (`blob_revoke`).
-        ///
-        /// The grants made so far for a published blob; the owner or an organization admin.
-        ///
-        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-        @discardableResult
-        public func blobRevoke(app: Swift.String, id: Swift.String) async throws -> Components.Schemas.Logged {
-            let input = Operations.BlobRevoke.Input(path: .init(app: app, id: id))
-            return try await client.perform { api in
-                try await api.blobRevoke(input).ok.body.json
-            }
-        }
-
-        /// Upload a blob: `POST /apps/{app}/blobs` (`blob_upload`).
-        ///
-        /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
-        ///
-        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-        @discardableResult
-        public func blobUpload(app: Swift.String, body: Data, contentType: Swift.String? = nil, sealed: Swift.Bool? = nil) async throws -> Components.Schemas.BlobStored {
-            let input = Operations.BlobUpload.Input(path: .init(app: app), query: .init(sealed: sealed), body: contentType == nil ? .binary(HTTPBody(body)) : .any(HTTPBody(body)))
-            return try await client.perform(contentType: contentType) { api in
-                try await api.blobUpload(input).ok.body.json
             }
         }
 

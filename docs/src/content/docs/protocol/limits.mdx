@@ -186,7 +186,7 @@ refusal is `429 QUOTA_EXCEEDED`.
 | API keys | 50 |
 | Organizations owned (every one from cluster version 1.0.0-rc.32; before, the personal one not counted) | 20 |
 | Accounts on the cluster | 100 000 |
-| Stored file bytes per organization (`maxFileBytesPerOrg`; uploaded plain blobs count too from cluster version 1.0.0-rc.39) | 50 GB |
+| Stored file bytes per organization (`maxFileBytesPerOrg`) | 50 GB |
 | Concurrent compute runs per organization (`maxConcurrentRunsPerOrg`) | 4 |
 | Reserved compute fuel per organization (`computeFuelPerOrg`) | 10 times `MAX_COMPUTE_FUEL` |
 | Teams per organization, app teams included (`maxTeamsPerOrg`) | 1000 (`MAX_TEAMS_PER_ORG`) |
@@ -233,8 +233,7 @@ Code: `system::Quotas`, set with `POST /ops/quotas`.
 
 Live in the system state and are checked at apply, so every node enforces the same limits; refusals
 are `429 QUOTA_EXCEEDED`.
-`maxFileBytesPerOrg` counts the plaintext bytes of a component's files, and from
-`Feature::MeteredBlobs` the bytes of the plain blobs uploaded to it (`BlobRecord::metered`).
+`maxFileBytesPerOrg` counts the bytes of a component's files.
 `SystemState::app_file_bytes` holds them per app, and `payer_file_bytes` is its sum per payer
 (`usage::payer`), kept in step by `set_app_file_bytes`.
 `SystemCmd::ChargeFileBytes { app_id, delta }` refuses a charge past the quota and floors a release

@@ -13,8 +13,8 @@ T = TypeVar("T", bound="AppStorage")
 
 @_attrs_define
 class AppStorage:
-    """`GET /apps/{app}/storage`: keys, bytes, blobs, and when it last committed a write (Unix seconds; `null` before its
-    first).
+    """`GET /apps/{app}/storage`: keys, bytes, files (`blobs`, `blobBytes`), and when it last committed a write (Unix
+    seconds; `null` before its first).
 
         Attributes:
             keys (int):

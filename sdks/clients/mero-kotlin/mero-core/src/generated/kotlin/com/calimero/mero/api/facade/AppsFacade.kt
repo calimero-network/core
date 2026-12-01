@@ -629,7 +629,7 @@ class AppsFacade internal constructor(
     /**
      * What an app stores
      *
-     * Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
+     * Keys and bytes held, the files held (`blobs`) and their bytes (`blobBytes`), and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -825,107 +825,6 @@ class AppsFacade internal constructor(
         app: kotlin.String,
     ): XcallsReport =
         api(null, null, emptySet()).apps.appXcalls(app = app)
-
-    /**
-     * Forget a blob
-     *
-     * The owner or an organization admin.
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `DELETE /apps/{app}/blobs/{id}` (`blob_delete`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun blobDelete(
-        app: kotlin.String,
-        id: kotlin.String,
-    ): Logged =
-        api(null, null, emptySet()).apps.blobDelete(app = app, id = id)
-
-    /**
-     * Download a blob
-     *
-     * `{id}` is base58 or hex; `grant` is a link the app made (`BlobRef::grant`).
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `GET /apps/{app}/blobs/{id}` (`blob_download`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun blobDownload(
-        app: kotlin.String,
-        id: kotlin.String,
-        grant: kotlin.String? = null,
-    ): kotlin.ByteArray =
-        api(null, null, emptySet()).apps.blobDownload(app = app, id = id, grant = grant)
-
-    /**
-     * A blob's size
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `GET /apps/{app}/blobs/{id}/info` (`blob_info`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun blobInfo(
-        app: kotlin.String,
-        id: kotlin.String,
-    ): BlobView =
-        api(null, null, emptySet()).apps.blobInfo(app = app, id = id)
-
-    /**
-     * List an app's blobs
-     *
-     * Plain blobs only.
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `GET /apps/{app}/blobs` (`blob_list`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun blobList(
-        app: kotlin.String,
-    ): BlobList =
-        api(null, null, emptySet()).apps.blobList(app = app)
-
-    /**
-     * Invalidate a blob's grants
-     *
-     * The grants made so far for a published blob; the owner or an organization admin.
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `POST /apps/{app}/blobs/{id}/revoke` (`blob_revoke`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun blobRevoke(
-        app: kotlin.String,
-        id: kotlin.String,
-    ): Logged =
-        api(null, null, emptySet()).apps.blobRevoke(app = app, id = id)
-
-    /**
-     * Upload a blob
-     *
-     * A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*&#47;*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `POST /apps/{app}/blobs` (`blob_upload`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun blobUpload(
-        app: kotlin.String,
-        body: kotlin.ByteArray,
-        sealed: kotlin.Boolean? = null,
-    ): BlobStored =
-        api(null, null, emptySet()).apps.blobUpload(app = app, body = body, sealed = sealed)
 
     /**
      * An app's events as server-sent events

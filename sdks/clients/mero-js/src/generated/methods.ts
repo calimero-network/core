@@ -50,54 +50,6 @@ export function createRoutes(api: RouteClient) {
       attestation: (args: operations['app_attestation']['parameters']['path'] & NonNullable<operations['app_attestation']['parameters']['query']>, options?: MethodOptions): Promise<operations['app_attestation']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/attestation","pathParams":["app"],"query":["nonce"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_attestation']['responses'][200]['content']['application/json']>,
       /**
-       * Forget a blob.
-       *
-       * `DELETE /apps/{app}/blobs/{id}` (`blob_delete`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      blobDelete: (args: operations['blob_delete']['parameters']['path'], options?: MethodOptions): Promise<operations['blob_delete']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"DELETE","path":"/apps/{app}/blobs/{id}","pathParams":["app","id"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['blob_delete']['responses'][200]['content']['application/json']>,
-      /**
-       * Download a blob.
-       *
-       * `GET /apps/{app}/blobs/{id}` (`blob_download`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      blobDownload: (args: operations['blob_download']['parameters']['path'] & NonNullable<operations['blob_download']['parameters']['query']>, options?: MethodOptions): Promise<Blob> =>
-        route(api, {"method":"GET","path":"/apps/{app}/blobs/{id}","pathParams":["app","id"],"query":["grant"],"body":"none","optionalBody":false,"reply":"bytes"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
-      /**
-       * A blob's size.
-       *
-       * `GET /apps/{app}/blobs/{id}/info` (`blob_info`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      blobInfo: (args: operations['blob_info']['parameters']['path'], options?: MethodOptions): Promise<operations['blob_info']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/blobs/{id}/info","pathParams":["app","id"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['blob_info']['responses'][200]['content']['application/json']>,
-      /**
-       * List an app's blobs.
-       *
-       * `GET /apps/{app}/blobs` (`blob_list`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      blobList: (args: operations['blob_list']['parameters']['path'], options?: MethodOptions): Promise<operations['blob_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/blobs","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['blob_list']['responses'][200]['content']['application/json']>,
-      /**
-       * Invalidate a blob's grants.
-       *
-       * `POST /apps/{app}/blobs/{id}/revoke` (`blob_revoke`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      blobRevoke: (args: operations['blob_revoke']['parameters']['path'], options?: MethodOptions): Promise<operations['blob_revoke']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"POST","path":"/apps/{app}/blobs/{id}/revoke","pathParams":["app","id"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['blob_revoke']['responses'][200]['content']['application/json']>,
-      /**
-       * Upload a blob.
-       *
-       * `POST /apps/{app}/blobs` (`blob_upload`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      blobUpload: (args: operations['blob_upload']['parameters']['path'] & NonNullable<operations['blob_upload']['parameters']['query']> & RawBody, options?: MethodOptions): Promise<operations['blob_upload']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"POST","path":"/apps/{app}/blobs","pathParams":["app"],"query":["sealed"],"body":"raw","optionalBody":false,"media":"application/octet-stream","reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['blob_upload']['responses'][200]['content']['application/json']>,
-      /**
        * Call a method.
        *
        * `POST /apps/{app}/intents` (`intents`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).

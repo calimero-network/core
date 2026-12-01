@@ -91,12 +91,6 @@ from .openapi.api.apps import app_upgrade as _app_upgrade
 from .openapi.api.apps import app_upgrade_unit as _app_upgrade_unit
 from .openapi.api.apps import app_usage as _app_usage
 from .openapi.api.apps import app_xcalls as _app_xcalls
-from .openapi.api.apps import blob_delete as _blob_delete
-from .openapi.api.apps import blob_download as _blob_download
-from .openapi.api.apps import blob_info as _blob_info
-from .openapi.api.apps import blob_list as _blob_list
-from .openapi.api.apps import blob_revoke as _blob_revoke
-from .openapi.api.apps import blob_upload as _blob_upload
 from .openapi.api.apps import exports_export as _exports_export
 from .openapi.api.apps import exports_segment as _exports_segment
 from .openapi.api.apps import file_grants_exports as _file_grants_exports
@@ -433,42 +427,6 @@ _APP_ATTESTATION = Operation(
     _app_attestation,
     "app_attestation",
     body="none",
-    answer="json",
-)
-_BLOB_DELETE = Operation(
-    _blob_delete,
-    "blob_delete",
-    body="none",
-    answer="json",
-)
-_BLOB_DOWNLOAD = Operation(
-    _blob_download,
-    "blob_download",
-    body="none",
-    answer="bytes",
-)
-_BLOB_INFO = Operation(
-    _blob_info,
-    "blob_info",
-    body="none",
-    answer="json",
-)
-_BLOB_LIST = Operation(
-    _blob_list,
-    "blob_list",
-    body="none",
-    answer="json",
-)
-_BLOB_REVOKE = Operation(
-    _blob_revoke,
-    "blob_revoke",
-    body="none",
-    answer="json",
-)
-_BLOB_UPLOAD = Operation(
-    _blob_upload,
-    "blob_upload",
-    body="bytes",
     answer="json",
 )
 _INTENTS = Operation(
@@ -957,132 +915,6 @@ class Apps(Group):
         Returns: AppAttestations
         """
         return self._run(_APP_ATTESTATION, (app,), {"nonce": nonce}, None)
-
-    def blob_delete(self, *, app, id):
-        """Forget a blob (`DELETE /apps/{app}/blobs/{id}`, `blob_delete`).
-
-        The owner or an organization admin.
-
-        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-
-        Args:
-            app: path
-            id: path
-
-        Returns: Logged
-        """
-        return self._run(
-            _BLOB_DELETE,
-            (
-                app,
-                id,
-            ),
-            {},
-            None,
-        )
-
-    def blob_download(self, *, app, id, grant=UNSET):
-        """Download a blob (`GET /apps/{app}/blobs/{id}`, `blob_download`).
-
-        `{id}` is base58 or hex; `grant` is a link the app made (`BlobRef::grant`).
-
-        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-
-        Args:
-            app: path
-            id: path
-            grant: query
-
-        Returns: File
-        """
-        return self._run(
-            _BLOB_DOWNLOAD,
-            (
-                app,
-                id,
-            ),
-            {"grant": grant},
-            None,
-        )
-
-    def blob_info(self, *, app, id):
-        """A blob's size (`GET /apps/{app}/blobs/{id}/info`, `blob_info`).
-
-        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-
-        Args:
-            app: path
-            id: path
-
-        Returns: BlobView
-        """
-        return self._run(
-            _BLOB_INFO,
-            (
-                app,
-                id,
-            ),
-            {},
-            None,
-        )
-
-    def blob_list(self, *, app):
-        """List an app's blobs (`GET /apps/{app}/blobs`, `blob_list`).
-
-        Plain blobs only.
-
-        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-
-        Args:
-            app: path
-
-        Returns: BlobList
-        """
-        return self._run(_BLOB_LIST, (app,), {}, None)
-
-    def blob_revoke(self, *, app, id):
-        """Invalidate a blob's grants (`POST /apps/{app}/blobs/{id}/revoke`, `blob_revoke`).
-
-        The grants made so far for a published blob; the owner or an organization admin.
-
-        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-
-        Args:
-            app: path
-            id: path
-
-        Returns: Logged
-        """
-        return self._run(
-            _BLOB_REVOKE,
-            (
-                app,
-                id,
-            ),
-            {},
-            None,
-        )
-
-    def blob_upload(
-        self, *, app, sealed=UNSET, body, content_type="application/octet-stream"
-    ):
-        """Upload a blob (`POST /apps/{app}/blobs`, `blob_upload`).
-
-        A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
-
-        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-
-        Args:
-            app: path
-            sealed: query
-            body: the raw bytes
-            content_type: the body's media type
-
-        Returns: BlobStored
-        """
-        return self._run(
-            _BLOB_UPLOAD, (app,), {"sealed": sealed}, body, content_type=content_type
-        )
 
     def call(self, *, app, method, args=UNSET, idempotency_key=UNSET, confirm=None):
         """Call a method (`POST /apps/{app}/intents`, `intents`).
@@ -2222,7 +2054,7 @@ class Apps(Group):
     def storage(self, *, app):
         """What an app stores (`GET /apps/{app}/storage`, `app_storage`).
 
-        Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
+        Keys and bytes held, the files held (`blobs`) and their bytes (`blobBytes`), and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 

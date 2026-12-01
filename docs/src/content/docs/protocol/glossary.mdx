@@ -338,18 +338,18 @@ steps out over items, caches step results, and ends with a signed receipt. See
 
 **Result method** — The `#[app::compute_result]` method the node runs as a logged call, with the system as caller, when a compute run ends. It is the run's only way into the app's state.
 
-**File (component)** — Content-addressed bytes of a component app, with a record in its hidden rows (size, hash, segment hashes), stored as they are in 16 MiB segments on its replicas' encrypted disks and read only inside its compute runs. See [Blobs](/protocol/blobs/#files-of-component-apps).
+**File (component)** — Content-addressed bytes of a component app, with a record in its hidden rows (size, hash, segment hashes), stored as they are in 16 MiB segments on its replicas' encrypted disks and read only inside its compute runs. Files are an app's only bytes. See [Files](/protocol/blobs/#files-of-component-apps).
 
 **Migration** — Reshaping an app's state during an upgrade. Not in this
 version: an upgrade is code only and a named `migrate` is refused
 `MigrationsNotSupported`. See [Upgrades & migrations](/protocol/upgrades/#what-an-upgrade-runs).
 
-**Blob** — Content in the cluster's blob store; an app's own blobs are those
-the node records for it and its state refers to with a `BlobRef`. See
-[Blobs](/protocol/blobs/).
+**Blob** — Code in the cluster's blob store: a bundle or a release `.mpk`. An
+app's own bytes are **files**. See [Files](/protocol/blobs/#the-blob-store-holds-code).
 
-**Grant** — A time-limited download link for one of an app's blobs
-(`blobs.grant`, 1 s to 24 h), usable with no session. Not an **access grant**.
+**Export grant** — A run's permission for its caller to export one of an app's
+files, for at most 10 minutes, from a release that declares it. See
+[Export grants](/protocol/blobs/#export-grants). Not an **access grant**.
 
 **Private space** — An account's own part of an app's state: in
 `calimero-sdk`, a `PerUser<T>` value, which each account reads and writes only

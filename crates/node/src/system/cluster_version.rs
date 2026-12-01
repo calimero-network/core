@@ -264,11 +264,9 @@ pub enum Feature {
     /// this one refuses, holds it below the version; so are the three quotas, which an earlier
     /// release drops, written only from it.
     StateCaps,
-    /// `componentBlob { metered }` in an app's log: an uploaded blob's bytes are charged to the
-    /// app's payer (`ChargeFileBytes`) and given back when the app forgets it
-    /// (`component::blobs::BlobRecord::metered`). An earlier release ignores the field and would
-    /// keep no record of the charge, so it would never give it back. Below it, uploads are not
-    /// charged. No system entry names it: the API reads the logged version before an upload.
+    /// `componentBlob { metered }` in an app's log, which charged an uploaded plain blob's bytes
+    /// to the app's payer. Plain blobs are gone since files became an app's only bytes, so it
+    /// gates nothing now; it stays in the list so a cluster's logged version keeps its meaning.
     MeteredBlobs,
     /// A component app's xcall carries its chain's budget (`XcallOut::budget`), and apply
     /// dead-letters one sent with none left
