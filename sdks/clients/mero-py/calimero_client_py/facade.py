@@ -235,6 +235,7 @@ from .openapi.api.packages import package_get as _package_get
 from .openapi.api.packages import package_install as _package_install
 from .openapi.api.packages import package_list as _package_list
 from .openapi.api.packages import package_pipelines as _package_pipelines
+from .openapi.api.packages import package_recipes as _package_recipes
 from .openapi.api.packages import package_uninstall as _package_uninstall
 from .openapi.api.packages import package_upload as _package_upload
 from .openapi.api.packages import (
@@ -6205,6 +6206,12 @@ _PACKAGE_PIPELINES = Operation(
     body="none",
     answer="json",
 )
+_PACKAGE_RECIPES = Operation(
+    _package_recipes,
+    "package_recipes",
+    body="none",
+    answer="json",
+)
 _PACKAGE_UNINSTALL = Operation(
     _package_uninstall,
     "package_uninstall",
@@ -6404,6 +6411,29 @@ class Packages(Group):
         """
         return self._run(
             _PACKAGE_PIPELINES,
+            (
+                package,
+                version,
+            ),
+            {},
+            None,
+        )
+
+    def recipes(self, *, package, version):
+        """A release's recipes (`GET /packages/{package}/{version}/recipes`, `package_recipes`).
+
+        The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            package: path
+            version: path
+
+        Returns: ReleaseRecipes
+        """
+        return self._run(
+            _PACKAGE_RECIPES,
             (
                 package,
                 version,

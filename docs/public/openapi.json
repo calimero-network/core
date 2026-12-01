@@ -796,6 +796,123 @@
         }
       }
     },
+    "/apps/{app}/actions/{id}/stream": {
+      "get": {
+        "operationId": "actions_stream",
+        "tags": [
+          "Apps"
+        ],
+        "x-calimero-group": "apps",
+        "summary": "An action's live answer as server-sent events",
+        "description": "The redacted text of each streamed answer the action reads (an outbound request with `calimero-stream: sse`, at the JSON Pointer its credential's binding declares as `stream.text`), as the node reads it: for the account that started the action only, from any node; anyone else gets the `404` of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, `end` with `failed: \"stream too large\"`; the app's answer stays whole), and 60 s after the end.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          },
+          {}
+        ],
+        "x-calimero-who": "whoever the app's grants admit (`anyone`: any signed-in account)",
+        "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Server-sent events: `delta { text }` as the redaction releases it, `reset {}` when a retry starts over, then `end { failed: string | null }`.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND"
+            ]
+          },
+          "421": {
+            "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "WRONG_NODE"
+            ]
+          },
+          "429": {
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies or sign-ups (that one with `Retry-After`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "RATE_LIMITED"
+            ]
+          },
+          "503": {
+            "description": "`UNAVAILABLE`: the cluster cannot answer now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAVAILABLE"
+            ]
+          }
+        }
+      }
+    },
     "/apps/{app}/attestation": {
       "get": {
         "operationId": "app_attestation",
@@ -28720,6 +28837,96 @@
         }
       }
     },
+    "/packages/{package}/{version}/recipes": {
+      "get": {
+        "operationId": "package_recipes",
+        "tags": [
+          "Packages"
+        ],
+        "x-calimero-group": "packages",
+        "summary": "A release's recipes",
+        "description": "The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.\n\n**Who:** signed in (a session or an API key).",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "x-calimero-who": "signed in (a session or an API key)",
+        "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "package",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseRecipes"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND"
+            ]
+          },
+          "421": {
+            "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "WRONG_NODE"
+            ]
+          }
+        }
+      }
+    },
     "/pipelines/validate": {
       "post": {
         "operationId": "pipelines_validate",
@@ -31756,7 +31963,7 @@
         "required": [
           "id"
         ],
-        "description": "A file a pipeline step made: its size and hash only to those who handle the app's files."
+        "description": "A file a pipeline step made or a run took in: its size and hash only to those who handle the app's files."
       },
       "PipelineRunStep": {
         "type": "object",
@@ -31931,25 +32138,7 @@
           "inputFiles": {
             "type": "object",
             "additionalProperties": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string"
-                },
-                "size": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "sha256": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "id",
-                "size",
-                "sha256"
-              ]
+              "$ref": "#/components/schemas/PipelineRunOutput"
             }
           },
           "params": {
@@ -32468,6 +32657,29 @@
           "$ref": "#/components/schemas/ReleasePipeline"
         },
         "description": "`GET /packages/{package}/{version}/pipelines`: the release's pipelines by name."
+      },
+      "ReleaseRecipe": {
+        "type": "object",
+        "properties": {
+          "hash": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hash",
+          "source"
+        ],
+        "description": "A recipe: the SHA-256 of its source (lowercase hex) and the source."
+      },
+      "ReleaseRecipes": {
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/components/schemas/ReleaseRecipe"
+        },
+        "description": "`GET /packages/{package}/{version}/recipes`: the release's recipes by name."
       },
       "ReplicasSet": {
         "type": "object",

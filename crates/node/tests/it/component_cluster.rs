@@ -6199,7 +6199,7 @@ fn mpk_full(
 
 /// [`mpk_declaring`], also binding `secrets` and declaring `uses` (the manifest's JSON for
 /// it) in the signed manifest.
-fn mpk_bound(
+pub(crate) fn mpk_bound(
     package: &str,
     version: &str,
     wasm: &[u8],
@@ -6240,6 +6240,7 @@ fn mpk_bound(
         uses: serde_json::from_value(uses).unwrap(),
         services: None,
         pipelines: Vec::new(),
+        recipes: Vec::new(),
         signature: None,
     };
     let mut manifest = serde_json::to_value(&manifest).unwrap();

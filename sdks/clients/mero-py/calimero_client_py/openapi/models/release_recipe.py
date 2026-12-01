@@ -6,37 +6,33 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-T = TypeVar("T", bound="PipelineRunViewInputFilesAdditionalProperty")
+T = TypeVar("T", bound="ReleaseRecipe")
 
 
 @_attrs_define
-class PipelineRunViewInputFilesAdditionalProperty:
-    """
+class ReleaseRecipe:
+    """A recipe: the SHA-256 of its source (lowercase hex) and the source.
+
     Attributes:
-        id (str):
-        size (int):
-        sha256 (str):
+        hash_ (str):
+        source (str):
     """
 
-    id: str
-    size: int
-    sha256: str
+    hash_: str
+    source: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        id = self.id
+        hash_ = self.hash_
 
-        size = self.size
-
-        sha256 = self.sha256
+        source = self.source
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "id": id,
-                "size": size,
-                "sha256": sha256,
+                "hash": hash_,
+                "source": source,
             }
         )
 
@@ -45,20 +41,17 @@ class PipelineRunViewInputFilesAdditionalProperty:
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         d = dict(src_dict)
-        id = d.pop("id")
+        hash_ = d.pop("hash")
 
-        size = d.pop("size")
+        source = d.pop("source")
 
-        sha256 = d.pop("sha256")
-
-        pipeline_run_view_input_files_additional_property = cls(
-            id=id,
-            size=size,
-            sha256=sha256,
+        release_recipe = cls(
+            hash_=hash_,
+            source=source,
         )
 
-        pipeline_run_view_input_files_additional_property.additional_properties = d
-        return pipeline_run_view_input_files_additional_property
+        release_recipe.additional_properties = d
+        return release_recipe
 
     @property
     def additional_keys(self) -> list[str]:

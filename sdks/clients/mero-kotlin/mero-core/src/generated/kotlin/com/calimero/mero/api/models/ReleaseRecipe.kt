@@ -29,24 +29,20 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * 
+ * A recipe: the SHA-256 of its source (lowercase hex) and the source.
  *
- * @param id 
- * @param propertySize 
- * @param sha256 
+ * @param hash 
+ * @param source 
  */
 @Serializable
 
-data class PipelineRunViewInputFilesValue (
+data class ReleaseRecipe (
 
-    @SerialName(value = "id")
-    val id: kotlin.String,
+    @SerialName(value = "hash")
+    val hash: kotlin.String,
 
-    @SerialName(value = "size")
-    val propertySize: kotlin.Long,
-
-    @SerialName(value = "sha256")
-    val sha256: kotlin.String
+    @SerialName(value = "source")
+    val source: kotlin.String
 
 ) {
 

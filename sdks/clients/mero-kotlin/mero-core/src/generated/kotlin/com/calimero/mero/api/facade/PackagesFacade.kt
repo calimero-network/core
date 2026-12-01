@@ -190,6 +190,23 @@ class PackagesFacade internal constructor(
         api(null, null, emptySet()).packages.packagePipelines(`package` = `package`, version = version)
 
     /**
+     * A release's recipes
+     *
+     * The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `GET /packages/{package}/{version}/recipes` (`package_recipes`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun recipes(
+        `package`: kotlin.String,
+        version: kotlin.String,
+    ): kotlin.collections.Map<kotlin.String, ReleaseRecipe> =
+        api(null, null, emptySet()).packages.packageRecipes(`package` = `package`, version = version)
+
+    /**
      * Uninstall a package
      *
      * Every version; refused while an app runs one.

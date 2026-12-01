@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 use calimero_primitives::outbound::MAX_RESPONSE_BODY;
 
 use crate::redact::{Redactor, StreamRedactor};
-use crate::{ResponseSink, ResponseTooLarge};
+use crate::{ResponseSink, ResponseTooLarge, TextSink};
 
 /// The most bytes one event may take.
 pub const MAX_STREAM_EVENT: usize = 64 * 1024;
@@ -45,6 +45,8 @@ pub(crate) struct EventStream<'r> {
     data: String,
     text: Option<&'r str>,
     redact: StreamRedactor<'r>,
+    /// Where each piece of text the redaction releases goes.
+    sink: Option<&'r dyn TextSink>,
     /// The events no later one can change.
     out: Vec<u8>,
     /// The last event with text, which takes what the redactor still holds at the end.
@@ -61,8 +63,13 @@ struct Event {
 }
 
 impl<'r> EventStream<'r> {
-    /// A stream whose events carry their text at the JSON Pointer `text`, if any.
-    pub(crate) fn new(redactor: &'r Redactor, text: Option<&'r str>) -> Self {
+    /// A stream whose events carry their text at the JSON Pointer `text`, if any, each
+    /// piece of it released to `sink`.
+    pub(crate) fn new(
+        redactor: &'r Redactor,
+        text: Option<&'r str>,
+        sink: Option<&'r dyn TextSink>,
+    ) -> Self {
         Self {
             line: Vec::new(),
             cr: false,
@@ -72,6 +79,7 @@ impl<'r> EventStream<'r> {
             data: String::new(),
             text,
             redact: redactor.stream(),
+            sink,
             out: Vec::new(),
             last: None,
             after: Vec::new(),
@@ -145,6 +153,7 @@ impl<'r> EventStream<'r> {
             .and_then(|(pointer, json)| json.pointer_mut(pointer));
         if let Some(Value::String(text)) = text {
             *text = self.redact.push(text);
+            self.release(text);
             self.flush_last();
             self.last = Some(Event {
                 name,
@@ -159,6 +168,12 @@ impl<'r> EventStream<'r> {
                 &mut self.out
             };
             write_event(into, name.as_deref(), id.as_deref(), &data);
+        }
+    }
+
+    fn release(&self, text: &str) {
+        if let Some(sink) = self.sink.filter(|_| !text.is_empty()) {
+            sink.text(text);
         }
     }
 
@@ -179,6 +194,7 @@ impl<'r> EventStream<'r> {
     /// An event the stream did not end with a blank line is dropped, as the format says.
     pub(crate) fn finish(mut self) -> Vec<u8> {
         let rest = self.redact.finish();
+        self.release(&rest);
         if let Some(Value::String(text)) = self
             .last
             .as_mut()
@@ -209,6 +225,7 @@ fn write_event(into: &mut Vec<u8>, name: Option<&str>, id: Option<&str>, data: &
 pub(crate) struct Streamed<'r> {
     redactor: &'r Redactor,
     text: Option<&'r str>,
+    sink: Option<&'r dyn TextSink>,
     read: usize,
     answer: Answer<'r>,
 }
@@ -220,10 +237,15 @@ enum Answer<'r> {
 }
 
 impl<'r> Streamed<'r> {
-    pub(crate) fn new(redactor: &'r Redactor, text: Option<&'r str>) -> Self {
+    pub(crate) fn new(
+        redactor: &'r Redactor,
+        text: Option<&'r str>,
+        sink: Option<&'r dyn TextSink>,
+    ) -> Self {
         Self {
             redactor,
             text,
+            sink,
             read: 0,
             answer: Answer::Waiting,
         }
@@ -245,7 +267,10 @@ impl<'r> Streamed<'r> {
 impl ResponseSink for Streamed<'_> {
     fn head(&mut self, status: u16, event_stream: bool) -> EyreResult<()> {
         self.answer = if (200..300).contains(&status) && event_stream {
-            Answer::Events(status, Box::new(EventStream::new(self.redactor, self.text)))
+            Answer::Events(
+                status,
+                Box::new(EventStream::new(self.redactor, self.text, self.sink)),
+            )
         } else {
             Answer::Whole(status, Vec::new())
         };
@@ -283,7 +308,7 @@ pub fn read_event_stream(
         .map(|s| Zeroizing::new((*s).to_owned()))
         .collect();
     let redactor = Redactor::new(&secrets)?;
-    let mut events = EventStream::new(&redactor, text);
+    let mut events = EventStream::new(&redactor, text, None);
     events.push(stream)?;
     Ok(redactor.redact(events.finish()))
 }
@@ -304,7 +329,7 @@ mod tests {
 
     /// `bytes` read in pieces cut at `cuts`.
     fn read(r: &Redactor, text: Option<&str>, bytes: &[u8], cuts: &[usize]) -> EyreResult<String> {
-        let mut stream = EventStream::new(r, text);
+        let mut stream = EventStream::new(r, text, None);
         let mut at = 0;
         for &cut in cuts.iter().chain([&bytes.len()]) {
             stream.push(&bytes[at..cut])?;
@@ -396,7 +421,7 @@ mod tests {
     #[test]
     fn a_stream_over_the_response_bound_is_refused() {
         let none = redactor(&[]);
-        let mut streamed = Streamed::new(&none, None);
+        let mut streamed = Streamed::new(&none, None, None);
         streamed.head(200, true).expect("head");
         let event = "data: {}\n\n".repeat(1024);
         let mut sent = 0;

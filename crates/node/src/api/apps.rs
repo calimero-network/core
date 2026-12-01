@@ -105,7 +105,7 @@ pub(crate) async fn offered_bundle(
                     let r = s
                         .offered_release(o)
                         .filter(|r| s.offer_serves_with(d, r, &serve))?;
-                    Some((o.version.clone(), r.app_parts().clone(), r.compute.clone()))
+                    Some((o.version.clone(), r.app_parts().clone(), r.app_compute()))
                 })
                 .collect();
             releases.sort_by(|a, b| a.0.cmp(&b.0));
@@ -616,7 +616,12 @@ async fn create_instance(
     // The executor is decided once, here, from the WASM the bundle names (a
     // package's service, or the raw upload), and recorded with the app. A core
     // module (an SDK 0.12 app) makes no app.
-    let executor = node.executor_of(&bundle).await?;
+    // A release of only pipelines has no WASM to name an executor.
+    let executor = if node.sys(|s| s.pipelines_only_release(release.as_ref())) {
+        crate::types::Executor::Component
+    } else {
+        node.executor_of(&bundle).await?
+    };
     if executor != crate::types::Executor::Component {
         return Err(ApiError::unsupported_bundle());
     }
@@ -845,7 +850,7 @@ fn chosen_parts(node: &Node, r: &PackageRef) -> Result<(String, Option<String>),
     let (services, compute) = node
         .sys(|s| {
             let v = s.packages.get(&r.package)?.versions.get(&r.version)?;
-            Some((v.app_parts().clone(), v.compute.clone()))
+            Some((v.app_parts().clone(), v.app_compute()))
         })
         .ok_or_else(|| ApiError::not_found("no such package version"))?;
     let key = r.service.as_deref().unwrap_or_default();
@@ -1761,6 +1766,9 @@ async fn app_abi(
     // The ABI the component embeds (its `calimero:abi` section), of the
     // bundle the app group runs.
     let bundle = node.running_bundle(&app);
+    if node.sys(|s| s.pipelines_only_release(app.release.as_ref())) {
+        return Ok(Json(json!(AppAbi { bundle, abi: None })));
+    }
     let wasm = node.bundle_wasm(&bundle).await?;
     let abi = crate::component::embedded_abi(&wasm);
     Ok(Json(json!(AppAbi { bundle, abi })))
@@ -1780,6 +1788,9 @@ async fn app_openapi(
         return Err(ApiError::unsupported_engine());
     }
     let bundle = node.running_bundle(&app);
+    if node.sys(|s| s.pipelines_only_release(app.release.as_ref())) {
+        return Err(ApiError::not_found("this app's bundle embeds no ABI"));
+    }
     let wasm = node.bundle_wasm(&bundle).await?;
     let Some(abi) = crate::component::embedded_abi(&wasm) else {
         return Err(ApiError::not_found("this app's bundle embeds no ABI"));
