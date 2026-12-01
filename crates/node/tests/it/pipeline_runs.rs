@@ -5710,3 +5710,50 @@ async fn a_plain_key_reads_a_run_its_accounts_pipeline_key_started() {
     );
     assert_full(&bob.pipeline_run(&rig.app, &run).await.unwrap(), "account");
 }
+
+/// A whole-run export is for the run's readers, as a single file's is: the starter, the owners
+/// and a granted account; another member and a revoked reader are refused, and a pipeline key is
+/// held to its pipeline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_whole_run_export_is_for_the_runs_readers_only() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let (bob, _bob_pk) = member_with_passkey(&mut rig, 1, "bob").await;
+    let carol = member(&mut rig, 2, "carol").await;
+    let doc = bob.upload_bytes(&rig.app, vec![5u8; 4096]).await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = bob
+        .start_pipeline_run(&rig.app, "chain", json!({ "docs": [doc] }), json!({}))
+        .await
+        .unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _done = rig.ended(&run).await;
+    for (who, client) in [("starter", &bob), ("owner", &rig.alice)] {
+        let (status, answer) = export_run(client, &rig.app, &run).await;
+        assert_eq!(status, 200, "{who}: {answer}");
+    }
+    let (status, answer) = export_run(&carol, &rig.app, &run).await;
+    assert_eq!(status, 403, "another member: {answer}");
+
+    let carol_id = account_id(&carol).await;
+    assert_eq!(
+        set_reader(&rig, &rig.alice, &run, &carol_id, true).await,
+        200
+    );
+    let (status, answer) = export_run(&carol, &rig.app, &run).await;
+    assert_eq!(status, 200, "a granted reader: {answer}");
+    assert_eq!(
+        set_reader(&rig, &rig.alice, &run, &carol_id, false).await,
+        200
+    );
+    let (status, answer) = export_run(&carol, &rig.app, &run).await;
+    assert_eq!(status, 403, "a revoked reader: {answer}");
+
+    let scoped = json!({ "apps": [rig.app], "pipelines": ["empty"] });
+    let scoped = rig.key_client(scoped).await.unwrap();
+    let (status, answer) = export_run(&scoped, &rig.app, &run).await;
+    assert_eq!(status, 404, "a pipeline key of another pipeline: {answer}");
+}
