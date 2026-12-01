@@ -2923,16 +2923,11 @@ mod tests {
 
     /// A stored value that is a `BlobRef` to the blob with id `id`.
     fn blob_ref(id: [u8; 32]) -> Vec<u8> {
-        let mut out = Vec::new();
-        ciborium::into_writer(
-            &ciborium::Value::Tag(
-                calimero_app_host::BLOB_REF_TAG,
-                Box::new(ciborium::Value::Bytes(id.to_vec())),
-            ),
-            &mut out,
-        )
-        .unwrap();
-        out
+        calimero_cbor::to_vec(&calimero_cbor::Value::Tag(
+            calimero_app_host::BLOB_REF_TAG,
+            Box::new(calimero_cbor::Value::Bytes(id.to_vec())),
+        ))
+        .unwrap()
     }
 
     /// A write of a `BlobRef` to file `n`.

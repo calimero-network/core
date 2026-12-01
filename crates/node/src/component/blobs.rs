@@ -777,16 +777,11 @@ mod tests {
     #[test]
     fn a_value_replaced_moves_its_references() {
         let tagged = |id: u8| {
-            let mut out = Vec::new();
-            ciborium::into_writer(
-                &ciborium::Value::Tag(
-                    calimero_app_host::BLOB_REF_TAG,
-                    Box::new(ciborium::Value::Bytes(vec![id; 32])),
-                ),
-                &mut out,
-            )
-            .unwrap();
-            out
+            calimero_cbor::to_vec(&calimero_cbor::Value::Tag(
+                calimero_app_host::BLOB_REF_TAG,
+                Box::new(calimero_cbor::Value::Bytes(vec![id; 32])),
+            ))
+            .unwrap()
         };
         let mut d = BTreeMap::new();
         ref_deltas(&mut d, Some(&tagged(1)), Some(&tagged(2)));

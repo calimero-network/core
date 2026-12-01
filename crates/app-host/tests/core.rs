@@ -85,9 +85,7 @@ fn base(entries: &[(&[u8], &[u8])]) -> BTreeMap<Vec<u8>, Vec<u8>> {
 }
 
 fn cbor(n: i64) -> Vec<u8> {
-    let mut out = Vec::new();
-    ciborium::into_writer(&n, &mut out).unwrap();
-    out
+    calimero_cbor::to_vec(&n).unwrap()
 }
 
 fn event() -> Event {
@@ -1300,13 +1298,11 @@ impl BlobHost for OneBlob {
 }
 
 fn blob_ref(id: [u8; 32]) -> Vec<u8> {
-    let mut out = Vec::new();
-    ciborium::into_writer(
-        &ciborium::Value::Tag(BLOB_REF_TAG, Box::new(ciborium::Value::Bytes(id.to_vec()))),
-        &mut out,
-    )
-    .unwrap();
-    out
+    calimero_cbor::to_vec(&calimero_cbor::Value::Tag(
+        BLOB_REF_TAG,
+        Box::new(calimero_cbor::Value::Bytes(id.to_vec())),
+    ))
+    .unwrap()
 }
 
 #[test]
