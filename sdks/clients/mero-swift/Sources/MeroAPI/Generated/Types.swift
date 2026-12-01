@@ -13659,7 +13659,7 @@ public enum Components {
                 case signature
             }
         }
-        /// One way into an instance; an instance's `grants` are a list of them, and none is its owner alone. `org`: every member of its organization (not beside a team grant); `team`: members of that team; `account`: one person, a member of the organization (a named member) or not (a guest, admitted only while the instance's release says `guests: allowed` and its organization's `allowGuests` is on), with an optional `scope` the app defines and reads for its caller (opaque JSON, at most 256 bytes; the platform admits, the app scopes); `anyone`: any signed-in account, a member or not; never a caller without an account, who comes in only through a public link; `link`: a public link, whose token's holders call the instance's public methods as anonymous visitors (its key, never a token; made and revoked on `/apps/{app}/public-links` only, shown to whoever may change the instance's access, and kept as they are by `POST /apps/{app}/access`). At most 16 teams and 1000 accounts.
+        /// One way into an instance; an instance's `grants` are a list of them, and none is its owner alone. `org`: every member of its organization (not beside a team grant); `team`: members of that team; `account`: one person, a member of the organization (a named member) or not (a guest, admitted only while the instance's release says `guests: allowed` and its organization's `allowGuests` is on), with an optional `scope` the app defines and reads for its caller (opaque JSON, at most 256 bytes; the platform admits, the app scopes); `anyone`: any signed-in account, a member or not; never a caller without an account, who comes in only through a public link; `site`: the sessions opened on one of the instance's own registered origins (`/apps/{app}/origins`), while that registration holds, never a session of the cluster's own page or of another instance's origin (once per list; needs cluster version `siteGrants`); `link`: a public link, whose token's holders call the instance's public methods as anonymous visitors (its key, never a token; made and revoked on `/apps/{app}/public-links` only, shown to whoever may change the instance's access, and kept as they are by `POST /apps/{app}/access`). At most 16 teams and 1000 accounts.
         ///
         /// - Remark: Generated from `#/components/schemas/Grant`.
         @frozen public enum Grant: Codable, Hashable, Sendable {
@@ -13671,6 +13671,8 @@ public enum Components {
             case link(Components.Schemas.GrantLink)
             /// - Remark: Generated from `#/components/schemas/Grant/GrantOrg`.
             case org(Components.Schemas.GrantOrg)
+            /// - Remark: Generated from `#/components/schemas/Grant/GrantSite`.
+            case site(Components.Schemas.GrantSite)
             /// - Remark: Generated from `#/components/schemas/Grant/GrantTeam`.
             case team(Components.Schemas.GrantTeam)
             public enum CodingKeys: String, CodingKey {
@@ -13691,6 +13693,8 @@ public enum Components {
                     self = .link(try .init(from: decoder))
                 case "org":
                     self = .org(try .init(from: decoder))
+                case "site":
+                    self = .site(try .init(from: decoder))
                 case "team":
                     self = .team(try .init(from: decoder))
                 default:
@@ -13710,6 +13714,8 @@ public enum Components {
                 case let .link(value):
                     try value.encode(to: encoder)
                 case let .org(value):
+                    try value.encode(to: encoder)
+                case let .site(value):
                     try value.encode(to: encoder)
                 case let .team(value):
                     try value.encode(to: encoder)
@@ -19282,6 +19288,25 @@ public enum Components {
             /// - Parameters:
             ///   - kind:
             public init(kind: Components.Schemas.GrantAnyone.KindPayload) {
+                self.kind = kind
+            }
+            public enum CodingKeys: String, CodingKey {
+                case kind
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/GrantSite`.
+        public struct GrantSite: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/GrantSite/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case site = "site"
+            }
+            /// - Remark: Generated from `#/components/schemas/GrantSite/kind`.
+            public var kind: Components.Schemas.GrantSite.KindPayload
+            /// Creates a new `GrantSite`.
+            ///
+            /// - Parameters:
+            ///   - kind:
+            public init(kind: Components.Schemas.GrantSite.KindPayload) {
                 self.kind = kind
             }
             public enum CodingKeys: String, CodingKey {

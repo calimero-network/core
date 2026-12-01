@@ -2298,8 +2298,7 @@ pub(super) async fn readable_app(
     if let Some(p) = &p {
         p.within(node, &app)?;
     }
-    let account = p.as_ref().and_then(|p| p.caller.account());
-    if !reaches(node, &app, account) {
+    if !principal_reaches(node, &app, p.as_ref()) {
         return Err(ApiError::not_found("no such app"));
     }
     Ok((app, p))

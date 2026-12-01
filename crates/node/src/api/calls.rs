@@ -72,23 +72,27 @@ fn applied_refusal(a: &crate::component::Applied) -> Option<ApiError> {
 fn component_answer(
     node: &Node,
     app_id: &str,
-    caller: &Caller,
+    p: &Principal,
     a: crate::component::Applied,
 ) -> Response {
     if let Some(e) = applied_refusal(&a) {
         return e.into_response();
     }
-    let account = caller.account();
+    let account = p.caller.account();
     let org = node
         .sys(|s| s.apps.get(app_id).map(|a| a.org.clone()))
         .and_then(|o| node.org_of(&o));
     let events: Vec<AppEvent> = node.sys(|s| {
-        let Some(app) = s.apps.get(app_id) else {
+        let Some(app) = s
+            .apps
+            .get(app_id)
+            .filter(|app| p.reaches(s, app, org.as_ref()))
+        else {
             return Vec::new();
         };
         a.events
             .iter()
-            .filter(|e| s.receives(app, &e.audience, account, account, org.as_ref()))
+            .filter(|e| s.hears(app, &e.audience, account, account, org.as_ref()))
             .map(|e| AppEvent {
                 kind: e.kind.clone(),
                 data: e.data.clone(),
@@ -122,7 +126,6 @@ async fn component_intents(
         .methods
         .get(&body.method)
         .cloned();
-    let caller = p.caller.clone();
     // A declared view runs as one, whichever way it is invoked: it
     // reads the latest state and writes nothing.
     if method
@@ -134,7 +137,7 @@ async fn component_intents(
                 app_id: app_id.clone(),
                 method: body.method,
                 args: body.args,
-                caller: p.caller,
+                caller: p.caller.clone(),
                 strong: true,
                 min_index: 0,
                 via: None,
@@ -144,7 +147,7 @@ async fn component_intents(
         return Ok(component_answer(
             node,
             &app_id,
-            &caller,
+            &p,
             crate::component::Applied {
                 index: a.index,
                 status: a.status,
@@ -169,6 +172,7 @@ async fn component_intents(
             idempotency_key: body.idempotency_key,
             consent: consent_value,
             sys_index: p.sys_index,
+            site: p.site(),
             ..CallRequest::new(app_id.clone(), body.method, body.args, p.caller.clone())
         })
         .await
@@ -188,7 +192,7 @@ async fn component_intents(
     Ok(with_leader_hint(
         node,
         app,
-        component_answer(node, &app_id, &caller, applied),
+        component_answer(node, &app_id, &p, applied),
     ))
 }
 
@@ -206,6 +210,7 @@ pub(super) async fn call_consented(
             idempotency_key: Some(idempotency_key),
             consent: Some(consent),
             sys_index: p.sys_index,
+            site: p.site(),
             ..CallRequest::new(
                 follow_up.app.clone(),
                 follow_up.method.clone(),
@@ -344,8 +349,14 @@ async fn events(
     let p = gate(&node, &headers, &app, "*", false).await?;
     let subscriber = p.caller.account().map(str::to_owned);
     let slot = stream_slot(&node, &p, &app_id)?;
-    if let Some(stream) = local_events(&node, &app_id, q.from, subscriber.clone(), Some(p.clone()))
-    {
+    if let Some(stream) = local_events(
+        &node,
+        &app_id,
+        q.from,
+        subscriber.clone(),
+        Some(p.clone()),
+        false,
+    ) {
         let stream = stream.map(move |e| {
             let _held = &slot;
             e
@@ -365,9 +376,10 @@ async fn events(
         .peer_stream(
             &addr,
             &format!(
-                "internal/events?app={app_id}&from={}&subscriber={}",
+                "internal/events?app={app_id}&from={}&subscriber={}&reached={}",
                 q.from,
-                subscriber.unwrap_or_default()
+                subscriber.unwrap_or_default(),
+                p.site().is_some()
             ),
         )
         .await

@@ -333,10 +333,16 @@ pub enum Feature {
     /// assertion also approves outbound prefixes. An earlier release rebuilds the sign-in's
     /// statement without `then` and takes no sign-in's consent for an approval, so refuses both.
     SignInApprovals,
+    /// `passkeySites` on a `CreateAccount`'s account or an `ImportHolder`'s slice: the frontend
+    /// origin a passkey was registered on, which sign-in holds it to. An earlier release drops it.
+    PasskeyScopes,
+    /// A `site` grant (`Grant::Site`) in `SetAccess`, `CreateApp` or an `ImportHolder`'s apps:
+    /// an earlier release cannot decode it.
+    SiteGrants,
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 71] = [
+pub const FEATURES: &[Feature] = &[
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -408,6 +414,8 @@ pub const FEATURES: [Feature; 71] = [
     Feature::FileRetention,
     Feature::RunScopedFiles,
     Feature::SignInApprovals,
+    Feature::PasskeyScopes,
+    Feature::SiteGrants,
 ];
 
 impl Feature {
@@ -486,6 +494,8 @@ impl Feature {
             Self::FileRetention => "fileRetention",
             Self::RunScopedFiles => "runScopedFiles",
             Self::SignInApprovals => "signInApprovals",
+            Self::PasskeyScopes => "passkeyScopes",
+            Self::SiteGrants => "siteGrants",
         }
     }
 
@@ -588,7 +598,9 @@ impl Feature {
             | Self::FinalOutputsOnly
             | Self::FileRetention
             | Self::RunScopedFiles
-            | Self::SignInApprovals => "1.0.0-rc.40",
+            | Self::SignInApprovals
+            | Self::PasskeyScopes
+            | Self::SiteGrants => "1.0.0-rc.40",
         }
     }
 }
@@ -971,7 +983,13 @@ impl SystemCmd {
             Self::CreateAppInvite { .. } | Self::RedeemAppInvite { .. } => {
                 vec![Feature::Guests, Feature::AccessGrants]
             }
-            Self::SetAccess { .. } => vec![Feature::AccessGrants],
+            Self::SetAccess { access, .. } => {
+                let mut f = vec![Feature::AccessGrants];
+                if access.site() {
+                    f.push(Feature::SiteGrants);
+                }
+                f
+            }
             Self::DeleteTeam {
                 keep_apps: true, ..
             } => vec![Feature::KeepTeamApps],
@@ -1020,10 +1038,24 @@ impl SystemCmd {
             Self::AttributeByRelease => vec![Feature::AttributeByRelease],
             Self::RequireCurrentRules => vec![Feature::CurrentRules],
             Self::ExpireProofs => vec![Feature::ExpireProofs],
-            Self::ImportHolder { slice, .. } if brings_lineage(slice) => {
-                vec![Feature::BackupKeys, Feature::PinnedLineage]
+            Self::ImportHolder { slice, .. } => {
+                let mut f = vec![Feature::BackupKeys];
+                if brings_lineage(slice) {
+                    f.push(Feature::PinnedLineage);
+                }
+                if slice
+                    .accounts
+                    .iter()
+                    .any(|a| a.passkey_sites.as_ref().is_some_and(|m| !m.is_empty()))
+                {
+                    f.push(Feature::PasskeyScopes);
+                }
+                if slice.apps.values().any(|a| a.access.site()) {
+                    f.push(Feature::SiteGrants);
+                }
+                f
             }
-            Self::SetBackupKey { .. } | Self::ImportHolder { .. } => vec![Feature::BackupKeys],
+            Self::SetBackupKey { .. } => vec![Feature::BackupKeys],
             Self::SetTeamMembers { .. } | Self::RemoveTeamMembers { .. } => {
                 vec![Feature::TeamMembersBatch]
             }
@@ -1031,9 +1063,15 @@ impl SystemCmd {
                 clamp_grants: true, ..
             } => vec![Feature::InviteCapabilities],
             Self::CreateAccount {
-                invite, refresh, ..
+                account,
+                invite,
+                refresh,
+                ..
             } => {
                 let mut f = Vec::new();
+                if !account.passkey_sites.is_empty() {
+                    f.push(Feature::PasskeyScopes);
+                }
                 if invite.as_ref().is_some_and(|i| i.clamp_grants) {
                     f.push(Feature::InviteCapabilities);
                 }
@@ -1129,6 +1167,9 @@ impl SystemCmd {
                 }
                 if !app.access.grants().is_empty() {
                     f.push(Feature::AccessGrants);
+                }
+                if app.access.site() {
+                    f.push(Feature::SiteGrants);
                 }
                 if *offers_only {
                     f.push(Feature::OffersOnly);
@@ -1332,6 +1373,27 @@ mod tests {
                 "record: {record}"
             );
         }
+    }
+
+    /// An import needs passkey scopes only for a slice that records a passkey's site: one that
+    /// records none, as every slice a release written since makes, imports below it.
+    #[test]
+    fn an_import_needs_passkey_scopes_only_for_a_recorded_site() {
+        let import = |records: Value| {
+            entry(
+                json!({ "op": "importHolder", "holder": { "kind": "org", "id": "org" },
+                "slice": { "holder": { "kind": "org", "id": "org" }, "accounts": [{
+                    "accountId": "a", "name": "a", "createdAt": 1, "passkeys": [],
+                    "passkeySites": records }], "apps": {}, "bundles": {}, "packages": {} },
+                "slice_sha256": "ab", "public_key": "cd", "seed": 1, "apps": [], "at": 1,
+                "proof": null }),
+            )
+        };
+        assert_eq!(import(json!({})).features(), [Feature::BackupKeys]);
+        assert_eq!(
+            import(json!({ "k": "https://site.example.com" })).features(),
+            [Feature::BackupKeys, Feature::PasskeyScopes]
+        );
     }
 
     /// An approval or upgrade whose class carries `pinsLineage` names the feature: an
@@ -1636,8 +1698,13 @@ mod tests {
             Feature::SignInApprovals => entry(json!({ "op": "setOutboundApproval",
                 "scope": { "kind": "org", "org": "org" }, "package": "p", "selection": ["https://a.example/"],
                 "actor": "alice", "at_sign_in": 0 })),
+            Feature::PasskeyScopes => entry(json!({ "op": "createAccount", "account": {
+                "accountId": "a", "name": "a", "createdAt": 1, "passkeys": [],
+                "passkeySites": { "k": "https://site.example.com" } } })),
             Feature::SessionHolders => entry(json!({ "op": "createRefresh", "hash": "h",
                 "record": { "account": "a", "session": "s", "expiresAt": 1, "holder": "BA" } })),
+            Feature::SiteGrants => entry(json!({ "op": "setAccess", "app_id": "app",
+                "grants": [{ "kind": "site" }], "actor": "alice" })),
             Feature::AppOrigins => entry(json!({ "op": "addAppOrigin", "app_id": "app",
                 "origin": "https://kv.example.com", "rp_id": "kv.example.com", "actor": "alice",
                 "at": 1 })),
@@ -1935,7 +2002,7 @@ mod tests {
     #[test]
     fn a_feature_is_never_proposed_while_an_older_node_holds_the_log() {
         let mut nodes = cluster(&[RC16, RC16, RC14]);
-        for feature in FEATURES.into_iter().filter(|f| f.names_an_entry()) {
+        for feature in FEATURES.iter().copied().filter(|f| f.names_an_entry()) {
             let cmd = uses(feature);
             let needs = cmd.features();
             assert!(needs.contains(&feature), "{feature:?}: {needs:?}");
@@ -1969,6 +2036,7 @@ mod tests {
             .all(|n| n.machine.state.cluster_version.as_deref() == Some(RC16)));
         let (older, newer): (Vec<Feature>, Vec<Feature>) = FEATURES
             .iter()
+            .copied()
             .filter(|f| f.names_an_entry())
             .partition(|f| {
                 ![
@@ -2033,6 +2101,7 @@ mod tests {
                 Feature::UnclassifiedUpdates => Feature::UpgradePolicies,
                 Feature::UndoToInstalledRelease => Feature::RestorePoints,
                 Feature::AutoUpdateMembersStay => Feature::AutoUpdates,
+                Feature::SiteGrants => Feature::AccessGrants,
                 _ => feature,
             };
             assert_eq!(
@@ -2359,9 +2428,17 @@ mod tests {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
         propose(&mut nodes, &pinned_import(true)).unwrap();
-        // rc.40's wait past rc.39: an rc.39 node drops a key's `pipelines` and would take it
-        // for one that calls every method, and refuses a sign-in stating `then`.
-        assert_eq!(rc40, [Feature::PipelineKeyScope, Feature::SignInApprovals]);
+        // rc.40's wait past rc.39: an rc.39 node drops a key's `pipelines`, refuses a sign-in
+        // stating `then`, drops a passkey's site, and cannot decode a site grant.
+        assert_eq!(
+            rc40,
+            [
+                Feature::PipelineKeyScope,
+                Feature::SignInApprovals,
+                Feature::PasskeyScopes,
+                Feature::SiteGrants
+            ]
+        );
         for &feature in &rc40 {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
             assert_eq!(
@@ -2381,6 +2458,42 @@ mod tests {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
         assert!(same_state(&nodes));
+    }
+
+    /// A grant list holding a site grant needs its feature, on an instance made, changed or imported.
+    #[test]
+    fn a_site_grant_needs_its_feature() {
+        let grants = json!([{ "kind": "org" }, { "kind": "site" }]);
+        let set = entry(
+            json!({ "op": "setAccess", "app_id": "app", "grants": grants,
+            "actor": "alice" }),
+        );
+        assert_eq!(set.features(), [Feature::AccessGrants, Feature::SiteGrants]);
+        let create = entry(json!({ "op": "createApp", "app": {
+            "appId": "app", "name": "notes", "group": 0, "bundle": "b", "owner": "a",
+            "org": "org", "confirmMethods": [], "replicas": [1],
+            "createdAt": 1, "initArgs": null, "metadata": null, "grants": grants,
+        } }));
+        assert_eq!(
+            create.features(),
+            [Feature::AccessGrants, Feature::SiteGrants]
+        );
+        let plain = entry(json!({ "op": "setAccess", "app_id": "app",
+            "grants": [{ "kind": "anyone" }], "actor": "alice" }));
+        assert_eq!(plain.features(), [Feature::AccessGrants]);
+        let app = json!({ "appId": "a", "name": "a", "group": 2, "bundle": "b",
+            "owner": "alice", "org": "org", "replicas": [1], "createdAt": 0, "grants": grants });
+        let import = entry(
+            json!({ "op": "importHolder", "holder": { "kind": "org", "id": "org" },
+            "slice": { "holder": { "kind": "org", "id": "org" }, "accounts": [],
+                "apps": { "a": app }, "bundles": {}, "packages": {} },
+            "slice_sha256": "ab", "public_key": "cd", "seed": 1, "apps": [], "at": 1,
+            "proof": null }),
+        );
+        assert_eq!(
+            import.features(),
+            [Feature::BackupKeys, Feature::SiteGrants]
+        );
     }
 
     /// Between rc.15 and rc.16 the rc.15 features stay on: the floor is
@@ -2621,7 +2734,7 @@ mod tests {
 
     #[test]
     fn this_build_supports_its_features() {
-        for f in FEATURES {
+        for &f in FEATURES {
             assert!(check(Some(supported()), &[f]).is_ok(), "{f:?}");
             assert!(semver::Version::parse(f.since()).is_ok(), "{f:?}");
         }
