@@ -262,3 +262,142 @@ async fn only_a_release_declaring_public_files_asks_and_the_app_can_take_it_back
     on_file(&alice, &app, "makePrivate", &id).await.unwrap();
     assert_eq!(read_in_the_clear(&c, 0, &app, &id).await.0, 404);
 }
+
+/// `caller`'s export grant of `file` of `app` for a minute.
+async fn grant(caller: &Client, app: &str, file: &str) -> String {
+    let v = caller
+        .apps()
+        .view(
+            app,
+            "grantExport",
+            Some(json!({ "id": file, "ttl": 60 })),
+            Some(calimero_client::types::ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap();
+    s(&v.result)
+}
+
+/// The owner turns the app's file grants off with a passkey: no grant is honoured and no
+/// public file served on any node, while the owner still exports; on again, both come back.
+/// The export log names each export with a grant and counts the public reads, and only the
+/// owner or an admin reads it or flips the switch
+/// ([Turning grants off](https://calimero-network.github.io/core/protocol/blobs/#turning-grants-off)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_owner_turns_file_grants_off_and_sees_every_export() {
+    use calimero_bundle::FileGrants::{Export, Public};
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let (bob, _k) = signed_up(&c, 1, "bob").await;
+    let app = open_app(&alice, "1.0.0", &[Export, Public]).await;
+    let report = b"the quarterly report".to_vec();
+    let file = s(&alice.upload_bytes(&app, report.clone()).await.unwrap()["id"]);
+    on_file(&alice, &app, "requestPublic", &file).await.unwrap();
+    let _logged = alice
+        .apps()
+        .public_files_approve(&app, &file, Some(&mut pk))
+        .await
+        .unwrap();
+
+    let token = grant(&bob, &app, &file).await;
+    assert_eq!(
+        bob.export_granted_file(&app, &file, &token).await.unwrap(),
+        report
+    );
+    for _ in 0..3 {
+        assert_eq!(read_once(&c, 0, &app, &file, 200).await.0, 200);
+    }
+    c.nodes[0].as_ref().unwrap().node.flush_public_reads().await;
+
+    let log = alice.apps().file_grants_exports(&app).await.unwrap();
+    assert!(log.grants.is_none(), "never switched: on");
+    let rows: Vec<_> = log
+        .exports
+        .iter()
+        .map(|r| (r.id.as_str(), r.by.as_str(), r.count))
+        .collect();
+    let bob_holder = format!("account:{}", bob.auth().me().await.unwrap().account_id);
+    assert!(
+        rows.contains(&(file.as_str(), bob_holder.as_str(), 1)),
+        "the grant export, by its holder: {rows:?}"
+    );
+    let public: u64 = log
+        .exports
+        .iter()
+        .filter(|r| r.by == "public" && r.id == file)
+        .map(|r| r.count)
+        .sum();
+    assert!(public >= 3, "the public reads, counted: {rows:?}");
+
+    for e in [
+        bob.apps().file_grants_exports(&app).await.unwrap_err(),
+        bob.apps()
+            .file_grants_set(&app, true, None)
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(
+            matches!(refusal(e).0, 403 | 404),
+            "only the owner or an admin"
+        );
+    }
+    let e = alice
+        .apps()
+        .file_grants_set(&app, true, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refusal(e),
+        (412, "CONFIRM_REQUIRED".to_owned()),
+        "a passkey"
+    );
+    let _logged = alice
+        .apps()
+        .file_grants_set(&app, true, Some(&mut pk))
+        .await
+        .unwrap();
+
+    for i in 0..3 {
+        assert_eq!(
+            read_once(&c, i, &app, &file, 404).await.0,
+            404,
+            "off: no public read, node {i}"
+        );
+    }
+    let token = grant(&bob, &app, &file).await;
+    let e = bob
+        .export_granted_file(&app, &file, &token)
+        .await
+        .unwrap_err();
+    assert_eq!(refusal(e).0, 404, "off: no grant honoured");
+    assert_eq!(
+        alice.export_file(&app, &file).await.unwrap(),
+        report,
+        "the owner still exports"
+    );
+    let log = alice.apps().file_grants_exports(&app).await.unwrap();
+    let switch = log.grants.expect("switched");
+    assert!(switch.off);
+
+    let e = alice
+        .apps()
+        .file_grants_set(&app, false, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refusal(e),
+        (412, "CONFIRM_REQUIRED".to_owned()),
+        "on again needs a passkey too"
+    );
+    let _logged = alice
+        .apps()
+        .file_grants_set(&app, false, Some(&mut pk))
+        .await
+        .unwrap();
+    assert_eq!(read_once(&c, 1, &app, &file, 200).await.0, 200, "on again");
+    assert_eq!(
+        bob.export_granted_file(&app, &file, &token).await.unwrap(),
+        report
+    );
+}
