@@ -153,7 +153,7 @@ class Pipelines(DeepCase):
         first, rerun = s["runs"][0], s["runs"][1]
         reused = len(s["runs"]) > 2  # the new release's runs reused its inputs and cached outputs
         check(not any(st["cached"] for st in first["summary"]["steps"].values()), "the first run ran its steps")
-        check(all(st["cached"] for st in rerun["summary"]["steps"].values()), f"the re-run answered from the cache: {rerun['summary']}")
+        check(rerun["summary"]["steps"]["all"]["cached"], f"the re-run answered from the cache: {rerun['summary']}")
         if w.phase == "mixed":  # the app's attested nodes are changing; the receipt is only fetched
             check(pax.cli("cloud", "compute", "pipeline", "receipt", s["app"], first["id"]).get("signature"), "a signed receipt")
         elif w.phase == "seed":
@@ -200,7 +200,7 @@ class Pipelines(DeepCase):
         self._upload(pax, s, 20, 90_000)
         self._start(pax, s, [0, 1, 2])
         self._start(pax, s, [6])
-        check(all(st["cached"] for st in s["runs"][2]["summary"]["steps"].values()), "the cache survived the roll")
+        check(s["runs"][2]["summary"]["steps"]["all"]["cached"], "the cache survived the roll")
         check(not any(st["cached"] for st in s["runs"][3]["summary"]["steps"].values()), "a new file ran its steps")
         got = pax.cli("cloud", "compute", "pipeline", "receipt", s["app"], s["runs"][3]["id"], "--verify")
         check(got["verified"] is True, f"the receipt of the run on the new release: {got}")

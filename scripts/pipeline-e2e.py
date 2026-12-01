@@ -169,7 +169,8 @@ def prove(ctl, mpk, version, args, wd):
         def rerun():
             again_run, again = run_pipeline(ctl, app, ids, args)
             need(again["state"] == "succeeded", f"state {again['state']}")
-            need(all(s["cached"] for s in again["steps"].values()), f"not cached: {again['steps']}")
+            # Only the final step's entry is promised across runs; an intermediate may be recomputed.
+            need(again["steps"]["all"]["cached"], f"not cached: {again['steps']}")
             ctl("cloud", "compute", "pipeline", "download", app, again_run, "--out", str(wd / "again"))
             need(hashlib.sha256((wd / "again" / "all-0.bin").read_bytes()).hexdigest() == first_digest,
                  "the cached collect output differs from the first run's")
