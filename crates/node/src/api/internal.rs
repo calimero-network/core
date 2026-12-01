@@ -579,7 +579,20 @@ async fn internal_upload_begin(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Path((app_id, account, size)): Path<(String, String, u64)>,
 ) -> ApiResult {
-    let op = crate::node::UploadOp::Begin { size };
+    let op = crate::node::UploadOp::Begin { size, run: None };
+    internal_upload(&node, &headers, key, (app_id, account), op).await
+}
+
+async fn internal_upload_begin_run(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Path((app_id, account, size, run)): Path<(String, String, u64, String)>,
+) -> ApiResult {
+    let op = crate::node::UploadOp::Begin {
+        size,
+        run: Some(run),
+    };
     internal_upload(&node, &headers, key, (app_id, account), op).await
 }
 
@@ -1155,6 +1168,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route(
             "/internal/upload-begin/{app}/{account}/{size}",
             post(internal_upload_begin),
+        )
+        .route(
+            "/internal/upload-begin-run/{app}/{account}/{size}/{run}",
+            post(internal_upload_begin_run),
         )
         .route(
             "/internal/upload/{app}/{account}/{upload}",

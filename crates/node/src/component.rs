@@ -753,6 +753,9 @@ pub enum ComponentCmd {
     /// A pipeline run begins, its inputs pinned. The node's own command.
     #[serde(rename = "pipelineStart")]
     PipelineStart(Box<PipelineStartEntry>),
+    /// A run reserved ahead, with the key its uploads are sealed under. The node's own command.
+    #[serde(rename = "pipelinePrepare")]
+    PipelinePrepare(Box<run_keys::PrepareEntry>),
     /// The leader's decision for one pending step of a pipeline run; the first one wins.
     #[serde(rename = "pipelineStep")]
     PipelineStep(Box<StepDecisionEntry>),
@@ -1015,6 +1018,9 @@ pub struct ComponentHead {
     /// The timestamp of the last applied `componentSweep`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub last_sweep_ms: u64,
+    /// The runs reserved and not yet started, by id ([`run_keys`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prepared: BTreeMap<String, run_keys::Prepared>,
     /// Days a pipeline run's final outputs are held after it ends; 0 is [`DEFAULT_RESULT_DAYS`].
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub result_days: u32,
@@ -1580,6 +1586,7 @@ impl AppMachine {
             Ok(ComponentCmd::Tick(tick)) => Some(tick.ts_ms),
             Ok(ComponentCmd::ComputeFinal(done)) => Some(done.ts_ms),
             Ok(ComponentCmd::PipelineStart(start)) => Some(start.ts_ms),
+            Ok(ComponentCmd::PipelinePrepare(prepare)) => Some(prepare.ts_ms),
             Ok(ComponentCmd::PipelineStep(step)) => Some(step.ts_ms),
             Ok(ComponentCmd::PipelineCancel(cancel)) => Some(cancel.ts_ms),
             Ok(
@@ -1750,8 +1757,16 @@ impl AppMachine {
                 let c = &mut self.state.component;
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
                 let raw = parse_hex32(&mark.id).filter(|id| !c.blobs.records.contains_key(id));
-                let a = if raw.is_some() {
-                    c.blobs.add_uploaded(tx, &mark, ts_ms, uploader);
+                let scoped = mark.scope.is_some();
+                let judged = mark
+                    .scope
+                    .as_deref()
+                    .is_none_or(|s| self.may_scope_upload(s, uploader.as_deref()));
+                let c = &mut self.state.component;
+                let a = if !judged {
+                    host_answer(index, false, run_keys::NOT_YOUR_PREPARED_RUN)
+                } else if raw.is_some() {
+                    c.blobs.add_uploaded(tx, &mark, ts_ms, uploader, scoped);
                     c.head.note_write(ts_ms);
                     Applied {
                         result: json!({ "mark": mark }),
@@ -1774,6 +1789,9 @@ impl AppMachine {
             }
             Ok(ComponentCmd::ComputeFinal(done)) => self.apply_compute_final(tx, index, &done),
             Ok(ComponentCmd::PipelineStart(start)) => self.apply_pipeline_start(tx, index, &start),
+            Ok(ComponentCmd::PipelinePrepare(prepare)) => {
+                self.apply_pipeline_prepare(tx, index, &prepare)
+            }
             Ok(ComponentCmd::PipelineStep(step)) => self.apply_pipeline_step(tx, index, &step),
             Ok(ComponentCmd::PipelineCancel(cancel)) => {
                 self.apply_pipeline_cancel(tx, index, &cancel)
@@ -1844,6 +1862,7 @@ impl AppMachine {
                 head.last_ts_ms = head.last_ts_ms.max(ts_ms);
                 head.last_sweep_ms = head.last_sweep_ms.max(ts_ms);
                 self.sweep_pipelines(tx, ts_ms);
+                self.expire_prepared(tx, ts_ms);
                 host_answer(index, true, "")
             }
             Ok(ComponentCmd::ResultDays { days }) => {

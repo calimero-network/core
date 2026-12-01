@@ -330,6 +330,19 @@ The final outputs are restored, and a final output the owner deleted stays recov
 An input uploaded before its run starts is wrapped under the app's file key until the run's start moves it, so a backup taken in between holds a copy that opens.
 At the start the leader wraps each input nothing refers to yet under the new key, and apply moves it only if that still holds (`BlobTable::rescope`): a file the app also refers to, or a final output another run holds, keeps the app's file key.
 
+#### Prepared runs
+
+Code: `component/run_keys.rs` (`Prepared`, `PrepareEntry`), `node/component/uploads.rs` (`UploadOp::Begin::run`), `api/pipelines.rs` (`prepare`).
+
+A caller closes the gap of the upload-then-start path by reserving the run first.
+`POST /apps/{app}/pipeline-runs/prepare` logs a `pipelinePrepare` entry: the leader draws the run's key, so the run exists, with its id and its key, before any input does.
+It answers `{ run, expiresInSecs }`.
+The caller then uploads each input with `?run=<id>` on `POST /apps/{app}/files`, or `run` in the body of an upload session's begin, and the file is sealed under the run's key from its first byte: the node never wraps such a file under the app's file key, so no backup or restore point holds it readable.
+Only the account that prepared the run (the pipeline key's `account#keyId` name for a pipeline key) uploads into it, and a file entry that names a prepared run it does not own is refused.
+`run` in the body of the start (`POST /apps/{app}/pipelines/{name}/runs`) starts the run under that id, taking the key it already has; only its preparer starts it, and a prepared run starts once.
+A run not started within `PREPARED_RUN_TTL_MS` (half the hour an unreferenced upload is held) is dropped by the sweep and its key shredded, so its uploads are lost files (`410 FILE_LOST` on export) until the blob sweep forgets them, and an app holds at most `MAX_PREPARED_RUNS` at once (`429 TOO_MANY_PREPARED_RUNS`).
+The feature is `preparedRuns`; below it the routes answer `409 FEATURE_NOT_ACTIVE`.
+
 #### Exporting a file
 
 Code: `api/exports.rs`.

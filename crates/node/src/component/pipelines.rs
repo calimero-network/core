@@ -624,7 +624,7 @@ pub struct PipelineCancelEntry {
     pub ts_ms: u64,
 }
 
-fn name_fits(name: &str) -> bool {
+pub(super) fn name_fits(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_NAME_BYTES && !name.contains(['.', '/'])
 }
 
@@ -841,12 +841,14 @@ impl AppMachine {
         if let (Some(grant), Some(_), Some(_)) =
             (&entry.run_key, &entry.retention, &entry.final_steps)
         {
-            match self.grant_run_key(tx, &entry.id, grant, &files) {
+            match self.grant_run_key(tx, &entry.id, &entry.caller, grant, &files) {
                 Ok(held) => run_keys = held,
                 Err(why) => return no_op(why),
             }
         } else if self.any_keyed(files.iter().copied()) {
             return no_op(INPUT_NOT_HELD);
+        } else if self.prepared(&entry.id).is_some() {
+            return no_op(KNOWN);
         }
         let record = PipelineRun {
             id: entry.id.clone(),
@@ -1645,6 +1647,7 @@ impl AppMachine {
             .and_then(|key| self.cache_entry(key))
             .is_some_and(|e| e.ts_ms.saturating_add(super::step_cache::CACHE_TTL_MS) <= now_ms);
         cache_due
+            || c.head.prepared.values().any(|p| p.expires_ms <= now_ms)
             || c.blobs.idle_due(now_ms)
             || c.head.finished_pipelines.iter().any(|id| {
                 let Some(run) = self.pipeline_head(id) else {

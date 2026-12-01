@@ -87,6 +87,8 @@ fn key_room(files: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
 pub(crate) enum UploadOp {
     Begin {
         size: u64,
+        /// The prepared run the file is sealed for ([`crate::component::run_keys`]).
+        run: Option<String>,
     },
     Part {
         upload: String,
@@ -110,17 +112,15 @@ impl UploadOp {
         let path =
             |tail: &[&str]| path_of(&[&["internal", "upload", app_id, account], tail].concat());
         match self {
-            Self::Begin { size } => (
-                Method::POST,
-                path_of(&[
-                    "internal",
-                    "upload-begin",
-                    app_id,
-                    account,
-                    &size.to_string(),
-                ]),
-                None,
-            ),
+            Self::Begin { size, run } => {
+                let size = size.to_string();
+                let mut parts = vec!["internal", "upload-begin", app_id, account, &size];
+                if let Some(run) = run {
+                    parts[1] = "upload-begin-run";
+                    parts.push(run);
+                }
+                (Method::POST, path_of(&parts), None)
+            }
             Self::Part { upload, k, bytes } => (
                 Method::PUT,
                 path(&[upload, &k.to_string()]),
@@ -157,6 +157,8 @@ struct Session {
     app_id: String,
     payer: String,
     account: String,
+    /// The prepared run whose key seals the file.
+    run: Option<String>,
     size: u64,
     parts: usize,
     began_ms: u64,
@@ -190,6 +192,7 @@ struct Finished {
     size: u64,
     sha256: [u8; 32],
     wrapped_key: Vec<u8>,
+    scope: Option<String>,
 }
 
 /// Why a session cannot be begun.
@@ -354,6 +357,7 @@ impl Node {
         app: &AppRecord,
         bytes: Bytes,
         account: &str,
+        run: Option<&str>,
     ) -> Result<Uploaded, ApiError> {
         if bytes.len() > PART_BYTES {
             return Err(crate::node::part_too_large());
@@ -362,6 +366,7 @@ impl Node {
         while Instant::now() < deadline {
             let begin = UploadOp::Begin {
                 size: bytes.len() as u64,
+                run: run.map(str::to_owned),
             };
             let begun = self.upload_op(app, account, begin).await?;
             let upload = begun["uploadId"].as_str().unwrap_or_default().to_owned();
@@ -486,19 +491,25 @@ impl Node {
         let (app_id, now) = (app.app_id.as_str(), self.app_clock().now_ms());
         let done: Result<Value, ApiError> = async {
             match op {
-                UploadOp::Begin { size } => {
+                UploadOp::Begin { size, run } => {
+                    if let Some(run) = run {
+                        prepared_alive(g, run, account)?;
+                    }
                     let held = if is_key_uploader(account) {
                         g.read_local(|m, _| m.uploaded_by(account))
                     } else {
                         (0, 0)
                     };
-                    self.begin_upload(app, account, *size, now, held)
+                    self.begin_upload(app, account, *size, now, held, run.as_deref())
                 }
                 UploadOp::Complete { upload } => {
                     self.complete_upload(g, app, account, upload, now).await
                 }
                 UploadOp::Part { upload, k, bytes } => {
                     let session = self.session(upload, app_id, account, now)?;
+                    if let Some(run) = &session.run {
+                        prepared_alive(g, run, account)?;
+                    }
                     session.last_ms.store(now, Ordering::Relaxed);
                     self.take_part(&session, *k, bytes).await
                 }
@@ -553,6 +564,7 @@ impl Node {
         size: u64,
         now: u64,
         held: (usize, u64),
+        run: Option<&str>,
     ) -> Result<Value, ApiError> {
         if size > MAX_FILE_BYTES {
             return Err(crate::node::file_too_large());
@@ -596,6 +608,7 @@ impl Node {
             app_id: app.app_id.clone(),
             payer,
             account: account.to_owned(),
+            run: run.map(str::to_owned),
             size,
             parts: parts_of(size),
             began_ms: now,
@@ -763,12 +776,18 @@ impl Node {
                 .ok_or_else(|| eyre::eyre!("session closed"))?;
             let data_key = Zeroizing::new(*writer.data_key());
             let done = writer.finish()?;
-            let file_key =
-                Zeroizing::new(crate::backup::file_key(&self.cluster_key, &session.app_id));
+            let wrapping = match &session.run {
+                Some(run) => self
+                    .hosted(&session.app_id)
+                    .and_then(|g| g.read_local(|m, _| m.run_wrap_key(&session.app_id, run)))
+                    .ok_or_else(|| eyre::eyre!("the prepared run is gone"))?,
+                None => Zeroizing::new(crate::backup::file_key(&self.cluster_key, &session.app_id)),
+            };
             st.finished = Some(Finished {
                 size: done.size,
                 sha256: done.sha256,
-                wrapped_key: wrap_key(&file_key, &session.app_id, &data_key)?,
+                wrapped_key: wrap_key(&wrapping, &session.app_id, &data_key)?,
+                scope: session.run.clone(),
             });
             segments.push(done.last);
         }
@@ -960,8 +979,21 @@ fn mark_of(st: &State) -> Result<FileMark, ApiError> {
         sha256: calimero_log::Bytes(done.sha256.to_vec()),
         wrapped_key: calimero_log::Bytes(done.wrapped_key.clone()),
         segments: st.segments.iter().map(hex::encode).collect(),
-        scope: None,
+        scope: done.scope.clone(),
     })
+}
+
+/// The prepared run `run` still waits for its start and `account` prepared it.
+fn prepared_alive(g: &Group<AppMachine>, run: &str, account: &str) -> Result<(), ApiError> {
+    match g.read_local(|m, _| m.prepared(run)) {
+        Some(p) if p.uploader == account => Ok(()),
+        Some(_) => Err(ApiError::not_found("no such prepared run")),
+        None => Err(ApiError::new(
+            410,
+            "PREPARED_RUN_GONE",
+            "the prepared run was started or has expired",
+        )),
+    }
 }
 
 /// The answer `key` committed, to the account that uploaded it; else the upload is unknown.

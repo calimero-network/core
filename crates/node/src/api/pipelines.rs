@@ -24,6 +24,7 @@ use super::{
     may_handle_files, pipeline_gate, read_only_in, signed_in, typed_id, ApiResult, Principal,
 };
 use crate::app::Status;
+use crate::component::run_keys::{PREPARED_RUN_TTL_MS, TOO_MANY_PREPARED};
 use crate::component::{
     idem_key, parse_hex32, CostCap, FanOut, PipelineStartEntry, PipelineState, Retention,
     RunInputRef, StepStatus, INPUT_NOT_HELD, KEY_TAKEN, TOO_MANY_PIPELINE_RUNS,
@@ -77,6 +78,9 @@ pub(super) struct StartBody {
     max_cost: Option<String>,
     #[serde(default)]
     idempotency_key: Option<String>,
+    /// A run prepared ahead (`POST /apps/{app}/pipeline-runs/prepare`): the run starts under its id.
+    #[serde(default)]
+    run: Option<String>,
 }
 
 /// The compute methods of each module a pipeline names, by the name as written.
@@ -453,6 +457,48 @@ async fn key_takes_in(
     Ok(())
 }
 
+/// What `POST /apps/{app}/pipeline-runs/prepare` answers: the run reserved, and how long it waits.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Prepared {
+    run: String,
+    expires_in_secs: u64,
+}
+
+/// Reserve a run: its inputs are uploaded into it (`?run=` on a file upload) sealed under its own
+/// key from the first byte, then it is started under its id (`run` on the start). A run not
+/// started in time is dropped and its key shredded.
+pub(super) async fn prepare(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(app_id): Path<String>,
+) -> ApiResult {
+    let app_id = node.canonical_app_id(&app_id);
+    let (app, p) = runner(&node, &headers, &app_id, "start").await?;
+    node.require_upgraded_nodes().await?;
+    node.require_features(&[Feature::RunScopedFiles, Feature::PreparedRuns])
+        .await?;
+    let Some(uploader) = p.uploader() else {
+        return Err(ApiError::forbidden("only an account prepares a run"));
+    };
+    let run = typed_id::<12>();
+    let a = node
+        .prepare_pipeline_run(&app, &run, &uploader, p.caller.clone(), p.sys_index)
+        .await?;
+    match (a.status, a.error.as_str()) {
+        (Status::Ok, _) => Ok(Json(json!(Prepared {
+            run,
+            expires_in_secs: PREPARED_RUN_TTL_MS / 1000,
+        }))),
+        (_, Some(TOO_MANY_PREPARED)) => Err(ApiError::new(
+            429,
+            "TOO_MANY_PREPARED_RUNS",
+            "the app holds as many prepared runs as it may; start or let one expire",
+        )),
+        _ => Err(ApiError::internal("the run was not prepared")),
+    }
+}
+
 /// Starts a run of the named pipeline of the release the app runs.
 pub(super) async fn start(
     State(node): State<Arc<Node>>,
@@ -464,6 +510,9 @@ pub(super) async fn start(
     let (app, p) = runner(&node, &headers, &app_id, "start").await?;
     named(&p, &name)?;
     node.require_upgraded_nodes().await?;
+    if body.run.is_some() {
+        node.require_features(&[Feature::PreparedRuns]).await?;
+    }
     let key = body.idempotency_key.clone();
     let launch = launch_of(&node, &app, name, body).await?;
     key_takes_in(&node, &app, &p, &launch.inputs).await?;
@@ -531,6 +580,7 @@ async fn launch_of(
         params,
         limits: BTreeMap::new(),
         retry_of: None,
+        prepared: body.run,
         max_cost: body.max_cost,
     })
 }
@@ -549,6 +599,8 @@ struct Launch {
     params: BTreeMap<String, Value>,
     limits: BTreeMap<String, Limits>,
     retry_of: Option<String>,
+    /// The run a start takes over from `prepare`.
+    prepared: Option<String>,
     max_cost: Option<String>,
 }
 
@@ -581,7 +633,7 @@ async fn start_launch(
             return Ok((StatusCode::OK, Json(json!(answer))));
         }
     }
-    let run = typed_id::<12>();
+    let run = launch.prepared.clone().unwrap_or_else(typed_id::<12>);
     let names: Vec<&str> = uploader.as_deref().into_iter().collect();
     for id in launch.inputs.values().flatten() {
         let raw = parse_hex32(id)
@@ -1000,6 +1052,7 @@ pub(super) async fn retry(
         params: serde_json::from_value(original["params"].clone()).map_err(unreadable)?,
         limits: body.limits,
         retry_of: Some(run),
+        prepared: None,
         max_cost: body.max_cost,
     };
     let key = body.idempotency_key.as_deref();

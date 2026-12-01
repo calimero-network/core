@@ -2857,17 +2857,18 @@ fn operations() -> Vec<Op> {
             .ok("#Logged")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/files", "files_upload", SignedIn, "Upload a sealed file")
-            .about("Up to 16 MiB in one request; the owner and the organization's members.")
+            .about("Up to 16 MiB in one request; the owner and the organization's members. With `run`, the file is sealed under a prepared run's key (`POST /apps/{app}/pipeline-runs/prepare`) and no other; only the account that prepared the run may.")
             .raw("application/octet-stream", "the file")
+            .query::<super::files::UploadQuery>("{ run?: string }")
             .ok("#FileStored")
-            .errors(&[(403, "FORBIDDEN"), (413, "TOO_LARGE"), (429, "KEY_UPLOAD_LIMIT"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (410, "PREPARED_RUN_GONE"), (413, "TOO_LARGE"), (429, "KEY_UPLOAD_LIMIT"), (429, "QUOTA_EXCEEDED")]),
         get("/apps/{app}/files", "files_list", SignedIn, "List an app's sealed files")
             .ok("#FileList"),
         post("/apps/{app}/files/uploads", "upload_begin", SignedIn, "Begin a file upload")
-            .about("A session for a file of `size` bytes, sent in parts of `partBytes`.")
-            .json::<super::BeginUpload>("{ size: uint }")
+            .about("A session for a file of `size` bytes, sent in parts of `partBytes`. With `run`, the file is sealed under a prepared run's key and no other.")
+            .json::<super::BeginUpload>("{ size: uint, run?: string }")
             .ok("#UploadView")
-            .errors(&[(413, "TOO_LARGE"), (429, "KEY_UPLOAD_LIMIT"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (410, "PREPARED_RUN_GONE"), (413, "TOO_LARGE"), (429, "KEY_UPLOAD_LIMIT"), (429, "QUOTA_EXCEEDED")]),
         get("/apps/{app}/files/uploads/{upload}", "upload_status", SignedIn, "Where an upload is")
             .ok("#UploadStatus"),
         delete("/apps/{app}/files/uploads/{upload}", "upload_abort", SignedIn, "Abort an upload")
@@ -2919,10 +2920,14 @@ fn operations() -> Vec<Op> {
             .errors(&[(400, "BAD_INPUTS"), (400, "BAD_PARAMS"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE")]),
         post("/apps/{app}/pipelines/{name}/runs", "pipelines::start", SignedIn, "Start a pipeline run")
             .about("The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).")
-            .json::<super::pipelines::StartBody>("{ inputs?: { [string]: string[] }, params?: { [string]: any }, maxCost?: string, idempotencyKey?: string }")
+            .json::<super::pipelines::StartBody>("{ inputs?: { [string]: string[] }, params?: { [string]: any }, maxCost?: string, idempotencyKey?: string, run?: string }")
             .ok("#PipelineStarted")
             .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_INPUTS"), (400, "BAD_MAX_COST"), (400, "BAD_PARAMS"), (400, "MAX_COST_REQUIRED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE"), (409, "CLUSTER_NOT_UPGRADED"), (409, "IDEMPOTENCY_KEY_REUSED"), (409, "NO_PRICE_TABLE"), (410, "INPUT_EXPIRED"), (422, "PIPELINES_NEED_ONE_SERVICE"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])
             .retry_safe_with("idempotencyKey"),
+        post("/apps/{app}/pipeline-runs/prepare", "pipelines::prepare", SignedIn, "Prepare a pipeline run")
+            .about("The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.")
+            .ok("{ run: string, expiresInSecs: uint }")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CLUSTER_NOT_UPGRADED"), (409, "FEATURE_NOT_ACTIVE"), (429, "TOO_MANY_PREPARED_RUNS")]),
         get("/apps/{app}/pipeline-runs", "pipelines::list", AppAccess, "An app's pipeline runs")
             .about("The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.")
             .query::<super::pipelines::ListQuery>("{ limit?: string }")

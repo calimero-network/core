@@ -18,7 +18,7 @@ use tracing::{debug, warn};
 
 use super::{locked, Driving};
 use crate::app::{AppMachine, Status};
-use crate::component::run_keys::RunKeyGrant;
+use crate::component::run_keys::{PrepareEntry, RunKeyGrant, SecretKey};
 use crate::component::{
     cache_key, run_id, CachedRun, ComponentCmd, CostCap, FanOut, PipelineCancelEntry, PipelineRun,
     PipelineStartEntry, PipelineState, RunCaps, StepDecisionEntry, StepRun, StepStatus,
@@ -1185,8 +1185,12 @@ impl Node {
         app_id: &str,
         entry: &PipelineStartEntry,
     ) -> Option<RunKeyGrant> {
-        let key: zeroize::Zeroizing<[u8; 32]> =
-            zeroize::Zeroizing::new(calimero_identity::random());
+        let prepared = m.prepared(&entry.id).is_some();
+        let key: zeroize::Zeroizing<[u8; 32]> = if prepared {
+            m.run_key(&entry.id)?.key.array()?
+        } else {
+            zeroize::Zeroizing::new(calimero_identity::random())
+        };
         let file_key = self.file_key_of(app_id);
         let wrapping = crate::files::run_file_key(&key, app_id, &entry.id);
         let blobs = m.blob_view();
@@ -1212,9 +1216,32 @@ impl Node {
             })
             .collect();
         Some(RunKeyGrant {
-            key: crate::component::run_keys::SecretKey::new(key.to_vec()),
+            key: crate::component::run_keys::SecretKey::new(if prepared {
+                Vec::new()
+            } else {
+                key.to_vec()
+            }),
+            prepared,
             inputs,
         })
+    }
+
+    /// Logs the reservation of the run `id` for `uploader` on the app's leader, which draws its
+    /// key and stamps it with its app clock.
+    pub(crate) async fn prepare_pipeline_run(
+        &self,
+        app: &AppRecord,
+        id: &str,
+        uploader: &str,
+        caller: Caller,
+        sys_index: Option<u64>,
+    ) -> Result<crate::app::Applied, ApiError> {
+        let args = serde_json::json!({ "id": id, "uploader": uploader });
+        let req = crate::node::CallRequest {
+            sys_index,
+            ..crate::node::CallRequest::host(app.app_id.clone(), "__pipeline_prepare", args, caller)
+        };
+        self.call(&req).await
     }
 
     /// Logs the cancel of a pipeline run on the app's leader.
@@ -1265,6 +1292,23 @@ impl Node {
                                 retention,
                                 run_key,
                                 ..e
+                            }))
+                        })
+                    }
+                    "__pipeline_prepare" => {
+                        #[derive(serde::Deserialize)]
+                        struct Wanted {
+                            id: String,
+                            uploader: String,
+                        }
+                        serde_json::from_value::<Wanted>(req.args.clone()).map(|w| {
+                            let key: zeroize::Zeroizing<[u8; 32]> =
+                                zeroize::Zeroizing::new(calimero_identity::random());
+                            ComponentCmd::PipelinePrepare(Box::new(PrepareEntry {
+                                id: w.id,
+                                key: SecretKey::new(key.to_vec()),
+                                uploader: w.uploader,
+                                ts_ms,
                             }))
                         })
                     }

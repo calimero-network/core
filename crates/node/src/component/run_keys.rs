@@ -18,11 +18,19 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroizing;
 
 use super::pipelines::PipelineRun;
-use super::{get_json, parse_hex32, put_json};
+use super::{get_json, host_answer, parse_hex32, put_json, Applied};
 use crate::app::{rows, AppMachine};
+use crate::types::Caller;
 
 /// The length of a run key.
 pub const RUN_KEY_BYTES: usize = 32;
+/// Prepared runs an app holds at once.
+pub const MAX_PREPARED_RUNS: usize = 16;
+/// How long a prepared run waits for its start: half the hour an upload nothing refers to is held,
+/// so a run that expires has its key shredded while its uploads still exist, as lost files.
+pub const PREPARED_RUN_TTL_MS: u64 = super::blobs::BLOB_IDLE_MS / 2;
+pub(super) const NOT_YOUR_PREPARED_RUN: &str = "no such prepared run is yours";
+pub const TOO_MANY_PREPARED: &str = "the app holds as many prepared runs as it may";
 pub(super) const REFERS_TO_KEYED: &str = "a value refers to a file that goes with its run";
 
 /// A run key's bytes, wiped when dropped and never printed; on the wire and in the row it is
@@ -36,7 +44,7 @@ impl SecretKey {
         Self(Zeroizing::new(bytes))
     }
 
-    fn array(&self) -> Option<Zeroizing<[u8; RUN_KEY_BYTES]>> {
+    pub(crate) fn array(&self) -> Option<Zeroizing<[u8; RUN_KEY_BYTES]>> {
         <[u8; RUN_KEY_BYTES]>::try_from(self.0.as_slice())
             .ok()
             .map(Zeroizing::new)
@@ -81,11 +89,46 @@ pub struct RunKeyRow {
     pub holders: BTreeSet<String>,
 }
 
+/// A run reserved ahead: who may upload into it and start it, and when its key is shredded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prepared {
+    pub expires_ms: u64,
+    /// The name its uploads are recorded under ([`Principal::uploader`](crate::api::Principal)).
+    pub uploader: String,
+}
+
+/// A run's reservation: its id, the key the leader drew for it and who prepared it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareEntry {
+    pub id: String,
+    pub key: SecretKey,
+    pub uploader: String,
+    pub ts_ms: u64,
+}
+
+/// The names a caller's uploads are recorded under: its pipeline key's, if it is one, and its account's.
+fn caller_names(caller: &Caller) -> Vec<String> {
+    let keyed = match caller {
+        Caller::ApiKey { key, account } => Some(crate::node::key_uploader(account, key)),
+        _ => None,
+    };
+    keyed
+        .into_iter()
+        .chain(caller.account().map(str::to_owned))
+        .collect()
+}
+
 /// What a pipeline run's start brings: its own key, and the inputs the leader wrapped under it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunKeyGrant {
+    /// The run's key; empty for a prepared run, which already has one.
     pub key: SecretKey,
+    /// The start takes a prepared run's key instead of making one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prepared: bool,
     /// File id to the file's data key wrapped under `key`; a file moves only if nothing but
     /// pipeline runs refer to it ([`super::blobs::BlobTable::rescope`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -162,10 +205,18 @@ impl AppMachine {
         &mut self,
         tx: &mut StateTx<'_>,
         run: &str,
+        caller: &Caller,
         grant: &RunKeyGrant,
         files: &BTreeSet<&String>,
     ) -> Result<BTreeSet<String>, &'static str> {
-        if grant.key.array().is_none() || get_json::<RunKeyRow>(tx, rows::CRUNKEY, run).is_some() {
+        let reserved = self.state.component.head.prepared.get(run).cloned();
+        let has_row = get_json::<RunKeyRow>(tx, rows::CRUNKEY, run).is_some();
+        if grant.prepared {
+            let mine = reserved.is_some_and(|p| caller_names(caller).contains(&p.uploader));
+            if !mine || !has_row {
+                return Err(super::pipelines::INPUT_NOT_HELD);
+            }
+        } else if grant.key.array().is_none() || has_row || reserved.is_some() {
             return Err(super::pipelines::BAD_START);
         }
         let mut held = self.scopes_of(files.iter().copied());
@@ -186,13 +237,94 @@ impl AppMachine {
                 put_json(tx, rows::CRUNKEY, key, &row);
             }
         }
-        let own = RunKeyRow {
-            key: grant.key.clone(),
-            holders: BTreeSet::from([run.to_owned()]),
-        };
-        put_json(tx, rows::CRUNKEY, run, &own);
+        if grant.prepared {
+            let _taken = self.state.component.head.prepared.remove(run);
+            if let Some(mut row) = get_json::<RunKeyRow>(tx, rows::CRUNKEY, run) {
+                let _new = row.holders.insert(run.to_owned());
+                put_json(tx, rows::CRUNKEY, run, &row);
+            }
+        } else {
+            let own = RunKeyRow {
+                key: grant.key.clone(),
+                holders: BTreeSet::from([run.to_owned()]),
+            };
+            put_json(tx, rows::CRUNKEY, run, &own);
+        }
         let _own = held.insert(run.to_owned());
         Ok(held)
+    }
+
+    /// The reservation of the prepared run `id`, if it is still waiting for its start.
+    #[must_use]
+    pub fn prepared(&self, id: &str) -> Option<Prepared> {
+        self.state.component.head.prepared.get(id).cloned()
+    }
+
+    /// Whether `uploader` may upload into the prepared run `scope`: it prepared the run.
+    #[must_use]
+    pub(super) fn may_scope_upload(&self, scope: &str, uploader: Option<&str>) -> bool {
+        self.state
+            .component
+            .head
+            .prepared
+            .get(scope)
+            .is_some_and(|p| Some(p.uploader.as_str()) == uploader)
+    }
+
+    /// `pipelinePrepare`: reserve the run `entry.id` with the key the leader drew.
+    pub(super) fn apply_pipeline_prepare(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        index: u64,
+        entry: &PrepareEntry,
+    ) -> Applied {
+        let refuse = |why: &str| host_answer(index, false, why);
+        if entry.key.array().is_none()
+            || entry.uploader.is_empty()
+            || !super::pipelines::name_fits(&entry.id)
+        {
+            return refuse(super::pipelines::BAD_START);
+        }
+        let head = &self.state.component.head;
+        if head.prepared.len() >= MAX_PREPARED_RUNS {
+            return refuse(TOO_MANY_PREPARED);
+        }
+        if head.prepared.contains_key(&entry.id)
+            || get_json::<RunKeyRow>(tx, rows::CRUNKEY, &entry.id).is_some()
+            || get_json::<PipelineRun>(tx, rows::CPIPE, &entry.id).is_some()
+        {
+            return refuse(super::pipelines::KNOWN);
+        }
+        let row = RunKeyRow {
+            key: entry.key.clone(),
+            holders: BTreeSet::new(),
+        };
+        put_json(tx, rows::CRUNKEY, &entry.id, &row);
+        let head = &mut self.state.component.head;
+        head.last_ts_ms = head.last_ts_ms.max(entry.ts_ms);
+        let _new = head.prepared.insert(
+            entry.id.clone(),
+            Prepared {
+                expires_ms: entry.ts_ms.saturating_add(PREPARED_RUN_TTL_MS),
+                uploader: entry.uploader.clone(),
+            },
+        );
+        host_answer(index, true, "")
+    }
+
+    /// Shreds the key of every prepared run whose time came at `now_ms`.
+    pub(super) fn expire_prepared(&mut self, tx: &mut StateTx<'_>, now_ms: u64) {
+        let head = &mut self.state.component.head;
+        let due: Vec<String> = head
+            .prepared
+            .iter()
+            .filter(|(_, p)| p.expires_ms <= now_ms)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            let _gone = head.prepared.remove(&id);
+            tx.delete_hidden(rows::CRUNKEY, id.as_bytes());
+        }
     }
 
     /// `run` stops holding its keys; a key nothing holds any more is deleted.

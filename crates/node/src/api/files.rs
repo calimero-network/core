@@ -506,11 +506,18 @@ async fn files_upload(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
+    Query(query): Query<UploadQuery>,
     body: axum::body::Bytes,
 ) -> ApiResult<Json<FileStored>> {
     let (app, account) = files_gate(&node, &headers, &app_id, true).await?;
     refuse_full_app(&node, &app, 0).await?;
-    let up = node.upload_file(&app, body, &account).await?;
+    if query.run.is_some() {
+        node.require_features(&[crate::system::cluster_version::Feature::PreparedRuns])
+            .await?;
+    }
+    let up = node
+        .upload_file(&app, body, &account, query.run.as_deref())
+        .await?;
     Ok(Json(uploaded_json(&up)?))
 }
 
@@ -549,6 +556,18 @@ async fn file_info(
 #[serde(deny_unknown_fields)]
 pub(super) struct BeginUpload {
     size: u64,
+    /// The prepared run the file is sealed for, so no key but the run's ever wraps it.
+    #[serde(default)]
+    run: Option<String>,
+}
+
+/// What `POST /apps/{app}/files` takes beside the bytes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct UploadQuery {
+    /// The prepared run the file is sealed for.
+    #[serde(default)]
+    run: Option<String>,
 }
 
 /// Begin an upload session for a file of `size` bytes.
@@ -560,7 +579,14 @@ async fn upload_begin(
 ) -> ApiResult {
     let (app, account) = files_gate(&node, &headers, &app_id, true).await?;
     refuse_full_app(&node, &app, 0).await?;
-    let op = crate::node::UploadOp::Begin { size: body.size };
+    if body.run.is_some() {
+        node.require_features(&[crate::system::cluster_version::Feature::PreparedRuns])
+            .await?;
+    }
+    let op = crate::node::UploadOp::Begin {
+        size: body.size,
+        run: body.run,
+    };
     Ok(Json(node.upload_op(&app, &account, op).await?))
 }
 

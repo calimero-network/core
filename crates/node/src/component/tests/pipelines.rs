@@ -2899,3 +2899,120 @@ fn a_compute_runs_output_taken_as_an_input_keeps_the_file_key() {
     );
     assert_eq!(wrap_of(&w, 1), before);
 }
+
+fn prepare_run(w: &mut World, id: &str, uploader: &str, ts_ms: u64) -> Applied {
+    w.push(&ComponentCmd::PipelinePrepare(Box::new(
+        crate::component::run_keys::PrepareEntry {
+            id: id.into(),
+            key: crate::component::run_keys::SecretKey::new(vec![3; 32]),
+            uploader: uploader.into(),
+            ts_ms,
+        },
+    )))
+}
+
+fn start_prepared_run(w: &mut World, id: &str, prepared: bool) -> Applied {
+    let mut entry = start_entry(id, &["a"]);
+    if prepared {
+        entry.run_key = Some(crate::component::run_keys::RunKeyGrant {
+            key: crate::component::run_keys::SecretKey::new(Vec::new()),
+            prepared: true,
+            inputs: BTreeMap::new(),
+        });
+    }
+    retained_start(w, entry, &["a"])
+}
+
+#[test]
+fn a_prepared_run_holds_a_key_for_nobody_until_it_expires() {
+    use crate::component::run_keys::PREPARED_RUN_TTL_MS;
+    let mut w = World::new();
+    let a = prepare_run(&mut w, "p1", "a", 5);
+    assert_eq!(a.status, Status::Ok, "{a:?}");
+    let row = w.r.machine.run_key("p1").expect("the key is stored");
+    assert!(row.holders.is_empty(), "no run holds it yet");
+    assert_eq!(w.r.machine.prepared("p1").unwrap().uploader, "a");
+    let _w = sweep(&mut w, 5 + PREPARED_RUN_TTL_MS - 1);
+    assert!(w.r.machine.run_key("p1").is_some(), "kept until its time");
+    let _w = sweep(&mut w, 5 + PREPARED_RUN_TTL_MS);
+    assert!(w.r.machine.run_key("p1").is_none(), "shredded");
+    assert!(w.r.machine.prepared("p1").is_none(), "forgotten");
+}
+
+#[test]
+fn a_prepared_run_starts_under_its_id_with_the_key_it_has() {
+    let mut w = World::new();
+    let _p = prepare_run(&mut w, "p1", "a", 5);
+    let a = start_prepared_run(&mut w, "p1", true);
+    assert_eq!(a.status, Status::Ok, "{a:?}");
+    let row = w.r.machine.run_key("p1").unwrap();
+    assert_eq!(row.holders, BTreeSet::from(["p1".to_owned()]));
+    assert_eq!(
+        row.key,
+        crate::component::run_keys::SecretKey::new(vec![3; 32]),
+        "the key it was prepared with"
+    );
+    assert!(w.r.machine.prepared("p1").is_none(), "started once");
+    assert_eq!(pipeline(&w, "p1").id, "p1");
+}
+
+#[test]
+fn only_the_preparer_starts_a_prepared_run_and_never_without_its_key() {
+    let mut w = World::new();
+    let _p = prepare_run(&mut w, "p1", "bob", 5);
+    let a = start_prepared_run(&mut w, "p1", true);
+    assert_eq!(why(&a), INPUT_NOT_HELD, "the caller is not who prepared it");
+    let b = start_prepared_run(&mut w, "p1", false);
+    assert_eq!(
+        why(&b),
+        KNOWN,
+        "a reserved id starts only as its prepared run"
+    );
+    assert!(w.r.machine.prepared("p1").is_some(), "still waiting");
+    let c = start_prepared_run(&mut w, "nobody-prepared", true);
+    assert_eq!(why(&c), INPUT_NOT_HELD);
+}
+
+#[test]
+fn a_prepared_id_is_taken_once_and_an_app_holds_a_few() {
+    use crate::component::run_keys::MAX_PREPARED_RUNS;
+    let mut w = World::new();
+    assert_eq!(prepare_run(&mut w, "p1", "a", 5).status, Status::Ok);
+    assert_eq!(why(&prepare_run(&mut w, "p1", "a", 5)), KNOWN);
+    for n in 1..MAX_PREPARED_RUNS {
+        let a = prepare_run(&mut w, &format!("q{n}"), "a", 5);
+        assert_eq!(a.status, Status::Ok, "{a:?}");
+    }
+    let full = prepare_run(&mut w, "one-too-many", "a", 5);
+    assert_eq!(why(&full), crate::component::run_keys::TOO_MANY_PREPARED);
+    assert_eq!(why(&prepare_run(&mut w, "bad.id", "a", 5)), BAD_START);
+}
+
+#[test]
+fn an_upload_names_a_prepared_run_only_for_its_preparer() {
+    let mut w = World::new();
+    let _p = prepare_run(&mut w, "p1", "a", 5);
+    let upload = |w: &mut World, n: u8, scope: &str, who: &str| {
+        w.push(&ComponentCmd::File {
+            mark: FileMark {
+                scope: Some(scope.into()),
+                ..mark(n)
+            },
+            ts_ms: 6,
+            key: None,
+            uploader: Some(who.into()),
+        })
+    };
+    let ok = upload(&mut w, 5, "p1", "a");
+    assert_eq!(ok.status, Status::Ok, "{ok:?}");
+    assert_eq!(scope_of(&w, 5).as_deref(), Some("p1"));
+    assert_eq!(
+        why(&upload(&mut w, 6, "p1", "bob")),
+        crate::component::run_keys::NOT_YOUR_PREPARED_RUN
+    );
+    assert!(!has_file(&w, 6), "nothing was stored");
+    assert_eq!(
+        why(&upload(&mut w, 7, "no-such-run", "a")),
+        crate::component::run_keys::NOT_YOUR_PREPARED_RUN
+    );
+}
