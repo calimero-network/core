@@ -367,6 +367,12 @@ pub enum Feature {
     /// (`SystemState::held_deleted_orgs`). An earlier release drops the field and would
     /// let the owner create another at once.
     HeldDeletedOrgs,
+    /// Tenant and session groups founded on voters placed across the fleet, kept there
+    /// rather than following the system voters, and `DrainNode`: an earlier release's
+    /// group leader would move a placed group back onto the system voters, and cannot
+    /// decode `DrainNode`
+    /// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
+    PlacedSystemGroups,
 }
 
 /// Every feature, oldest first.
@@ -450,6 +456,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::FileGrants,
     Feature::PublicFiles,
     Feature::HeldDeletedOrgs,
+    Feature::PlacedSystemGroups,
 ];
 
 impl Feature {
@@ -536,6 +543,7 @@ impl Feature {
             Self::FileGrants => "fileGrants",
             Self::PublicFiles => "publicFiles",
             Self::HeldDeletedOrgs => "heldDeletedOrgs",
+            Self::PlacedSystemGroups => "placedSystemGroups",
         }
     }
 
@@ -643,10 +651,9 @@ impl Feature {
             | Self::SiteGrants
             | Self::FrontendConnect
             | Self::SecretStreams
-            | Self::PipelinesOnly
-            | Self::FileGrants
-            | Self::PublicFiles => "1.0.0-rc.40",
-            Self::HeldDeletedOrgs => "1.0.0-rc.41",
+            | Self::PipelinesOnly => "1.0.0-rc.40",
+            Self::HeldDeletedOrgs | Self::PlacedSystemGroups | Self::FileGrants
+            | Self::PublicFiles => "1.0.0-rc.41",
         }
     }
 }
@@ -933,6 +940,7 @@ impl SystemCmd {
     pub fn features(&self) -> Vec<Feature> {
         match self {
             Self::SetClusterVersion { .. } => vec![Feature::ClusterVersion],
+            Self::DrainNode { .. } => vec![Feature::PlacedSystemGroups],
             Self::StartUpgradeRun {
                 by_release,
                 run,
@@ -1731,6 +1739,10 @@ mod tests {
             },
             Feature::ComputePools => SystemCmd::SetPools {
                 pools: BTreeMap::new(),
+                proof: Value::Null,
+            },
+            Feature::PlacedSystemGroups => SystemCmd::DrainNode {
+                id: 2,
                 proof: Value::Null,
             },
             Feature::TeamCloseDropsBelow => SystemCmd::UpdateTeam {
@@ -2571,9 +2583,7 @@ mod tests {
         // rc.40's wait past rc.39: an rc.39 node drops a key's `pipelines`, refuses a sign-in
         // stating `then`, drops a passkey's site, cannot decode a site grant, drops a
         // release's page origins, so its update check would not count them, and refuses a
-        // binding that says where a streamed answer's text is, and drops a release's
-        // `fileGrants`, so it cannot check the grants its runs make, nor serve the public files
-        // it asks for.
+        // binding that says where a streamed answer's text is.
         assert_eq!(
             rc40,
             [
@@ -2584,8 +2594,6 @@ mod tests {
                 Feature::FrontendConnect,
                 Feature::SecretStreams,
                 Feature::PipelinesOnly,
-                Feature::FileGrants,
-                Feature::PublicFiles
             ]
         );
         for &feature in &rc40 {
@@ -2611,14 +2619,30 @@ mod tests {
         for &feature in &rc40 {
             propose(&mut nodes, &uses(feature)).unwrap();
         }
-        // rc.41's (a deleted organization held against its owner's quota) waits past
-        // rc.40, which drops `DeleteOrg`'s time.
-        assert_eq!(rc41, [Feature::HeldDeletedOrgs]);
+        // rc.41's wait past rc.40: an rc.40 node drops `DeleteOrg`'s time (a deleted
+        // organization held against its owner's quota), and its group leaders would move a
+        // placed tenant or session group back onto the system voters and cannot decode
+        // `DrainNode`, and it drops a release's `fileGrants`, so it cannot check the grants
+        // its runs make, nor serve the public files it asks for.
+        assert_eq!(
+            rc41,
+            [
+                Feature::FileGrants,
+                Feature::PublicFiles,
+                Feature::HeldDeletedOrgs,
+                Feature::PlacedSystemGroups
+            ]
+        );
         for &feature in &rc41 {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
+            // A release declaring public files declares `files.grants`.
+            let first = match feature {
+                Feature::PublicFiles => Feature::FileGrants,
+                _ => feature,
+            };
             assert_eq!(
                 (refused.feature, refused.active.as_deref()),
-                (feature, Some(RC40))
+                (first, Some(RC40))
             );
         }
         for n in &mut nodes {

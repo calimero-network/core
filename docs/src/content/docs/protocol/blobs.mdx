@@ -257,7 +257,7 @@ The app decides who, in its own terms, and the node keeps custody: the bytes lea
   Any other caller, another file, another app, an expired grant or a release that no longer declares grants answers `404`, as a file the app does not hold.
 - **No revocation.** A grant lasts at most ten minutes and is never stored, so nothing revokes one; an app that needs a longer reach mints a fresh grant each time.
 - **Rate.** Exports with grants count per app per node, 300 a minute, instead of the 30 a minute per account of an owner's or member's own exports, so one app's many callers share its budget and cannot starve another app's.
-- **Rollout.** Releases declaring `files.grants` install, and grants hold, only from the cluster version that brings the `fileGrants` feature (1.0.0-rc.40); below it the routes answer `409 FEATURE_NOT_ACTIVE`.
+- **Rollout.** Releases declaring `files.grants` install, and grants hold, only from the cluster version that brings the `fileGrants` feature (1.0.0-rc.41); below it the routes answer `409 FEATURE_NOT_ACTIVE`.
 
 ## Public files
 
@@ -279,7 +279,7 @@ The app's code is the developer's, and the data is the customer's, so a release 
   Every other file, a pending one, and every file of an app whose release no longer declares `public`, answers `404`, which never says whether the app or the file exists.
   A node serves at most 600 public reads a minute per app and 6,000 in all (`429 TOO_MANY_READS`).
 - **Private again.** `runs.make-private(id)` (`files::make_private`) or `DELETE /apps/{app}/files/{id}/public` (the owner or an admin, no passkey: it only narrows who reads) drops the approval or the pending request; readers stop within the 60 seconds a cache may keep the file.
-- **Rollout.** Releases declaring `public` install, and the routes answer, only from the cluster version that brings the `publicFiles` feature (1.0.0-rc.40); below it they answer `409 FEATURE_NOT_ACTIVE`.
+- **Rollout.** Releases declaring `public` install, and the routes answer, only from the cluster version that brings the `publicFiles` feature (1.0.0-rc.41); below it they answer `409 FEATURE_NOT_ACTIVE`.
 
 A file's content type comes from its upload: the `Content-Type` of a single upload (other than `application/octet-stream`) or the `contentType` of `POST /apps/{app}/files/uploads`, printable ASCII of at most 127 bytes (else `400 BAD_CONTENT_TYPE`).
 A run names it with `files.create-typed`.

@@ -23,6 +23,14 @@ impl fmt::Debug for Bytes {
     }
 }
 
+/// Only the length: a command or answer may carry user data, and openraft writes entries
+/// into its logs with `Display`.
+impl fmt::Display for Bytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} bytes", self.0.len())
+    }
+}
+
 impl Serialize for Bytes {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if serializer.is_human_readable() {
@@ -71,20 +79,24 @@ impl From<Vec<u8>> for Bytes {
 }
 
 openraft::declare_raft_types!(
-    /// The one Raft type configuration: commands and outputs are opaque bytes.
+    /// The one Raft type configuration: commands and outputs are opaque bytes. Every other
+    /// type is openraft's default (`leader_id_adv` leader ids, its `Vote`, `Entry` and
+    /// `Membership`).
     pub TypeConfig:
         D = Bytes,
         R = Bytes,
         NodeId = NodeId,
         Node = openraft::BasicNode,
-        Entry = openraft::Entry<TypeConfig>,
-        SnapshotData = tokio::fs::File,
 );
 
-pub type Raft = openraft::Raft<TypeConfig>;
-pub type LogId = openraft::LogId<NodeId>;
-pub type Vote = openraft::Vote<NodeId>;
-pub type Entry = openraft::Entry<TypeConfig>;
-pub type StoredMembership = openraft::StoredMembership<NodeId, openraft::BasicNode>;
-pub type SnapshotMeta = openraft::SnapshotMeta<NodeId, openraft::BasicNode>;
-pub type StorageError = openraft::StorageError<NodeId>;
+/// A group's Raft core over its state machine.
+pub type Raft<M> = openraft::Raft<TypeConfig, crate::machine::StateMachine<M>>;
+pub type LogId = openraft::alias::LogIdOf<TypeConfig>;
+pub type Vote = openraft::alias::VoteOf<TypeConfig>;
+pub type Entry = openraft::alias::EntryOf<TypeConfig>;
+pub type StoredMembership = openraft::alias::StoredMembershipOf<TypeConfig>;
+pub type SnapshotMeta = openraft::alias::SnapshotMetaOf<TypeConfig>;
+pub type Snapshot = openraft::alias::SnapshotOf<TypeConfig, tokio::fs::File>;
+pub type Metrics = openraft::RaftMetrics<TypeConfig>;
+/// What openraft's storage traits answer a failure with.
+pub type StorageError = std::io::Error;

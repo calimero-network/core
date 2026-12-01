@@ -112,7 +112,10 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `placement.rs`. `system/shard.rs` is the sharding routing layer — `ShardId`, `Scope`,
   `SystemCmd::scope()`, `shard_for`, `flipped` and the tenant and session group id ranges:
   the system group is a root group, one tenant group per organization and
-  `SESSION_SHARDS` session groups, all on the system voters; `system/tenant_sync.rs` keeps
+  `SESSION_SHARDS` session groups, each on three voters placed across the fleet once the
+  cluster version brings `PlacedSystemGroups` (`placement::family_voters`,
+  `Node::tend_placed_voters`; below it, on the system voters), every other system member a
+  learner; a node is drained (`DrainNode`) before it is removed; `system/tenant_sync.rs` keeps
   a tenant's replica of root's records and root's mirror of each tenant
   ([design note](../../docs/design/system-group-sharding.md)).
 - **App groups**: `app.rs` (`AppMachine`), `component.rs` (entries and apply),

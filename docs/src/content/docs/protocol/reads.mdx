@@ -255,7 +255,7 @@ and a leader cut off stops serving from its lease before a new one can commit an
 It is dropped at once on a new term, on losing the lead or on a membership change.
 Two things it rests on, and how each is kept:
 
-- **A restarted follower still refuses.** openraft 0.9 reloads a follower's stored vote with the time
+- **A restarted follower still refuses.** openraft 0.10 reloads a follower's stored vote with the time
   it loaded it, so a follower that restarts refuses to vote for the longest election timeout as a
   running one does (`a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run`
   guards that behaviour across openraft upgrades).
