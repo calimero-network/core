@@ -395,7 +395,7 @@ async fn a_run_ends_with_its_output_usage_and_one_result() {
     let outcome = rig.outcome(&run).await;
     assert_eq!(outcome["status"], "done", "{outcome}");
     assert_eq!(outcome["attempt"], 1);
-    let seed = noise_seed(&rig.leader().app_file_key(&rig.app), &run);
+    let seed = *noise_seed(&rig.leader().app_file_key(&rig.app), &run);
     let expected = sha256_hex(&expected_output(&plain, seed));
     assert_eq!(outcome["sha256"], json!(expected));
     assert_ne!(outcome["fuel"], "0");
@@ -463,7 +463,7 @@ async fn the_run_restarts_on_the_other_job_node_when_its_node_is_lost() {
     let record = rig.record(&run);
     assert_eq!(record.attempts.len(), 2);
     assert_ne!(record.attempts[1].node, first);
-    let seed = noise_seed(&rig.leader().app_file_key(&rig.app), &run);
+    let seed = *noise_seed(&rig.leader().app_file_key(&rig.app), &run);
     assert_eq!(
         outcome["sha256"],
         json!(sha256_hex(&expected_output(&plain, seed))),
@@ -575,7 +575,10 @@ async fn a_final_not_signed_by_the_assigned_job_node_changes_nothing() {
         id_term: 0,
         id_seq: 0,
     }));
-    let (_index, answer) = g.write(serde_json::to_vec(&forged).unwrap()).await.unwrap();
+    let (_index, answer) = g
+        .write(calimero_node::component::encode_entry(&forged))
+        .await
+        .unwrap();
     let answer: Value = serde_json::from_slice(&answer).unwrap();
     assert_eq!(
         answer["error"],
@@ -1034,7 +1037,10 @@ async fn a_cancel_ends_the_run_even_when_the_job_node_never_stops() {
     // The job node's own report for the attempt comes too late: the first final stands.
     let late = rig.signed_final(&run, 0, ReportStatus::Done);
     let g = rig.leader().hosted(&rig.app).unwrap();
-    let _answer = g.write(serde_json::to_vec(&late).unwrap()).await.unwrap();
+    let _answer = g
+        .write(calimero_node::component::encode_entry(&late))
+        .await
+        .unwrap();
     assert_eq!(rig.record(&run).final_, record.final_);
     let done = rig
         .alice
@@ -1158,7 +1164,7 @@ async fn a_forty_mib_output_is_fetched_a_segment_at_a_time_and_a_cut_fetch_resum
     let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
     let outcome = rig.outcome_within(&run, 150).await;
     assert_eq!(outcome["status"], "done", "{outcome}");
-    let seed = noise_seed(&rig.leader().app_file_key(&rig.app), &run);
+    let seed = *noise_seed(&rig.leader().app_file_key(&rig.app), &run);
     assert_eq!(
         outcome["sha256"],
         json!(sha256_hex(&expected_output(&plain, seed)))
@@ -1178,7 +1184,7 @@ async fn a_hundred_mib_file_is_uploaded_read_by_a_run_and_written_back() {
     let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
     let outcome = rig.outcome_within(&run, 300).await;
     assert_eq!(outcome["status"], "done", "{outcome}");
-    let seed = noise_seed(&rig.leader().app_file_key(&rig.app), &run);
+    let seed = *noise_seed(&rig.leader().app_file_key(&rig.app), &run);
     assert_eq!(
         outcome["sha256"],
         json!(sha256_hex(&expected_output(&plain, seed)))
@@ -1530,14 +1536,14 @@ async fn an_output_the_result_method_stores_is_kept_past_the_idle_time_and_a_run
     // Only a compute run opens a sealed file: a second run takes the output as its input.
     let first = expected_output(
         &plain,
-        noise_seed(&rig.leader().app_file_key(&rig.app), &run),
+        *noise_seed(&rig.leader().app_file_key(&rig.app), &run),
     );
     let again = rig
         .begin("startDigest", json!({ "inputs": [output] }))
         .await;
     let outcome = rig.outcome(&again).await;
     assert_eq!(outcome["status"], "done", "{outcome}");
-    let seed = noise_seed(&rig.leader().app_file_key(&rig.app), &again);
+    let seed = *noise_seed(&rig.leader().app_file_key(&rig.app), &again);
     let expected = sha256_hex(&expected_output(&first, seed));
     assert_eq!(
         outcome["sha256"],
@@ -1635,7 +1641,7 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             base_index: base,
         };
         let _answer = g
-            .write(serde_json::to_vec(&upgrade).unwrap())
+            .write(calimero_node::component::encode_entry(&upgrade))
             .await
             .unwrap();
         let mut outcome = Outcome::default();
@@ -1666,7 +1672,10 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             outcome,
             xcall: None,
         }));
-        let _answer = g.write(serde_json::to_vec(&entry).unwrap()).await.unwrap();
+        let _answer = g
+            .write(calimero_node::component::encode_entry(&entry))
+            .await
+            .unwrap();
         let rec = until_ended(&rig, "old", 30).await;
         assert_eq!(
             rec.final_.unwrap().outcome,
@@ -1908,7 +1917,7 @@ impl Rig {
         let outcome = self.outcome(&run).await;
         assert_eq!(outcome["status"], "done", "{outcome}");
         let output = self.record(&run).final_.unwrap().outputs[0].id.clone();
-        let seed = noise_seed(&self.leader().app_file_key(&self.app), &run);
+        let seed = *noise_seed(&self.leader().app_file_key(&self.app), &run);
         (output, expected_output(&plain, seed))
     }
 
@@ -2529,7 +2538,7 @@ impl Case<'_> {
             .await;
         let ended = until_ended(self.rig, &run, 120).await;
         assert_eq!(ended.state, RunState::Done, "the run did not read the file");
-        let seed = noise_seed(&self.rig.leader().app_file_key(&self.rig.app), &run);
+        let seed = *noise_seed(&self.rig.leader().app_file_key(&self.rig.app), &run);
         let output = ended.final_.unwrap().outputs[0].sha256.0.clone();
         assert_eq!(
             hex::encode(output),

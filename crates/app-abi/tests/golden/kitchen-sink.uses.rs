@@ -105,6 +105,20 @@ pub mod sink {
         pub status: Status,
     }
 
+    /// `Json`, as the app's JSON carries it.
+    #[derive(Clone, Debug, PartialEq, ::calimero_sdk::__private::serde::Serialize, ::calimero_sdk::__private::serde::Deserialize, ::calimero_sdk::AbiType)]
+    #[serde(crate = "::calimero_sdk::__private::serde", untagged)]
+    pub enum Json {
+        #[serde(rename = "Null")]
+        Null,
+        #[serde(rename = "Text")]
+        Text(String),
+        #[serde(rename = "List")]
+        List(Vec<Json>),
+        #[serde(rename = "Object")]
+        Object(::std::collections::BTreeMap<String, Json>),
+    }
+
     /// `Marker`, as the app's JSON carries it.
     #[derive(Clone, Debug, PartialEq, ::calimero_sdk::__private::serde::Serialize, ::calimero_sdk::__private::serde::Deserialize, ::calimero_sdk::AbiType)]
     #[serde(crate = "::calimero_sdk::__private::serde")]
@@ -509,7 +523,7 @@ pub mod sink {
 
         /// A view of `shapes` on the linked instance's latest committed state, as a
         /// future: awaited together with others (`app::join!`), they run at once.
-        pub fn shapes(&self, status: &Status, tagged: &Tagged, adjacent: &Adjacent, either: &Either, id: &Id, point: &Point, marker: &Marker, tree: &Tree, expr: &Expr, choice: &Choice<Item>) -> ::calimero_sdk::xcall::Pending<Result<Tree, Error>> {
+        pub fn shapes(&self, status: &Status, tagged: &Tagged, adjacent: &Adjacent, either: &Either, id: &Id, point: &Point, marker: &Marker, tree: &Tree, expr: &Expr, choice: &Choice<Item>, json: &Json) -> ::calimero_sdk::xcall::Pending<Result<Tree, Error>> {
             #[derive(::calimero_sdk::__private::serde::Serialize)]
             #[serde(crate = "::calimero_sdk::__private::serde")]
             struct Args<'a> {
@@ -533,8 +547,10 @@ pub mod sink {
                 expr: &'a Expr,
                 #[serde(rename = "choice")]
                 choice: &'a Choice<Item>,
+                #[serde(rename = "json")]
+                json: &'a Json,
             }
-            let args = Args { status, tagged, adjacent, either, id, point, marker, tree, expr, choice };
+            let args = Args { status, tagged, adjacent, either, id, point, marker, tree, expr, choice, json };
             ::calimero_sdk::xcall::Pending::view(&self.app, "shapes", &args, |answer| {
                 ::calimero_sdk::xcall::decode::<Tree>(answer).map_err(Error::from)
             })

@@ -473,6 +473,7 @@ fn a_transferred_personal_apps_runs_are_billed_to_the_new_owner() {
         consent: serde_json::Value::Null,
         owner_in_org: true,
         owner_in_team: true,
+        org: None,
     })
     .unwrap();
     // It went to bob's personal organization, which pays its runs now.
@@ -1052,9 +1053,7 @@ fn a_zero_price_rate_is_refused_and_leaves_the_table_alone() {
 fn a_stored_price_table_survives_a_snapshot_and_an_old_snapshot_reads_none() {
     let mut m = machine();
     let without = m.snapshot().unwrap();
-    assert!(!String::from_utf8(without.clone())
-        .unwrap()
-        .contains("priceTable"));
+    assert!(!without.windows(10).any(|w| w == b"priceTable"));
     set_prices(&mut m, price_table(1)).unwrap();
     let mut restored = SystemMachine::default();
     restored.restore(&m.snapshot().unwrap()).unwrap();

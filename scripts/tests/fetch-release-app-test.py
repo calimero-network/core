@@ -13,6 +13,7 @@ import io
 import json
 import sys
 import tempfile
+import urllib.error
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "fetch-release-app.py"
@@ -21,6 +22,7 @@ spec = importlib.util.spec_from_file_location("fetch_release_app", SCRIPT)
 f = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(f)
 
+REAL_GET = f.get  # the cases below swap f.get for a fake API
 BUNDLE = {"name": f.ASSET}
 RELEASES = [  # newest first, as the API lists them
     {"tag_name": "1.0.0-rc.35", "published_at": "2026-11-23T08:38:09Z", "assets": []},
@@ -77,12 +79,58 @@ def no_release_has_a_bundle():
     return code == 1 and "no published release has kv-store-test-fixture.mpk" in err
 
 
+class FakeResponse(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+
+def get_with_openings(openings):
+    """get() against openings (an error to raise, or bytes to answer): (body or the error, attempts made)."""
+    attempts = []
+
+    def opener(request, timeout):
+        attempts.append(request.full_url)
+        step = openings[len(attempts) - 1]
+        if isinstance(step, Exception):
+            raise step
+        return FakeResponse(step)
+
+    real_open, real_sleep = f.urllib.request.urlopen, f.time.sleep
+    f.urllib.request.urlopen, f.time.sleep = opener, lambda _: None
+    try:
+        try:
+            return REAL_GET("https://example.test/asset"), attempts
+        except urllib.error.URLError as error:
+            return error, attempts
+    finally:
+        f.urllib.request.urlopen, f.time.sleep = real_open, real_sleep
+
+
+def expired_url():
+    return urllib.error.HTTPError("https://example.test/asset", 618, "jwt:expired", {}, None)
+
+
+def retries_an_expired_download_url():
+    body, attempts = get_with_openings([expired_url(), expired_url(), b"bundle"])
+    return body == b"bundle" and attempts == ["https://example.test/asset"] * 3
+
+
+def gives_up_after_the_last_attempt():
+    body, attempts = get_with_openings([expired_url()] * f.ATTEMPTS)
+    return isinstance(body, urllib.error.HTTPError) and len(attempts) == f.ATTEMPTS
+
+
 CASES = [
     ("a release still uploading is skipped", skips_release_still_uploading),
     ("the newest release is taken once its bundle is up", takes_newest_once_uploaded),
     ("main uses the newest release that has the bundle", main_uses_the_complete_release),
     ("a named release without the bundle fails by name", named_release_without_bundle),
     ("no release with the bundle fails by name", no_release_has_a_bundle),
+    ("an expired download URL is requested again", retries_an_expired_download_url),
+    ("a download that keeps failing gives up with its error", gives_up_after_the_last_attempt),
 ]
 
 

@@ -182,7 +182,7 @@ impl Log {
 
     fn push(&mut self, cmd: &SystemCmd) {
         self.entries
-            .push(serde_json::to_vec(cmd).expect("a system command serializes"));
+            .push(crate::system::encode_cmd(cmd).expect("a system command serializes"));
     }
 
     /// `actor`'s passkey consent over `(subject, method, args)`, or the proof
@@ -281,6 +281,7 @@ impl Log {
                     role,
                     actor: PEOPLE[actor].into(),
                     consent,
+                    member: None,
                 }
             }
             Op::RemoveOrgMember {
@@ -375,6 +376,7 @@ impl Log {
                     label: "ci".into(),
                     apps: None,
                     methods: None,
+                    pipelines: None,
                     read_only: true,
                     allow_confirm: false,
                     expires_at: u64::MAX / 2,
@@ -484,13 +486,13 @@ fn replicas_agree(
     entries: &[Vec<u8>],
     cut: usize,
 ) -> Result<usize, TestCaseError> {
-    let mut straight = SystemMachine::new(CLUSTER.into());
+    let mut straight = SystemMachine::every_shard(CLUSTER);
     let answers = apply(&mut straight, group, 0, entries);
 
-    let mut before = SystemMachine::new(CLUSTER.into());
+    let mut before = SystemMachine::every_shard(CLUSTER);
     let mut restored_answers = apply(&mut before, group, 0, &entries[..cut]);
     let snapshot = before.snapshot().expect("the system state serializes");
-    let mut restored = SystemMachine::new(CLUSTER.into());
+    let mut restored = SystemMachine::every_shard(CLUSTER);
     restored.restore(&snapshot).expect("a snapshot restores");
     prop_assert_eq!(
         restored.snapshot().expect("the system state serializes"),
@@ -508,8 +510,9 @@ fn replicas_agree(
             cut
         );
     }
-    let a: Value = serde_json::from_slice(&straight.snapshot().expect("serializes")).expect("JSON");
-    let b: Value = serde_json::from_slice(&restored.snapshot().expect("serializes")).expect("JSON");
+    // Deterministic CBOR: the same state, the same bytes.
+    let a = straight.snapshot().expect("serializes");
+    let b = restored.snapshot().expect("serializes");
     prop_assert_eq!(a, b, "the states differ after a snapshot at {}", cut);
     Ok(answers.iter().filter(|o| verdict(o)).count())
 }
@@ -642,7 +645,7 @@ fn every_kind_of_generated_entry_applies_when_proven() {
     for op in &ops {
         log.add(op);
     }
-    let mut m = SystemMachine::new(CLUSTER.into());
+    let mut m = SystemMachine::every_shard(CLUSTER);
     for (i, out) in apply(&mut m, &group, 0, &log.entries).iter().enumerate() {
         assert!(
             verdict(out),

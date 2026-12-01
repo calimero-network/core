@@ -119,7 +119,7 @@ async fn account_recovery_begin(
     Json(body): Json<RecoveryBegin>,
 ) -> ApiResult {
     let key = recovery_key_of(&body.code).ok_or_else(wrong_recovery_code)?;
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let account = node
         .sys(|s| s.recovery_keys.get(&key).cloned())
         .ok_or_else(wrong_recovery_code)?;
@@ -250,7 +250,7 @@ async fn account_recovery_cancel(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let pending = recovery_pending(&node, &account).ok_or_else(no_account_recovery)?;
     let credential_id = pending.credential.id;
     let consent = consent(
@@ -300,7 +300,7 @@ async fn account_recovery_finish(
     let Some(confirm) = body.confirm else {
         let allow = match &body.account_id {
             Some(account) => {
-                node.sys_fresh().await;
+                crate::node::require_caught_up(node.sys_fresh().await)?;
                 let p = recovery_pending(&node, account).ok_or_else(no_account_recovery)?;
                 if !serves(&node, account) {
                     return Err(wrong_node());
@@ -313,7 +313,7 @@ async fn account_recovery_finish(
             None => Vec::new(),
         };
         let session = NewSession::new(None);
-        let statement = session.sign_in_statement();
+        let statement = session.sign_in_statement(&[]);
         let challenge = statement.challenge().map_err(ApiError::internal)?;
         let id = put_pending(
             &node,
@@ -347,7 +347,7 @@ async fn account_recovery_finish(
             "not a recovery confirmation",
         ));
     };
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let credential_id = &confirm.assertion.credential_id;
     let (account, pending) = node
         .sys(|s| {
@@ -392,21 +392,29 @@ async fn account_recovery_finish(
         // A sign-in: its activity entry comes from its session's opening.
         at: 0,
     };
+    let record = RefreshRecord {
+        opened_at: at,
+        ..session.record(&account, &passkey, None, None, String::new())
+    };
     let _ok = node
         .sys_write(&SystemCmd::FinishAccountRecovery {
             account: account.clone(),
             at,
             refresh: RefreshGrant {
                 hash: session.hash(),
-                record: RefreshRecord {
-                    opened_at: at,
-                    ..session.record(&account, &passkey, None, None, String::new())
-                },
+                record: record.clone(),
             },
             consent: super::consent_value(&consent)?,
             revoke_api_keys: true,
         })
         .await?;
+    // With sessions sharded: the account's earlier sessions, in the session
+    // groups, end with the recovery; the one it opened goes into its group.
+    // The old sessions end before the new one is put: a session group that does not take
+    // the revocation answers `503` (retried in the background), and the person signs in
+    // with the passkey the recovery registered.
+    let _revoked = node.revoke_sessions_everywhere(&account, at, None).await?;
+    node.put_session(&session.hash(), record).await?;
     Ok(session_answer(&account, &token, &session))
 }
 
@@ -429,8 +437,8 @@ async fn recovery_set(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh().await;
-    if node.sys(|s| s.orgs.get(&org).and_then(|o| o.role(&actor))) != Some(OrgRole::Owner) {
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    if node.sys_with_org(&org, |_, o| o.and_then(|o| o.role(&actor))) != Some(OrgRole::Owner) {
         return Err(ApiError::forbidden(crate::system::OWNER_ONLY_RECOVERY));
     }
     if let Some(k) = &body.public_key {
@@ -480,7 +488,7 @@ async fn recovery_start(
     Json(body): Json<RecoveryStartBody>,
 ) -> ApiResult {
     let account = holder(&node, &headers).await?.account()?;
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let key = node.sys(|s| {
         s.orgs
             .get(&org)
@@ -518,9 +526,8 @@ async fn recovery_cancel(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh().await;
-    let (role, pending) = node.sys(|s| {
-        let o = s.orgs.get(&org);
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let (role, pending) = node.sys_with_org(&org, |_, o| {
         (
             o.and_then(|o| o.role(&actor)),
             o.and_then(|o| o.recovery.as_ref())
@@ -558,7 +565,7 @@ async fn recovery_finish(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let pending = node.sys(|s| {
         s.orgs
             .get(&org)

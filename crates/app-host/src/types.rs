@@ -18,8 +18,6 @@ pub const DEFAULT_MEMORY_PAGES: u32 = 1_024;
 const PAGES_PER_MIB: u32 = 16;
 /// Epoch deadline for a call or a view.
 pub const CALL_WALL_CLOCK: Duration = Duration::from_secs(2);
-/// Epoch deadline for an action run.
-pub const ACTION_WALL_CLOCK: Duration = Duration::from_secs(10);
 /// The detail of a run that used its whole wall-clock budget, in its own code or waiting
 /// in a host call (`HostCore::with_deadline`).
 pub const WALL_CLOCK_EXCEEDED: &str = "wall clock exceeded";
@@ -116,11 +114,11 @@ impl Budget {
         }
     }
 
-    /// The budget of an action run: 10 s of wall clock; fuel and memory as a call.
+    /// The budget of an action run: the wall clock it declares; fuel and memory as a call.
     #[must_use]
-    pub const fn action() -> Self {
+    pub const fn action(wall_secs: u32) -> Self {
         Self {
-            wall_clock: ACTION_WALL_CLOCK,
+            wall_clock: Duration::from_secs(wall_secs as u64),
             ..Self::call()
         }
     }
@@ -240,6 +238,8 @@ pub struct Outcome {
     pub compute_starts: Vec<StartedRun>,
     pub compute_cancels: Vec<String>,
     pub usage: Usage,
+    /// What the run read, when it was asked to record it (`HostCore::with_read_set`).
+    pub read_set: Option<crate::read_set::ReadSet>,
 }
 
 impl fmt::Debug for Outcome {
@@ -362,6 +362,7 @@ mod tests {
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             usage: Usage::default(),
+            read_set: None,
         };
         for printed in [format!("{out:?}"), format!("{out:#?}")] {
             assert!(!printed.contains("secret diagnosis"), "{printed}");

@@ -320,7 +320,7 @@ async fn a_policy_change_needs_the_operators_signature() {
     let (_i, out) = leader
         .node
         .system
-        .write(serde_json::to_vec(&forged).unwrap())
+        .write(calimero_node::stored::entry(&forged).unwrap())
         .await
         .unwrap();
     assert!(calimero_node::system::output(&out).is_err());
@@ -492,4 +492,61 @@ async fn a_node_paces_the_accounts_it_creates() {
 
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     let _later = sign_up(&c, 0, "later", None).await.unwrap();
+}
+
+/// A single-use organization invite presented by several sign-ups at once admits exactly
+/// one account: its use is spent on the organization's tenant group for that account before
+/// root creates it, and root admits a sign-up through it only for the account the use was
+/// spent for. Before, root admitted every one on its routing directory alone, and the spend
+/// came after, so each made an account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_single_use_org_invite_admits_one_of_many_sign_ups_at_once() {
+    let c = Cluster::start(3).await;
+    let (alice, mut a) = sign_up(&c, 0, "alice", None).await.unwrap();
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let token = alice
+        .orgs()
+        .invite_create(
+            &org,
+            typed(json!({ "role": "member", "uses": 1 })),
+            Some(&mut a),
+        )
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tries: Vec<_> = (0..6)
+        .map(|i| {
+            let cl = c.client(i % 3);
+            let token = token.clone();
+            tokio::spawn(async move {
+                let mut pk = SoftAuthenticator::new("localhost", ORIGIN);
+                cl.sign_up_invited(&mut pk, &format!("p{i}"), Some(&token))
+                    .await
+                    .is_ok()
+            })
+        })
+        .collect();
+    let mut admitted = 0;
+    for t in tries {
+        admitted += usize::from(t.await.unwrap());
+    }
+    assert_eq!(admitted, 1, "one use, one account");
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let _fresh = node.sys_fresh().await;
+    assert_eq!(
+        node.sys(|s| s.accounts.len()),
+        2,
+        "alice and the one invited"
+    );
 }

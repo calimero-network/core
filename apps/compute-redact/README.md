@@ -8,7 +8,7 @@ To write a compute app like this one, see the [compute actions guide](../../docs
 ## Roles
 
 - The organization's admin or owner sets the policy once with `setPolicy {policy}`.
-- A member uploads a CSV as a sealed file and calls `submit {file, rowsPerPart?}`; only the account that uploaded the file (`files::uploader`, which the node records from the authenticated upload) and admins can submit it, and the job copies the policy, so a later `setPolicy` does not change it.
+- A member uploads a CSV as a sealed file and calls `submit {file, rowsPerPart?}`; only the account that uploaded the file (`files::uploader`, which the node records from the authenticated upload) and admins can submit it (a file a pipeline key uploaded is recorded as `account#keyId`, so only an admin submits it), and the job copies the policy, so a later `setPolicy` does not change it.
 - `job {id}` shows a job to its submitter and to admins; the view holds the SHA-256 of the policy's column rules, never the salt, and the hash does not change with the salt.
 - `jobs {after?}` lists the jobs the caller may see, without their preview rows, from one page of 50 jobs; call it again with `next` as `after` until `next` is null.
 - A sealed file is read only inside compute runs, so a call or a view never opens the CSV; the app sees only its size and hash.

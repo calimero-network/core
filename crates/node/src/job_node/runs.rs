@@ -750,8 +750,8 @@ pub(super) async fn output_key(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let run = find(&job, &app, &run, attempt, &headers)?;
-    let key = output_of(&run, i, |o| hex::encode(*o.key))?;
-    Ok(Json(json!({ "key": key })))
+    let key = output_of(&run, i, |o| Zeroizing::new(hex::encode(*o.key)))?;
+    Ok(Json(json!({ "key": key.as_str() })))
 }
 
 /// `GET /job/runs/{app}/{run}/{attempt}/log/{k}` and `.../log/key`, deprecated: a run keeps no log

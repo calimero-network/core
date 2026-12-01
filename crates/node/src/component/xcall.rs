@@ -194,7 +194,7 @@ impl XcallHead {
                 on_behalf_of: x.on_behalf_of.clone(),
                 budget: x.budget,
             };
-            match serde_json::to_vec(&out) {
+            match crate::stored::row(&out) {
                 Ok(v) => tx.put_hidden(rows::COUT, &row(rows::COUT, seq), &v),
                 Err(e) => tx.fail(e),
             }
@@ -246,7 +246,7 @@ impl XcallHead {
             reason,
             at_ms,
         };
-        match serde_json::to_vec(&letter) {
+        match crate::stored::row(&letter) {
             Ok(v) => tx.put_hidden(rows::CDEAD, &row(rows::CDEAD, self.dead_next), &v),
             Err(e) => tx.fail(e),
         }

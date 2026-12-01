@@ -1275,3 +1275,50 @@ fn pack_refuses_a_secret_two_declarations_bind_differently() {
     let err = pack_app(d).unwrap_err();
     assert!(err.contains("KEY") && err.contains("conn"), "{err}");
 }
+
+/// `frontend-connect` lands on the packed frontend (`frontend.connect`), signed with
+/// it; a list that is not origins, or one with no frontend to apply to, is refused
+/// before anything is written.
+#[test]
+fn pack_puts_frontend_connect_on_the_frontend() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    std::fs::create_dir_all(d.join("logic")).unwrap();
+    std::fs::create_dir_all(d.join("dist")).unwrap();
+    std::fs::write(d.join("dist/index.html"), "<!doctype html><title>x</title>").unwrap();
+    std::fs::write(d.join("app.wasm"), [COMPONENT, b"app"].concat()).unwrap();
+    let cargo = |connect: &str| {
+        std::fs::write(
+            d.join("logic/Cargo.toml"),
+            format!(
+                "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[package.metadata.calimero]\npackage = \"com.example.x\"\nfrontend-connect = {connect}\n"
+            ),
+        )
+        .unwrap();
+    };
+    let pack = |extra: &[&str]| {
+        let mut args = vec![
+            "app", "pack", "logic", "--wasm", "app.wasm", "--out", "x.mpk",
+        ];
+        args.extend_from_slice(extra);
+        meroctl(d, &args)
+    };
+
+    cargo(r#"["https://models.example.com", "https://*.cdn.example.net"]"#);
+    let _ = ok(&pack(&["--frontend", "dist"]));
+    let m = manifest(&untar(&d.join("x.mpk")));
+    assert_eq!(
+        m["frontend"]["connect"],
+        serde_json::json!(["https://models.example.com", "https://*.cdn.example.net"])
+    );
+
+    cargo(r#"["https://a.example/path"]"#);
+    let out = pack(&["--frontend", "dist"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("FRONTEND_BAD_CONNECT"));
+
+    cargo(r#"["https://models.example.com"]"#);
+    let out = pack(&["--no-frontend"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no frontend is packed"));
+}

@@ -3,6 +3,12 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
+/// The tag of the state rows that hold a blob record.
+pub const BLOB_ROWS: u8 = crate::app::rows::CBLOB;
+
+/// The tag of the state rows that hold a run key.
+pub const RUN_KEY_ROWS: u8 = crate::app::rows::CRUNKEY;
+
 /// Nodes whose `/attestation` answers late, by public URL.
 static SLOW_ATTESTATION: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
 
@@ -19,6 +25,55 @@ pub fn slow_attestation(public_url: &str, delay: Duration) {
 /// The delay [`slow_attestation`] set for the node at `public_url`.
 pub(crate) fn attestation_delay(public_url: &str) -> Option<Duration> {
     SLOW_ATTESTATION
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, d)| *d)
+}
+
+/// Clock sources nodes report in place of their host's, by public URL.
+static CLOCK_SOURCES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` report `source` (`"tsc"`, `"kvm-clock"`) as its clock
+/// source, in its answer to `internal/clock` and in its own check for the `auto` read
+/// lease, in place of the host's `current_clocksource`, which every node of an in-process
+/// cluster shares. `None` lifts it.
+pub fn report_clock_source(public_url: &str, source: Option<&str>) {
+    if let Ok(mut c) = CLOCK_SOURCES.lock() {
+        c.retain(|(u, _)| u != public_url);
+        if let Some(s) = source {
+            c.push((public_url.to_owned(), s.to_owned()));
+        }
+    }
+}
+
+/// The clock source [`report_clock_source`] set for the node at `public_url`.
+pub(crate) fn reported_clock_source(public_url: &str) -> Option<String> {
+    CLOCK_SOURCES
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, s)| s.clone())
+}
+
+/// How often nodes ask the others for their clock source, by public URL, in place of
+/// `CLOCK_ASK_EVERY`.
+static CLOCK_ASKS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` ask each other node for its clock source every `every`
+/// instead of `node::CLOCK_ASK_EVERY` (a minute), so a test sees a change within seconds.
+pub fn ask_clock_sources_every(public_url: &str, every: Duration) {
+    if let Ok(mut c) = CLOCK_ASKS.lock() {
+        c.retain(|(u, _)| u != public_url);
+        c.push((public_url.to_owned(), every));
+    }
+}
+
+/// The interval [`ask_clock_sources_every`] set for the node at `public_url`.
+pub(crate) fn clock_ask_every(public_url: &str) -> Option<Duration> {
+    CLOCK_ASKS
         .lock()
         .ok()?
         .iter()
@@ -226,6 +281,34 @@ impl Drop for AutoUpdatePass {
     }
 }
 
+/// Nodes whose strong views' read-index rounds ask a node of the test's choosing, by public
+/// URL: the URL they ask, and how long a round holds its turn before it asks.
+static MISLED_READ_ROUNDS: Mutex<Vec<(String, String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make each read-index round of the strong views on the node at `public_url`
+/// (`Node::app_read_round`) hold its turn for `delay`, then ask the node at `leader_url` for
+/// the read index, as a replica does that still believes `leader_url` leads in a leadership
+/// change. Two nodes misled toward each other forward their rounds to each other. `None`
+/// lifts it.
+pub fn mislead_read_rounds(public_url: &str, leader: Option<(&str, Duration)>) {
+    if let Ok(mut m) = MISLED_READ_ROUNDS.lock() {
+        m.retain(|(u, ..)| u != public_url);
+        if let Some((leader_url, delay)) = leader {
+            m.push((public_url.to_owned(), leader_url.to_owned(), delay));
+        }
+    }
+}
+
+/// The leader and delay [`mislead_read_rounds`] set for the node at `public_url`.
+pub(crate) fn misled_read_round(public_url: &str) -> Option<(String, Duration)> {
+    MISLED_READ_ROUNDS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, ..)| u == public_url)
+        .map(|(_, l, d)| (l.clone(), *d))
+}
+
 /// How far update decisions' times run ahead of the clock ([`shift_update_clock`]).
 static UPDATE_CLOCK_SHIFT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -240,6 +323,84 @@ pub fn shift_update_clock(secs: u64) {
 /// The shift [`shift_update_clock`] set.
 pub(crate) fn update_clock_shift() -> u64 {
     UPDATE_CLOCK_SHIFT.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Nodes whose leader answers a run list without the pipelines a key names, by public URL.
+static EVERY_RUN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url`, as an app's leader, ignore the pipeline names a pipeline key's
+/// run list asks for, so a test sees the API keep only the runs the key reaches.
+pub fn list_every_run(public_url: &str, on: bool) {
+    if let Ok(mut l) = EVERY_RUN.lock() {
+        l.retain(|u| u != public_url);
+        if on {
+            l.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`list_every_run`] is on for the node at `public_url`.
+pub(crate) fn lists_every_run(public_url: &str) -> bool {
+    EVERY_RUN
+        .lock()
+        .is_ok_and(|l| l.iter().any(|u| u == public_url))
+}
+
+/// Nodes whose leader ignores the `fileIds` ask of a pipeline key's file read, as an older leader
+/// does, by public URL.
+static NO_FILE_IDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url`, as an app's leader, answer a `fileIds` ask as a run list.
+pub fn ignore_file_ids(public_url: &str, on: bool) {
+    if let Ok(mut l) = NO_FILE_IDS.lock() {
+        l.retain(|u| u != public_url);
+        if on {
+            l.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`ignore_file_ids`] is on for the node at `public_url`.
+pub(crate) fn ignores_file_ids(public_url: &str) -> bool {
+    NO_FILE_IDS
+        .lock()
+        .is_ok_and(|l| l.iter().any(|u| u == public_url))
+}
+
+/// The scans of a pipeline key's reachable files the API has made in this process.
+static KEY_SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts one scan of the runs a pipeline key's files come from.
+pub(crate) fn count_key_scan() {
+    let _prev = KEY_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How many such scans the API has made, so a test sees what a read costs the leader.
+pub fn key_scans() -> u64 {
+    KEY_SCANS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Raft groups a node refuses every Raft message for, by its public URL.
+static HELD_RAFT: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` refuse every Raft message for `group` (`503`), as a node
+/// the leader cannot reach yet, until `hold` is `false`. A test that restarts a follower and
+/// reads its local state holds the app's group first, so the follower is still behind when
+/// the test reads it, however fast the leader replicates.
+pub fn hold_raft(public_url: &str, group: u64, hold: bool) {
+    if let Ok(mut h) = HELD_RAFT.lock() {
+        h.retain(|(u, g)| !(u == public_url && *g == group));
+        if hold {
+            h.push((public_url.to_owned(), group));
+        }
+    }
+}
+
+/// Whether [`hold_raft`] holds `group` on the node at `public_url`.
+pub(crate) fn raft_held(public_url: &str, group: u64) -> bool {
+    HELD_RAFT
+        .lock()
+        .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
 }
 
 #[cfg(test)]

@@ -2564,7 +2564,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * DELETE /ops/nodes/{id}
      * Remove a node
-     * One no app keeps a replica on; the system leader (elsewhere &#x60;421 NOT_LEADER&#x60;); signed over &#x60;__remove_node / { id }&#x60;.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * One no app keeps a replica on; the system leader (elsewhere &#x60;421 NOT_LEADER&#x60;); signed over &#x60;__remove_node / { id }&#x60;. &#x60;503 UNAVAILABLE&#x60; while a tenant or session group has not yet followed the system voters (a reconcile after the last membership change): nothing is removed, and the same request succeeds once they have, within a reconcile.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param id 
      * @param proofOnly May be absent. (optional)
      * @return NodeRemoved
@@ -2597,7 +2597,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * DELETE /ops/nodes/{id}
      * Remove a node
-     * One no app keeps a replica on; the system leader (elsewhere &#x60;421 NOT_LEADER&#x60;); signed over &#x60;__remove_node / { id }&#x60;.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * One no app keeps a replica on; the system leader (elsewhere &#x60;421 NOT_LEADER&#x60;); signed over &#x60;__remove_node / { id }&#x60;. &#x60;503 UNAVAILABLE&#x60; while a tenant or session group has not yet followed the system voters (a reconcile after the last membership change): nothing is removed, and the same request succeeds once they have, within a reconcile.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param id 
      * @param proofOnly May be absent. (optional)
      * @return ApiResponse<NodeRemoved?>

@@ -23,18 +23,20 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.SessionThenInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`.
+ * A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`. `then`: what each step-up a sign-in approved with it answered, in order.
  *
  * @param accountId 
  * @param sessionToken 
  * @param expiresAt 
  * @param refreshToken 
+ * @param then 
  */
 @Serializable
 
@@ -50,7 +52,10 @@ data class Session (
     val expiresAt: kotlin.Long,
 
     @SerialName(value = "refreshToken")
-    val refreshToken: kotlin.String
+    val refreshToken: kotlin.String,
+
+    @SerialName(value = "then")
+    val then: kotlin.collections.List<SessionThenInner>? = null
 
 ) {
 

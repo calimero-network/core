@@ -49,11 +49,13 @@ pub mod report;
 pub mod rollback;
 pub mod runtime;
 pub mod signing_key;
+pub mod stored;
 pub mod system;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod types;
 pub mod usage;
+pub mod watch;
 
 pub use job_node::{run_job, JobConfig, RunningJob, RUNS_PER_JOB_NODE};
 pub use node::{Config, Node};

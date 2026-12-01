@@ -74,6 +74,12 @@ struct KeyArg<'a> {
 #[derive(serde::Serialize)]
 struct NoArgs {}
 
+/// `{ method }`, as `relayStart` sends it.
+#[derive(serde::Serialize)]
+struct MethodArg<'a> {
+    method: &'a str,
+}
+
 /// Who called and through which app, as the cluster tests compare it: `account:<id>`,
 /// `key:<id>` or `app:<id>`, then ` via:<app>` when another app called as the person
 /// (`env::via`).
@@ -160,6 +166,7 @@ pub enum Event {
     Updated { key: String, value: String },
     Removed { key: String },
     Cleared,
+    Told { text: String },
 }
 
 /// The most entries one `entries` call lists.
@@ -215,6 +222,25 @@ impl Kv {
     pub fn set(&mut self, key: String, value: String) -> app::Result<()> {
         let event = self.upsert(&key, &value)?;
         env::emit(event, Audience::All)?;
+        Ok(())
+    }
+
+    /// Emits `Told { text }` to `to`: `all`, `caller`, `org`, `admins`, `team:<id>`
+    /// or `accounts:<a>,<b>`.
+    pub fn tell(&mut self, to: String, text: String) -> app::Result<()> {
+        let audience = match to.split_once(':') {
+            Some(("team", team)) => Audience::Team(team.to_owned()),
+            Some(("accounts", list)) => {
+                Audience::Accounts(list.split(',').map(str::to_owned).collect())
+            }
+            _ => match to.as_str() {
+                "caller" => Audience::Caller,
+                "org" => Audience::Org,
+                "admins" => Audience::OrgAdmins,
+                _ => Audience::All,
+            },
+        };
+        env::emit(Event::Told { text }, audience)?;
         Ok(())
     }
 
@@ -514,9 +540,11 @@ impl Kv {
         inputs: std::collections::BTreeMap<String, Vec<String>>,
         key: Option<String>,
         stall: Option<bool>,
+        max_cost: Option<u64>,
     ) -> app::Result<String> {
         let start = pipeline_runs::Start {
             inputs,
+            max_cost,
             idempotency_key: key,
             ..Default::default()
         };
@@ -681,8 +709,37 @@ impl Kv {
         Ok(())
     }
 
-    /// An action that fails at once with an app error.
+    /// `enrich` with a 120 s budget, which its request to the echo host gets too.
+    #[app::action(wall_secs = 120)]
+    pub fn long_enrich(ctx: &mut ActionCtx, key: String) -> app::Result<()> {
+        let request = Request::get("https://echo.outbound.test/v1/long");
+        let response = ctx.fetch(&request)?;
+        let summary = format!("{} {}", response.status, response.text());
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &key,
+                value: &summary,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Asks app `app`, through a delivered xcall, to start its action `method`.
+    pub fn relay_start(&mut self, app: String, method: String) -> app::Result<()> {
+        env::xcall(&app, "startFromApp", &MethodArg { method: &method })?;
+        Ok(())
+    }
+
+    /// A delivery that starts this app's action `method`, as the sending app.
+    #[app::allow(app = "*")]
+    pub fn start_from_app(&mut self, method: String) -> app::Result<String> {
+        env::start_action(&method, &NoArgs {})
+    }
+
+    /// An action that fails at once with an app error. Another app's delivery may start it.
     #[app::action]
+    #[app::allow(app = "*")]
     pub fn explode(_ctx: &mut ActionCtx) -> app::Result<()> {
         app::bail!(Error::BeatFailed)
     }
@@ -717,7 +774,9 @@ impl Kv {
         Ok(self.enrichments.get(&key)?)
     }
 
-    /// The platform's report of an action that failed for good.
+    /// The platform's report of an action that failed for good, as its starter (another app,
+    /// for one a delivery started), recorded with who that was.
+    #[app::allow(app = "*")]
     pub fn on_action_failed(
         &mut self,
         action_id: String,
@@ -725,7 +784,7 @@ impl Kv {
         reason: String,
     ) -> app::Result<()> {
         self.action_failures
-            .insert(&method, &format!("{action_id}|{reason}"))?;
+            .insert(&method, &format!("{action_id}|{reason}|{}", who()))?;
         Ok(())
     }
 
@@ -756,8 +815,8 @@ impl Kv {
         Ok(found.items.into_iter().map(|f| f.record.id).collect())
     }
 
-    /// The value of `key`, or `null`.
-    #[app::view]
+    /// The value of `key`, or `null`. Watches of it run at most every 250 ms.
+    #[app::view(subscribable(interval = "250ms"))]
     pub fn get(&self, key: String) -> app::Result<Option<String>> {
         Ok(self.entries.get(&key)?.map(|e| e.value))
     }
@@ -772,10 +831,34 @@ impl Kv {
     }
 
     /// Every entry (up to 1000).
-    #[app::view]
+    #[app::view(subscribable)]
     pub fn entries(&self) -> app::Result<std::collections::BTreeMap<String, String>> {
         let page = self.entries.scan(FindOpts::default().limit(LIST_LIMIT))?;
         Ok(page.items.into_iter().map(|e| (e.key, e.value)).collect())
+    }
+
+    /// How many of the keys `p0` .. `p<n-1>` are set: `n` point reads, so a watch past the
+    /// node's read-set cap is refused.
+    #[app::view(subscribable)]
+    pub fn probe(&self, n: u32) -> app::Result<u32> {
+        let mut found = 0;
+        for i in 0..n {
+            if self.entries.get(&format!("p{i}"))?.is_some() {
+                found += 1;
+            }
+        }
+        Ok(found)
+    }
+
+    /// The caller's role in the app's org (`env::org_role`), or `null`: a view that reads
+    /// the directory, which a system change (a promotion, a removal) changes.
+    #[app::view(subscribable)]
+    pub fn my_role(&self) -> app::Result<Option<String>> {
+        let account = match env::caller() {
+            env::Caller::Account(a) | env::Caller::ApiKey { account: a, .. } => a,
+            _ => return Ok(None),
+        };
+        Ok(env::org_role(&account).map(|r| format!("{r:?}").to_lowercase()))
     }
 
     /// How many keys there are.

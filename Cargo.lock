@@ -730,10 +730,9 @@ dependencies = [
 name = "calimero-app-host"
 version = "0.0.0"
 dependencies = [
- "base64 0.23.1",
  "calimero-app-host",
  "calimero-app-wit",
- "ciborium",
+ "calimero-cbor",
  "hex",
  "rand 0.10.3",
  "rand_chacha 0.10.0",
@@ -789,6 +788,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "calimero-cbor"
+version = "0.0.0"
+dependencies = [
+ "ciborium",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "calimero-client"
 version = "0.0.0"
 dependencies = [
@@ -833,12 +841,14 @@ name = "calimero-connector-nearai"
 version = "0.0.0"
 dependencies = [
  "calimero-app-build",
+ "calimero-outbound",
  "calimero-sdk",
  "hex",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]
@@ -892,10 +902,12 @@ name = "calimero-log"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "calimero-cbor",
  "calimero-log",
  "criterion",
  "eyre",
  "hex",
+ "imbl",
  "openraft",
  "ring",
  "rocksdb",
@@ -920,6 +932,7 @@ dependencies = [
  "calimero-app-engine-wasmtime",
  "calimero-app-host",
  "calimero-bundle",
+ "calimero-cbor",
  "calimero-client",
  "calimero-identity",
  "calimero-kms-client",
@@ -933,7 +946,6 @@ dependencies = [
  "calimero-tee-attestation",
  "calimero-tee-release",
  "camino",
- "ciborium",
  "curve25519-dalek 5.1.0",
  "ed25519-dalek 3.0.0",
  "eyre",
@@ -1037,11 +1049,11 @@ dependencies = [
  "calimero-app-host",
  "calimero-app-wit",
  "calimero-bundle",
+ "calimero-cbor",
  "calimero-primitives",
  "calimero-sdk",
  "calimero-sdk-macros",
  "calimero-search",
- "ciborium",
  "eyre",
  "hex",
  "proptest",
@@ -1101,8 +1113,8 @@ dependencies = [
 name = "calimero-search"
 version = "0.0.0"
 dependencies = [
+ "calimero-cbor",
  "calimero-primitives",
- "ciborium",
  "eyre",
  "serde",
  "serde_json",

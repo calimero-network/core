@@ -13,6 +13,13 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `ensure_linearizable` and built again if entries committed meanwhile, so the
   builder may run twice (`FnMut`). Regression:
   `a_stale_build_by_a_deposed_leader_never_applies`.
+- Read leases (`Group::set_read_lease`, off by default): after a majority round that confirmed it
+  leads, a leader serves `read_strong` at its commit index without a round until the round's start
+  plus `lease_len` (the shortest election timeout less a tenth, at least 50 ms), while it still
+  leads the same term with the same membership. It rests on openraft's followers refusing to vote
+  within their leader lease, a restarted one too (openraft 0.9 reloads the stored vote with the
+  time it loaded it): `a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run`
+  guards that. Regressions: `tests/lease.rs`.
 - Every leadership confirmation (`confirm_leader`: `read_strong`, a `Reply`, a build's term)
   retries a round that missed a majority once per heartbeat, up to `election_max_ms`: one
   slow heartbeat round (each waits one `heartbeat_ms`) is not a lost leader. Regression:
@@ -44,16 +51,26 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   next proposal builds: the proposal lock is released once the entry is handed to Raft
   (`client_write_ff`), and the next proposal builds on a copy of the machine
   (`Machine::fork`, default `None`: no pipelining) with the entries in flight applied ahead of
-  the log, over the group's rows with their writes as an overlay (`GroupState::with_overlay`,
-  each entry's writes dropped once the group applied it). The builder gets `Basis::digest`,
+  the log, over the group's rows with their writes as an overlay (`GroupState::with_overlay`).
+  The overlay is one persistent map (`Ahead`, an `imbl::OrdMap`): each entry built ahead adds
+  its rows and each entry the group applied takes out the keys no later entry in flight wrote
+  again, so a build reads it with no copy of the rows in flight. Regressions (`lib.rs`,
+  `ahead_rows`):
+  `a_key_a_later_entry_in_flight_rewrote_outlives_the_earlier_ones_apply`,
+  `a_view_taken_earlier_is_unchanged_by_later_adds_and_applies`. The builder gets `Basis::digest`,
   the digest of the state it reads (`StateTx::digest`: the batch's base digest plus its
   writes so far), and must put it in the entry; the machine refuses the entry at apply on any
   other digest. An entry that took another index than predicted, failed, or answered
   otherwise than ahead of the log marks the chain broken, so the next proposal waits for the
   entries in flight and builds on the applied state; a `Reply` built ahead waits likewise and
   builds again. `propose`, `propose_led` and `propose_led_staged` wait for the entries in
-  flight first. Regressions (`tests/pipeline.rs`): `pipelined_increments_lose_none`,
-  `an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment`.
+  flight first. `Basis::ahead` tells a build that it reads entries in flight (a state that
+  may never exist): one with an effect outside the group answers a `Reply` instead, and is
+  built again on the applied state (the node's runs: another app's call, an outbound
+  request). At most `MAX_PIPELINE_DEPTH` (32) entries are in flight; the next proposal
+  waits for one to answer. Regressions (`tests/pipeline.rs`): `pipelined_increments_lose_none`,
+  `an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment`,
+  `an_effect_outside_the_group_is_never_made_from_a_build_ahead_of_the_log`.
 - A stopped Raft core restarts (`supervise`, one task per group, ended with it):
   openraft stops a group's core for good on a storage error, a failed apply or a
   panic, so as it stops `StateMachine::apply` drops what it applied in memory and
@@ -126,7 +143,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
 - Storage (`store.rs`): one RocksDB per node (`<data-dir>/store`), opened with
   `tuning`'s column and table options (one bounded block cache,
   `BLOCK_CACHE_BYTES`). Column families `log`, `meta`, `state`, `blobs`. Rows are
-  stored as they are (store format 2): the data directory is on the data disk the TD
+  stored as they are (store formats 2 to 4), every value CBOR (`calimero-cbor`; store format 4,
+  where they were JSON): the data directory is on the data disk the TD
   encrypts itself (mero-tee's LUKS2 volume with integrity, keyed by mero-kms), which
   merod requires of a node whose storage key comes from mero-kms (`--kms-disk-evidence`,
   else a data directory on tmpfs). Sealed with AES-256-GCM under the storage key, bound
@@ -214,21 +232,21 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   synced like a vote: the node's rollback counter lives in the same store as the
   data, so a copy of the store carries the counter it had.
 - Format versions (`format.rs`, `machine::SNAPSHOT_FORMAT`): the store keeps its format in
-  the sealed node row `format` (`STORE_FORMAT`, 2). `Engine::open` settles it before anything
+  the sealed node row `format` (`STORE_FORMAT`, 4). `Engine::open` settles it before anything
   else: an empty one is marked current, any other format is refused.
-  This release reads format 2 only, and refuses any other (`OtherStore`, the node does not
+  This release reads format 4 only (format 3, 1.0.0-rc.40's development, shards the system group;
+  format 4 makes every row CBOR: hard cutovers), and refuses any other (`OtherStore`, the node does not
   start); there is no migration step, and no reader of the redb store before RocksDB. A
   rollout never meets an older store: a new release's nodes start on empty data directories
   (each release has its own K_r) and receive their data by snapshot, whose format is
   unchanged; only a node restarted in place on an older directory (development) is refused. Tests: `format::tests`
   (`any_other_store_format_is_refused_and_left_as_it_was`).
-  A snapshot file's first line is `CALIMERO-SNAPSHOT-<n>`; a later format than
-  `SNAPSHOT_FORMAT` (2) is refused by it, not by its frames. Format 2 lets a row span frames
-  (pieces of `FRAME_BYTES`, the value length's top bit marking "continued"): a reader refuses
-  a frame over `MAX_FRAME_BYTES` (64 MiB), and an in-memory machine's checkpoint (the whole
-  system state) is one row. A file with no such row is written as format 1, which the
-  release before reads, so a rollout needs no gate; the first line is patched to 2 only when
-  a row was split. Regression: `machine::large_rows`. A change to any row's shape raises `STORE_FORMAT` (and
+  A snapshot file's first line is `CALIMERO-SNAPSHOT-<n>`; any format but `SNAPSHOT_FORMAT`
+  (3) is refused by it, not by its frames (a later one, or one from before the CBOR cutover,
+  backups included). A row may span frames (pieces of `FRAME_BYTES`, the value length's top
+  bit marking "continued"): a reader refuses a frame over `MAX_FRAME_BYTES` (64 MiB), and an
+  in-memory machine's checkpoint (the whole system state) is one row. Regression:
+  `machine::large_rows`. A change to any row's shape raises `STORE_FORMAT` (and
   `SNAPSHOT_FORMAT`, since snapshots carry rows) and appends its step. Tests:
   `format::tests`, `machine::snapshot_format`.
 - Entries are capped at `MAX_ENTRY_BYTES` (1 MiB; `WriteError::TooLarge`): openraft

@@ -9,7 +9,8 @@
 //! - `me`: `GET /auth/me`, a credentialed request that runs no app;
 //! - `view stale` and `view strong`: the kv app's `get`;
 //! - `call`: the kv app's `set`, a logged write;
-//! - each of the app requests sent to the app's leader node and to a follower;
+//! - each of the app requests sent to the app's leader node, to a follower, and to a follower
+//!   by a client that follows the leader it names (`Client::follow_leaders`);
 //! - then writes under concurrency: `--clients` (default `1,4,16`) writers,
 //!   each calling `set` back to back for `--secs` (default 5) on the leader.
 //!
@@ -170,6 +171,8 @@ async fn main() {
     };
     let on_leader = at(leader).await;
     let on_follower = at(follower).await;
+    let following = at(follower).await;
+    following.follow_leaders(true);
 
     println!(
         "{} node(s), system read lease {} ms, app leader node {}, follower node {}",
@@ -181,8 +184,12 @@ async fn main() {
     println!("| request | p50 ms | p90 ms | p99 ms | errors |");
     println!("|---|---|---|---|---|");
     let mut rows = Vec::new();
-    for (where_, c) in [("leader", &on_leader), ("follower", &on_follower)] {
-        if urls.len() == 1 && where_ == "follower" {
+    for (where_, c) in [
+        ("leader", &on_leader),
+        ("follower", &on_follower),
+        ("follower, following leaders", &following),
+    ] {
+        if urls.len() == 1 && where_ != "leader" {
             continue;
         }
         rows.push(

@@ -553,7 +553,7 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
     };
     let attestation_verifier_url = attestation_verifier_url(&args)?;
     let (storage_key, (kms_keys, rollback)) = storage_key(&args, dev, &cluster, node_id).await?;
-    // The store keeps its rows as they are (store format 2), relying on the TD to keep
+    // The store keeps its rows as they are (store formats 2 and 3), relying on the TD to keep
     // them from the host: on the data disk it encrypts with a key from mero-kms
     // (mero-tee's LUKS2 volume, whose record is `--kms-disk-evidence`), or in its memory
     // (a memory-only node's data directory on tmpfs).
@@ -609,6 +609,11 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         },
         read_wait: std::time::Duration::from_secs(2),
         sys_read_lease: std::time::Duration::from_millis(args.sys_read_lease_ms.unwrap_or(0)),
+        app_read_lease: match args.app_read_lease.as_deref() {
+            Some("on") => Some(true),
+            Some("off") => Some(false),
+            _ => None,
+        },
         refresh_rotate_after: calimero_node::api::REFRESH_ROTATE_AFTER,
         sign_ups_per_minute: args
             .sign_ups_per_minute
