@@ -730,7 +730,6 @@ dependencies = [
 name = "calimero-app-host"
 version = "0.0.0"
 dependencies = [
- "base64 0.23.1",
  "calimero-app-host",
  "calimero-app-wit",
  "calimero-cbor",
@@ -842,12 +841,14 @@ name = "calimero-connector-nearai"
 version = "0.0.0"
 dependencies = [
  "calimero-app-build",
+ "calimero-outbound",
  "calimero-sdk",
  "hex",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]
@@ -901,6 +902,7 @@ name = "calimero-log"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "calimero-cbor",
  "calimero-log",
  "criterion",
  "eyre",

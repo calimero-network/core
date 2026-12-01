@@ -18,7 +18,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroizing;
 
 use super::pipelines::PipelineRun;
-use super::{get_json, parse_hex32, put_json};
+use super::{get_row, parse_hex32, put_row};
 use crate::app::{rows, AppMachine};
 
 /// The length of a run key.
@@ -101,7 +101,7 @@ impl AppMachine {
             .kv
             .group()?
             .get_hidden(rows::CRUNKEY, id.as_bytes())?;
-        serde_json::from_slice(&raw).ok()
+        crate::stored::read(&raw).ok()
     }
 
     /// The key `scope` names, as the key its files are wrapped under for `app_id`.
@@ -165,13 +165,13 @@ impl AppMachine {
         grant: &RunKeyGrant,
         files: &BTreeSet<&String>,
     ) -> Result<BTreeSet<String>, &'static str> {
-        if grant.key.array().is_none() || get_json::<RunKeyRow>(tx, rows::CRUNKEY, run).is_some() {
+        if grant.key.array().is_none() || get_row::<RunKeyRow>(tx, rows::CRUNKEY, run).is_some() {
             return Err(super::pipelines::BAD_START);
         }
         let mut held = self.scopes_of(files.iter().copied());
         if held
             .iter()
-            .any(|k| get_json::<RunKeyRow>(tx, rows::CRUNKEY, k).is_none())
+            .any(|k| get_row::<RunKeyRow>(tx, rows::CRUNKEY, k).is_none())
         {
             return Err(super::pipelines::INPUT_NOT_HELD);
         }
@@ -181,16 +181,16 @@ impl AppMachine {
             }
         }
         for key in &held {
-            if let Some(mut row) = get_json::<RunKeyRow>(tx, rows::CRUNKEY, key) {
+            if let Some(mut row) = get_row::<RunKeyRow>(tx, rows::CRUNKEY, key) {
                 let _new = row.holders.insert(run.to_owned());
-                put_json(tx, rows::CRUNKEY, key, &row);
+                put_row(tx, rows::CRUNKEY, key, &row);
             }
         }
         let own = RunKeyRow {
             key: grant.key.clone(),
             holders: BTreeSet::from([run.to_owned()]),
         };
-        put_json(tx, rows::CRUNKEY, run, &own);
+        put_row(tx, rows::CRUNKEY, run, &own);
         let _own = held.insert(run.to_owned());
         Ok(held)
     }
@@ -201,14 +201,14 @@ impl AppMachine {
             return;
         };
         for key in &r.run_keys {
-            let Some(mut row) = get_json::<RunKeyRow>(tx, rows::CRUNKEY, key) else {
+            let Some(mut row) = get_row::<RunKeyRow>(tx, rows::CRUNKEY, key) else {
                 continue;
             };
             let _held = row.holders.remove(&run.id);
             if row.holders.is_empty() {
                 tx.delete_hidden(rows::CRUNKEY, key.as_bytes());
             } else {
-                put_json(tx, rows::CRUNKEY, key, &row);
+                put_row(tx, rows::CRUNKEY, key, &row);
             }
         }
     }

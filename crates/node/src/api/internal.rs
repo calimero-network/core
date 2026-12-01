@@ -57,7 +57,7 @@ pub type PeerCaller = crate::node::PeerIdentity;
 /// whose proven key the claimed node's address attests (`x-calimero-node`
 /// names it); an anonymous session is refused. The cluster secret alone
 /// authorizes no data access: each route judges the caller.
-async fn peer(
+pub(super) async fn peer(
     node: &Node,
     headers: &HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
@@ -96,7 +96,7 @@ fn caller_may_hold(
 const NOT_APPROVED: &str = "the calling node's release is not approved for this app's data";
 
 /// [`caller_may_hold`] for an app named by id.
-async fn caller_may_hold_app(
+pub(super) async fn caller_may_hold_app(
     node: &Node,
     caller: &PeerCaller,
     app_id: &str,
@@ -397,7 +397,7 @@ async fn internal_system(
     // wrong shard)
     // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     let shard = node.shard_of(&cmd);
-    let bytes = serde_json::to_vec(&cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
+    let bytes = crate::system::encode_cmd(&cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
     // Only the leader answers; a follower refuses rather than forwarding again.
     match node.system_shard(&shard).write(bytes).await {
         Ok((index, out)) => {
@@ -1055,7 +1055,9 @@ async fn internal_clock(
     key: Option<Extension<calimero_sealed::PeerKey>>,
 ) -> ApiResult {
     let _caller = peer(&node, &headers, key).await?;
-    Ok(Json(json!({ "tsc": crate::node::trusted_clock() })))
+    Ok(Json(
+        json!({ "tsc": crate::node::trusted_clock(&node.config.public_url) }),
+    ))
 }
 
 /// This node's state digests of the app groups a peer leads
@@ -1154,6 +1156,16 @@ struct InternalEvents {
     /// (`still_admitted`), as for a site's session: only the audience is judged here.
     #[serde(default)]
     reached: bool,
+    /// A watch stream for `holder` (base64url JSON of `watch::Holder`), resuming `stream`
+    /// after the entry `last` (`api::watches`).
+    #[serde(default)]
+    watch: bool,
+    #[serde(default)]
+    holder: String,
+    #[serde(default)]
+    stream: Option<String>,
+    #[serde(default)]
+    last: Option<u64>,
 }
 
 async fn internal_events(
@@ -1164,12 +1176,32 @@ async fn internal_events(
 ) -> Result<Response, ApiError> {
     let caller = peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &q.app).await?;
+    if q.watch {
+        let holder = super::watches::holder_from_param(&q.holder)?;
+        let stream =
+            super::watches::local_stream(&node, &q.app, holder, q.stream.as_deref(), q.last)?
+                .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
+        return Ok(Sse::new(stream)
+            .keep_alive(KeepAlive::default())
+            .into_response());
+    }
     let subscriber = Some(q.subscriber).filter(|s| !s.is_empty());
     let stream = local_events(&node, &q.app, q.from, subscriber, None, q.reached)
         .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
     Ok(Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response())
+}
+
+async fn internal_action_stream(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Query(q): Query<super::actions::InternalStream>,
+) -> Result<Response, ApiError> {
+    let caller = peer(&node, &headers, key).await?;
+    caller_may_hold_app(&node, &caller, &q.app).await?;
+    super::actions::internal(&node, q).await
 }
 
 /// This area's routes, merged into [`super::router`].
@@ -1225,4 +1257,5 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/view", post(internal_view))
         .route("/internal/app-ready", post(internal_app_ready))
         .route("/internal/events", get(internal_events))
+        .route("/internal/action-stream", get(internal_action_stream))
 }

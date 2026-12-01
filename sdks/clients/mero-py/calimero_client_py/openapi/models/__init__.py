@@ -532,9 +532,6 @@ from .pipeline_run_step_fan import PipelineRunStepFan
 from .pipeline_run_step_status import PipelineRunStepStatus
 from .pipeline_run_view import PipelineRunView
 from .pipeline_run_view_input_files import PipelineRunViewInputFiles
-from .pipeline_run_view_input_files_additional_property import (
-    PipelineRunViewInputFilesAdditionalProperty,
-)
 from .pipeline_run_view_inputs import PipelineRunViewInputs
 from .pipeline_run_view_limits import PipelineRunViewLimits
 from .pipeline_run_view_limits_additional_property import (
@@ -794,6 +791,9 @@ from .version_deadline import VersionDeadline
 from .view_result import ViewResult
 from .views_body import ViewsBody
 from .views_body_consistency import ViewsBodyConsistency
+from .watch_add_body import WatchAddBody
+from .watch_added import WatchAdded
+from .watch_remove_response_200 import WatchRemoveResponse200
 from .xcalls_report import XcallsReport
 
 __all__ = (
@@ -1287,7 +1287,6 @@ __all__ = (
     "PipelineRunStepStatus",
     "PipelineRunView",
     "PipelineRunViewInputFiles",
-    "PipelineRunViewInputFilesAdditionalProperty",
     "PipelineRunViewInputs",
     "PipelineRunViewLimits",
     "PipelineRunViewLimitsAdditionalProperty",
@@ -1533,5 +1532,8 @@ __all__ = (
     "ViewResult",
     "ViewsBody",
     "ViewsBodyConsistency",
+    "WatchAddBody",
+    "WatchAdded",
+    "WatchRemoveResponse200",
     "XcallsReport",
 )

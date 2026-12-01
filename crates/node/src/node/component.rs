@@ -338,7 +338,7 @@ pub fn final_too_large() -> ApiError {
 /// call trapped `HostDenied`; a final loses only its result method's outcome. See
 /// [Limits](https://calimero-network.github.io/core/protocol/limits/#execution-limits).
 fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
-    let bytes = crate::component::entry_json(cmd);
+    let bytes = crate::component::encode_entry(cmd);
     if bytes.len() <= calimero_log::MAX_ENTRY_BYTES {
         return (bytes, false);
     }
@@ -367,7 +367,7 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::XcallDone { .. }
         | ComponentCmd::ActionEnd { .. } => {}
     }
-    (crate::component::entry_json(cmd), true)
+    (crate::component::encode_entry(cmd), true)
 }
 
 /// Whether an applied entry recorded none of the blobs it stored: it conflicted, or apply
@@ -472,6 +472,17 @@ struct Ran {
     blobs: Vec<Blob>,
     /// Keeps the node's budget for `blobs` until the run's entry is proposed or refused.
     _pending: Option<Arc<PendingBytes>>,
+    /// What a view read, when its run recorded it (`RunExtras::read_set`).
+    read_set: Option<calimero_app_host::ReadSet>,
+}
+
+/// A view run on this replica ([`Node::view_component`]).
+pub(crate) struct ViewRun {
+    pub answer: ViewAnswer,
+    /// What it read, when recorded.
+    pub read_set: Option<calimero_app_host::ReadSet>,
+    /// The app's last entry (`AppState::last_index`) in the state it read.
+    pub last_entry: u64,
 }
 
 impl Node {
@@ -1012,6 +1023,7 @@ impl Node {
                     self.usage.outbound(&meter.app, &meter.billed),
                     &extras.secrets,
                     Duration::from_millis(calimero_primitives::outbound::TIMEOUT_MS),
+                    None,
                 ))),
                 timeout: CALL_FETCH_TIMEOUT,
                 deadline,
@@ -1082,7 +1094,13 @@ impl Node {
                     Some(http) => host.with_http(http),
                     None => host,
                 };
+                let host = if extras.read_set {
+                    host.with_read_set()
+                } else {
+                    host
+                };
                 let mut out = self.wasm.invoke(prepared, host, self.budget());
+                let read_set = out.read_set.take();
                 print_app_logs(app_id, kind, &method, &out.logs);
                 let mut blobs: Vec<Blob> = out.new_files.iter_mut().flat_map(blobs_of).collect();
                 // A blob the app already holds (or that another publish of this run made) is
@@ -1117,12 +1135,14 @@ impl Node {
                     outcome,
                     blobs,
                     _pending: Some(pending),
+                    read_set,
                 }
             }
             Err(e) => Ran {
                 outcome: Outcome::trap(TrapKind::Fault, &e.to_string()),
                 blobs: Vec::new(),
                 _pending: None,
+                read_set: None,
             },
         }
     }
@@ -1378,6 +1398,7 @@ impl Node {
                                 outcome: Outcome::trap(TrapKind::Fault, why),
                                 blobs: Vec::new(),
                                 _pending: None,
+                                read_set: None,
                             },
                         };
                         let outcome = ran.outcome;
@@ -1606,7 +1627,9 @@ impl Node {
                 if !m.state.initialized || !m.sweep_due(ts_ms) {
                     return Proposal::Reply(Vec::new());
                 }
-                Proposal::Append(crate::component::entry_json(&ComponentCmd::Sweep { ts_ms }))
+                Proposal::Append(crate::component::encode_entry(&ComponentCmd::Sweep {
+                    ts_ms,
+                }))
             })
             .await;
         if let Err(e) = logged {
@@ -1676,6 +1699,7 @@ impl Node {
                                 secrets,
                                 searches: None,
                                 xcall_budget: None,
+                                read_set: false,
                             },
                         );
                         let outcome = ran.outcome;
@@ -1882,6 +1906,7 @@ impl Node {
                             },
                             blobs: Vec::new(),
                             _pending: None,
+                            read_set: None,
                         }
                     } else {
                         let started = Instant::now();
@@ -1932,6 +1957,7 @@ impl Node {
                                     .as_ref()
                                     .and_then(|x| x.budget)
                                     .or(req.chain_budget),
+                                read_set: false,
                             },
                         );
                         ran_for = Some(started.elapsed());
@@ -2551,6 +2577,19 @@ impl Node {
                 timeout: false,
             });
         }
+        Ok(self.view_component(g, req, searches, false).await?.answer)
+    }
+
+    /// A view of a component on this replica, as of what it has applied. With `record`,
+    /// the run's read set comes back too (a watched view), with the app's last entry the
+    /// state it read includes.
+    pub(crate) async fn view_component(
+        &self,
+        g: &Group<AppMachine>,
+        req: &ViewRequest,
+        searches: Option<&calimero_app_host::SearchBudget>,
+        record: bool,
+    ) -> Result<ViewRun, ApiError> {
         let bundle = g
             .read_local(|m, _| m.component_bundle())
             .ok_or_else(|| ApiError::unavailable("the app is not initialized yet"))?;
@@ -2563,6 +2602,18 @@ impl Node {
             false,
             req.action.is_some(),
         )?;
+        if record
+            && !prepared
+                .abi
+                .methods
+                .get(&req.method)
+                .is_some_and(|m| m.subscribable)
+        {
+            return Err(ApiError::bad_request(
+                "NOT_SUBSCRIBABLE",
+                &format!("{} is not a subscribable view", req.method),
+            ));
+        }
         // `Node::view` refused these already; a view that reached this replica
         // another way is held to the same limit before it runs.
         let args = args_bytes(&req.args);
@@ -2572,7 +2623,7 @@ impl Node {
         let setup = Instant::now();
         // The state, its blobs and the search index as of one applied index; an upgrade
         // applied since the bundle was read runs on its own bundle next time.
-        let (bundle_now, state, applied, ts_ms, search) = g.read_local(|m, applied| {
+        let (bundle_now, state, applied, ts_ms, search, last_entry) = g.read_local(|m, applied| {
             (
                 m.component_bundle(),
                 (m.view(), m.blob_view()),
@@ -2580,6 +2631,7 @@ impl Node {
                 m.state.component.head.last_ts_ms,
                 self.component_search
                     .for_view(&prepared.abi.search, m, applied),
+                m.state.last_index,
             )
         });
         if bundle_now.as_deref() != Some(bundle.as_str()) {
@@ -2633,23 +2685,28 @@ impl Node {
                         secrets: crate::component::InstanceSecrets::new(),
                         searches,
                         xcall_budget: None,
+                        read_set: record,
                     },
                     search,
                 )
-                .outcome
             })
         });
+        let (out, read_set) = (out.outcome, out.read_set);
         self.usage.ran(&meter, run);
         crate::metrics::wasm_run(InvocationKind::View, run.wall);
         if !out.is_retryable() {
             self.usage.called(&meter, RunKind::View);
         }
-        Ok(ViewAnswer {
-            index: applied,
-            timeout: out.is_retryable(),
-            status: out.status,
-            result: out.result,
-            error: out.error,
+        Ok(ViewRun {
+            answer: ViewAnswer {
+                index: applied,
+                timeout: out.is_retryable(),
+                status: out.status,
+                result: out.result,
+                error: out.error,
+            },
+            read_set,
+            last_entry,
         })
     }
 
@@ -2674,7 +2731,7 @@ impl Node {
                     "__blob_revoke" => ComponentCmd::BlobRevoke { id: id.clone() },
                     _ => ComponentCmd::BlobForget { id: id.clone() },
                 };
-                Proposal::Append(crate::component::entry_json(&cmd))
+                Proposal::Append(crate::component::encode_entry(&cmd))
             })
             .await?;
         let a: Applied = serde_json::from_slice(&p.output)
@@ -2710,7 +2767,7 @@ impl Node {
             ComponentCmd::SecretClear { name }
         };
         let p = g
-            .propose_led(|_, _, _| Proposal::Append(serde_json::to_vec(&cmd).unwrap_or_default()))
+            .propose_led(|_, _, _| Proposal::Append(crate::component::encode_entry(&cmd)))
             .await?;
         let a: Applied = serde_json::from_slice(&p.output)
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
@@ -2730,7 +2787,7 @@ impl Node {
             .unwrap_or_default();
         let cmd = ComponentCmd::ResultDays { days };
         let p = g
-            .propose_led(|_, _, _| Proposal::Append(serde_json::to_vec(&cmd).unwrap_or_default()))
+            .propose_led(|_, _, _| Proposal::Append(crate::component::encode_entry(&cmd)))
             .await?;
         let a: Applied = serde_json::from_slice(&p.output)
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
@@ -2823,7 +2880,7 @@ impl Node {
                 if m.action_record(&id).is_none() {
                     return Proposal::Reply(Vec::new());
                 }
-                Proposal::Append(crate::component::entry_json(&ComponentCmd::ActionEnd {
+                Proposal::Append(crate::component::encode_entry(&ComponentCmd::ActionEnd {
                     id: id.clone(),
                     failed: failed.clone(),
                     retry,
@@ -2831,6 +2888,12 @@ impl Node {
                 }))
             })
             .await;
+        match &ended {
+            Ok(p) if p.appended && retry => self.action_streams.pause(&app_id, &id),
+            Ok(p) if p.appended => self.action_streams.end(&app_id, &id, failed.clone()),
+            // Ended by another leader, or this node no longer leads: its watchers go there.
+            _ => self.action_streams.forget(&app_id, &id),
+        }
         let key = (app_id.clone(), id.clone());
         if let Ok(mut r) = self.action_retry.lock() {
             if retry {
@@ -2893,6 +2956,9 @@ impl Node {
             .hosted(app_id)
             .map(|g| g.read_local(|m, _| m.instance_secrets()))
             .unwrap_or_default();
+        let texts =
+            self.action_streams
+                .begin(app_id, &record.id, record.caller.account(), record.attempts);
         let http = Arc::new(TimedHttp {
             inner: Arc::new(NodeHttp(self.outbound_for(
                 app_id,
@@ -2900,6 +2966,7 @@ impl Node {
                 self.usage.outbound(&meter.app, &meter.billed),
                 &own_secrets,
                 budget.wall_clock,
+                texts,
             ))),
             timeout: budget.wall_clock,
             deadline,
@@ -3034,7 +3101,7 @@ impl Node {
             let reason = dead.clone();
             let done = g
                 .propose_led(|m, _, _| {
-                    Proposal::Append(crate::component::entry_json(&ComponentCmd::XcallDone {
+                    Proposal::Append(crate::component::encode_entry(&ComponentCmd::XcallDone {
                         seq,
                         dead: reason.clone(),
                         ts_ms: self.stamp(m),
@@ -3174,7 +3241,7 @@ impl Node {
         }
         let cmd = ComponentCmd::BlobsCollected { ids };
         let logged = g
-            .propose_led(|_, _, _| Proposal::Append(crate::component::entry_json(&cmd)))
+            .propose_led(|_, _, _| Proposal::Append(crate::component::encode_entry(&cmd)))
             .await;
         match logged {
             // Released by the entry that really took the files off the queue, so a repeat frees nothing.
@@ -3635,6 +3702,8 @@ struct RunExtras {
     /// not yet committed, so it calls no other app and sends no request. The first try sets
     /// the flag and fails, and the call is built again on the applied state.
     ahead: Option<Arc<AtomicBool>>,
+    /// Record what the run reads (a watched view's read set).
+    read_set: bool,
 }
 
 /// How long a call, timer or delivery waits for one outbound response: within the
@@ -3922,9 +3991,27 @@ fn parse_args(args: &[u8]) -> Result<Value, String> {
     serde_json::from_slice(args).map_err(|e| format!("arguments are not JSON: {e}"))
 }
 
+/// Why a run has no outbound client (`Node::outbound_for`).
+#[derive(Clone, Copy)]
+pub(super) enum NoOutbound {
+    NotEnabled,
+    NoSignedRelease,
+    NoPrefix,
+}
+
+impl NoOutbound {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::NotEnabled => "this node's operator has not turned on outbound requests",
+            Self::NoSignedRelease => "this app runs no signed release",
+            Self::NoPrefix => "its signed release declares no outbound prefix",
+        }
+    }
+}
+
 /// An action's outbound HTTP through the node's gate: the signed release's
 /// declared prefixes, the owner's approval, the operator's hosts, secrets filled in.
-struct NodeHttp(Option<Arc<dyn calimero_outbound::OutboundHost>>);
+struct NodeHttp(Result<Arc<dyn calimero_outbound::OutboundHost>, NoOutbound>);
 
 impl calimero_app_host::HttpHost for NodeHttp {
     fn send(
@@ -3932,9 +4019,7 @@ impl calimero_app_host::HttpHost for NodeHttp {
         request: &calimero_app_host::HttpRequest,
     ) -> Result<calimero_app_host::HttpResponse, String> {
         use calimero_primitives::outbound::{OutboundMethod, OutboundRequest, OutboundResponse};
-        let Some(gate) = &self.0 else {
-            return Err("this app declares no outbound hosts in a signed release".into());
-        };
+        let gate = self.0.as_ref().map_err(|e| e.reason().to_owned())?;
         let method = match request.method.as_str() {
             "GET" => OutboundMethod::Get,
             "POST" => OutboundMethod::Post,

@@ -12,8 +12,8 @@ pub type GroupId = u64;
 /// A node's id within a cluster.
 pub type NodeId = u64;
 
-/// The opaque bytes a group's state machine interprets. Serialized as base64 so
-/// RPC bodies stay compact JSON.
+/// The opaque bytes a group's state machine interprets: a byte string in CBOR (the store),
+/// base64 text in JSON (RPC bodies).
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Bytes(pub Vec<u8>);
 
@@ -25,17 +25,42 @@ impl fmt::Debug for Bytes {
 
 impl Serialize for Bytes {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&STANDARD.encode(&self.0))
+        if serializer.is_human_readable() {
+            serializer.serialize_str(&STANDARD.encode(&self.0))
+        } else {
+            serializer.serialize_bytes(&self.0)
+        }
     }
 }
 
 impl<'de> Deserialize<'de> for Bytes {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        STANDARD
-            .decode(s.as_bytes())
-            .map(Bytes)
-            .map_err(serde::de::Error::custom)
+        // Either form, whatever the format says: serde reads a field of an internally
+        // tagged enum from a buffer that calls itself human-readable whatever it holds.
+        deserializer.deserialize_any(BytesVisitor)
+    }
+}
+
+/// [`Bytes`] from base64 text (JSON) or a byte string (CBOR).
+struct BytesVisitor;
+
+impl serde::de::Visitor<'_> for BytesVisitor {
+    type Value = Bytes;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("base64 text or a byte string")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Bytes, E> {
+        STANDARD.decode(v.as_bytes()).map(Bytes).map_err(E::custom)
+    }
+
+    fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Bytes, E> {
+        Ok(Bytes(v.to_vec()))
+    }
+
+    fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> Result<Bytes, E> {
+        Ok(Bytes(v))
     }
 }
 

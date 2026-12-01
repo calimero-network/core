@@ -38,6 +38,7 @@ import { passkeyConfirm, type PasskeyConfirmOptions } from '../runtime/passkey.j
 import { exportFile, exportFileTo, type ExportedFile, type FileSink } from './files.js';
 import { signRecovery } from './recovery-key.js';
 import { Updates } from './updates.js';
+import { ViewWatches, type WatchHandle, type WatchHost, type WatchViewOptions } from './watches.js';
 import { verifyAppCluster, verifyPipelineReceipt, type AttestedCluster, type PipelineReceipt, type ReceiptAnswer } from './receipts.js';
 import {
   CONSENT_STORAGE_KEY,
@@ -328,6 +329,12 @@ export interface CalimeroClientOptions {
    * token 7 days rather than 30.
    */
   holder?: SessionHolder;
+  /**
+   * Send an app's calls to its leader once a node named it, when that answers faster than
+   * through the node in use, which forwards them; the leader is attested under `policy` first.
+   * Views always go to the node in use. Default `false`.
+   */
+  followLeaders?: boolean;
 }
 
 /** How {@link CalimeroClient.connect} reaches a Calimero Cloud cluster by name. */
@@ -357,6 +364,8 @@ export interface CalimeroConnectOptions {
   random?: () => number;
   /** The device key sessions are bound to ({@link CalimeroClientOptions.holder}). */
   holder?: SessionHolder;
+  /** Send calls to the app's leader while that is faster ({@link CalimeroClientOptions.followLeaders}). */
+  followLeaders?: boolean;
 }
 
 /**
@@ -390,6 +399,8 @@ export interface ConnectHereOptions {
   random?: () => number;
   /** The device key sessions are bound to ({@link CalimeroClientOptions.holder}). */
   holder?: SessionHolder;
+  /** Send calls to the app's leader while that is faster ({@link CalimeroClientOptions.followLeaders}). */
+  followLeaders?: boolean;
 }
 
 /** The manifest of the frontend at `origin`, or `null` when that origin serves none (or answers anything else). */
@@ -465,6 +476,12 @@ export class CalimeroClient {
   readonly updates: Updates;
 
   /**
+   * Live views: every app's watch stream, shared by {@link watchView}; `state(app)` and
+   * `onState(listener)` tell how each stream's connection stands.
+   */
+  readonly watches: ViewWatches;
+
+  /**
    * A client for the Calimero Cloud cluster named `cluster`: its node list read
    * from the public node directory, those in `zone` first, each group in
    * weighted-random order. The directory only picks which nodes to try: each is
@@ -511,7 +528,7 @@ export class CalimeroClient {
     const { retry } = options;
     if (manifest) {
       const [baseUrl, ...nodes] = manifest.api;
-      const client = new CalimeroClient({ baseUrl, nodes, policy: options.policy, fetch: options.fetch, retry, holder: options.holder }, challenges);
+      const client = new CalimeroClient({ baseUrl, nodes, policy: options.policy, fetch: options.fetch, retry, holder: options.holder, followLeaders: options.followLeaders }, challenges);
       client.placement = { cluster: manifest.cluster, deployment: fromPage ?? manifest.deployment ?? null };
       return client;
     }
@@ -526,12 +543,12 @@ export class CalimeroClient {
       );
     }
     if ('baseUrl' in fallback) {
-      const client = new CalimeroClient({ ...fallback, policy: options.policy, fetch: options.fetch, retry, holder: options.holder }, challenges);
+      const client = new CalimeroClient({ ...fallback, policy: options.policy, fetch: options.fetch, retry, holder: options.holder, followLeaders: options.followLeaders }, challenges);
       client.placement = { deployment: fromPage };
       return client;
     }
     const client = await CalimeroClient.connect(
-      { ...fallback, policy: options.policy, fetch: options.fetch, retry, random: options.random, holder: options.holder },
+      { ...fallback, policy: options.policy, fetch: options.fetch, retry, random: options.random, holder: options.holder, followLeaders: options.followLeaders },
       challenges,
     );
     client.placement = { cluster: fallback.cluster, deployment: fromPage };
@@ -573,6 +590,7 @@ export class CalimeroClient {
     this.packages = routes.packages;
     this.deployments = routes.deployments;
     this.updates = new Updates(this);
+    this.watches = new ViewWatches(this as unknown as WatchHost);
   }
 
   /** A generated method's answer, as the type this class has always answered. */
@@ -1024,6 +1042,16 @@ export class CalimeroClient {
   /** Committed events from index `from`, then live, until `signal` aborts. */
   events(app: string, from = 0, signal?: AbortSignal): AsyncGenerator<NodeEvent> {
     return this.transport.events(routePath('apps/{app}/events', { app }), { query: { from }, signal });
+  }
+
+  /**
+   * Watches view `view` of `app` (one marked `#[app::view(subscribable)]`): `onAnswer` gets
+   * its answer at once, then each time what it read changes, at most once per `intervalMs`,
+   * until `close()` or `signal`. Every watch of an app shares one stream, which reconnects
+   * and re-adds its watches on its own.
+   */
+  watchView<T = unknown>(app: string, view: string, args: unknown, options: WatchViewOptions<T>): WatchHandle {
+    return this.watches.watch<T>(app, view, args, options);
   }
 
   // ---------------------------------------------------------------- presence

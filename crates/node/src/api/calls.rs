@@ -188,7 +188,12 @@ async fn component_intents(
         }
         other => other?,
     };
-    Ok(component_answer(node, &app_id, &p, applied))
+    // A call (never a view, which a replica answers itself) names the app's leader.
+    Ok(with_leader_hint(
+        node,
+        app,
+        component_answer(node, &app_id, &p, applied),
+    ))
 }
 
 /// A confirm method's call under a consent already verified (an API key's
@@ -310,11 +315,24 @@ async fn views(
 pub(super) struct EventsQuery {
     #[serde(default)]
     from: u64,
+    /// A watch stream (`api::watches`) instead of the app's events.
+    #[serde(default)]
+    watch: bool,
+    /// The watch stream to resume.
+    #[serde(default)]
+    stream: Option<String>,
+    /// The index of the last notice seen, for a client that cannot set `Last-Event-ID`.
+    #[serde(default)]
+    last: Option<u64>,
 }
 
 /// A slot for one event or presence stream of `p` on `app_id`, released when the stream
 /// drops. A caller without an account counts toward the app's and the node's shares only.
-fn stream_slot(node: &Node, p: &Principal, app_id: &str) -> Result<StreamSlot, ApiError> {
+pub(super) fn stream_slot(
+    node: &Node,
+    p: &Principal,
+    app_id: &str,
+) -> Result<StreamSlot, ApiError> {
     node.event_streams
         .take(p.caller.account(), app_id)
         .map_err(|full| {
@@ -344,6 +362,13 @@ async fn events(
     let p = gate(&node, &headers, &app, "*", false).await?;
     let subscriber = p.caller.account().map(str::to_owned);
     let slot = stream_slot(&node, &p, &app_id)?;
+    if q.watch {
+        let last = q
+            .last
+            .or_else(|| super::watches::last_event_index(&headers));
+        return super::watches::watch_events(&node, &app, &p, q.stream.as_deref(), last, slot)
+            .await;
+    }
     if let Some(stream) = local_events(
         &node,
         &app_id,
@@ -704,6 +729,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/apps/{app}/intents", post(intents))
         .route("/apps/{app}/views", post(views))
         .route("/apps/{app}/events", get(events))
+        .route("/apps/{app}/actions/{id}/stream", get(actions::stream))
 }
 
 /// An event a call emitted that the caller is in the audience of: its kind and data (the

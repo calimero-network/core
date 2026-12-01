@@ -6,37 +6,39 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-T = TypeVar("T", bound="PipelineRunViewInputFilesAdditionalProperty")
+T = TypeVar("T", bound="WatchAdded")
 
 
 @_attrs_define
-class PipelineRunViewInputFilesAdditionalProperty:
-    """
-    Attributes:
-        id (str):
-        size (int):
-        sha256 (str):
+class WatchAdded:
+    """`POST /apps/{app}/watches`: the watch's id, which the stream's frames name, the app's last entry in the state the
+    view read (a `last` to resume from) and the view's answer.
+
+        Attributes:
+            sub (str):
+            index (int):
+            answer (Any): Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     """
 
-    id: str
-    size: int
-    sha256: str
+    sub: str
+    index: int
+    answer: Any
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        id = self.id
+        sub = self.sub
 
-        size = self.size
+        index = self.index
 
-        sha256 = self.sha256
+        answer = self.answer
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "id": id,
-                "size": size,
-                "sha256": sha256,
+                "sub": sub,
+                "index": index,
+                "answer": answer,
             }
         )
 
@@ -45,20 +47,20 @@ class PipelineRunViewInputFilesAdditionalProperty:
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         d = dict(src_dict)
-        id = d.pop("id")
+        sub = d.pop("sub")
 
-        size = d.pop("size")
+        index = d.pop("index")
 
-        sha256 = d.pop("sha256")
+        answer = d.pop("answer")
 
-        pipeline_run_view_input_files_additional_property = cls(
-            id=id,
-            size=size,
-            sha256=sha256,
+        watch_added = cls(
+            sub=sub,
+            index=index,
+            answer=answer,
         )
 
-        pipeline_run_view_input_files_additional_property.additional_properties = d
-        return pipeline_run_view_input_files_additional_property
+        watch_added.additional_properties = d
+        return watch_added
 
     @property
     def additional_keys(self) -> list[str]:

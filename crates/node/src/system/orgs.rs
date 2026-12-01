@@ -490,6 +490,18 @@ const TEAM_NOT_FOUND: Rejection = Rejection::new(RejectionKind::NotFound, "no su
 /// What [`apply`] refuses of `cmd` for its actor's authority, judged read-only
 /// before it is proposed ([`super::prejudge`]). A refusal names the
 /// organization (or team) missing to an actor who cannot see it.
+/// The organization and actor of a command only a role in that organization may make (the
+/// commands [`prejudge`] judges): `None` for any other.
+pub(super) fn role_bound(cmd: &SystemCmd) -> Option<(&str, &str)> {
+    match cmd {
+        SystemCmd::SetOrgMetadata { org, actor, .. }
+        | SystemCmd::SetMemberMetadata { org, actor, .. }
+        | SystemCmd::CreateTeam { org, actor, .. }
+        | SystemCmd::UpdateTeam { org, actor, .. } => Some((org, actor)),
+        _ => None,
+    }
+}
+
 pub(super) fn prejudge(s: &SystemState, cmd: &SystemCmd) -> Result<(), Rejection> {
     let (org, team, actor, judged) = match cmd {
         SystemCmd::SetOrgMetadata {

@@ -13,16 +13,15 @@ use calimero_identity::testing::SoftAuthenticator;
 use reqwest::Method;
 use serde_json::{json, Value};
 
-use crate::component_cluster::{eventually, mpk_declaring};
+use crate::component_cluster::{eventually, mpk_bound, mpk_declaring};
 use crate::consent_page::{origin, Page};
 use crate::harness::{home_org, kv_wasm, signed_up, typed, wire, Cluster, ORIGIN};
 
 pub(crate) const PREFIX: &str = "https://echo.outbound.test/v1/";
 pub(crate) const PACKAGE: &str = "com.calimero.v2-kv";
 
-/// A cluster whose operator allows the echo host, and Alice with a release of [`PACKAGE`]
-/// that declares it, installed for her organization.
-async fn outbound_cluster() -> (Cluster, Client, SoftAuthenticator) {
+/// The operator's outbound service: the echo host allowed, and the fixture's secret bound to it.
+fn echo_service() -> Option<std::sync::Arc<calimero_outbound::OutboundService>> {
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
     let signer = calimero_bundle::derive_signer_id_did_key(publisher.verifying_key().as_bytes());
     let settings = calimero_outbound::OutboundSettings {
@@ -45,14 +44,36 @@ async fn outbound_cluster() -> (Cluster, Client, SoftAuthenticator) {
         }),
         ..calimero_outbound::OutboundSettings::default()
     };
-    let service = calimero_outbound::OutboundService::from_settings(&settings).unwrap();
+    calimero_outbound::OutboundService::from_settings(&settings).unwrap()
+}
+
+/// A cluster whose operator allows the echo host, and Alice with a release of [`PACKAGE`]
+/// that declares it, installed for her organization.
+async fn outbound_cluster() -> (Cluster, Client, SoftAuthenticator) {
+    outbound_cluster_binding(None).await
+}
+
+/// [`outbound_cluster`], its release binding the key as `secrets` say.
+async fn outbound_cluster_binding(
+    secrets: Option<std::collections::BTreeMap<String, calimero_bundle::BundleSecret>>,
+) -> (Cluster, Client, SoftAuthenticator) {
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let service = echo_service();
     let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
     let (alice, pk) = signed_up(&c, 0, "alice").await;
     let org = home_org(&alice).await;
     let _ = alice
         .packages()
         .upload(
-            mpk_declaring(PACKAGE, "0.1.0", &kv_wasm(), &publisher, &[PREFIX]),
+            mpk_bound(
+                PACKAGE,
+                "0.1.0",
+                &kv_wasm(),
+                &publisher,
+                &[PREFIX],
+                secrets,
+                Value::Null,
+            ),
             Some(&org),
         )
         .await
@@ -63,7 +84,14 @@ async fn outbound_cluster() -> (Cluster, Client, SoftAuthenticator) {
 /// [`outbound_cluster`] with Alice's instance of the release, its key set, with the prefix
 /// approved by her organization.
 pub(crate) async fn approved_app() -> (Cluster, Client, SoftAuthenticator, String, String) {
-    let (c, alice, mut pk) = outbound_cluster().await;
+    approved_app_binding(None).await
+}
+
+/// [`approved_app`], its release binding the key as `secrets` say.
+pub(crate) async fn approved_app_binding(
+    secrets: Option<std::collections::BTreeMap<String, calimero_bundle::BundleSecret>>,
+) -> (Cluster, Client, SoftAuthenticator, String, String) {
+    let (c, alice, mut pk) = outbound_cluster_binding(secrets).await;
     let org = home_org(&alice).await;
     let app = alice
         .apps()
@@ -88,6 +116,77 @@ pub(crate) async fn approved_app() -> (Cluster, Client, SoftAuthenticator, Strin
         .await
         .unwrap();
     (c, alice, pk, org, app)
+}
+
+/// Alice's instance of the fixture on `c`: from a release declaring `prefixes`, or from a
+/// bare bundle no release signed when that is `None`. Nothing is approved.
+async fn unapproved_app(c: &Cluster, prefixes: Option<&[&str]>) -> (Client, String) {
+    let (alice, _pk) = signed_up(c, 0, "alice").await;
+    let created = match prefixes {
+        Some(prefixes) => {
+            let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+            let org = home_org(&alice).await;
+            let _ = alice
+                .packages()
+                .upload(
+                    mpk_declaring(PACKAGE, "0.1.0", &kv_wasm(), &publisher, prefixes),
+                    Some(&org),
+                )
+                .await
+                .unwrap();
+            json!({ "name": "kv", "package": PACKAGE, "org": org })
+        }
+        None => {
+            let bundle = alice
+                .packages()
+                .bundle_put(kv_wasm())
+                .await
+                .map(|b| b.hash)
+                .unwrap();
+            json!({ "name": "kv", "bundle": bundle })
+        }
+    };
+    let app = alice.apps().create(typed(created)).await.map(wire).unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (alice, app)
+}
+
+/// What the app's action reads when its request is refused for want of a gate: the plain
+/// reason, not the host's error type around it.
+fn assert_plain_reason(refused: &str, reason: &str) {
+    assert!(refused.contains(reason), "{refused}");
+    assert!(!refused.contains("InternalError"), "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_is_told_when_the_operator_has_not_turned_outbound_on() {
+    let c = Cluster::start(3).await;
+    let (alice, app) = unapproved_app(&c, Some(&[PREFIX])).await;
+    let refused = enrich(&alice, &app, "acme").await.unwrap_err();
+    assert_plain_reason(
+        &refused,
+        "this node's operator has not turned on outbound requests",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_is_told_when_it_runs_no_signed_release() {
+    let service = echo_service();
+    let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
+    let (alice, app) = unapproved_app(&c, None).await;
+    let refused = enrich(&alice, &app, "acme").await.unwrap_err();
+    assert_plain_reason(&refused, "this app runs no signed release");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_is_told_when_its_release_declares_no_outbound_prefix() {
+    let service = echo_service();
+    let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
+    let (alice, app) = unapproved_app(&c, Some(&[])).await;
+    let refused = enrich(&alice, &app, "acme").await.unwrap_err();
+    assert_plain_reason(&refused, "its signed release declares no outbound prefix");
 }
 
 /// Run the app's `enrich` action for `key` (set to `value` first): `Ok` with what the echo
@@ -312,10 +411,7 @@ async fn egress_off_refuses_an_approved_host_whatever_the_approval() {
 
     // The same approved request is refused now, on every replica the action may run on.
     let refused = enrich(&alice, &app, "beta").await.unwrap_err();
-    assert!(
-        refused.contains("EgressOff: its organization turned egress off"),
-        "{refused}"
-    );
+    assert_plain_reason(&refused, "EgressOff: its organization turned egress off");
 
     // The approval is still recorded, and stays overridden; a new one is refused.
     let o = get(&alice, &format!("orgs/{org}")).await;
@@ -381,10 +477,7 @@ async fn an_instances_egress_is_turned_off_and_back_on_only_on_the_page() {
         (Some(app.as_str()), &json!(false))
     );
     let refused = enrich(&alice, &app, "acme").await.unwrap_err();
-    assert!(
-        refused.contains("EgressOff: the instance turned egress off"),
-        "{refused}"
-    );
+    assert_plain_reason(&refused, "EgressOff: the instance turned egress off");
     let card = get(&alice, &format!("apps/{app}/egress")).await;
     assert_eq!(
         (&card["egress"], &card["offBy"]),

@@ -4,11 +4,17 @@ One exchange with [NEAR AI Cloud](https://cloud-api.near.ai)'s chat completions 
 
 ```rust
 pub fn chat(ctx: &mut ActionCtx, request: &Prompt) -> Result<Answer, Error>
+pub fn chat_streamed(ctx: &mut ActionCtx, request: &Prompt) -> Result<Answer, Error>
 ```
 
 `chat` posts the prompt to `https://cloud-api.near.ai/v1/chat/completions` with `content-type: application/json` and an `idempotency-key` hashed from the app, the action and the request body: the same on every retry of the action, different across apps and prompts.
 It never sends a key: the node attaches the instance's `NEAR_AI_API_KEY` through the manifest's credential binding, and the app never sees it.
 What an app keeps, who may ask and how much stay the app's own.
+
+`chat_streamed` asks NEAR AI for the answer streamed (`"stream": true`, with its usage last) and the node to read it as server-sent events (`calimero-stream: sse`).
+The binding declares where each event carries the text (`stream.text`, `/choices/0/delta/content`), so the node redacts the key from it across events; this crate reads the events into the same `Answer`, tool calls by index included.
+An error NEAR AI sends mid-stream comes back as `Status` (429 for `rate_limit_exceeded`, 400 for `invalid_request_error`, else 502), and a stream cut short as `Unusable`.
+It needs a cluster at 1.0.0-rc.40 or later.
 
 ## Add it to an app
 
@@ -27,7 +33,7 @@ List it in the app's `Cargo.toml`, and `meroctl app pack` signs the connector's 
 connectors = ["calimero-connector-nearai"]
 ```
 
-The connector declares them in its own `Cargo.toml`: the endpoint `https://cloud-api.near.ai/v1/chat/completions`, and `NEAR_AI_API_KEY` sent as `authorization: Bearer <key>` on it.
+The connector declares them in its own `Cargo.toml`: the endpoint `https://cloud-api.near.ai/v1/chat/completions`, and `NEAR_AI_API_KEY` sent as `authorization: Bearer <key>` on it, with where a streamed answer carries its text.
 `pack` prints both as it adds them.
 
 ## Call it from an action

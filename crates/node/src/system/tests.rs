@@ -578,7 +578,7 @@ fn moving_a_team_to_the_top_survives_the_log() {
         close_drops_below: true,
     };
     let round = |cmd: &SystemCmd| -> SystemCmd {
-        serde_json::from_slice(&serde_json::to_vec(cmd).unwrap()).unwrap()
+        crate::system::decode_cmd(&crate::system::encode_cmd(cmd).unwrap()).unwrap()
     };
     assert!(matches!(
         round(&update(Some(None))),
@@ -1286,6 +1286,7 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
             installers: BTreeSet::new(),
             upgrades: UpgradeAuthority::Owner,
             lineage: calimero_bundle::Lineage::Free,
+            frontend_connect: Vec::new(),
             min_runtime_version: None,
             instance_org: None,
             guests: None,
@@ -1398,6 +1399,7 @@ fn a_compute_release_is_charged_each_parts_own_size() {
             installers: BTreeSet::new(),
             upgrades: UpgradeAuthority::Owner,
             lineage: calimero_bundle::Lineage::Free,
+            frontend_connect: Vec::new(),
             min_runtime_version: None,
             instance_org: None,
             guests: None,
@@ -1445,6 +1447,7 @@ fn a_release_whose_compute_component_an_app_still_uses_is_not_uninstalled() {
             installers: BTreeSet::new(),
             upgrades: UpgradeAuthority::Owner,
             lineage: calimero_bundle::Lineage::Free,
+            frontend_connect: Vec::new(),
             min_runtime_version: None,
             instance_org: None,
             guests: None,

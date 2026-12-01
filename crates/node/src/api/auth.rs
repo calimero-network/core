@@ -1342,6 +1342,7 @@ async fn sessions_list(
     let account = p.account()?;
     let current = p.session.as_ref().map(|c| c.session.clone());
     let now = now_secs();
+    let _caught_up = node.sessions_fresh().await;
     // With sessions sharded, an account's sessions spread over every session
     // group: listed from each, root's (unsharded) ones too.
     let mut sessions = node.sys(|s| account_sessions(s, &account, current.as_deref(), now));
@@ -2385,6 +2386,8 @@ mod tests {
             allow_apps: Vec::new(),
             action_only: false,
             compute_result: false,
+            subscribable: false,
+            watch_interval: None,
         }
     }
 

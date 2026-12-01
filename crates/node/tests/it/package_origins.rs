@@ -80,6 +80,7 @@ fn release_with(package: &str, version: &str, frontend: &[(&str, &[u8])]) -> Vec
         frontend: (!frontend.is_empty()).then(|| calimero_bundle::BundleFrontend {
             entry: frontend[0].0.to_owned(),
             files: frontend.iter().map(|(p, b)| artifact(p, b)).collect(),
+            connect: Vec::new(),
         }),
         frontend_aliases: Vec::new(),
         upgrades: None,
@@ -252,7 +253,7 @@ async fn a_registered_origin_signs_people_in_to_its_package_only() {
     let (_index, out) = leader
         .node
         .system
-        .write(serde_json::to_vec(&forged).unwrap())
+        .write(calimero_node::stored::entry(&forged).unwrap())
         .await
         .unwrap();
     let refused = calimero_node::system::output(&out).unwrap_err();

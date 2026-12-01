@@ -666,7 +666,7 @@ impl Db {
         value: &T,
     ) -> eyre::Result<()> {
         let key = meta_key(group, name);
-        let plain = serde_json::to_vec(value)?;
+        let plain = calimero_cbor::to_vec(value)?;
         // The node's own rows (its format, its rollback counter) stay sealed: they open
         // only under its key, which is how a store opened under another key is refused.
         let value = if group == NODE_ROWS {
@@ -709,7 +709,7 @@ impl Db {
         } else {
             stored
         };
-        Ok(Some(serde_json::from_slice(&plain)?))
+        Ok(Some(calimero_cbor::from_slice(&plain)?))
     }
 
     /// Store a blob (content kept outside every log, e.g. a WASM bundle).
@@ -776,7 +776,7 @@ impl Db {
             tx.raw_put(
                 Column::Log,
                 log_key(group, e.log_id.index),
-                serde_json::to_vec(e)?,
+                calimero_cbor::to_vec_in_order(e)?,
             );
         }
         self.synced_write(group, &tx)
@@ -789,7 +789,7 @@ impl Db {
             if k > end.as_slice() {
                 return Ok(false);
             }
-            out.push(serde_json::from_slice(v)?);
+            out.push(calimero_cbor::from_slice(v)?);
             Ok(true)
         })?;
         Ok(out)
@@ -809,7 +809,7 @@ impl Db {
                 return Ok(None);
             }
             let v = it.value().unwrap_or_default();
-            return Ok(Some(serde_json::from_slice(v)?));
+            return Ok(Some(calimero_cbor::from_slice(v)?));
         }
         it.status()?;
         Ok(None)

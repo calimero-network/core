@@ -2408,9 +2408,9 @@ async fn oversized_entry_is_host_denied() {
     assert_eq!(e.code(), Some("APP_ERROR"), "{e}");
     assert_eq!(e.details().unwrap()["code"], "RunLimit", "{e}");
     assert_eq!(e.details().unwrap()["fields"]["limit"], "bytes", "{e}");
-    // One value of 900 KiB: within the run's 1 MiB, but its entry (base64) is over the
-    // log's cap, so the node logs the run as a `HostDenied` trap.
-    let e = alice
+    // One value of 900 KiB: within the run's 1 MiB, and its entry within the log's cap too,
+    // since the entry carries the bytes as they are (CBOR): it commits.
+    let _ok = alice
         .apps()
         .call(
             &app,
@@ -2420,9 +2420,7 @@ async fn oversized_entry_is_host_denied() {
             None,
         )
         .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("TRAP"), "{e}");
-    assert_eq!(e.details().unwrap()["kind"], "HostDenied", "{e}");
+        .unwrap();
     // The write after the run's 10,000th: the typed `RunLimit` with its number.
     let e = alice
         .apps()
@@ -2452,7 +2450,8 @@ async fn oversized_entry_is_host_denied() {
         )
         .await
         .unwrap();
-    assert_eq!(v.result, json!(1));
+    // "a" and the 900 KiB value.
+    assert_eq!(v.result, json!(2));
     let _r = alice
         .apps()
         .call(
@@ -3522,7 +3521,10 @@ async fn large_args_whose_entry_overflows_are_host_denied() {
         .call(
             &app,
             "put",
-            Some(json!({ "key": "big", "value": "x".repeat(450 * 1024) })),
+            // The argument and the write it makes, each just under the 512 KiB arguments
+            // cap: within every limit, but together (with the entry's own fields) over its
+            // 1 MiB.
+            Some(json!({ "key": "big", "value": "x".repeat(524_200) })),
             None,
             None,
         )
@@ -4229,14 +4231,13 @@ async fn the_abi_gate_reads_the_bundle_the_app_runs() {
     let g = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
     let _p = g
         .propose(|m, _| {
-            calimero_log::Proposal::Append(
-                serde_json::to_vec(&calimero_node::component::ComponentCmd::Upgrade {
+            calimero_log::Proposal::Append(calimero_node::component::encode_entry(
+                &calimero_node::component::ComponentCmd::Upgrade {
                     bundle: kv.clone(),
                     compute_bundle: None,
                     base_index: m.state.last_index,
-                })
-                .unwrap(),
-            )
+                },
+            ))
         })
         .await
         .unwrap();
@@ -4717,7 +4718,7 @@ async fn a_logged_run_waiting_in_a_host_call_holds_up_no_apply_or_read_of_its_ap
             let g = Arc::clone(&g);
             tokio::spawn(async move {
                 let at = std::time::Instant::now();
-                let entry = calimero_node::component::entry_json(
+                let entry = calimero_node::component::encode_entry(
                     &calimero_node::component::ComponentCmd::Barrier,
                 );
                 g.write(entry).await.unwrap();
@@ -4812,8 +4813,9 @@ async fn a_call_whose_app_moved_on_while_it_ran_runs_again_and_answers_once() {
     };
     let barrier = async {
         tokio::time::sleep(WALL / 2).await;
-        let entry =
-            calimero_node::component::entry_json(&calimero_node::component::ComponentCmd::Barrier);
+        let entry = calimero_node::component::encode_entry(
+            &calimero_node::component::ComponentCmd::Barrier,
+        );
         g.write(entry).await.unwrap();
     };
     let (busy, answer, ()) = tokio::join!(busy, call, barrier);
@@ -6191,7 +6193,7 @@ fn mpk_full(
 
 /// [`mpk_declaring`], also binding `secrets` and declaring `uses` (the manifest's JSON for
 /// it) in the signed manifest.
-fn mpk_bound(
+pub(crate) fn mpk_bound(
     package: &str,
     version: &str,
     wasm: &[u8],
@@ -9554,14 +9556,13 @@ async fn a_confirm_method_a_stale_front_missed_still_asks_for_a_passkey() {
     let g = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
     let _p = g
         .propose(|m, _| {
-            calimero_log::Proposal::Append(
-                serde_json::to_vec(&calimero_node::component::ComponentCmd::Upgrade {
+            calimero_log::Proposal::Append(calimero_node::component::encode_entry(
+                &calimero_node::component::ComponentCmd::Upgrade {
                     bundle: kv.clone(),
                     compute_bundle: None,
                     base_index: m.state.last_index,
-                })
-                .unwrap(),
-            )
+                },
+            ))
         })
         .await
         .unwrap();

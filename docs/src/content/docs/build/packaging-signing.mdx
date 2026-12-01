@@ -287,6 +287,9 @@ detail.
    this release (`409 CLUSTER_NOT_UPGRADED`). `meroctl package pipelines PACKAGE`
    prints what a version registered.
 
+   A release may ship only pipelines: `meroctl app pack --pipeline daily.yaml` with no `--wasm`, `--compute` or DIR.
+   It has no `self` module, so every step names a module (`MISSING_MODULE` otherwise), and its apps only run those pipelines.
+
 4. **Install it.**
 
    A real cluster installs releases from its operator's registry
@@ -333,6 +336,7 @@ header = "authorization"
 format = "Bearer {}"
 description = "NEAR AI Cloud API key"
 required = true
+stream = { text = "/choices/0/delta/content" }
 ```
 
 An app that depends on it opts in by name:

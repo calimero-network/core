@@ -57,6 +57,7 @@ pub use component::ComputeLimits;
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
 
+use component::NoOutbound;
 pub use component::{
     app_refusal, args_bytes, args_too_large, due_slot, timeout_error, Clock, BAD_BUNDLE, JOB_POLL,
     MAX_ARGS_BYTES, NOT_REACHED, TIMER_POLL, USAGE_REFRESH,
@@ -787,6 +788,10 @@ pub struct Node {
     pub runs_kick: Arc<tokio::sync::Notify>,
     /// Event and presence streams this node is serving, in total, by account and by app.
     pub event_streams: std::sync::Arc<crate::event_streams::EventStreams>,
+    /// The view watches of the streams this node serves.
+    pub watches: crate::watch::Watches,
+    /// The live text of the actions this node runs, for their starters to watch.
+    pub action_streams: Arc<crate::action_streams::ActionStreams>,
     /// Pipeline run event streams open on this node, by app.
     pub pipeline_subscribers: Mutex<HashMap<String, usize>>,
     /// Every app's ephemeral presence, in memory only.
@@ -1115,6 +1120,18 @@ pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
 /// connection at 30 s, so the caller saw a dropped request and not the reason.
 pub const SYSTEM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// `503` unless a freshness round (`sys_fresh`, `org_fresh`, ...) caught the replica up: a
+/// decision made on a replica that lags may be one the cluster already reversed.
+pub(crate) fn require_caught_up(fresh: bool) -> Result<(), ApiError> {
+    if fresh {
+        Ok(())
+    } else {
+        Err(ApiError::unavailable(
+            "this node could not catch up with the cluster; try again",
+        ))
+    }
+}
+
 /// How long a session revocation a session group did not take is tried again in the
 /// background (`Node::revoke_sessions_everywhere`).
 pub const REVOKE_RETRY_FOR: Duration = Duration::from_secs(300);
@@ -1351,7 +1368,7 @@ impl Node {
         let compiler = compiler.for_node(&config.public_url);
         let sign_up_limit = crate::api::SignUpLimit::new(config.sign_ups_per_minute);
         let app_read_lease = config.app_read_lease;
-        info!(lease = ?app_read_lease, own_clock_tsc = trusted_clock(), "app groups' read lease (None: auto)");
+        info!(lease = ?app_read_lease, own_clock_tsc = trusted_clock(&config.public_url), "app groups' read lease (None: auto)");
         let node = Arc::new(Self {
             cluster_secret: cluster_secret(&cluster_key, &config.cluster),
             cluster_key,
@@ -1413,6 +1430,8 @@ impl Node {
             http,
             challenges: Mutex::new(crate::api::Ceremonies::default()),
             event_streams: std::sync::Arc::default(),
+            watches: crate::watch::Watches::default(),
+            action_streams: Arc::default(),
             pipeline_subscribers: Mutex::new(HashMap::new()),
             presence: crate::presence::Presence::default(),
             frontends: crate::app_host::FrontendCache::default(),
@@ -2021,6 +2040,22 @@ impl Node {
         }
     }
 
+    /// Bring root and every session group this node hosts up to its committed
+    /// state (leased rounds, as every freshness call): what an account's session
+    /// list reads. `false` when any could not be reached.
+    pub(crate) async fn sessions_fresh(&self) -> bool {
+        let groups: Vec<u32> = self
+            .hosted_sessions_by_shard()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        let (root, sessions) = tokio::join!(
+            self.sys_fresh(),
+            futures_util::future::join_all(groups.into_iter().map(|k| self.session_group_fresh(k))),
+        );
+        root && sessions.into_iter().all(|fresh| fresh)
+    }
+
     /// Bring session `session`'s state up to its group's committed state
     /// ([`Node::sys_fresh`] for root).
     pub(crate) async fn session_fresh(&self, session: &str) -> bool {
@@ -2133,6 +2168,12 @@ impl Node {
     /// True at once for an organization root names no tenant group for (root holds it).
     /// Regression: `a_member_removed_from_the_org_does_not_reach_its_app_on_a_follower_behind`.
     pub(crate) async fn org_fresh(&self, org: &str) -> bool {
+        self.org_fresh_with(org, self.config.sys_read_lease).await
+    }
+
+    /// [`Node::org_fresh`] with a read-index lease of `lease` (zero: a round begun after the
+    /// call).
+    async fn org_fresh_with(&self, org: &str, lease: Duration) -> bool {
         if !self.sys(|s| s.tenant_groups.contains_key(org)) {
             return true;
         }
@@ -2143,8 +2184,19 @@ impl Node {
             let deadline = tokio::time::Instant::now() + self.config.read_wait;
             self.await_tenant_ready(&org.to_owned(), deadline).await;
         }
-        self.tenant_fresh_with(org, self.config.sys_read_lease)
-            .await
+        self.tenant_fresh_with(org, lease).await
+    }
+
+    /// Root, and organization `org`'s tenant group when given, as of rounds begun after the
+    /// call (no lease), or `503`: for a decision that fails open on a replica that lags (an
+    /// organization it lacks reads as unrestricted) and must not rest on an older round.
+    pub(crate) async fn require_fresh(&self, org: Option<&str>) -> Result<(), ApiError> {
+        let root = self.sys_fresh_with(Duration::ZERO).await.1;
+        let tenant = match org {
+            Some(org) => self.org_fresh_with(org, Duration::ZERO).await,
+            None => true,
+        };
+        require_caught_up(root && tenant)
     }
 
     /// [`Node::sys_fresh_from`] and [`Node::org_fresh`] together: a request about
@@ -2644,6 +2696,15 @@ impl Node {
             .sum()
     }
 
+    /// Test hook: the last entry of organization `org`'s tenant group's log on this node
+    /// (`None` when this node does not host it): where that organization's writes go.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn tenant_last_log(&self, org: &str) -> Option<u64> {
+        self.hosted_tenant(org)
+            .map(|g| g.status().last_log.unwrap_or(0))
+    }
+
     /// Test hook: the organization app `app` belongs to as organization
     /// `org`'s tenant group holds it on this node — `None` when this node does
     /// not host that tenant or the tenant does not hold the app.
@@ -2663,7 +2724,7 @@ impl Node {
         &self,
         bytes: Vec<u8>,
     ) -> Result<(u64, Vec<u8>), calimero_log::WriteError> {
-        let cmd = serde_json::from_slice::<SystemCmd>(&bytes).ok();
+        let cmd = crate::system::decode_cmd(&bytes).ok();
         let shard = cmd
             .as_ref()
             .map_or(crate::system::shard::ShardId::Root, |cmd| {
@@ -2765,6 +2826,14 @@ impl Node {
                 return Ok(false);
             }
         }
+        // A command only a role in the organization may make, from an actor who holds none
+        // there, is refused on the organization's own records before the tenant's replica of
+        // root is synced: that sync is a log entry, which a refused write must not cost.
+        if let crate::system::shard::ShardId::Tenant(org) = &routed {
+            if let Some(refusal) = self.refused_without_role(org, cmd).await {
+                return Err(rejected(refusal));
+            }
+        }
         let synced = !keeps_shards_in_step(cmd)
             && matches!(
                 routed,
@@ -2822,6 +2891,25 @@ impl Node {
         judge().map(|()| synced).map_err(rejected)
     }
 
+    /// [`crate::system::refused_without_role`] on organization `org`'s tenant group: judged on
+    /// this replica, and again once it applied a read index of the group begun after the call,
+    /// since a role granted through another node a moment ago may not have applied here yet.
+    /// `None` when the tenant lets it through, or this replica could not catch up (the command
+    /// then takes the usual path, and `apply` judges it).
+    async fn refused_without_role(
+        &self,
+        org: &str,
+        cmd: &SystemCmd,
+    ) -> Option<crate::system::Rejection> {
+        let g = self.hosted_tenant(org)?;
+        let judge = || g.read_local(|m, _| crate::system::refused_without_role(m, cmd));
+        judge()?;
+        if !self.tenant_group_fresh(org).await {
+            return None;
+        }
+        judge()
+    }
+
     /// [`Node::sys_write`] past the gate: only for `SetClusterVersion`, which
     /// the gate itself logs ([`Node::raise_cluster_version_once`] checks it on
     /// what every node supports).
@@ -2853,7 +2941,8 @@ impl Node {
         sync: bool,
         deadline: tokio::time::Instant,
     ) -> Result<Value, ApiError> {
-        let bytes = serde_json::to_vec(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
+        let bytes =
+            crate::system::encode_cmd(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
         let shard = self.shard_of(cmd);
         // A command bound for a tenant group must find it formed and seeded with
         // its org: an organization's first command can arrive before the node
@@ -3016,8 +3105,24 @@ impl Node {
         self.app_group(app.group).filter(|g| g.stopped().is_none())
     }
 
+    /// Where `app`'s calls may be sent: its leader's address, when this node is a replica that
+    /// does not lead the group and knows which node does. `None` when
+    /// this node leads, holds no replica, or knows no leader. The API answers it as
+    /// [`crate::api::LEADER_HEADER`], so a client sends its next request there instead of
+    /// paying this node's forward
+    /// ([Routing](https://calimero-network.github.io/core/protocol/write-path/)).
+    pub(crate) fn app_leader_hint(&self, app: &AppRecord) -> Option<String> {
+        let g = self.replica_group(app)?;
+        let status = g.status();
+        if status.is_leader {
+            return None;
+        }
+        let leader = status.leader.filter(|l| *l != self.config.node_id)?;
+        self.addr_of(leader)
+    }
+
     /// The address of a replica of `app` other than this node.
-    fn other_replica(&self, app: &AppRecord) -> Option<String> {
+    pub(crate) fn other_replica(&self, app: &AppRecord) -> Option<String> {
         self.sys(|s| {
             app.replicas
                 .iter()
@@ -3955,7 +4060,7 @@ impl Node {
     /// voter's clock: the leader's, which times the lease, and each follower's, which times its
     /// refusal to vote; one node on a host-set clock (`kvm-clock`) keeps leases off.
     fn clocks_trusted(&self) -> bool {
-        if !trusted_clock() {
+        if !trusted_clock(&self.config.public_url) {
             return false;
         }
         let me = self.config.node_id;
@@ -3974,6 +4079,11 @@ impl Node {
     /// source (`internal/clock`), all at once; one that does not answer counts as untrusted.
     async fn ask_clock_sources(&self) {
         let me = self.config.node_id;
+        #[cfg(feature = "testing")]
+        let every =
+            crate::testing::clock_ask_every(&self.config.public_url).unwrap_or(CLOCK_ASK_EVERY);
+        #[cfg(not(feature = "testing"))]
+        let every = CLOCK_ASK_EVERY;
         let now = tokio::time::Instant::now();
         let due: Vec<(NodeId, String)> = {
             let known = self
@@ -3987,7 +4097,7 @@ impl Node {
                     .filter(|(id, _)| {
                         known
                             .get(id)
-                            .is_none_or(|(_, at)| now.duration_since(*at) >= CLOCK_ASK_EVERY)
+                            .is_none_or(|(_, at)| now.duration_since(*at) >= every)
                     })
                     .map(|(id, n)| (*id, n.addr.clone()))
                     .collect()
@@ -4359,14 +4469,14 @@ impl Node {
                     app_groups_from: crate::system::shard::tenant_app_groups(group),
                     apps,
                 };
-                match serde_json::to_vec(&cmd) {
+                match crate::system::encode_cmd(&cmd) {
                     Ok(bytes) => {
                         if let Err(e) = g.write(bytes).await {
                             debug!(org = %org, group, error = %e, "tenant seed not yet written");
                         }
                     }
                     Err(e) => {
-                        let error_kind = crate::log_safe::serde(&e);
+                        let error_kind = crate::log_safe::cbor(&e);
                         warn!(org = %org, error_kind = %error_kind, "a tenant seed does not serialize");
                     }
                 }
@@ -4734,14 +4844,14 @@ impl Node {
     /// organization `org`'s tenant group `g`; a write that does not land is
     /// tried again on the next reconcile.
     async fn write_tenant(&self, g: &Group<SystemMachine>, org: &str, cmd: &SystemCmd) {
-        match serde_json::to_vec(cmd) {
+        match crate::system::encode_cmd(cmd) {
             Ok(bytes) => {
                 if let Err(e) = g.write(bytes).await {
                     debug!(org = %org, error = %e, "tenant write not yet made");
                 }
             }
             Err(e) => {
-                let error_kind = crate::log_safe::serde(&e);
+                let error_kind = crate::log_safe::cbor(&e);
                 warn!(org = %org, error_kind = %error_kind, "a tenant command does not serialize");
             }
         }
@@ -4825,9 +4935,9 @@ impl Node {
         Err(ApiError::unavailable("no peer holds the bundle"))
     }
 
-    /// The outbound client for a writing run of `app_id` on `bundle`: `None`
-    /// when the operator turned outbound off, or the bundle is no signed
-    /// release declaring a prefix. A declared prefix not approved for the app
+    /// The outbound client for a writing run of `app_id` on `bundle`, or why it has none:
+    /// the operator turned outbound off, the bundle is no signed release, or its release
+    /// declares no prefix. A declared prefix not approved for the app
     /// still gets a client, whose refusal (`AWAITING_APPROVAL`, `NOT_APPROVED`)
     /// the app can show. Every client asks the egress switch before each request
     /// (`SystemState::egress_off`) and refuses with `EGRESS_OFF` while it is off.
@@ -4839,8 +4949,13 @@ impl Node {
         sent: Arc<std::sync::atomic::AtomicU64>,
         own: &crate::component::InstanceSecrets,
         timeout: Duration,
-    ) -> Option<Arc<dyn calimero_outbound::OutboundHost>> {
-        let service = self.config.outbound.as_ref()?;
+        texts: Option<Arc<dyn calimero_outbound::TextSink>>,
+    ) -> Result<Arc<dyn calimero_outbound::OutboundHost>, NoOutbound> {
+        let service = self
+            .config
+            .outbound
+            .as_ref()
+            .ok_or(NoOutbound::NotEnabled)?;
         // The release the app runs, when its record names one for this bundle: releases may
         // share a WASM, and each declares its own prefixes and secrets. Else (a record from
         // before, or a run on a bundle the record has moved past) the bundle's release.
@@ -4848,50 +4963,56 @@ impl Node {
         let release = record
             .filter(|a| a.bundle == bundle)
             .and_then(|a| self.release_of_app(&a))
-            .or_else(|| self.release_of(bundle))?;
-        let (identity, approval) = self.sys(|s| {
-            let signer = s.packages.get(&release.at.package)?.signer_id.clone();
-            let approval = s.apps.get(app_id).and_then(|app| {
-                s.outbound_approval(app, &signer)
-                    .map(|a| calimero_outbound::Approval {
-                        prefixes: a.prefixes.clone(),
-                        reviewed: a.reviewed.clone(),
-                    })
-            });
-            Some((
-                calimero_outbound::AppIdentity {
-                    package: release.at.package.clone(),
-                    signer,
-                    // The credentials the release binds: the outbound gate attaches each
-                    // to its host's requests itself; a release binding none sends none.
-                    secrets: release.version.secrets.clone(),
-                    // The owner's own values, then the deployment's (read from this
-                    // node's system state at run time), for names the release still
-                    // binds; the deployment's only for a release of a package it
-                    // offers, whatever the record says the instance runs.
-                    own: crate::component::run_secrets(
-                        own,
-                        s.deployment_secrets_of(app_id, &release.at.package),
-                        &release.version.secrets,
-                    ),
-                },
+            .or_else(|| self.release_of(bundle))
+            .ok_or(NoOutbound::NoSignedRelease)?;
+        let (identity, approval) = self
+            .sys(|s| {
+                let signer = s.packages.get(&release.at.package)?.signer_id.clone();
+                let approval = s.apps.get(app_id).and_then(|app| {
+                    s.outbound_approval(app, &signer)
+                        .map(|a| calimero_outbound::Approval {
+                            prefixes: a.prefixes.clone(),
+                            reviewed: a.reviewed.clone(),
+                        })
+                });
+                Some((
+                    calimero_outbound::AppIdentity {
+                        package: release.at.package.clone(),
+                        signer,
+                        // The credentials the release binds: the outbound gate attaches each
+                        // to its host's requests itself; a release binding none sends none.
+                        secrets: release.version.secrets.clone(),
+                        // The owner's own values, then the deployment's (read from this
+                        // node's system state at run time), for names the release still
+                        // binds; the deployment's only for a release of a package it
+                        // offers, whatever the record says the instance runs.
+                        own: crate::component::run_secrets(
+                            own,
+                            s.deployment_secrets_of(app_id, &release.at.package),
+                            &release.version.secrets,
+                        ),
+                    },
+                    approval,
+                ))
+            })
+            .ok_or(NoOutbound::NoSignedRelease)?;
+        let gate = service
+            .for_run_counted(
+                identity,
+                release.version.outbound.clone(),
                 approval,
-            ))
-        })?;
-        let gate = service.for_run_counted(
-            identity,
-            release.version.outbound.clone(),
-            approval,
-            app_id.to_owned(),
-            sent,
-            Arc::clone(&self.outbound_audit),
-            timeout,
-        )?;
+                app_id.to_owned(),
+                sent,
+                Arc::clone(&self.outbound_audit),
+                timeout,
+                texts,
+            )
+            .ok_or(NoOutbound::NoPrefix)?;
         // The egress switch, asked before each request on this node's system state, so one
         // turned off refuses the next request of a run already going, over every approval.
         let system = Arc::clone(&self.system);
         let app = app_id.to_owned();
-        Some(calimero_outbound::egress_gated(
+        Ok(calimero_outbound::egress_gated(
             gate,
             Arc::new(move || {
                 system.read_local(|m, _| {
@@ -5059,7 +5180,8 @@ impl Node {
         let bundle = g
             .read_local(|m, _| m.state.bundle.clone())
             .unwrap_or_else(|| app.bundle.clone());
-        if now.insert(bundle.clone()) {
+        let no_wasm = self.sys(|s| s.pipelines_only_release(app.release.as_ref()));
+        if !no_wasm && now.insert(bundle.clone()) {
             let wasm = self.bundle_wasm(&bundle).await?;
             self.hand_to(&bundle, wasm, to).await?;
         }
@@ -5981,6 +6103,13 @@ impl Node {
                     let _prev = self
                         .app_read_rounds
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    #[cfg(feature = "testing")]
+                    if let Some((leader, delay)) =
+                        crate::testing::misled_read_round(&self.config.public_url)
+                    {
+                        tokio::time::sleep(delay).await;
+                        return self.app_read_index(&leader, app_id).await;
+                    }
                     match g.read_strong(|_, applied| applied).await {
                         Ok(i) => Some(i),
                         Err(WriteError::NotLeader {
@@ -6626,7 +6755,14 @@ pub struct OutboundLog {
 /// Whether this node's clock source is the CPU's own time-stamp counter (`tsc`): under TDX the
 /// host cannot change its rate, while a paravirtual clock (`kvm-clock`) is the host's to set.
 /// The read lease (`Config::app_read_lease`) is on by default only then.
-pub(crate) fn trusted_clock() -> bool {
+pub(crate) fn trusted_clock(public_url: &str) -> bool {
+    // A test gives each node of an in-process cluster its own (`testing::report_clock_source`).
+    #[cfg(feature = "testing")]
+    if let Some(source) = crate::testing::reported_clock_source(public_url) {
+        return source == "tsc";
+    }
+    #[cfg(not(feature = "testing"))]
+    let _ = public_url;
     std::fs::read_to_string("/sys/devices/system/clocksource/clocksource0/current_clocksource")
         .is_ok_and(|s| s.trim() == "tsc")
 }
