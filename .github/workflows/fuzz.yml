@@ -85,6 +85,7 @@ jobs:
     needs: changed
     if: needs.changed.outputs.targets != '[]' && needs.changed.outputs.targets != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -95,9 +96,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+      - name: Install the fuzz toolchain
+        id: toolchain
+        run: |
+          toolchain=$(sed -n 's/^FUZZ_TOOLCHAIN=\${FUZZ_TOOLCHAIN:-\(.*\)}$/\1/p' scripts/fuzz.sh)
+          [ -n "$toolchain" ] || { echo "::error::no FUZZ_TOOLCHAIN in scripts/fuzz.sh"; exit 1; }
+          rustup toolchain install "$toolchain" --profile minimal
+          echo "name=$toolchain" >>"$GITHUB_OUTPUT"
+          # The cache key hashes the fuzz lock, which scripts/fuzz.sh copies in the same way.
+          cp Cargo.lock fuzz/Cargo.lock
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          toolchain: nightly
+          tool: cargo-fuzz@0.13.2
+      # Every target builds the one fuzz package, so one cache serves them all: the
+      # nightly system_apply job saves it, and every other job only restores it.
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        env:
+          # The fuzz toolchain, not the root pin, names the compiler in the key.
+          RUSTUP_TOOLCHAIN: ${{ steps.toolchain.outputs.name }}
+        with:
+          prefix-key: v1-fuzz
+          shared-key: fuzz-${{ steps.toolchain.outputs.name }}
+          workspaces: fuzz -> target
+          save-if: false
       - name: Fuzz for a minute
         env:
           TARGET: ${{ matrix.target }}
@@ -122,9 +143,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+      - name: Install the fuzz toolchain
+        id: toolchain
+        run: |
+          toolchain=$(sed -n 's/^FUZZ_TOOLCHAIN=\${FUZZ_TOOLCHAIN:-\(.*\)}$/\1/p' scripts/fuzz.sh)
+          [ -n "$toolchain" ] || { echo "::error::no FUZZ_TOOLCHAIN in scripts/fuzz.sh"; exit 1; }
+          rustup toolchain install "$toolchain" --profile minimal
+          echo "name=$toolchain" >>"$GITHUB_OUTPUT"
+          # The cache key hashes the fuzz lock, which scripts/fuzz.sh copies in the same way.
+          cp Cargo.lock fuzz/Cargo.lock
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          toolchain: nightly
+          tool: cargo-fuzz@0.13.2
+      # Every target builds the one fuzz package, so one cache serves them all: the
+      # nightly system_apply job saves it, and every other job only restores it.
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        env:
+          # The fuzz toolchain, not the root pin, names the compiler in the key.
+          RUSTUP_TOOLCHAIN: ${{ steps.toolchain.outputs.name }}
+        with:
+          prefix-key: v1-fuzz
+          shared-key: fuzz-${{ steps.toolchain.outputs.name }}
+          workspaces: fuzz -> target
+          save-if: ${{ matrix.target == 'system_apply' }}
       - name: Restore the corpus
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

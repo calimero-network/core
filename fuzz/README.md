@@ -7,9 +7,9 @@ Each target calls the production entry point and asserts an invariant beyond "no
 scripts/fuzz.sh <target> [seconds]
 ```
 
-The script installs nightly and `cargo-fuzz` if they are missing, and runs until a crash, or for `seconds`.
+The script installs its dated nightly (`FUZZ_TOOLCHAIN` in `scripts/fuzz.sh`) and `cargo-fuzz` if they are missing, and runs until a crash, or for `seconds`.
 New inputs go to `fuzz/corpus/<target>/`, a crash to `fuzz/artifacts/<target>/`; neither is committed.
-After one script run has copied the root lock in, replay a crash with `cargo +nightly fuzz run <target> <file>` from this directory.
+After one script run has copied the root lock in, replay a crash with `cargo +<FUZZ_TOOLCHAIN> fuzz run <target> <file>` from this directory.
 
 | Target | Entry point | Invariant |
 | --- | --- | --- |
@@ -25,7 +25,7 @@ v1's `wire_decode`, `provider_record`, `signed_ops` and `governance_apply` fuzze
 Private entry points are reached through `fuzz_api` modules compiled only under `cfg(fuzzing)`; they wrap the real function and hold no logic.
 Seeds, where a target has them, live in `fuzz/seeds/<target>/`; a target that guards a fixed finding includes its reproduction input.
 
-CI (`.github/workflows/fuzz.yml`) runs `scripts/fuzz-ci.sh <target> 60` for each target whose sources a pull request changes, and every target for 30 minutes nightly with its corpus cached between runs.
+CI (`.github/workflows/fuzz.yml`) runs `scripts/fuzz-ci.sh <target> 60` for each target whose sources a pull request changes, and every target for 30 minutes nightly with its corpus cached between runs. The nightly `system_apply` job also saves the instrumented build, which the pull request runs restore.
 `scripts/fuzz-ci.sh` is `scripts/fuzz.sh` with the fuzzer's output kept out of the job log, which is public.
 A crash fails the run and prints only the target and the failing input's SHA-256; the input is neither shown nor uploaded, and nothing opens an issue, since it can be a working exploit.
 To get the input, fuzz that target locally with `scripts/fuzz.sh`; the hash tells whether a local find is the same one.
