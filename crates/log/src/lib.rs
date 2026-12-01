@@ -644,8 +644,8 @@ impl<M: Machine> Group<M> {
             .with_raft_state(|st| {
                 (
                     st.server_state == ServerState::Leader,
-                    st.vote_ref().leader_id().get_term(),
-                    st.committed.map_or(0, |l| l.index),
+                    st.vote_ref().leader_id().term,
+                    st.committed().map_or(0, |l| l.index),
                     st.membership_state.effective().log_id().map(|l| l.index),
                 )
             })
