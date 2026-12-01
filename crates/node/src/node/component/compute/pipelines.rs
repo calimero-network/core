@@ -27,7 +27,7 @@ use crate::component::{
 use crate::error::ApiError;
 use crate::node::component::entry_bytes;
 use crate::node::{off_workers, Node, ViewAnswer, ViewRequest};
-use crate::packages::pipelines::SELF_MODULE;
+use crate::packages::pipelines::{NO_OWN_COMPUTE, SELF_MODULE};
 use crate::system::QueueRoom;
 use crate::types::{AppRecord, Caller};
 
@@ -382,6 +382,7 @@ fn bundle_of<'a>(
     step: &Step,
 ) -> Result<&'a str, &'static str> {
     match step.module.as_deref().or(pipeline.module.as_deref()) {
+        None | Some(SELF_MODULE) if run.compute_bundle == NO_OWN_COMPUTE => Err("UNKNOWN_MODULE"),
         None | Some(SELF_MODULE) => Ok(&run.compute_bundle),
         Some(name) => run
             .modules
@@ -984,7 +985,8 @@ impl Node {
             }
         };
         let mut caps = BundleCaps::new();
-        for bundle in std::iter::once(&run.compute_bundle).chain(run.modules.values()) {
+        let own = Some(&run.compute_bundle).filter(|b| **b != NO_OWN_COMPUTE);
+        for bundle in own.into_iter().chain(run.modules.values()) {
             match self.caps_of_component(bundle).await {
                 Ok(c) => {
                     let _prev = caps.insert(bundle.clone(), c);
@@ -2286,6 +2288,26 @@ steps:
   a: { module: pdf@1, method: digest }
   b: { method: digest, needs: [a] }
 ";
+
+    #[test]
+    fn a_run_with_no_component_of_its_own_runs_only_steps_that_name_a_module() {
+        let p = calimero_pipeline::compile(MODULE_SOURCE).unwrap();
+        let mut run = run_of(&p);
+        run.compute_bundle = NO_OWN_COMPUTE.to_owned();
+        run.modules = BTreeMap::from([("pdf@1".to_owned(), "module-v1".to_owned())]);
+        assert_eq!(super::bundle_of(&p, &run, &p.steps["a"]), Ok("module-v1"));
+        assert_eq!(
+            super::bundle_of(&p, &run, &p.steps["b"]),
+            Err("UNKNOWN_MODULE"),
+            "`self` is no component here"
+        );
+        let own = p.steps["a"].clone();
+        let own = Step {
+            module: Some(SELF_MODULE.to_owned()),
+            ..own
+        };
+        assert_eq!(super::bundle_of(&p, &run, &own), Err("UNKNOWN_MODULE"));
+    }
 
     #[test]
     fn a_module_step_runs_in_the_pinned_component_with_its_caps() {

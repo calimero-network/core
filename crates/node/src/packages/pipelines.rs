@@ -23,6 +23,9 @@ pub const BAD_PIPELINE: &str = "BAD_PIPELINE";
 /// The module a pipeline names its own package's compute component by.
 pub const SELF_MODULE: &str = "self";
 
+/// A run's own compute bundle when its package ships no compute component.
+pub const NO_OWN_COMPUTE: &str = "";
+
 /// One pipeline of a release, compiled.
 pub struct Compiled {
     pub name: String,
@@ -96,16 +99,20 @@ fn module_refs(p: &calimero_pipeline::Pipeline) -> BTreeSet<&str> {
         .collect()
 }
 
-/// What a package's pipelines are checked against: its compute methods as `self`, the modules
-/// its references resolved to, and the cluster's pools.
+/// What a package's pipelines are checked against: its compute methods as `self` (a package
+/// with no compute component has no `self`, so every step names a module), the modules its
+/// references resolved to, and the cluster's pools.
 fn env_for(
-    methods: &BTreeMap<String, Caps>,
+    methods: Option<&BTreeMap<String, Caps>>,
     pools: &BTreeMap<String, u32>,
     available: &BTreeMap<String, Module>,
 ) -> Env {
     let mut env = Env {
-        default_module: Some(SELF_MODULE.to_owned()),
-        modules: BTreeMap::from([(SELF_MODULE.to_owned(), methods.clone())]),
+        default_module: methods.is_some().then(|| SELF_MODULE.to_owned()),
+        modules: methods
+            .map(|m| (SELF_MODULE.to_owned(), m.clone()))
+            .into_iter()
+            .collect(),
         pools: pools.clone(),
     };
     env.modules.extend(
@@ -116,11 +123,11 @@ fn env_for(
     env
 }
 
-/// The package's pipeline files (path, source) and the compute methods they may name;
+/// The package's pipeline files (path, source) and the compute methods they may name as `self`;
 /// `None` when it ships no compute component.
 pub type ServicePipelines = (Vec<(String, Vec<u8>)>, Option<BTreeMap<String, Caps>>);
 
-/// Compile and check every pipeline file of the package against its compute component and the
+/// Compile and check every pipeline file of the package against its compute component (if any) and the
 /// cluster's `pools` (name to maximum memory in MiB); every problem of every file is listed,
 /// and names are unique across the package.
 pub fn register(
@@ -132,15 +139,7 @@ pub fn register(
     if files.is_empty() {
         return Ok(done);
     }
-    let Some(methods) = methods else {
-        return Err(refused(vec![detail(
-            &files[0].0,
-            "",
-            "NO_COMPUTE",
-            "a package with pipelines must ship a compute component",
-        )]));
-    };
-    let env = env_for(methods, pools, available);
+    let env = env_for(methods.as_ref(), pools, available);
     for (file, source) in files {
         let from = |errs: Vec<SpecError>| {
             errs.into_iter()
@@ -270,17 +269,16 @@ impl Node {
                 message: message.to_owned(),
             }])
         };
-        let hash = match (release.compute.len(), release.compute.get("")) {
-            (1, Some(hash)) => hash,
-            (0, _) => return Ok(own("NO_COMPUTE", "the release ships no compute component")),
-            _ => {
-                return Ok(own(
-                    "PIPELINES_NEED_ONE_SERVICE",
-                    "pipelines run on a package with one service",
-                ))
-            }
+        if release.compute.len() > 1 {
+            return Ok(own(
+                "PIPELINES_NEED_ONE_SERVICE",
+                "pipelines run on a package with one service",
+            ));
+        }
+        let methods = match release.own_compute() {
+            Some(hash) => Some(self.caps_of_component(hash).await?),
+            None => None,
         };
-        let methods = self.caps_of_component(hash).await?;
         let private_for =
             (release.visibility == Some(Visibility::Private)).then_some(&release.orgs);
         let available = self
@@ -292,7 +290,7 @@ impl Node {
                 &BTreeMap::new(),
             )
             .await;
-        let env = env_for(&methods, &self.pool_ceilings(), &available);
+        let env = env_for(methods.as_deref(), &self.pool_ceilings(), &available);
         if let Err(errs) = check(&pipeline, &env) {
             return Ok(failed(&errs));
         }
@@ -359,7 +357,7 @@ impl Node {
                 Some(v) => record.versions.get(v).filter(|r| usable(r)),
                 None => record.latest_where(usable),
             }?;
-            Some((release.version.clone(), release.compute.get("").cloned()?))
+            Some((release.version.clone(), release.own_compute().cloned()?))
         })?;
         let methods = self.caps_of_component(&compute).await.ok()?;
         Some(Module {

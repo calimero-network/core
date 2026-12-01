@@ -1056,8 +1056,8 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
             wasm = Some(built.app.component);
             compute = built.compute.map(|c| c.component);
         }
-        if wasm.is_none() && compute.is_none() {
-            bail!("give --wasm, --compute or both, or the app's crate DIR");
+        if wasm.is_none() && compute.is_none() && a.pipelines.is_empty() {
+            bail!("give --wasm, --compute or both, or the app's crate DIR, or --pipeline files that name registry modules");
         }
         let mut components: Vec<ArchiveFile> = Vec::new();
         for (key, name, data) in [

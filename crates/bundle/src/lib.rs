@@ -594,7 +594,8 @@ pub struct BundleManifest {
 pub struct WasmArtifact<'a> {
     /// Service name. `None` for single-service bundles.
     pub name: Option<&'a str>,
-    /// The app component; `None` for a single-service bundle that ships only a compute component.
+    /// The app component; `None` for a single-service bundle that ships only a compute component or
+    /// only pipelines.
     pub wasm: Option<&'a BundleArtifact>,
     pub compute: Option<&'a BundleArtifact>,
     pub pipelines: &'a [BundleArtifact],
@@ -625,12 +626,14 @@ impl BundleManifest {
                     pipelines: &s.pipelines,
                 })
                 .collect(),
-            _ if self.wasm.is_some() || self.compute.is_some() => vec![WasmArtifact {
-                name: None,
-                wasm: self.wasm.as_ref(),
-                compute: self.compute.as_ref(),
-                pipelines: &self.pipelines,
-            }],
+            _ if self.wasm.is_some() || self.compute.is_some() || !self.pipelines.is_empty() => {
+                vec![WasmArtifact {
+                    name: None,
+                    wasm: self.wasm.as_ref(),
+                    compute: self.compute.as_ref(),
+                    pipelines: &self.pipelines,
+                }]
+            }
             _ => Vec::new(),
         }
     }
