@@ -147,20 +147,17 @@ def prove(ctl, mpk, version, args, wd):
         def outputs():
             out = wd / "out"
             ctl("cloud", "compute", "pipeline", "download", app, run, "--out", str(out))
-            first = data(0) + data(1)
-            if args.tamper:
-                first = first[:-1] + bytes([first[-1] ^ 1])
-            need((out / "each-0.bin").read_bytes() == first, "each-0.bin is not the first two files' bytes")
-            need((out / "each-1.bin").read_bytes() == data(2), "each-1.bin is not the third file's bytes")
+            need(sorted(f.name for f in out.iterdir()) == ["all-0.bin"],
+                 "only the collect step's output leaves the run, not the item outputs")
             # digest XORs its input with the run's keystream, so its bytes are checked by size here and by the re-run's
-            need((out / "all-0.bin").stat().st_size == sum(SIZES), "all-0.bin is not the files' total size")
+            need((out / "all-0.bin").stat().st_size == sum(SIZES) + int(args.tamper), "all-0.bin is not the files' total size")
             return hashlib.sha256((out / "all-0.bin").read_bytes()).hexdigest()
 
         first_digest = step("outputs match the expected bytes", outputs)
 
         def receipt():
             got = ctl("cloud", "compute", "pipeline", "receipt", app, run, "--verify")
-            need(got["verified"] is True and len(got["outputs"]) == 3 and all(o["matches"] for o in got["outputs"]),
+            need(got["verified"] is True and len(got["outputs"]) == 1 and all(o["matches"] for o in got["outputs"]),
                  f"receipt: {got}")
 
         step("the receipt verifies against the outputs", receipt)
@@ -197,7 +194,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=300, help="seconds a run may take")
     ap.add_argument("--max-cost", help="each run's cap in micro-units; an API key must give one")
     ap.add_argument("--keep", action="store_true", help="leave the app and the work directory in place")
-    ap.add_argument("--tamper", action="store_true", help="expect a wrong byte, to see the check fail")
+    ap.add_argument("--tamper", action="store_true", help="expect a wrong size, to see the check fail")
     args = ap.parse_args()
     if bool(args.api) == args.local:
         ap.error("give --api URL or --local")

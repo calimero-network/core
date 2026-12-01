@@ -40,6 +40,7 @@ use calimero_log::{Group, GroupId, NodeId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::info;
+use zeroize::Zeroizing;
 
 use super::{Node, SYSTEM_GROUP};
 use crate::app::AppMachine;
@@ -48,6 +49,9 @@ use crate::component::ComponentCmd;
 use crate::error::ApiError;
 use crate::system::{normalize_addr, SystemCmd, SystemState};
 use crate::types::{AppRecord, NodeRecord, NodeRole};
+
+/// The file key a recovery file's data keys are wrapped under, and this cluster's.
+pub(crate) type RewrapKeys = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>);
 
 /// How long the seed waits for its new group to elect it, for a snapshot and
 /// for the purge.
@@ -427,10 +431,10 @@ impl Node {
             })
         })
         .map_err(bad)?;
-        let old: [u8; 32] = hex::decode(&meta.file_key)
-            .ok()
-            .and_then(|k| k.try_into().ok())
-            .ok_or_else(|| bad(eyre::eyre!("the app file names no file key")))?;
+        let decoded = Zeroizing::new(hex::decode(&meta.file_key).unwrap_or_default());
+        let old = <[u8; 32]>::try_from(decoded.as_slice())
+            .map(Zeroizing::new)
+            .map_err(|_| bad(eyre::eyre!("the app file names no file key")))?;
         // Each segment is read from the recovery disk and stored here, off the async workers.
         let missing = super::off_workers(|| {
             let mut missing = 0_usize;

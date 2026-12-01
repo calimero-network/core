@@ -1134,6 +1134,18 @@ fn components() -> Vec<Component> {
         )
         .of::<super::calls::RunLogs>(),
         component(
+            "PipelineSettings",
+            "`GET /apps/{app}/pipeline-settings`: the days a pipeline run's final outputs are held after it ends.",
+            "{ resultDays: uint }",
+        )
+        .of::<super::apps::PipelineSettings>(),
+        component(
+            "PipelineSettingsSet",
+            "What `PUT /apps/{app}/pipeline-settings` answers: the days and the app log's entry.",
+            "{ resultDays: uint, index: uint }",
+        )
+        .of::<super::apps::PipelineSettingsSet>(),
+        component(
             "SecretCleared",
             "What `DELETE /apps/{app}/secrets/{name}` answers: the app log's entry.",
             "{ name: string, index: uint }",
@@ -2699,6 +2711,16 @@ fn operations() -> Vec<Op> {
             .ok("#UpgradeRun")
             .step_up()
             .errors(&[(400, "NOT_A_UNIT"), (400, "NO_REGISTRY"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CONFLICT"), (409, "OUTSIDE_DEPLOYMENT"), (409, "FEATURE_NOT_ACTIVE"), (409, "USES_NOT_INSTALLED")]),
+        get("/apps/{app}/pipeline-settings", "app_pipeline_settings", SignedIn, "An app's pipeline settings")
+            .about("`resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.")
+            .ok("#PipelineSettings")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
+        put("/apps/{app}/pipeline-settings", "app_pipeline_settings_set", AccountHolder, "Set how long an app's pipeline results are kept")
+            .about("Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.")
+            .json::<super::apps::PipelineSettingsBody>("{ resultDays: uint, confirm?: #Confirm }")
+            .ok("#PipelineSettingsSet")
+            .step_up()
+            .errors(&[(400, "BAD_RESULT_DAYS"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CONFLICT"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/apps/{app}/secrets", "app_secrets", SignedIn, "The secrets an app's release declares")
             .about("For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line (\"sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound one). Never a value. The owner, or whoever manages the organization's apps.")
             .ok("#AppSecrets")

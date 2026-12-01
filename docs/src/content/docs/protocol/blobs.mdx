@@ -146,6 +146,8 @@ A file is cut into segments of 16 MiB, each named by its SHA-256, and the file's
 The app's blob record for the file holds the size, the SHA-256 and the segment list, in the hidden rows the guest cannot reach.
 The log entry carries these marks and never the bytes.
 
+A file of a pipeline run's inputs or intermediate steps goes with that run: no backup or recovery file carries it, as [Run-scoped files](#run-scoped-files) says.
+
 A client uploads a file with `POST /apps/{app}/files` (the raw bytes, up to one part of 16 MiB) or, for a larger file, through an upload session.
 The answer is `{ id, blobId, size, sha256, index }` for the plaintext.
 A node that does not lead the app passes the request to the leader.
@@ -304,7 +306,7 @@ Code: `component/blobs.rs`.
 - The mime is at most `MAX_BLOB_MIME_BYTES`, and an app holds at most `MAX_COMPONENT_BLOBS` and `MAX_APP_BLOB_BYTES` of plain blobs (`refuse_full_app`, in `api/files.rs`).
 - From `Feature::MeteredBlobs` (`Node::require_features`), `blob_upload` charges the size with `ChargeFileBytes` before storing, and `componentBlob { metered }` sets `BlobRecord::metered`. `BlobTable::upload` answers whether the record took the charge (not when it already held one, metered or published); the API refunds a charge the entry did not take. `forget_blob` and `expire` queue a metered record's size in `collect_files`, released by `BlobsCollected` like a file's.
 - The `BlobRef` CBOR tag is `calimero_app_host::BLOB_REF_TAG`; `apply` counts references with `ref_deltas`.
-- Idle blobs are forgotten by `expiry_now` at most `BLOB_EXPIRY_STEP` per entry and queued in `ComponentHead::collect`; the leader's timer poll collects them.
+- Idle blobs are forgotten by `expiry_now` at most `BLOB_EXPIRY_STEP` per entry and queued in `ComponentHead::collect`; the leader's timer poll collects them, for a compute-only app too, and logs a `componentSweep` when a hold is due so an app with no other entries still expires its files ([file retention](/protocol/compute-actions/#file-retention)).
 - Runs see the records through `RunBlobs` (`HostCore::with_blobs`); grants are keyed with `grant_key(K_c)`.
 
 ### The file format
@@ -324,6 +326,28 @@ Code: `files.rs` (re-exporting `calimero_sealed::file`), `files/wrap.rs`.
 - The job node opens it through `SealedTransport::derive`, which never returns the raw DH output (`calimero_sealed::derive_shared`).
 - `noise_seed` and `run_token` derive a run's seed and capability from `backup::file_key`.
 - `FileSealer` and `FileOpener` (AES-256-GCM STREAM) remain only for the recovery disk, which lies outside the TD (`node/recovery_disk.rs`, `seal_segment`).
+
+#### Run-scoped files
+
+Code: `component/run_scope.rs`, `backup::write`, `node/recovery_disk.rs`.
+
+A pipeline run started once the logged cluster version brings `runScopedFiles` has a scope of its own, and its inputs and intermediate outputs go with it: their blob records name the run in `scope`.
+The final outputs, the steps the pipeline's `outputs` names, are the app's own as any other file.
+A scope is a hidden row of the app's state (`rows::CRUNSCOPE`) that lists the runs holding it, so every replica holds it and a new replica receives it with the snapshot; it holds no key and no secret.
+
+Nothing outside the live nodes keeps a run-scoped file.
+The recovery disk copies no segment of one, and no backup, recovery file or restore point carries a scope row: `backup::write` writes an app's snapshot again without the `CRUNSCOPE` rows (`calimero_log::filter_snapshot_file`, under the snapshot id `<id>-k`, because frames are bound to the id), and the recovery disk skips them (`recovery_disk::on_disk`).
+A backup never holds a file's bytes at all, so a run-scoped file's only copies are on the replicas' encrypted data disks and the job node that runs a step on it.
+
+A run holds its own scope and the scope of every input it was handed (a retry holds the scope of the run it repeats); a scope is dropped when the last run holding it releases its inputs or its record is dropped.
+Its files then read as lost (`the file is lost: it went with its pipeline run`) until retention collects them and the nodes delete their segments.
+After a restore the inputs and intermediates of every run are lost by design, since no backup or recovery file carries a scope: a start or retry that names such an input answers `410 INPUT_EXPIRED`, a run that was running when the backup was taken ends refused at the step that needs them, and a read of one answers `the file is lost`.
+A call that stores a reference to a run-scoped file is refused (`a value refers to a file that goes with its run`), because the file goes when its run does.
+The same bytes uploaded, or made as a final output, are the app's own file from then on: a file stays run-scoped only while every mark of it is.
+The final outputs are restored, and a final output the owner deleted stays on the recovery disk until its next pass, as any file.
+
+An input uploaded before its run starts is the app's own until the run's start moves it, so a recovery pass in between copies its segments, and a restore from that pass brings it back.
+At the start the leader names each input nothing refers to yet, and apply moves it only if that still holds (`BlobTable::rescope`): a file the app also refers to, or a final output another run holds, stays the app's.
 
 #### Exporting a file
 

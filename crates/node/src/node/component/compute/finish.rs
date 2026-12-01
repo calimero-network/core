@@ -265,11 +265,14 @@ impl Drive<'_> {
         if reader.finish_expecting(out.size, &plain_hash).is_err() {
             return Err(Staging::Lost);
         }
+        // A step the pipeline's `outputs` do not name goes with its run.
+        let scope = self.g.read_local(|m, _| m.output_scope(self.rec));
         Ok(FileMark {
             id: out.id.clone(),
             size: out.size,
             sha256: Bytes(plain_hash.to_vec()),
             segments: out.segments.clone(),
+            scope,
         })
     }
 }
