@@ -1157,3 +1157,50 @@ async fn sessions_signed_by_an_unapproved_node_reach_nothing() {
         json!(account)
     );
 }
+
+/// An app is placed on the nodes its organization approved, judged on state as of now: a node
+/// whose system group cannot catch up refuses the create (503) and places nothing, where a
+/// replica without the organization would read it as unrestricted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_is_not_placed_from_a_replica_that_cannot_catch_up() {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.tee_release = Some(if cfg.node_id == 3 { "2.0.0" } else { "1.0.0" }.into());
+        cfg.read_wait = Duration::from_millis(500);
+    })
+    .await;
+    let leader = (0..3)
+        .find(|i| running(&c, *i).node.system.status().is_leader)
+        .unwrap();
+    let lagging = (leader + 1) % 2;
+    let (alice, _pk) = signed_up(&c, lagging, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+
+    let url = running(&c, lagging).node.config.public_url.clone();
+    calimero_node::testing::hold_raft(&url, SYSTEM_GROUP, true);
+    let _bob = signed_up(&c, leader, "bob").await;
+    let e = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": bundle })))
+        .await
+        .unwrap_err();
+    assert!(e.to_string().starts_with("503"), "{e}");
+
+    calimero_node::testing::hold_raft(&url, SYSTEM_GROUP, false);
+    let made = harness::poll::eventually(harness::poll::EVENTUALLY, "the create succeeds", || {
+        let body = typed(json!({ "name": "kv", "bundle": bundle }));
+        async { alice.apps().create(body).await.map(wire) }
+    })
+    .await;
+    let mut replicas: Vec<u64> = serde_json::from_value(made["replicas"].clone()).unwrap();
+    replicas.sort_unstable();
+    assert_eq!(
+        replicas,
+        vec![1, 2],
+        "the unapproved node is placed nothing"
+    );
+}
