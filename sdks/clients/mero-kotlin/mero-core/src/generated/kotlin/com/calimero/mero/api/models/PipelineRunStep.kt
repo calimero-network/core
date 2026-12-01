@@ -31,7 +31,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap.
+ * One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list, and only to those who read the run in full; to everyone else a step has its status, counters and `fan` alone. `reason` is capped at 512 bytes and holds no control character. `cost` is a decimal string, under a cost cap.
  *
  * @param status 
  * @param resultsTooLarge 

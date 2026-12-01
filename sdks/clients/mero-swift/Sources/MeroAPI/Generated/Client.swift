@@ -3184,7 +3184,7 @@ public struct Client: APIProtocol {
     }
     /// An app's pipeline runs
     ///
-    /// The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
+    /// The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Each run as `GET /apps/{app}/pipeline-runs/{run}` shows it to the caller: in full only for the run's starter, its organization's owners and the accounts granted it. A pipeline key lists the runs of its pipelines.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -3257,7 +3257,7 @@ public struct Client: APIProtocol {
     }
     /// One pipeline run
     ///
-    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). All of it only for the run's starter, its organization's owners and the accounts granted it; everyone else who reaches the app gets the status, timing and step states.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -3458,7 +3458,7 @@ public struct Client: APIProtocol {
     }
     /// Export a pipeline run's outputs
     ///
-    /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+    /// The run's starter, its organization's owners and the accounts granted it, who also handle the app's files (`403 FORBIDDEN` otherwise). For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -3532,9 +3532,145 @@ public struct Client: APIProtocol {
             }
         )
     }
+    /// Let an account read a pipeline run
+    ///
+    /// An owner of the app's organization lets the account read the run's files, results and text, as its starter does. At most 32 accounts per run; the grant goes with the run's record.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `PUT /apps/{app}/pipeline-runs/{run}/readers/{account}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/readers/{account}/put(pipelines_grant_reader)`.
+    public func pipelinesGrantReader(_ input: Operations.PipelinesGrantReader.Input) async throws -> Operations.PipelinesGrantReader.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.PipelinesGrantReader.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/apps/{}/pipeline-runs/{}/readers/{}",
+                    parameters: [
+                        input.path.app,
+                        input.path.run,
+                        input.path.account
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .put
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.PipelinesGrantReader.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.PipelineReaderSet.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Take an account's read of a pipeline run back
+    ///
+    /// An owner of the app's organization; the account reads the run no more unless it started it or owns the organization.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/readers/{account}/delete(pipelines_revoke_reader)`.
+    public func pipelinesRevokeReader(_ input: Operations.PipelinesRevokeReader.Input) async throws -> Operations.PipelinesRevokeReader.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.PipelinesRevokeReader.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/apps/{}/pipeline-runs/{}/readers/{}",
+                    parameters: [
+                        input.path.app,
+                        input.path.run,
+                        input.path.account
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .delete
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.PipelinesRevokeReader.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.PipelineReaderSet.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
     /// A pipeline run's receipt
     ///
-    /// The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
+    /// The run's starter, its organization's owners and the accounts granted it (`403 FORBIDDEN` otherwise). For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -3608,7 +3744,7 @@ public struct Client: APIProtocol {
     }
     /// Retry a pipeline run
     ///
-    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+    /// The run's starter and its organization's owners (`403 FORBIDDEN` otherwise): an account granted the run reads it and does not retry it. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
     ///
     /// **Who:** signed in (a session or an API key).
     ///

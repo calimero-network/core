@@ -110,8 +110,10 @@ from .openapi.api.apps import pipeline_receipt_receipt as _pipeline_receipt_rece
 from .openapi.api.apps import pipelines_cancel as _pipelines_cancel
 from .openapi.api.apps import pipelines_estimate_run as _pipelines_estimate_run
 from .openapi.api.apps import pipelines_get as _pipelines_get
+from .openapi.api.apps import pipelines_grant_reader as _pipelines_grant_reader
 from .openapi.api.apps import pipelines_list as _pipelines_list
 from .openapi.api.apps import pipelines_retry as _pipelines_retry
+from .openapi.api.apps import pipelines_revoke_reader as _pipelines_revoke_reader
 from .openapi.api.apps import pipelines_start as _pipelines_start
 from .openapi.api.apps import pipelines_validate as _pipelines_validate
 from .openapi.api.apps import presence_get as _presence_get
@@ -668,6 +670,12 @@ _PIPELINES_GET = Operation(
     body="none",
     answer="json",
 )
+_PIPELINES_GRANT_READER = Operation(
+    _pipelines_grant_reader,
+    "pipelines_grant_reader",
+    body="none",
+    answer="json",
+)
 _PIPELINES_LIST = Operation(
     _pipelines_list,
     "pipelines_list",
@@ -680,6 +688,12 @@ _PIPELINES_RETRY = Operation(
     body=PipelinesRetryBody,
     answer="json",
     retry_requires="idempotencyKey",
+)
+_PIPELINES_REVOKE_READER = Operation(
+    _pipelines_revoke_reader,
+    "pipelines_revoke_reader",
+    body="none",
+    answer="json",
 )
 _PIPELINES_START = Operation(
     _pipelines_start,
@@ -1237,7 +1251,7 @@ class Apps(Group):
     def exports_export_run(self, *, app, run, recipient):
         """Export a pipeline run's outputs (`POST /apps/{app}/pipeline-runs/{run}/export`, `exports_export_run`).
 
-        The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+        The run's starter, its organization's owners and the accounts granted it, who also handle the app's files (`403 FORBIDDEN` otherwise). For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
 
         **Who:** signed in (a session or an API key).
 
@@ -1635,7 +1649,7 @@ class Apps(Group):
     def pipeline_receipt_receipt(self, *, app, run, version=UNSET):
         """A pipeline run's receipt (`GET /apps/{app}/pipeline-runs/{run}/receipt`, `pipeline_receipt_receipt`).
 
-        The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
+        The run's starter, its organization's owners and the accounts granted it (`403 FORBIDDEN` otherwise). For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
 
         **Who:** signed in (a session or an API key).
 
@@ -1746,7 +1760,7 @@ class Apps(Group):
     def pipelines_get(self, *, app, run):
         """One pipeline run (`GET /apps/{app}/pipeline-runs/{run}`, `pipelines_get`).
 
-        Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+        Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). All of it only for the run's starter, its organization's owners and the accounts granted it; everyone else who reaches the app gets the status, timing and step states.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1766,10 +1780,35 @@ class Apps(Group):
             None,
         )
 
+    def pipelines_grant_reader(self, *, app, run, account):
+        """Let an account read a pipeline run (`PUT /apps/{app}/pipeline-runs/{run}/readers/{account}`, `pipelines_grant_reader`).
+
+        An owner of the app's organization lets the account read the run's files, results and text, as its starter does. At most 32 accounts per run; the grant goes with the run's record.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+            run: path
+            account: path
+
+        Returns: PipelineReaderSet
+        """
+        return self._run(
+            _PIPELINES_GRANT_READER,
+            (
+                app,
+                run,
+                account,
+            ),
+            {},
+            None,
+        )
+
     def pipelines_list(self, *, app, limit=UNSET):
         """An app's pipeline runs (`GET /apps/{app}/pipeline-runs`, `pipelines_list`).
 
-        The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
+        The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Each run as `GET /apps/{app}/pipeline-runs/{run}` shows it to the caller: in full only for the run's starter, its organization's owners and the accounts granted it. A pipeline key lists the runs of its pipelines.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1786,7 +1825,7 @@ class Apps(Group):
     ):
         """Retry a pipeline run (`POST /apps/{app}/pipeline-runs/{run}/retry`, `pipelines_retry`).
 
-        The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+        The run's starter and its organization's owners (`403 FORBIDDEN` otherwise): an account granted the run reads it and does not retry it. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
 
         **Who:** signed in (a session or an API key).
 
@@ -1807,6 +1846,31 @@ class Apps(Group):
             ),
             {},
             {"limits": limits, "maxCost": max_cost, "idempotencyKey": idempotency_key},
+        )
+
+    def pipelines_revoke_reader(self, *, app, run, account):
+        """Take an account's read of a pipeline run back (`DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}`, `pipelines_revoke_reader`).
+
+        An owner of the app's organization; the account reads the run no more unless it started it or owns the organization.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+            run: path
+            account: path
+
+        Returns: PipelineReaderSet
+        """
+        return self._run(
+            _PIPELINES_REVOKE_READER,
+            (
+                app,
+                run,
+                account,
+            ),
+            {},
+            None,
         )
 
     def pipelines_start(

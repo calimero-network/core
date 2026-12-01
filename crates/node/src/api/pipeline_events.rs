@@ -16,10 +16,12 @@ use axum::response::{IntoResponse, Response};
 use calimero_client::pipeline_events::{PipelineEvent, RunProgress};
 use serde_json::json;
 
+use super::pipeline_access::{reader, shown};
 use super::pipelines::component_app;
 use super::{pipeline_gate, still_admitted, Principal};
 use crate::error::ApiError;
 use crate::node::{Node, ViewRequest, PIPELINE_VIEW};
+use crate::types::AppRecord;
 
 /// Time between looks at the run.
 pub const PIPELINE_EVENTS_POLL: Duration = Duration::from_millis(500);
@@ -77,6 +79,7 @@ impl Drop for Subscriber {
 
 struct Watch {
     node: Arc<Node>,
+    app: AppRecord,
     req: ViewRequest,
     /// Who opened the stream, judged again before each change is sent.
     principal: Principal,
@@ -108,7 +111,13 @@ impl Watch {
                 Err(e) if e.status == 503 => continue,
                 Err(_) => return None,
             };
-            let now = RunProgress::from_view(&answer.result)?;
+            let run = shown(
+                &self.node,
+                &self.app,
+                &reader(&self.principal),
+                answer.result,
+            );
+            let now = RunProgress::from_view(&run)?;
             let news: Vec<PipelineEvent> = match &self.prev {
                 None => vec![now.snapshot()],
                 Some(prev) => now.diff(prev),
@@ -153,6 +162,7 @@ pub(super) async fn events(
     }
     let watch = Watch {
         node,
+        app,
         req,
         principal: p,
         prev: None,

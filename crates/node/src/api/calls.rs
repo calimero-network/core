@@ -5,6 +5,7 @@
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::files::{files_gate_p, refuse_pipeline_key};
+use super::pipeline_access::{is_owner, reader};
 use super::*;
 use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
@@ -562,12 +563,13 @@ async fn app_run(
     }
     let p = gate(&node, &headers, &app, "*", false).await?;
     let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
+    let owner = is_owner(&node, &app, &reader(&p));
     let answer = node
         .view(&ViewRequest {
             app_id,
             method: crate::node::RUN_VIEW.to_owned(),
-            args: json!({ "run": run, "files": files }),
-            caller: p.caller,
+            args: json!({ "run": run, "files": files, "owner": owner }),
+            caller: reader(&p),
             strong: true,
             min_index: 0,
             via: None,
@@ -632,6 +634,7 @@ async fn app_runs(
     }
     let p = gate(&node, &headers, &app, "*", false).await?;
     let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
+    let owner = is_owner(&node, &app, &reader(&p));
     let limit = match q.limit {
         None => Value::Null,
         Some(l) => json!(l
@@ -642,8 +645,8 @@ async fn app_runs(
         .view(&ViewRequest {
             app_id,
             method: crate::node::RUN_VIEW.to_owned(),
-            args: json!({ "limit": limit, "before": q.before, "files": files }),
-            caller: p.caller,
+            args: json!({ "limit": limit, "before": q.before, "files": files, "owner": owner }),
+            caller: reader(&p),
             strong: true,
             min_index: 0,
             via: None,
@@ -683,6 +686,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route(
             "/apps/{app}/pipeline-runs/{run}/retry",
             post(pipelines::retry),
+        )
+        .route(
+            "/apps/{app}/pipeline-runs/{run}/readers/{account}",
+            put(pipelines::grant_reader).delete(pipelines::revoke_reader),
         )
         .route(
             "/apps/{app}/presence",

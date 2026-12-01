@@ -62,6 +62,9 @@ pub(super) const NO_SUCH_STEP: &str = "the pipeline run has no such step";
 pub(super) const DECIDED: &str = "the step was decided already";
 pub(super) const CANCELLING: &str = "the pipeline run is being cancelled";
 pub(super) const NOT_FAN_OUT: &str = "the step is not a running fan-out with runs left";
+pub const NO_SUCH_RUN: &str = "no such pipeline run";
+pub(super) const TOO_MANY_READERS: &str = "the run has as many readers as it may have";
+pub const MAX_RUN_READERS: usize = 32; // accounts one run's owner lets read it
 pub(super) const NOT_NEXT: &str = "the runs are not the step's next ones";
 pub(super) const STEP_STOPPING: &str = "the step is ending and starts no more runs";
 pub(super) const CACHE_GONE: &str = "a cached run's entry or outputs are gone";
@@ -470,6 +473,25 @@ pub struct PipelineRun {
     /// How its files are released; none holds them until the record is dropped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<Retention>,
+    /// The accounts the app's owner let read the run besides its starter
+    /// (`Feature::PipelineRunReaders`), at most [`MAX_RUN_READERS`].
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub readers: BTreeSet<String>,
+    /// Set when the run's final outputs are kept to its readers (`FileSeal::private`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restricted: bool,
+}
+
+/// Whether `who` started a run that `starter` started, as its starter or as the person whose
+/// account a key or an app's call started it as, or is among the accounts in `readers`.
+#[must_use]
+pub fn started_or_granted(who: &Caller, starter: &Caller, readers: &BTreeSet<String>) -> bool {
+    match who {
+        Caller::Account { account } => {
+            who == starter || starter.account() == Some(account) || readers.contains(account)
+        }
+        _ => who == starter,
+    }
 }
 
 impl PipelineRun {
@@ -555,6 +577,10 @@ pub struct PipelineStartEntry {
     /// brings `Feature::RunScopedFiles`; only with `retention`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_key: Option<RunKeyGrant>,
+    /// Set by the leader once the cluster brings `Feature::PipelineRunReaders`; read only for a
+    /// run that has `final_steps`. Apply then keeps the run's final outputs to the run's readers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restrict_outputs: bool,
     pub ts_ms: u64,
 }
 
@@ -622,6 +648,15 @@ pub struct StepDecisionEntry {
 pub struct PipelineCancelEntry {
     pub run: String,
     pub ts_ms: u64,
+}
+
+/// `pipelineReaders`: let an account read the run, or take that back.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineReadersEntry {
+    pub run: String,
+    pub account: String,
+    pub grant: bool,
 }
 
 fn name_fits(name: &str) -> bool {
@@ -702,6 +737,43 @@ impl AppMachine {
                 tracing::warn!(run = %record.id, step = %name, "a step's item rows are missing or unreadable");
             }
         }
+    }
+
+    /// Whether `who` reads the compute run `rec`: always unless it is a step run of a pipeline
+    /// run, which only that run's starter and readers (and `owner`, the organization's owners)
+    /// read.
+    #[must_use]
+    pub fn reads_run_record(&self, rec: &RunRecord, who: &Caller, owner: bool) -> bool {
+        let Some(link) = &rec.pipeline else {
+            return true;
+        };
+        owner
+            || self
+                .pipeline_head(&link.run)
+                .is_some_and(|p| started_or_granted(who, &p.caller, &p.readers))
+    }
+
+    /// The files that are final outputs of a live run `who` started or was granted.
+    #[must_use]
+    pub fn final_outputs_read_by(&self, who: &Caller) -> BTreeSet<String> {
+        let head = &self.state.component.head;
+        let mut ids = BTreeSet::new();
+        for id in head.active_pipelines.iter().chain(&head.finished_pipelines) {
+            let Some(mut run) = self.pipeline_head(id) else {
+                continue;
+            };
+            let Some(finals) = run.final_steps.clone() else {
+                continue;
+            };
+            if !started_or_granted(who, &run.caller, &run.readers) {
+                continue;
+            }
+            self.fill_steps(&mut run, |step| finals.contains(step));
+            for step in finals.iter().filter_map(|s| run.steps.get(s)) {
+                ids.extend(step.outputs().map(|o| o.id.clone()));
+            }
+        }
+        ids
     }
 
     /// The ids of the pipeline runs that are running, in order.
@@ -888,6 +960,8 @@ impl AppMachine {
                     run_keys,
                     ..Retention::default()
                 }),
+            readers: BTreeSet::new(),
+            restricted: entry.restrict_outputs && entry.final_steps.is_some(),
         };
         if record.final_steps.is_some() {
             self.hold_files(tx, record.input_files.keys());
@@ -1279,6 +1353,31 @@ impl AppMachine {
         host_answer(index, true, "")
     }
 
+    /// `pipelineReaders`: the account joins or leaves the readers of the run, which an ended run
+    /// keeps until its record is dropped.
+    pub(super) fn apply_pipeline_readers(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        index: u64,
+        entry: &PipelineReadersEntry,
+    ) -> Applied {
+        let Some(mut pipeline) = get_json::<PipelineRun>(tx, rows::CPIPE, &entry.run) else {
+            return host_answer(index, false, NO_SUCH_RUN);
+        };
+        if entry.grant {
+            if pipeline.readers.len() >= MAX_RUN_READERS
+                && !pipeline.readers.contains(&entry.account)
+            {
+                return host_answer(index, false, TOO_MANY_READERS);
+            }
+            let _new = pipeline.readers.insert(entry.account.clone());
+        } else {
+            let _was = pipeline.readers.remove(&entry.account);
+        }
+        put_json(tx, rows::CPIPE, &pipeline.id, &pipeline);
+        host_answer(index, true, "")
+    }
+
     /// Whether `step`'s outputs stay in the run: it started under `Feature::FinalOutputsOnly` and
     /// its `outputs` do not name the step.
     fn hides_outputs(pipeline: &PipelineRun, step: &str) -> bool {
@@ -1286,6 +1385,14 @@ impl AppMachine {
             .final_steps
             .as_ref()
             .is_some_and(|f| !f.contains(step))
+    }
+
+    /// Keeps the app's sealed file `id` to the readers of the run that made it
+    /// ([`crate::component::blobs::FileSeal::private`]).
+    fn restrict_file(&mut self, tx: &mut StateTx<'_>, id: &str) {
+        if let Some(id) = parse_hex32(id) {
+            self.state.component.blobs.restrict(tx, &id);
+        }
     }
 
     /// Holds each of the app's sealed files `ids` names ([`crate::component::blobs::FileSeal::held`]).
@@ -1335,6 +1442,9 @@ impl AppMachine {
         for id in ids {
             if self.count_final(tx, id, 1) {
                 *pipeline.final_files.entry(id.clone()).or_default() += 1;
+            }
+            if pipeline.restricted {
+                self.restrict_file(tx, id);
             }
         }
     }

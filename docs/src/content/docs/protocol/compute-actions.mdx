@@ -288,7 +288,7 @@ Their ids are `<run>.<step>.<index>`, and they have no result method: the step k
 The leader decides each pending step and logs it as a `pipelineStep` entry (start with its first runs, skipped, upstream failed, cancelled, or failed with a code); apply accepts the first decision for a step, so a leader that changes mid-run never runs a step twice.
 A step starts when every step it needs succeeded; one whose need failed is `upstreamFailed`; the run is `succeeded` when every step succeeded or was skipped, `succeededWithFailures` when besides that a fan-out tolerated failed items, `cancelled` when it was cancelled, else `failed`.
 A step that cannot be built fails with `TOO_MANY_ITEMS`, `TOO_MANY_INPUTS` (past 10,000 files), `ARGS_TOO_LARGE`, `RUN_TOO_LARGE` (one run's arguments and inputs past what one decision may carry), `BAD_REF`, `NO_RESULT`, `BAD_RESULT` or `RESULTS_TOO_LARGE`; a pipeline whose definition cannot be found fails its steps with `PIPELINE_UNAVAILABLE`.
-Only those who may handle the app's files (its owner and its organization's members) start, cancel or retry a run, even where an `anyone` grant admits others (`403`); anyone who reaches the app reads it without results or file hashes.
+Only those who may handle the app's files (its owner and its organization's members) start, cancel or retry a run, even where an `anyone` grant admits others (`403`); anyone who reaches the app reads a run's status, timing and step states, and its files, results and text only as [Pipeline run access](#pipeline-run-access) says.
 A linked app of the same organization starts, reads and cancels runs of its own ([Runs an app starts](#runs-an-app-starts)).
 
 **Step rows.** The pipeline run's record (a hidden row, `rows::CPIPE`) keeps only counters and flags per step, so completing a step rewrites a record whose size does not grow with its fan-out.
@@ -323,7 +323,7 @@ A step's `pool` places its runs: they take places on that pool's job nodes only,
 A step without `pool` is placed by its memory, in the smallest pool that fits.
 A named pool is used only once every node runs this release; until then its runs are placed by memory.
 `GET /apps/{app}/pipeline-runs/{run}` answers the record, `GET /apps/{app}/pipeline-runs` the recent ones, and `POST /apps/{app}/pipeline-runs/{run}/cancel` stops a run.
-Output sizes, hashes and step results are shown only to those who may list the app's files.
+Which of a run's data a reader sees is set by [Pipeline run access](#pipeline-run-access).
 
 ### Step cache
 
@@ -396,7 +396,7 @@ An app uses another app's pipelines as it uses its methods: a [synchronous cross
 | Method | Kind | Arguments | Answer |
 | --- | --- | --- | --- |
 | `pipeline.start` | call | `{ pipeline, start: { inputs?, params?, maxCost?, idempotencyKey? } }` | `{ run, worstCase? }`, as the start route |
-| `pipeline.get` | view | `{ run }` | the run, as `GET /apps/{app}/pipeline-runs/{run}` shows it to those who handle the app's files |
+| `pipeline.get` | view | `{ run }` | the run, as `GET /apps/{app}/pipeline-runs/{run}` shows it to the caller |
 | `pipeline.cancel` | call | `{ run }` | `null` |
 
 A method name holds no dot in an app's ABI, so these are never a method of the target.
@@ -425,6 +425,32 @@ A valid answer carries the canonical pipeline, `worstCaseFuel` and, with a price
 `POST /apps/{app}/pipelines/{name}/estimate` answers the runs, fuel and cost per step for the file counts given (ids are only counted, never checked for being held).
 A `forEach` over `inputs.x` makes `ceil(min(count, maxItems) / batch)` runs, and one over a step's outputs keeps `maxItems`; with no counts it is the worst case.
 
+### Pipeline run access
+
+A run's input and output file ids, sizes and hashes, its step results, its step error text, its params, limits and cost are readable by its starter, by the owners of the app's organization, and by the accounts an owner granted that run to.
+The starter is the caller that started the run: an account, an API key or an app.
+A plain API key reads as its account does, so a member's key reads what the member started or was granted, including a run one of the account's pipeline keys started, and a read-only key of another member reads none of them.
+A pipeline key is the starter only of the runs it started, even when its account owns the organization: the owners' rule applies to an owner's account and its plain keys, never to a pipeline key, which also never grants or revokes a reader (`403`).
+Every other caller who reaches the app, whether a member, a guest or a signed-in account an `anyone` grant admits, gets the run's status, timing and step states, with `inputs` and `params` empty and no `reason`, file, result, cost or limit.
+A step's `reason` is cut at 512 bytes and holds no control character, in the run view, the events and the signed receipt.
+A reader who does not handle the app's files (a granted account on an `anyone` app) gets the output file ids and no size, hash or result, as master does.
+
+The view rule needs no cluster version, since it changes no replicated data: the node that serves the request applies it to the leader's answer.
+`GET /apps/{app}/pipeline-runs/{run}`, the list, the events stream, the receipt and the whole-run export (`POST /apps/{app}/pipeline-runs/{run}/export`, `403` for a caller who does not read the run in full) all follow it; the export's files are those of the run the caller reads, so they need no second private-file check.
+A retry (`403`) is the starter's and the organization owners' alone, since it starts a run on the original's inputs: a granted reader reads a run and does not act on it.
+A pipeline step's compute run (`<run>.<step>.<index>`) is the pipeline run's data too: in `GET /apps/{app}/runs/{run}` and `GET /apps/{app}/runs` a caller who does not read its pipeline run (or whose pipeline run's record is dropped, unless an owner) sees its state and start time, with no input or output, hash, fuel, usage, attempt, progress or failure text.
+The app's leader judges that one, so on a leader of an earlier release it applies once the leader is upgraded.
+
+`PUT /apps/{app}/pipeline-runs/{run}/readers/{account}` lets an account read one run and `DELETE` takes that back; only an owner of the app's organization may, and both answer `{ run, account, grant }`.
+The grant is a `pipelineReaders` entry in the app's log (`409 FEATURE_NOT_ACTIVE` below the cluster version that brings `pipelineRunReaders`), kept in the run's `readers` (at most 32) until the run's record is dropped.
+A grant covers what the starter reads: the run view, the receipt and the run's final output files.
+A revoked reader keeps what it already exported: a file's wrapped key and the bytes it fetched stay with it.
+
+A run's final output files (`FileSeal::private`, set by apply on a run whose start the leader stamped `restrictOutputs`, which it does with `finalSteps` once the cluster version brings `pipelineRunReaders`; an unstamped start restricts nothing, so a replica on an earlier build replays it alike) are in the files list, and answer info, export and segments, only for the run's starter, the owners of the app's organization and an account granted a live run that names them; for everyone else they answer `404` as an id the app does not hold.
+The files of a run whose record was dropped are the owners' alone until the app forgets them.
+The node asks the leader's `__pipeline_run` view for the final outputs of the runs the caller started or was granted (`readable`), and an owner needs no such answer.
+An app's code that holds a file id may still publish it as a run output (`compute::publish`); a non-reader is never told an id.
+
 ### Events, receipts and exports
 
 `GET /apps/{app}/pipeline-runs/{run}/events` is a server-sent event stream, open to whoever may read the run: a `snapshot`, then `run` and `step` events as the run moves, then `end`, and the stream closes.
@@ -432,9 +458,9 @@ The events carry metadata only, never results or file ids; the node polls the ru
 A node serves at most 64 subscribers per app (`429 TOO_MANY_SUBSCRIBERS`), and a stream lasts at most an hour.
 
 `GET /apps/{app}/pipeline-runs/{run}/receipt` answers, once the run ended (`409 RUN_NOT_ENDED` before), `{ receipt, node, signature }`: the run's pipeline hash, the modules by compute hash, each input's size and hash, and per step run the attempt, the job node, its job key, the assignment digest, the hash of its signed report, its signature, outputs and usage (cached runs name their cache key), signed by the answering node's receipt key over `"calimero.pipeline.receipt.v1\0" ‖ JCS(receipt)`.
-Only those who may handle the app's files read it.
+Only those who read the run in full read it ([Pipeline run access](#pipeline-run-access)); anyone else gets `403 FORBIDDEN`.
 
-Only a run's final outputs leave the cluster: the files of the steps the pipeline's `outputs` names.
+Only a run's final outputs leave the cluster, and only to the readers of that run ([Pipeline run access](#pipeline-run-access)): the files of the steps the pipeline's `outputs` names.
 The API names those steps on the start request, and the app's leader keeps them as `finalSteps` on the logged `pipelineStart` only when its logged cluster version brings `finalOutputsOnly`.
 Apply then sets `FileSeal::held` on the run's input files and on the outputs of every other step (a cache hit's included), and on all outputs when `outputs` is absent.
 A step's outputs it hands out count in `FileSeal::final_refs` while the run's record exists, and a file leaves when it is not held or some run record counts it final, so another run's use of it as an input or an intermediate does not hide it.
@@ -447,7 +473,7 @@ A run's view shows the `result` and `results` of the steps it hands out only, as
 Steps still read held files as inputs inside the run.
 An output leaves the cluster sealed to a key its requester holds: `POST /apps/{app}/files/{id}/export { recipient }` (an X25519 public key, 64 hex) answers `{ app, id, size, sha256, segments, ephemeral, wrapped }`, the file's data key wrapped to `recipient`, and the segments come from `GET /apps/{app}/files/{id}/segments/{k}`.
 The client checks every segment against the list and the plaintext's size and SHA-256 before it accepts the file (`meroctl cloud compute pipeline download` writes `<target>.part` and moves it into place only then).
-`POST /apps/{app}/pipeline-runs/{run}/export { recipient }` answers `{ files }`, one such entry for every file an ended run's steps made, cached ones included (`409 RUN_NOT_ENDED` before the run ends); it takes the caller who may read the run and handles the app's files.
+`POST /apps/{app}/pipeline-runs/{run}/export { recipient }` answers `{ files }`, one such entry for every file an ended run's steps made, cached ones included (`409 RUN_NOT_ENDED` before the run ends); it takes the caller who reads the run in full ([Pipeline run access](#pipeline-run-access)) and handles the app's files.
 An account may export 30 times a minute per node (`429 TOO_MANY_EXPORTS`); a run export is one of them however many files it answers, so downloading or verifying a run is one export.
 `meroctl cloud compute pipeline download` and `receipt --verify` use it, and against a node of a release without the route export each file on its own.
 

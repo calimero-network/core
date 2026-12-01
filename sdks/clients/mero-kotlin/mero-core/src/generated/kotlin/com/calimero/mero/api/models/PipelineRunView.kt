@@ -33,7 +33,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap.
+ * A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader: files, hashes, results, error text, params, limits and cost only to those who read the run in full (its starter, its organization's owners and the accounts in `readers`), and everyone else gets its status, timing and step states. A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap.
  *
  * @param id 
  * @param pipeline 
@@ -59,6 +59,7 @@ import kotlinx.serialization.Contextual
  * @param retryOf 
  * @param limits 
  * @param secretParams 
+ * @param readers 
  */
 @Serializable
 
@@ -136,7 +137,10 @@ data class PipelineRunView (
     val limits: kotlin.collections.Map<kotlin.String, PipelineRunViewLimitsValue>? = null,
 
     @SerialName(value = "secretParams")
-    val secretParams: kotlin.collections.List<kotlin.String>? = null
+    val secretParams: kotlin.collections.List<kotlin.String>? = null,
+
+    @SerialName(value = "readers")
+    val readers: kotlin.collections.List<kotlin.String>? = null
 
 ) {
 

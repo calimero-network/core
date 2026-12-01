@@ -353,6 +353,7 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::PipelineStart(_)
         | ComponentCmd::PipelineStep(_)
         | ComponentCmd::PipelineCancel(_)
+        | ComponentCmd::PipelineReaders(_)
         | ComponentCmd::Blob { .. }
         | ComponentCmd::BlobForget { .. }
         | ComponentCmd::BlobRevoke { .. }
@@ -3486,6 +3487,19 @@ impl Node {
             crate::system::cluster_version::check(
                 s.cluster_version.as_deref(),
                 &[crate::system::cluster_version::Feature::FileRetention],
+            )
+            .is_ok()
+        })
+    }
+
+    /// Whether the leader stamps a pipeline run's start to keep its final outputs to the run's
+    /// readers (`PipelineStartEntry::restrict_outputs`): from the logged cluster version that
+    /// brings `Feature::PipelineRunReaders` on, so every replica applies the start alike.
+    pub(super) fn restricts_run_files(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::PipelineRunReaders],
             )
             .is_ok()
         })

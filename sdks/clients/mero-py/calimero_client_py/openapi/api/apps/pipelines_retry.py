@@ -116,8 +116,9 @@ def sync_detailed(
 ) -> Response[Union[Error, PipelineStarted]]:
     """Retry a pipeline run
 
-     The owner and the organization's members. A new run of an ended run's pipeline at the same release,
-    hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set.
+     The run's starter and its organization's owners (`403 FORBIDDEN` otherwise): an account granted the
+    run reads it and does not retry it. A new run of an ended run's pipeline at the same release, hash
+    and compute component, with the same inputs and params, the `limits` applied and `retryOf` set.
     `maxCost` and `idempotencyKey` as on a start.
 
     **Who:** signed in (a session or an API key).
@@ -157,8 +158,9 @@ def sync(
 ) -> Optional[Union[Error, PipelineStarted]]:
     """Retry a pipeline run
 
-     The owner and the organization's members. A new run of an ended run's pipeline at the same release,
-    hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set.
+     The run's starter and its organization's owners (`403 FORBIDDEN` otherwise): an account granted the
+    run reads it and does not retry it. A new run of an ended run's pipeline at the same release, hash
+    and compute component, with the same inputs and params, the `limits` applied and `retryOf` set.
     `maxCost` and `idempotencyKey` as on a start.
 
     **Who:** signed in (a session or an API key).
@@ -193,8 +195,9 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, PipelineStarted]]:
     """Retry a pipeline run
 
-     The owner and the organization's members. A new run of an ended run's pipeline at the same release,
-    hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set.
+     The run's starter and its organization's owners (`403 FORBIDDEN` otherwise): an account granted the
+    run reads it and does not retry it. A new run of an ended run's pipeline at the same release, hash
+    and compute component, with the same inputs and params, the `limits` applied and `retryOf` set.
     `maxCost` and `idempotencyKey` as on a start.
 
     **Who:** signed in (a session or an API key).
@@ -232,8 +235,9 @@ async def asyncio(
 ) -> Optional[Union[Error, PipelineStarted]]:
     """Retry a pipeline run
 
-     The owner and the organization's members. A new run of an ended run's pipeline at the same release,
-    hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set.
+     The run's starter and its organization's owners (`403 FORBIDDEN` otherwise): an account granted the
+    run reads it and does not retry it. A new run of an ended run's pipeline at the same release, hash
+    and compute component, with the same inputs and params, the `limits` applied and `retryOf` set.
     `maxCost` and `idempotencyKey` as on a start.
 
     **Who:** signed in (a session or an API key).

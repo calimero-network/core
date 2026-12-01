@@ -1001,7 +1001,7 @@ class AppsFacade internal constructor(
     /**
      * Export a pipeline run's outputs
      *
-     * The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+     * The run's starter, its organization's owners and the accounts granted it, who also handle the app's files (`403 FORBIDDEN` otherwise). For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -1124,7 +1124,7 @@ class AppsFacade internal constructor(
     /**
      * A pipeline run's receipt
      *
-     * The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
+     * The run's starter, its organization's owners and the accounts granted it (`403 FORBIDDEN` otherwise). For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -1179,7 +1179,7 @@ class AppsFacade internal constructor(
     /**
      * One pipeline run
      *
-     * Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+     * Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). All of it only for the run's starter, its organization's owners and the accounts granted it; everyone else who reaches the app gets the status, timing and step states.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -1194,9 +1194,27 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.pipelinesGet(app = app, run = run)
 
     /**
+     * Let an account read a pipeline run
+     *
+     * An owner of the app's organization lets the account read the run's files, results and text, as its starter does. At most 32 accounts per run; the grant goes with the run's record.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `PUT /apps/{app}/pipeline-runs/{run}/readers/{account}` (`pipelines_grant_reader`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun pipelinesGrantReader(
+        app: kotlin.String,
+        run: kotlin.String,
+        account: kotlin.String,
+    ): PipelineReaderSet =
+        api(null, null, emptySet()).apps.pipelinesGrantReader(app = app, run = run, account = account)
+
+    /**
      * An app's pipeline runs
      *
-     * The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
+     * The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Each run as `GET /apps/{app}/pipeline-runs/{run}` shows it to the caller: in full only for the run's starter, its organization's owners and the accounts granted it. A pipeline key lists the runs of its pipelines.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -1213,7 +1231,7 @@ class AppsFacade internal constructor(
     /**
      * Retry a pipeline run
      *
-     * The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+     * The run's starter and its organization's owners (`403 FORBIDDEN` otherwise): an account granted the run reads it and does not retry it. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -1229,6 +1247,24 @@ class AppsFacade internal constructor(
         idempotencyKey: kotlin.String? = null,
     ): PipelineStarted =
         api(null, null, emptySet()).apps.pipelinesRetry(app = app, run = run, pipelinesRetryRequest = PipelinesRetryRequest(limits = limits, maxCost = maxCost, idempotencyKey = idempotencyKey))
+
+    /**
+     * Take an account's read of a pipeline run back
+     *
+     * An owner of the app's organization; the account reads the run no more unless it started it or owns the organization.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `DELETE /apps/{app}/pipeline-runs/{run}/readers/{account}` (`pipelines_revoke_reader`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun pipelinesRevokeReader(
+        app: kotlin.String,
+        run: kotlin.String,
+        account: kotlin.String,
+    ): PipelineReaderSet =
+        api(null, null, emptySet()).apps.pipelinesRevokeReader(app = app, run = run, account = account)
 
     /**
      * Start a pipeline run

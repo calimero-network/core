@@ -20,9 +20,10 @@ use super::{locked, Driving};
 use crate::app::{AppMachine, Status};
 use crate::component::run_keys::RunKeyGrant;
 use crate::component::{
-    cache_key, run_id, CachedRun, ComponentCmd, CostCap, FanOut, PipelineCancelEntry, PipelineRun,
-    PipelineStartEntry, PipelineState, RunCaps, StepDecisionEntry, StepRun, StepStatus,
-    StepVerdict, COST_CAP, MAX_CACHED_PER_DECISION, MAX_STEP_RUNS,
+    cache_key, run_id, CachedRun, ComponentCmd, CostCap, FanOut, PipelineCancelEntry,
+    PipelineReadersEntry, PipelineRun, PipelineStartEntry, PipelineState, RunCaps,
+    StepDecisionEntry, StepRun, StepStatus, StepVerdict, COST_CAP, MAX_CACHED_PER_DECISION,
+    MAX_STEP_RUNS,
 };
 use crate::error::ApiError;
 use crate::node::component::entry_bytes;
@@ -862,6 +863,17 @@ impl Node {
                     ApiError::bad_request("BAD_LIMIT", &format!("limit is 1 to {MAX_PAGE}"))
                 })?,
         };
+        if req.args["readable"].as_bool() == Some(true) {
+            let (ids, applied) =
+                g.read_local(|m, applied| (m.final_outputs_read_by(&req.caller), applied));
+            return Ok(ViewAnswer {
+                index: applied,
+                status: Status::Ok,
+                result: json!({ "files": ids }),
+                error: Value::Null,
+                timeout: false,
+            });
+        }
         let (result, applied) = g.read_local(|m, applied| {
             let keyed = req.args["key"].as_str().map(|key| {
                 m.keyed_pipeline(key)
@@ -1239,7 +1251,21 @@ impl Node {
         Ok(a)
     }
 
-    /// The leader's side of `__pipeline_start` and `__pipeline_cancel`: the entry, stamped.
+    /// Logs that `account` may read (`grant`) or no longer reads `run` of the app, on its leader.
+    pub(crate) async fn set_pipeline_reader(
+        &self,
+        app: &AppRecord,
+        entry: PipelineReadersEntry,
+        caller: Caller,
+    ) -> Result<crate::app::Applied, ApiError> {
+        let args = serde_json::to_value(&entry).map_err(|e| ApiError::internal(&e.to_string()))?;
+        let req =
+            crate::node::CallRequest::host(app.app_id.clone(), "__pipeline_readers", args, caller);
+        self.call(&req).await
+    }
+
+    /// The leader's side of `__pipeline_start`, `__pipeline_cancel` and `__pipeline_readers`: the
+    /// entry, stamped.
     pub(in crate::node) async fn component_pipeline_cmd(
         &self,
         g: &Group<AppMachine>,
@@ -1247,6 +1273,7 @@ impl Node {
     ) -> Result<crate::app::Applied, WriteError> {
         let retains = self.retains_files();
         let keyed = retains && self.holds_run_keys();
+        let restricts = self.restricts_run_files();
         let p = g
             .propose_led(|m, _, _| {
                 let ts_ms = self.stamp(m);
@@ -1264,9 +1291,14 @@ impl Node {
                                 final_steps,
                                 retention,
                                 run_key,
+                                restrict_outputs: restricts,
                                 ..e
                             }))
                         })
+                    }
+                    "__pipeline_readers" => {
+                        serde_json::from_value::<PipelineReadersEntry>(req.args.clone())
+                            .map(|e| ComponentCmd::PipelineReaders(Box::new(e)))
                     }
                     _ => serde_json::from_value::<PipelineCancelEntry>(req.args.clone()).map(|e| {
                         ComponentCmd::PipelineCancel(Box::new(PipelineCancelEntry { ts_ms, ..e }))
@@ -1373,6 +1405,8 @@ steps:
             final_steps: None,
             final_files: BTreeMap::new(),
             retention: None,
+            readers: BTreeSet::new(),
+            restricted: false,
         }
     }
 
