@@ -193,7 +193,7 @@ fn a_streamed_response_reaches_its_sink_with_its_content_type_read() {
     ] {
         let server = serve(move |_| Some(response("200 OK", headers, events)));
         let mut sink = Recorded::default();
-        transport(&server, Duration::from_secs(5))
+        transport(&server)
             .send_streamed(
                 &request(&server, OutboundMethod::Post, "/v1/stream", "{}"),
                 &mut sink,
