@@ -300,7 +300,7 @@ pub(crate) async fn upgrade_app(
     // judged the same, as its account.
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     owner_holds(node, |g| g.app_upgrades, "app upgrades")?;
     let owner_approves = owner_approves(node).await;
     if let Some(e) = node.sys(|s| upgrade_refusal(s, &app, &account, owner_approves)) {
@@ -377,7 +377,7 @@ pub(crate) async fn upgrade_app(
         })
     };
     if !may() {
-        let _caught_up = node.sys_fresh().await;
+        crate::node::require_caught_up(node.sys_fresh().await)?;
         if !may() {
             return Err(crate::node::not_a_deployer());
         }
@@ -819,7 +819,7 @@ async fn take_restore_point(
     }
     let app = node.app(app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     if compute_only || app.bundle == bundle {
         return Ok(Some(crate::types::TakenRestorePoint::default()));
     }
@@ -1310,7 +1310,7 @@ async fn publisher_upgrade(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     owner_holds(&node, |g| g.app_upgrades, "app upgrades")?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let publishes = node.sys_with_org(&org, |s, o| {
         o.is_some_and(|o| o.role(&account).is_some())
             && s.packages
@@ -1396,7 +1396,7 @@ async fn ops_org_upgrade(
 ) -> ApiResult {
     operator(&node, &headers)?;
     operator_holds(&node, |g| g.app_upgrades, "app upgrades")?;
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     if !node.sys(|s| s.orgs.contains_key(&org)) {
         return Err(ApiError::not_found("no such organization"));
     }
@@ -1560,11 +1560,11 @@ async fn ops_upgrade(
     // The release the operator installed a moment ago may have committed on
     // the system leader but not applied here yet: read fresh, or it is
     // answered `NOT_INSTALLED`.
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     let current = node.release_of_app(&app);
     let target = match (body.bundle, body.version) {
         (Some(b), _) => {
@@ -1701,7 +1701,7 @@ pub(crate) async fn unit_plan(
     owner_holds(node, |g| g.app_upgrades, "app upgrades")?;
     let app = node.app(app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     if app.links.is_empty() {
         return Err(ApiError::bad_request(
             "NOT_A_UNIT",

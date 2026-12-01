@@ -1157,3 +1157,143 @@ async fn sessions_signed_by_an_unapproved_node_reach_nothing() {
         json!(account)
     );
 }
+
+/// Node 1 or 2 (node 3 runs the release the withdrawal excludes) that does not lead the group
+/// `held` names: holding it holds back no leader.
+async fn follower_of(c: &Cluster, org: &str, held: Held) -> usize {
+    let mut found = None;
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "the organization's group has a leader",
+        || {
+            let leads = |i: usize| match held {
+                Held::Root => running(c, i).node.system.status().is_leader,
+                Held::Tenant => running(c, i).node.leads_org(org),
+            };
+            found = (0..3)
+                .any(|i| running(c, i).node.leads_org(org))
+                .then(|| (0..2).find(|i| !leads(*i)))
+                .flatten();
+            found.is_some()
+        },
+    )
+    .await;
+    found.expect("a node that does not lead the group")
+}
+
+/// Which group a node's applies are held back on.
+#[derive(Clone, Copy)]
+enum Held {
+    Root,
+    Tenant,
+}
+
+/// An organization approving 1.0.0 and 2.0.0 (node 3 runs 2.0.0) withdraws 2.0.0 while one
+/// node, leading neither group, has not applied it. An app created through that node is
+/// refused (503) and placed nowhere, never put on node 3 by what the node still holds; once
+/// it catches up the app lands on nodes 1 and 2.
+async fn create_through_a_lagging_node(held: Held) {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.tee_release = Some(if cfg.node_id == 3 { "2.0.0" } else { "1.0.0" }.into());
+        cfg.read_wait = Duration::from_millis(500);
+    })
+    .await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ok = alice
+        .orgs()
+        .release_approval(&org, "2.0.0", Some(true), Some(&mut pk))
+        .await
+        .unwrap();
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let lagging = follower_of(&c, &org, held).await;
+    let writer = (0..2).find(|i| *i != lagging).unwrap();
+    let (at_lagging, at_writer) = (c.client(lagging), c.client(writer));
+    let _s = at_lagging.sign_in(&mut pk).await.unwrap();
+    let _s = at_writer.sign_in(&mut pk).await.unwrap();
+
+    let node = &running(&c, lagging).node;
+    let approves_2 = |n: &calimero_node::Node| match held {
+        Held::Root => n.sys(|s| s.approved_for(&org).is_some_and(|a| a.contains("2.0.0"))),
+        Held::Tenant => n.sys_org(&org, |s| s.orgs[&org].approved_releases.contains("2.0.0")),
+    };
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "the node holds 2.0.0 as approved",
+        || approves_2(node),
+    )
+    .await;
+    let dir = node.config.data_dir.clone();
+    let group = match held {
+        Held::Root => SYSTEM_GROUP,
+        Held::Tenant => node.sys(|s| s.tenant_groups[&org]),
+    };
+    calimero_log::testing::hold_apply(&dir, group);
+    let _ok = at_writer
+        .orgs()
+        .release_approval(&org, "2.0.0", Some(false), Some(&mut pk))
+        .await
+        .unwrap();
+    assert!(
+        approves_2(node),
+        "the node must still hold 2.0.0 as approved"
+    );
+
+    let body = || typed(json!({ "name": "kv", "bundle": bundle, "org": org }));
+    let refused = at_lagging.apps().create(body()).await;
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.to_string().starts_with("503")),
+        "{:?}",
+        refused.map(wire)
+    );
+    // A record the refused create wrote would reach the other nodes within this window.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for i in (0..3).filter(|i| *i != lagging) {
+        let placed: Vec<_> = running(&c, i).node.sys_org(&org, |s| {
+            s.apps.values().map(|a| a.replicas.clone()).collect()
+        });
+        assert!(
+            placed.is_empty(),
+            "node {i} holds app records on {placed:?}"
+        );
+    }
+
+    calimero_log::testing::release_apply(&dir, group);
+    let made = harness::poll::eventually(harness::poll::EVENTUALLY, "the create succeeds", || {
+        let create = at_lagging.apps().create(body());
+        async { create.await.map(wire) }
+    })
+    .await;
+    let mut replicas: Vec<u64> = serde_json::from_value(made["replicas"].clone()).unwrap();
+    replicas.sort_unstable();
+    assert_eq!(
+        replicas,
+        vec![1, 2],
+        "the unapproved node is placed nothing"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_is_not_placed_from_a_root_replica_that_cannot_catch_up() {
+    create_through_a_lagging_node(Held::Root).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_is_not_placed_from_a_tenant_replica_that_cannot_catch_up() {
+    create_through_a_lagging_node(Held::Tenant).await;
+}

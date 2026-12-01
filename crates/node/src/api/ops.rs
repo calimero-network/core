@@ -572,7 +572,7 @@ async fn move_replicas(
     _moving: crate::node::MoveGuard,
 ) -> ApiResult {
     // The replica set as of now, not as of before the guard.
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let app = node.app(&app_id).await?;
     let g = node
         .hosted(&app_id)
@@ -767,7 +767,7 @@ async fn ops_org_quotas_set(
     given: Option<OperatorProofBody>,
 ) -> ApiResult {
     node.require_current_release("org quotas").await?;
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let mut merged = serde_json::to_value(
         node.sys(|s| s.org_quotas.get(payer).cloned())
             .unwrap_or_default(),
@@ -831,7 +831,7 @@ async fn ops_quotas_set(
             .to_owned();
         return ops_org_quotas_set(&node, &payer, changes, given).await;
     }
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let mut merged = serde_json::to_value(node.sys(|s| s.quotas.clone()))
         .map_err(|e| ApiError::internal(&e.to_string()))?;
     let limits = merged
