@@ -1979,7 +1979,7 @@ class Apps(Group):
     def public_files_approve(self, *, app, id, confirm=None):
         """Approve a public file (`POST /apps/{app}/files/{id}/public`, `public_files_approve`).
 
-        Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id, size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+        Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id, size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
         **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2041,7 +2041,7 @@ class Apps(Group):
     def public_files_read(self, *, app, id):
         """Read a public file (`GET /apps/{app}/files/{id}/public`, `public_files_read`).
 
-        The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+        The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
         **Who:** anyone.
 

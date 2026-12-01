@@ -652,7 +652,9 @@ impl Feature {
             | Self::FrontendConnect
             | Self::SecretStreams
             | Self::PipelinesOnly => "1.0.0-rc.40",
-            Self::HeldDeletedOrgs | Self::PlacedSystemGroups | Self::FileGrants
+            Self::HeldDeletedOrgs
+            | Self::PlacedSystemGroups
+            | Self::FileGrants
             | Self::PublicFiles => "1.0.0-rc.41",
         }
     }

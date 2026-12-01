@@ -110,7 +110,7 @@ def sync_detailed(
     organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id,
     size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is
     `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
     send the same request again with `confirm`, a passkey assertion over `details.challenge`.
@@ -155,7 +155,7 @@ def sync(
     organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id,
     size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is
     `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
     send the same request again with `confirm`, a passkey assertion over `details.challenge`.
@@ -195,7 +195,7 @@ async def asyncio_detailed(
     organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id,
     size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is
     `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
     send the same request again with `confirm`, a passkey assertion over `details.challenge`.
@@ -238,7 +238,7 @@ async def asyncio(
     organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id,
     size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is
     `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
     send the same request again with `confirm`, a passkey assertion over `details.challenge`.

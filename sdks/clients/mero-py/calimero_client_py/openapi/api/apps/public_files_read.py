@@ -84,7 +84,7 @@ def sync_detailed(
     browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any
     other file, an app whose release no longer declares public files, or a file made private again is
     `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE`
-    below cluster version 1.0.0-rc.40.
+    below cluster version 1.0.0-rc.41.
 
     **Who:** anyone.
 
@@ -127,7 +127,7 @@ def sync(
     browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any
     other file, an app whose release no longer declares public files, or a file made private again is
     `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE`
-    below cluster version 1.0.0-rc.40.
+    below cluster version 1.0.0-rc.41.
 
     **Who:** anyone.
 
@@ -165,7 +165,7 @@ async def asyncio_detailed(
     browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any
     other file, an app whose release no longer declares public files, or a file made private again is
     `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE`
-    below cluster version 1.0.0-rc.40.
+    below cluster version 1.0.0-rc.41.
 
     **Who:** anyone.
 
@@ -206,7 +206,7 @@ async def asyncio(
     browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any
     other file, an app whose release no longer declares public files, or a file made private again is
     `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE`
-    below cluster version 1.0.0-rc.40.
+    below cluster version 1.0.0-rc.41.
 
     **Who:** anyone.
 
