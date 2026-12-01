@@ -5,7 +5,7 @@
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::files::{files_gate_p, refuse_pipeline_key};
-use super::pipeline_access::{owns, reader};
+use super::pipeline_access::{is_owner, reader};
 use super::*;
 use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
@@ -563,7 +563,7 @@ async fn app_run(
     }
     let p = gate(&node, &headers, &app, "*", false).await?;
     let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
-    let owner = p.caller.account().is_some_and(|a| owns(&node, &app, a));
+    let owner = is_owner(&node, &app, &reader(&p));
     let answer = node
         .view(&ViewRequest {
             app_id,
@@ -634,7 +634,7 @@ async fn app_runs(
     }
     let p = gate(&node, &headers, &app, "*", false).await?;
     let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
-    let owner = p.caller.account().is_some_and(|a| owns(&node, &app, a));
+    let owner = is_owner(&node, &app, &reader(&p));
     let limit = match q.limit {
         None => Value::Null,
         Some(l) => json!(l

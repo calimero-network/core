@@ -430,7 +430,7 @@ A `forEach` over `inputs.x` makes `ceil(min(count, maxItems) / batch)` runs, and
 A run's input and output file ids, sizes and hashes, its step results, its step error text, its params, limits and cost are readable by its starter, by the owners of the app's organization, and by the accounts an owner granted that run to.
 The starter is the caller that started the run: an account, an API key or an app.
 A plain API key reads as its account does, so a member's key reads what the member started or was granted, including a run one of the account's pipeline keys started, and a read-only key of another member reads none of them.
-A pipeline key is the starter only of the runs it started, and it never grants or revokes a reader (`403`).
+A pipeline key is the starter only of the runs it started, even when its account owns the organization: the owners' rule applies to an owner's account and its plain keys, never to a pipeline key, which also never grants or revokes a reader (`403`).
 Every other caller who reaches the app, whether a member, a guest or a signed-in account an `anyone` grant admits, gets the run's status, timing and step states, with `inputs` and `params` empty and no `reason`, file, result, cost or limit.
 A step's `reason` is cut at 512 bytes and holds no control character, in the run view, the events and the signed receipt.
 A reader who does not handle the app's files (a granted account on an `anyone` app) gets the output file ids and no size, hash or result, as master does.

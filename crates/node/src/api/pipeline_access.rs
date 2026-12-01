@@ -69,10 +69,13 @@ pub(super) fn reads(
     starter: &Caller,
     readers: &BTreeSet<String>,
 ) -> bool {
-    started_or_granted(who, starter, readers)
-        || who
-            .account()
-            .is_some_and(|account| owns(node, app, account))
+    started_or_granted(who, starter, readers) || is_owner(node, app, who)
+}
+
+/// Whether `who` is an owner of the app's organization: an account, or a plain key read as its
+/// account. A pipeline key is no owner, so it reads only what it started or was granted.
+pub(super) fn is_owner(node: &Node, app: &AppRecord, who: &Caller) -> bool {
+    matches!(who, Caller::Account { account } if owns(node, app, account))
 }
 
 pub(super) fn owns(node: &Node, app: &AppRecord, account: &str) -> bool {
@@ -113,7 +116,7 @@ pub(super) async fn private_files(
     app: &AppRecord,
     who: &Caller,
 ) -> Result<PrivateFiles, ApiError> {
-    if who.account().is_some_and(|a| owns(node, app, a)) {
+    if is_owner(node, app, who) {
         return Ok(PrivateFiles {
             all: true,
             ids: BTreeSet::new(),
@@ -133,6 +136,33 @@ pub(super) async fn private_files(
         .await?;
     let ids = serde_json::from_value(answer.result["files"].clone()).unwrap_or_default();
     Ok(PrivateFiles { all: false, ids })
+}
+
+/// [`PrivateFiles`] of one request, asked for once and only when a private file turns up.
+pub(super) struct PrivateReach<'a> {
+    node: &'a Node,
+    app: &'a AppRecord,
+    who: Caller,
+    files: tokio::sync::OnceCell<PrivateFiles>,
+}
+
+impl<'a> PrivateReach<'a> {
+    pub(super) fn new(node: &'a Node, app: &'a AppRecord, who: Caller) -> Self {
+        Self {
+            node,
+            app,
+            who,
+            files: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    pub(super) async fn may(&self, id: &[u8; 32]) -> Result<bool, ApiError> {
+        let files = self
+            .files
+            .get_or_try_init(|| private_files(self.node, self.app, &self.who))
+            .await?;
+        Ok(files.may(id))
+    }
 }
 
 /// [`reads`] for a run as the leader's view shows it.
