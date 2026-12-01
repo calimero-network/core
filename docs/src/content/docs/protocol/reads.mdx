@@ -266,7 +266,10 @@ Two things it rests on, and how each is kept:
   leases on only while every registered node reports `tsc`
   (`/sys/devices/system/clocksource/clocksource0/current_clocksource`, asked through
   `internal/clock` every minute; a node that does not answer counts as not `tsc`); `on` and `off`
-  decide for the operator.
+  decide for the operator. With one node on `kvm-clock`, no app group on any node leases, and once
+  it reports `tsc` every group does within the next ask
+  (`strong_reads::one_node_off_tsc_keeps_every_app_group_from_a_read_lease_until_it_reports_tsc`,
+  each node's clock set by `testing::report_clock_source`).
 
 It turns on once the logged cluster version brings `appReadLease` (every node then answers
 `internal/clock`; `Node::app_read_lease_now`, applied as each app group starts and on every
