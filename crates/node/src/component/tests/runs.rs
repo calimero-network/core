@@ -2446,3 +2446,51 @@ fn a_log_that_cannot_be_a_new_file_is_dropped_and_the_run_still_ends() {
         assert!(held(&w.r).len() >= held_before.len(), "{name}");
     }
 }
+
+/// The owner's switch of the app's file grants and its export log are rows of the group: a
+/// restart reads them back, and the log keeps only its last `MAX_EXPORT_LOG` rows
+/// ([The export log](https://calimero-network.github.io/core/protocol/blobs/#the-export-log)).
+#[test]
+fn the_grants_switch_and_the_export_log_survive_a_restart_and_the_log_stays_bounded() {
+    let mut w = World::new();
+    let id = hex::encode([7; 32]);
+    let switch = ComponentCmd::FileGrants {
+        off: true,
+        by: "account:alice".to_owned(),
+        ts_ms: 30,
+    };
+    assert_eq!(owner_cmd(&mut w, &switch).status, Status::Ok);
+    for n in 0..blobs::MAX_EXPORT_LOG as u64 + 5 {
+        let exported = ComponentCmd::FileExported {
+            id: id.clone(),
+            by: "public".to_owned(),
+            count: n + 1,
+            first_ms: 40,
+            ts_ms: 50 + n,
+        };
+        assert_eq!(owner_cmd(&mut w, &exported).status, Status::Ok);
+    }
+    let bad = ComponentCmd::FileExported {
+        id: "not a file".to_owned(),
+        by: "public".to_owned(),
+        count: 1,
+        first_ms: 0,
+        ts_ms: 60,
+    };
+    assert_eq!(why(&owner_cmd(&mut w, &bad)), "not an export of a file");
+    let before = w.r.machine.file_exports();
+    calimero_log::Machine::restore(&mut w.r.machine, &[]).unwrap();
+    let (switch, log) = w.r.machine.file_exports();
+    assert_eq!((switch.clone(), log.clone()), before);
+    assert!(switch.is_some_and(|s| s.off && s.by == "account:alice" && s.at_ms == 30));
+    assert_eq!(log.len(), blobs::MAX_EXPORT_LOG);
+    assert_eq!(
+        (log[0].seq, log[0].count),
+        (6, 6),
+        "the oldest five dropped"
+    );
+    assert_eq!(
+        log.last().map(|r| r.seq),
+        Some(blobs::MAX_EXPORT_LOG as u64 + 5)
+    );
+}

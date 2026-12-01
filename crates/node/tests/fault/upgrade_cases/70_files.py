@@ -259,3 +259,11 @@ not_covered("Blobs and files", "A public file: a run's `runs.request-public` of 
             "(`Feature::PublicFiles`), so the release the upgrade path starts on cannot seed one, and it packs no "
             "release that declares it yet. `tests/it/public_files.rs`, `component::blobs`' record round trips and "
             "`system::cluster_version`'s per-feature entries cover it on one build")
+
+not_covered("Blobs and files", "The owner's switch of an app's file grants (`POST /apps/{app}/files/grants`) and its export log "
+            "(`GET /apps/{app}/files/exports`)",
+            "both are rows of the app's group written only from cluster version 1.0.0-rc.40 "
+            "(`Feature::FileExportControl`), so the release the upgrade path starts on cannot seed them. "
+            "`tests/it/public_files.rs`' `the_owner_turns_file_grants_off_and_sees_every_export`, "
+            "`component::tests::runs`' `the_grants_switch_and_the_export_log_survive_a_restart_and_the_log_stays_bounded` "
+            "and `system::cluster_version`'s feature list cover it on one build")
