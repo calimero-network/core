@@ -4030,6 +4030,147 @@ public struct Client: APIProtocol {
             }
         )
     }
+    /// An app's pipeline settings
+    ///
+    /// `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/pipeline-settings`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/get(app_pipeline_settings)`.
+    public func appPipelineSettings(_ input: Operations.AppPipelineSettings.Input) async throws -> Operations.AppPipelineSettings.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.AppPipelineSettings.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/apps/{}/pipeline-settings",
+                    parameters: [
+                        input.path.app
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.AppPipelineSettings.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.PipelineSettings.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Set how long an app's pipeline results are kept
+    ///
+    /// Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /apps/{app}/pipeline-settings`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-settings/put(app_pipeline_settings_set)`.
+    public func appPipelineSettingsSet(_ input: Operations.AppPipelineSettingsSet.Input) async throws -> Operations.AppPipelineSettingsSet.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.AppPipelineSettingsSet.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/apps/{}/pipeline-settings",
+                    parameters: [
+                        input.path.app
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .put
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.AppPipelineSettingsSet.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.PipelineSettingsSet.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
     /// Estimate a pipeline run
     ///
     /// The owner and the organization's members. Runs, fuel and cost of a run of a pipeline the app's release registers, for `inputs` (file ids, only counted) or `counts`, not both; numbers as decimal strings.

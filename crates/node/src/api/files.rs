@@ -204,7 +204,11 @@ async fn refuse_full_app(
 ) -> Result<(), ApiError> {
     use crate::component::blobs::{MAX_APP_BLOB_BYTES, MAX_COMPONENT_BLOBS};
     let stats = node.storage_stats(app).await?;
-    if stats.blobs.len() + stats.files.len() >= MAX_COMPONENT_BLOBS {
+    if stats.blobs.len()
+        + stats.files.len()
+        + usize::try_from(stats.hidden_files).unwrap_or(usize::MAX)
+        >= MAX_COMPONENT_BLOBS
+    {
         return Err(ApiError::new(
             429,
             "QUOTA_EXCEEDED",

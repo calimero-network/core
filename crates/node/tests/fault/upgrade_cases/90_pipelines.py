@@ -65,7 +65,17 @@ class Pipelines(DeepCase):
                 "refused starting a run, the receipt and the events; the run left in flight is still running "
                 "mid-roll, then ends succeeded on the new release with each item run once, its outputs byte for "
                 "byte and its receipt verifying; on the new release a run over a new file completes and a re-run "
-                "is still answered from the cache")
+                "is still answered from the cache; a retry of the run seeded on the old release, whose inputs the old "
+                "release holds until its record is dropped, and of the run made on the new one, whose inputs it holds for "
+                "24 hours, both succeed; the app's result retention reads 7 days, is set to 30 by its owner, refused for "
+                "91 days and for a stranger; the run made on the new release wraps its inputs and intermediates under its own "
+                "key, so its retry reads them through that key, and the run seeded on the old release, whose files "
+                "carry the app's file key, still downloads after the roll")
+
+    def _retry(self, p, s, run):
+        started = p.cli("cloud", "compute", "pipeline", "retry", s["app"], run["id"])["run"]
+        view = until("the retried run ends", lambda: _ended(p.cli("cloud", "compute", "pipeline", "get", s["app"], started)), 180)
+        eq(view["state"], "succeeded", f"the retry {started} of {run['id']}")
 
     def _begin(self, p, s, files):
         return p.cli("cloud", "compute", "pipeline", "run", s["app"], PIPELINE, "--input", "docs=" + ",".join(s["files"][i]["id"] for i in files))["run"]
@@ -139,6 +149,7 @@ class Pipelines(DeepCase):
         for r in s["runs"]:
             eq(_summary(pax.cli("cloud", "compute", "pipeline", "get", s["app"], r["id"])), r["summary"], f"pipeline run {r['id']}")
         first, rerun = s["runs"][0], s["runs"][1]
+        reused = len(s["runs"]) > 2  # the new release's runs reused its inputs and cached outputs
         check(not any(st["cached"] for st in first["summary"]["steps"].values()), "the first run ran its steps")
         check(all(st["cached"] for st in rerun["summary"]["steps"].values()), f"the re-run answered from the cache: {rerun['summary']}")
         if w.phase == "mixed":  # the app's attested nodes are changing; the receipt is only fetched
@@ -150,7 +161,10 @@ class Pipelines(DeepCase):
         elif release_key(w.fixtures["from_version"]) >= release_key(JOB_EVIDENCE_SINCE):
             # The old release logged each job's evidence with the run, so its receipt still verifies after the roll.
             got = pax.cli("cloud", "compute", "pipeline", "receipt", s["app"], first["id"], "--verify")
-            check(got["verified"] is True and len(got["outputs"]) == 3 and all(o["matches"] for o in got["outputs"]),
+            # `exercise` ran a run of the new release over the same inputs, which answered from this run's cached
+            # outputs: they are then files of a run that hands none out, so only the receipt's signature is checked.
+            want = 0 if reused else 3
+            check(got["verified"] is True and len(got["outputs"]) == want and all(o["matches"] for o in got["outputs"]),
                   f"the receipt of {first['id']}, seeded on {w.fixtures['from_version']}: {got}")
         else:
             # The old release logged no job attestation, so this tree's meroctl will not call it verified. A replica
@@ -162,7 +176,8 @@ class Pipelines(DeepCase):
                       f"the receipt of {first['id']} is refused for its jobs: {e.stderr}")
             else:
                 raise Failed(f"the receipt of {first['id']}, with no job evidence, verified: {got}")
-        eq(self._outputs(w, pax, s, first), s["out"], "the collect step's output")
+        if not reused:
+            eq(self._outputs(w, pax, s, first), s["out"], "the collect step's output")
         ids = [f["id"] for f in s["files"][:3]]
         refused(REFUSED, lambda: zeb.http("POST", f"apps/{s['app']}/pipelines/{PIPELINE}/runs",
                                           {"inputs": {"docs": ids}, "params": {}}), "a stranger's start")
@@ -180,6 +195,25 @@ class Pipelines(DeepCase):
         check(not any(st["cached"] for st in s["runs"][3]["summary"]["steps"].values()), "a new file ran its steps")
         got = pax.cli("cloud", "compute", "pipeline", "receipt", s["app"], s["runs"][3]["id"], "--verify")
         check(got["verified"] is True, f"the receipt of the run on the new release: {got}")
+        # The run started on the new release holds its inputs and outputs (the fan-out declares no `outputs`),
+        # while the run the old release made still downloads (`check`).
+        out = scratch(w, "pipeline-new-" + s["runs"][3]["id"])
+        pax.cli("cloud", "compute", "pipeline", "download", s["app"], s["runs"][3]["id"], "--out", str(out))
+        eq(sorted(p.name for p in out.iterdir()), [], "the files of a run started on the new release")
+        listed = {f["id"] for f in pax.raw("get", f"apps/{s['app']}/files")["files"]}
+        check(s["files"][6]["id"] not in listed, "the input of a run started on the new release is listed")
+        self._retry(pax, s, s["runs"][0])
+        self._retry(pax, s, s["runs"][3])
+        self._result_days(w, pax, s)
+
+    def _result_days(self, w, pax, s):
+        zeb = person(w, "zeb")
+        url = f"apps/{s['app']}/pipeline-settings"
+        eq(pax.get(url), {"resultDays": 7}, "the default result retention")
+        refused(("BAD_RESULT_DAYS",), lambda: pax.raw("put", url, {"resultDays": 91}), "91 days")
+        refused(REFUSED, lambda: zeb.raw("put", url, {"resultDays": 30}), "a stranger's setting")
+        pax.raw("put", url, {"resultDays": 30})
+        eq(pax.get(url), {"resultDays": 30}, "the set result retention")
 
 
 def _calling_kv(w, since):

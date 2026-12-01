@@ -58,6 +58,7 @@ fn config(dir: &Path, node_id: u64, counter: Option<Arc<MemoryCounter>>) -> Conf
         },
         read_wait: Duration::from_secs(2),
         sys_read_lease: Duration::ZERO,
+        app_read_lease: Some(true),
         refresh_rotate_after: calimero_node::api::REFRESH_ROTATE_AFTER,
         sign_ups_per_minute: calimero_node::api::SIGN_UPS_PER_MINUTE,
         sealed_handshakes_per_second: None,

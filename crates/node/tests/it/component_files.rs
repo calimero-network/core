@@ -2034,6 +2034,13 @@ async fn the_info_and_the_list_of_an_upload_are_read_from_the_leader() {
     .await;
     let leader = f.leader();
     let follower = (leader + 1) % 3;
+    // The follower must still be behind when it is read below: hold the app's group on it
+    // so the leader cannot replicate to it, however soon it restarts.
+    let (url, group) = (
+        f.node(follower).config.public_url.clone(),
+        f.node(leader).sys(|s| s.apps[&f.app].group),
+    );
+    calimero_node::testing::hold_raft(&url, group, true);
     f.c.stop(follower).await;
     let owner = &f.clients[leader];
     let plain = owner
@@ -2054,6 +2061,7 @@ async fn the_info_and_the_list_of_an_upload_are_read_from_the_leader() {
         local.blobs.iter().all(|(id, _)| *id != plain),
         "the replica already applied the blob"
     );
+    calimero_node::testing::hold_raft(&url, group, false);
     let stats = f.node(follower).storage_stats_strong(&app).await.unwrap();
     assert!(
         stats.blobs.iter().any(|(id, _)| *id == plain),
@@ -2096,6 +2104,13 @@ async fn internal_storage_answers_strongly_only_as_the_leader() {
     let mut f = start_with(Cluster::start_with(3, slow_raft).await).await;
     let leader = f.leader();
     let follower = (leader + 1) % 3;
+    // The follower must still be behind when it is read below: hold the app's group on it
+    // so the leader cannot replicate to it, however soon it restarts.
+    let (url, group) = (
+        f.node(follower).config.public_url.clone(),
+        f.node(leader).sys(|s| s.apps[&f.app].group),
+    );
+    calimero_node::testing::hold_raft(&url, group, true);
     f.c.stop(follower).await;
     let up = f.clients[leader]
         .apps()
@@ -2121,6 +2136,7 @@ async fn internal_storage_answers_strongly_only_as_the_leader() {
         .await
         .unwrap();
     assert!(!listed(&local, &id), "the replica already applied the blob");
+    calimero_node::testing::hold_raft(&url, group, false);
     let refused = from
         .peer_post(&addr(follower), "internal/storage", &ask(Some(true)))
         .await;
