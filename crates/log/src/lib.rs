@@ -601,10 +601,26 @@ impl<M: Machine> Group<M> {
         loop {
             let round = tokio::time::Instant::now();
             let before = self.leadership_now().await;
-            match self.raft().ensure_linearizable(ReadPolicy::ReadIndex).await {
-                Ok(read) => {
+            // Not `ensure_linearizable`: on openraft 0.10 it then waits for this node to apply
+            // the read index with no time limit, so a leader whose applies stall (a disk that
+            // holds its commit) held every strong read, and the request behind it, forever.
+            // The wait is bounded by this confirmation's deadline instead, and a read the
+            // apply has not reached by then is `Unavailable`. Regression:
+            // `a_strong_read_on_a_leader_whose_applies_stall_answers_unavailable_in_time`.
+            match self.raft().get_read_linearizer(ReadPolicy::ReadIndex).await {
+                Ok(linearizer) => {
+                    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    let ready = linearizer
+                        .try_await_ready(&self.raft(), Some(left))
+                        .await
+                        .map_err(|e| WriteError::Unavailable(e.to_string()))?;
+                    let Ok(read) = ready else {
+                        return Err(WriteError::Unavailable(
+                            "this node did not apply the read index in time".into(),
+                        ));
+                    };
                     self.renew_lease(before, round + lease_len(&config)).await;
-                    return Ok(read.index());
+                    return Ok(read.read_log_id().index());
                 }
                 Err(RaftError::APIError(LinearizableReadError::ForwardToLeader(f))) => {
                     return forward(f.leader_id, f.leader_node)
