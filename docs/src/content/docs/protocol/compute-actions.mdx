@@ -447,7 +447,9 @@ A run's view shows the `result` and `results` of the steps it hands out only, as
 Steps still read held files as inputs inside the run.
 An output leaves the cluster sealed to a key its requester holds: `POST /apps/{app}/files/{id}/export { recipient }` (an X25519 public key, 64 hex) answers `{ app, id, size, sha256, segments, ephemeral, wrapped }`, the file's data key wrapped to `recipient`, and the segments come from `GET /apps/{app}/files/{id}/segments/{k}`.
 The client checks every segment against the list and the plaintext's size and SHA-256 before it accepts the file (`meroctl cloud compute pipeline download` writes `<target>.part` and moves it into place only then).
-An account may export 30 times a minute per node (`429 TOO_MANY_EXPORTS`).
+`POST /apps/{app}/pipeline-runs/{run}/export { recipient }` answers `{ files }`, one such entry for every file an ended run's steps made, cached ones included (`409 RUN_NOT_ENDED` before the run ends); it takes the caller who may read the run and handles the app's files.
+An account may export 30 times a minute per node (`429 TOO_MANY_EXPORTS`); a run export is one of them however many files it answers, so downloading or verifying a run is one export.
+`meroctl cloud compute pipeline download` and `receipt --verify` use it, and against a node of a release without the route export each file on its own.
 
 ## Usage and billing
 

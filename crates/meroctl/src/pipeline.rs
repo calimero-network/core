@@ -2,7 +2,7 @@
 //! is registered by the release the instance runs (`meroctl package pipelines`); its inputs are the
 //! instance's sealed files (`meroctl file upload`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -151,13 +151,6 @@ fn step_run(view: &Value, step: &str, index: usize) -> eyre::Result<String> {
         .ok_or_else(|| eyre!("step {step} has no run {index}"))
 }
 
-/// The ids of the app's files that may leave it: a pipeline run's inputs and the outputs of its
-/// steps the pipeline's `outputs` does not name are not among them.
-async fn leavable_files(env: &Env, app: &str) -> eyre::Result<BTreeSet<String>> {
-    let listed = env.client.apps().files_list(app).await?;
-    Ok(listed.files.into_iter().map(|f| f.id).collect())
-}
-
 /// Exports every output of `run` that may leave the app (those of the steps its pipeline's
 /// `outputs` names) into `out`; prints what it wrote.
 async fn download_outputs(env: &Env, app: &str, run: &str, out: &Path) -> eyre::Result<Value> {
@@ -165,8 +158,8 @@ async fn download_outputs(env: &Env, app: &str, run: &str, out: &Path) -> eyre::
     if view["state"] == "running" {
         bail!("the run is still running");
     }
-    let leavable = leavable_files(env, app).await?;
     tokio::fs::create_dir_all(out).await?;
+    let export = env.client.export_run(app, run).await?;
     let mut written = Vec::new();
     for (step, state) in view["steps"].as_object().into_iter().flatten() {
         for (i, output) in state["outputs"]
@@ -178,14 +171,14 @@ async fn download_outputs(env: &Env, app: &str, run: &str, out: &Path) -> eyre::
             let id = output["id"]
                 .as_str()
                 .ok_or_else(|| eyre!("an output of step {step} has no id"))?;
-            if !leavable.contains(id) {
+            if !export.holds(id) {
                 continue;
             }
             let path = out.join(format!("{step}-{i}.bin"));
-            written.push(crate::file::download(env, app, id, &path).await?);
+            written.push(crate::file::download_output(&export, id, &path).await?);
         }
     }
-    Ok(json!({ "files": written }))
+    Ok(json!({ "files": written, "missing": export.missing() }))
 }
 
 /// The `(step, file id, sha256)` of every output the receipt names.
@@ -225,23 +218,22 @@ async fn receipt(
         return Ok(json);
     }
     let receipt = env.client.verify_receipt(app, run, &answer).await?;
-    let leavable = leavable_files(env, app).await?;
+    let export = env.client.export_run(app, run).await?;
     let mut checked = Vec::new();
     for (step, id, sha256) in receipt_outputs(&receipt)
         .into_iter()
-        .filter(|(_, id, _)| leavable.contains(*id))
+        .filter(|(_, id, _)| export.holds(id))
     {
-        let done = env
-            .client
-            .export_file_to(app, id, &mut tokio::io::sink())
-            .await?;
+        let done = export.file_to(id, &mut tokio::io::sink()).await?;
         checked
             .push(json!({ "step": step, "id": id, "matches": hex::encode(done.sha256) == sha256 }));
     }
     if checked.iter().any(|c| c["matches"] != true) {
         bail!("an output does not match its receipt: {}", json!(checked));
     }
-    Ok(json!({ "verified": true, "node": answer.node, "outputs": checked }))
+    Ok(
+        json!({ "verified": true, "node": answer.node, "outputs": checked, "missing": export.missing() }),
+    )
 }
 
 fn split(arg: &str) -> eyre::Result<(&str, &str)> {

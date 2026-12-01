@@ -715,6 +715,19 @@ extension CalimeroClient {
             }
         }
 
+        /// Export a pipeline run's outputs: `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`).
+        ///
+        /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func exportsExportRun(app: Swift.String, run: Swift.String, recipient: Swift.String) async throws -> Components.Schemas.PipelineRunExport {
+            let input = Operations.ExportsExportRun.Input(path: .init(app: app, run: run), body: .json(.init(recipient: recipient)))
+            return try await client.perform { api in
+                try await api.exportsExportRun(input).ok.body.json
+            }
+        }
+
         /// One segment of a sealed file: `GET /apps/{app}/files/{id}/segments/{k}` (`exports_segment`).
         ///
         /// Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members.

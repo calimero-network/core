@@ -157,6 +157,14 @@ export function createRoutes(api: RouteClient) {
       exportsExport: (args: operations['exports_export']['parameters']['path'] & operations['exports_export']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['exports_export']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/apps/{app}/files/{id}/export","pathParams":["app","id"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['exports_export']['responses'][200]['content']['application/json']>,
       /**
+       * Export a pipeline run's outputs.
+       *
+       * `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      exportsExportRun: (args: operations['exports_export_run']['parameters']['path'] & operations['exports_export_run']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['exports_export_run']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/apps/{app}/pipeline-runs/{run}/export","pathParams":["app","run"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['exports_export_run']['responses'][200]['content']['application/json']>,
+      /**
        * One segment of a sealed file.
        *
        * `GET /apps/{app}/files/{id}/segments/{k}` (`exports_segment`). **Who:** signed in (a session or an API key).

@@ -134,11 +134,13 @@ retried on `503` with backoff; any other refusal (`413`, `429`) aborts the sessi
 Tests: `files::tests`, against a mock node over the real sealed channel, with a proxy that cuts
 the connection.
 
-`Client::export_file_to(app, id, out)` (`files.rs`, used by `meroctl file download` and `meroctl cloud compute pipeline download`) streams a sealed file's plaintext to an `AsyncWrite` and returns `ExportedFile { size, sha256 }`.
+`Client::export_file_to(app, id, out)` (`files.rs`, used by `meroctl file download`) streams a sealed file's plaintext to an `AsyncWrite` and returns `ExportedFile { size, sha256 }`.
 It makes a fresh X25519 key pair, asks `POST .../files/{id}/export`, unwraps the data key with `calimero_sealed::wrap::unwrap_export`, and fetches each segment from `GET .../segments/{k}` one at a time, so memory stays bounded by one segment.
 It checks the segment list against the file id, each segment against its hash before opening it, and the size and SHA-256 of the plaintext at the end.
 Until it returns `Ok`, `out` holds authentic bytes that may be a prefix of the file, so a caller writing to disk writes a temporary file and moves it into place after success (as `meroctl` does with `<target>.part`).
 `Client::export_file(app, id)` is the same call into a `Vec<u8>`.
+`Client::export_run(app, run)` takes every output of an ended pipeline run under one export (`POST .../pipeline-runs/{run}/export`) and answers a `RunExport`, whose `file_to(id, out)` writes one of them with the same checks; `meroctl cloud compute pipeline download` and `receipt --verify` use it.
+It refuses an id the answer does not name, and against a node of a release without the route (a `404` that is not the node's `NOT_FOUND`) it exports each file on its own.
 
 `client.apps().run_logs(app, run)` lists the module log of each attempt of a compute run that kept one (`{ logs: [{ attempt, id, size, sha256 }] }`, the app's file handlers only); `export_file` reads one, and `meroctl cloud compute logs` and `meroctl cloud compute pipeline logs` print it.
 

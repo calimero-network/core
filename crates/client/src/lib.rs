@@ -25,7 +25,7 @@ pub mod transport;
 pub mod visitor;
 
 pub use attest::{AttestationDoc, HttpAttestor, Measurements, Policy};
-pub use files::ExportedFile;
+pub use files::{ExportedFile, RunExport};
 pub use generated::{routes, types};
 pub use route::OperatorSigner;
 pub use transport::{Body, Credential, Request, Transport};

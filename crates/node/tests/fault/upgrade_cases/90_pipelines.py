@@ -22,6 +22,7 @@ REFUSED = ("FORBIDDEN", "NOT_FOUND")
 AMPLE_COST = "1000000000"  # a cap no run here reaches: an app and an API key must give one
 PRICES = {"version": 1, "fuelPerVcpuSecond": 1_000_000_000, "vcpuSecond": 100, "gibSecond": 10, "connectorGib": 0,
           "storageGibMonth": 0, "egressGib": 0}
+RECIPIENT = "09" + "00" * 31  # a usable X25519 public key (the base point); the answer is only listed
 # The first release that logs each job's evidence (its report) with a run (#5077): a run seeded on an older
 # release has none, and this tree's meroctl will not call its receipt verified.
 JOB_EVIDENCE_SINCE = "1.0.0-rc.26"
@@ -62,7 +63,8 @@ class Pipelines(DeepCase):
                 "on the old release, and on the new one still verifies when the old release logged job evidence (1.0.0-rc.26 on) "
                 "and is otherwise refused for its jobs; "
                 "its outputs download byte for byte; the re-run's steps came from the step cache; a stranger is "
-                "refused starting a run, the receipt and the events; the run left in flight is still running "
+                "refused starting a run, the receipt, the events and the run's export; on the new release a run recorded "
+                "on the old one answers every output under one export; the run left in flight is still running "
                 "mid-roll, then ends succeeded on the new release with each item run once, its outputs byte for "
                 "byte and its receipt verifying; on the new release a run over a new file completes and a re-run "
                 "is still answered from the cache; a retry of the run seeded on the old release, whose inputs the old "
@@ -178,6 +180,13 @@ class Pipelines(DeepCase):
                 raise Failed(f"the receipt of {first['id']}, with no job evidence, verified: {got}")
         if not reused:
             eq(self._outputs(w, pax, s, first), s["out"], "the collect step's output")
+        if w.phase not in ("seed", "mixed"):  # the old release has no run export
+            export = f"apps/{s['app']}/pipeline-runs/{first['id']}/export"
+            got = pax.raw("post", export, {"recipient": RECIPIENT})
+            eq(sorted(f["id"] for f in got["files"]),
+               sorted(o for step in first["summary"]["steps"].values() for o in step["outputs"]),
+               f"the export of run {first['id']}")
+            refused(REFUSED, lambda: zeb.http("POST", export, {"recipient": RECIPIENT}), "a stranger's export")
         ids = [f["id"] for f in s["files"][:3]]
         refused(REFUSED, lambda: zeb.http("POST", f"apps/{s['app']}/pipelines/{PIPELINE}/runs",
                                           {"inputs": {"docs": ids}, "params": {}}), "a stranger's start")

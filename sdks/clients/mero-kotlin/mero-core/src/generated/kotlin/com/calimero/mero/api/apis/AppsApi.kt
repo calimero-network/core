@@ -70,6 +70,7 @@ import com.calimero.mero.api.models.EgressSet
 import com.calimero.mero.api.models.EgressView
 import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.ExportsExportRequest
+import com.calimero.mero.api.models.ExportsExportRunRequest
 import com.calimero.mero.api.models.FileExport
 import com.calimero.mero.api.models.FileList
 import com.calimero.mero.api.models.FileStored
@@ -85,6 +86,7 @@ import com.calimero.mero.api.models.OutboundLog
 import com.calimero.mero.api.models.PackageOrigin
 import com.calimero.mero.api.models.PartTaken
 import com.calimero.mero.api.models.PipelineCancelled
+import com.calimero.mero.api.models.PipelineRunExport
 import com.calimero.mero.api.models.PipelineRunList
 import com.calimero.mero.api.models.PipelineRunView
 import com.calimero.mero.api.models.PipelineSettings
@@ -4275,6 +4277,86 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/apps/{app}/files/{id}/export".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"id"+"}", encodeURIComponent(id.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /apps/{app}/pipeline-runs/{run}/export
+     * Export a pipeline run&#39;s outputs
+     * The owner and the organization&#39;s members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to &#x60;recipient&#x60; as a file export answers it. However many files, one export of the account&#39;s 30 a minute.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param run 
+     * @param exportsExportRunRequest 
+     * @return PipelineRunExport
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun exportsExportRun(app: kotlin.String, run: kotlin.String, exportsExportRunRequest: ExportsExportRunRequest) : PipelineRunExport = withContext(Dispatchers.IO) {
+        val localVarResponse = exportsExportRunWithHttpInfo(app = app, run = run, exportsExportRunRequest = exportsExportRunRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineRunExport
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /apps/{app}/pipeline-runs/{run}/export
+     * Export a pipeline run&#39;s outputs
+     * The owner and the organization&#39;s members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to &#x60;recipient&#x60; as a file export answers it. However many files, one export of the account&#39;s 30 a minute.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param run 
+     * @param exportsExportRunRequest 
+     * @return ApiResponse<PipelineRunExport?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun exportsExportRunWithHttpInfo(app: kotlin.String, run: kotlin.String, exportsExportRunRequest: ExportsExportRunRequest) : ApiResponse<PipelineRunExport?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = exportsExportRunRequestConfig(app = app, run = run, exportsExportRunRequest = exportsExportRunRequest)
+
+        return@withContext request<ExportsExportRunRequest, PipelineRunExport>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation exportsExportRun
+     *
+     * @param app 
+     * @param run 
+     * @param exportsExportRunRequest 
+     * @return RequestConfig
+     */
+    fun exportsExportRunRequestConfig(app: kotlin.String, run: kotlin.String, exportsExportRunRequest: ExportsExportRunRequest) : RequestConfig<ExportsExportRunRequest> {
+        val localVariableBody = exportsExportRunRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/apps/{app}/pipeline-runs/{run}/export".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"run"+"}", encodeURIComponent(run.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

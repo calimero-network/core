@@ -999,6 +999,24 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.exportsExport(app = app, id = id, exportsExportRequest = ExportsExportRequest(recipient = recipient))
 
     /**
+     * Export a pipeline run's outputs
+     *
+     * The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun exportsExportRun(
+        app: kotlin.String,
+        run: kotlin.String,
+        recipient: kotlin.String,
+    ): PipelineRunExport =
+        api(null, null, emptySet()).apps.exportsExportRun(app = app, run = run, exportsExportRunRequest = ExportsExportRunRequest(recipient = recipient))
+
+    /**
      * One segment of a sealed file
      *
      * Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members.

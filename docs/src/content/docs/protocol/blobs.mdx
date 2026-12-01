@@ -334,13 +334,14 @@ At the start the leader wraps each input nothing refers to yet under the new key
 
 Code: `api/exports.rs`.
 
-- Both routes take `files_gate` (`api::may_handle_files` on a fresh system read) and judge the file on the leader (`Node::file_record_strong`, `internal/blob/held` with `record`), else `404`.
+- Both file routes take `files_gate` (`api::may_handle_files` on a fresh system read) and judge the file on the leader (`Node::file_record_strong`, `internal/blob/held` with `record`), else `404`.
+- `POST /apps/{app}/pipeline-runs/{run}/export` takes the run read (`gate` with `*`) and `may_handle_files`, reads the ended run's record from the leader, and judges each output as a file export does, `RUN_EXPORT_READS` at once.
 - A segment is read from this node's store or a replica (`segment_from`); one past the last is `404 NO_SUCH_SEGMENT`.
 - `wrapped` is `nonce || AES-256-GCM` of the data key under `HKDF(X25519(ephemeral secret, recipient))`, salt `calimero.export-wrap.v1`.
   The HKDF info is `ephemeral public || recipient public || u32 length-prefixed app id || u32 length-prefixed hex file id`.
 - `calimero_sealed::wrap::wrap_export` refuses a low-order key, and a recipient that is not 64 hex is `400 BAD_RECIPIENT` too.
 - `calimero_client::Client::export_file_to` opens it with `unwrap_export` and checks the segment list, each segment and the plaintext with `finish_expecting`.
-- `ExportLimits` is an in-memory token bucket of `MAX_EXPORTS_PER_MINUTE` over at most `MAX_TRACKED_ACCOUNTS` accounts (`429 TOO_MANY_EXPORTS`).
+- `ExportLimits` is an in-memory token bucket of `MAX_EXPORTS_PER_MINUTE` over at most `MAX_TRACKED_ACCOUNTS` accounts (`429 TOO_MANY_EXPORTS`). A file export and a run export each take one token; segments take none.
 
 ### Sealed files of a component
 
