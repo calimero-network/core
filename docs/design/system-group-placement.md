@@ -1,6 +1,6 @@
 # Design: placing tenant and session groups beyond the system voters
 
-Status: **built** (1.0.0-rc.40, behind `Feature::PlacedSystemGroups`), for
+Status: **built** (1.0.0-rc.41, behind `Feature::PlacedSystemGroups`), for
 [calimero-network/core#5639](https://github.com/calimero-network/core/issues/5639). Read it
 with the [sharding design note](system-group-sharding.md) (whose "Membership and placement"
 section this fills in), the [system group chapter](../src/content/docs/protocol/system-group.mdx)

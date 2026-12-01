@@ -222,13 +222,13 @@ async fn a_node_is_drained_of_its_votes_before_it_is_removed() {
     }
 }
 
-/// Below the cluster version that brings placement (a node advertises rc.39), new
+/// Below the cluster version that brings placement (a node advertises rc.40), new
 /// organizations' groups are founded on, and keep, all the system voters, as before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn below_the_feature_groups_stay_on_the_system_voters() {
     let c = Cluster::start_with(5, |cfg| {
         if cfg.node_id == 5 {
-            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0-rc.39"));
+            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0-rc.40"));
         }
     })
     .await;

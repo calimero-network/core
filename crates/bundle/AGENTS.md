@@ -22,7 +22,7 @@ cargo test -p calimero-bundle
 
 | Item | Kind | Purpose |
 | --- | --- | --- |
-| `BundleManifest` | struct | The full `manifest.json` shape: `version`, `package`, `app_version`, `signer_id`, `min_runtime_version`, `upgrades`, `metadata`, `handlers`, `interfaces`, `wasm`/`abi`/`compute`/`pipelines` (single-service) or `services` (multi-service), `frontend`, `links`, `frontend_aliases`, `outbound`, `uses`, `instance_org`, `guests`, `signature` |
+| `BundleManifest` | struct | The full `manifest.json` shape: `version`, `package`, `app_version`, `signer_id`, `min_runtime_version`, `upgrades`, `metadata`, `handlers`, `interfaces`, `wasm`/`abi`/`compute`/`pipelines` (single-service), `recipes` or `services` (multi-service), `frontend`, `links`, `frontend_aliases`, `outbound`, `uses`, `instance_org`, `guests`, `signature` |
 | `BundleManifest::artifacts()` | fn | Every artifact the manifest declares, paired with its field name; a `..`-free destructure, so a new `BundleManifest` field is a compile error here until classified |
 | `BundleManifest::wasm_artifacts()` | fn | Iterates wasm artifacts, each with its compute component, uniformly across single- and multi-service bundles |
 | `BundleManifest::service_names()` / `is_multi_service()` | fn | Shape queries over `services` |
@@ -63,7 +63,7 @@ Signing is two SHA-256 hashes over the same canonical bytes (the signing payload
 | Path | What's there |
 | --- | --- |
 | `src/lib.rs` | `BundleManifest` and its nested types, `UpgradeAuthority`, `MAX_MANIFEST_BYTES`, and the manifest-shape tests |
-| `src/archive.rs` | Reading an `.mpk`: `VerifiedBundle`, `extract_bundle_manifest`, path checks; tests in `src/archive/` (compute, pipelines, sparse entries) |
+| `src/archive.rs` | Reading an `.mpk`: `VerifiedBundle`, `extract_bundle_manifest`, path checks; tests in `src/archive/` (compute, pipelines, recipes, sparse entries) |
 | `src/html.rs` | `check_frontend_html` (feature `html`) |
 | `src/frontend.rs` | `BundleFrontend`, `FrontendError` and the shared frontend rules |
 | `src/signature.rs` | Canonicalization, hashing, Ed25519 sign/verify, `did:key` derivation, and their tests |
@@ -81,6 +81,9 @@ Signing is two SHA-256 hashes over the same canonical bytes (the signing payload
   `BundleManifest::pipelines` and `BundleService::pipelines` list YAML files, signed, in `artifacts()` and digest-checked by `contents()` (`VerifiedWasm::pipelines`, by archive path), each read bounded by its declared size.
   At most `MAX_PIPELINES_PER_PACKAGE` (16) per package and `MAX_PIPELINE_BYTES` (64 KiB) each, refused when the manifest is read.
   What a pipeline may say is the pipeline crate's and the node's rule, not this crate's.
+- **Recipes are artifacts that are never interpreted.**
+  `BundleManifest::recipes` lists `recipes/<name>.yaml` files, signed, in `artifacts()` and digest-checked by `contents()` (`VerifiedContents::recipes`), each read bounded by its declared size.
+  At most `MAX_RECIPES_PER_PACKAGE` (32) per package and `MAX_RECIPE_BYTES` (64 KiB) each; a path outside `recipes/<name>.yaml` or declared twice is refused when the manifest is read.
 - **`_`-prefixed fields never reach the signed bytes.** `canonicalize_manifest` strips them unconditionally; don't add a real (signed) field with a leading underscore.
 - **`outbound` is signed and is the app's half of the outbound gate.** A node keeps it on the release record at install (`PackageVersion::outbound`) and hands it to `calimero-outbound` (`Node::outbound_for`), which lets a run send a request only to a URL under a prefix listed there (same host; the prefix's path, or one below it at a `/`; any query string), and only to a host its operator also allows. A prefix has no query or fragment. Empty is omitted from the manifest, so a bundle without it signs as before.
 - **`frontend_aliases` is a sibling of `links`, on purpose.** The registry refuses any `links` value that is not one URL string, and clients iterate `links` as one URL each. The node's consent page reads them from the verified manifest: with the frontend link they are the origins a sign-in callback may land on (`login_origins` in `consent_page/diff.rs`), and an upgrade's page shows a change to them.

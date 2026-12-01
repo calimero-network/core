@@ -543,7 +543,7 @@ class StateCaps(DeepCase):
 class PlacedGroups(DeepCase):
     name = "placed-org-groups"
     area = "Organizations"
-    since = "1.0.0-rc.40"
+    since = "1.0.0-rc.41"
     seeds = ("an organization with a member and metadata, made once the cluster version brings "
              "`placedSystemGroups`, so its tenant group is founded on voters placed across the fleet "
              "(on a three-node cluster, all three)")
