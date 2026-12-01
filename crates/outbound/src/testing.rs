@@ -107,6 +107,8 @@ impl Transport for Echo {
             // How long each filled-in value was, so a test tells which value went out
             // without the echo carrying one.
             "secretBytes": request.secrets.iter().map(|s| s.len()).collect::<Vec<_>>(),
+            // How long the node would have waited for a real host: the run's timeout.
+            "timeoutMs": request.timeout.as_millis(),
         });
         Ok((200, serde_json::to_vec(&echo)?))
     }
@@ -244,6 +246,7 @@ mod tests {
         assert_eq!(echo["query"], "n=1");
         assert_eq!(echo["secrets"], 1);
         assert_eq!(echo["secretBytes"], json!(["s3cr3t-e2e".len()]));
+        assert_eq!(echo["timeoutMs"], crate::TIMEOUT_MS);
         // Attached by the node on the way out, removed on the way back.
         assert_eq!(echo["body"], "key=none");
         assert_eq!(echo["headers"]["x-key"], "[redacted]");

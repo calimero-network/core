@@ -13,6 +13,13 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `ensure_linearizable` and built again if entries committed meanwhile, so the
   builder may run twice (`FnMut`). Regression:
   `a_stale_build_by_a_deposed_leader_never_applies`.
+- Read leases (`Group::set_read_lease`, off by default): after a majority round that confirmed it
+  leads, a leader serves `read_strong` at its commit index without a round until the round's start
+  plus `lease_len` (the shortest election timeout less a tenth, at least 50 ms), while it still
+  leads the same term with the same membership. It rests on openraft's followers refusing to vote
+  within their leader lease, a restarted one too (openraft 0.9 reloads the stored vote with the
+  time it loaded it): `a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run`
+  guards that. Regressions: `tests/lease.rs`.
 - Every leadership confirmation (`confirm_leader`: `read_strong`, a `Reply`, a build's term)
   retries a round that missed a majority once per heartbeat, up to `election_max_ms`: one
   slow heartbeat round (each waits one `heartbeat_ms`) is not a lost leader. Regression:
@@ -44,8 +51,13 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   next proposal builds: the proposal lock is released once the entry is handed to Raft
   (`client_write_ff`), and the next proposal builds on a copy of the machine
   (`Machine::fork`, default `None`: no pipelining) with the entries in flight applied ahead of
-  the log, over the group's rows with their writes as an overlay (`GroupState::with_overlay`,
-  each entry's writes dropped once the group applied it). The builder gets `Basis::digest`,
+  the log, over the group's rows with their writes as an overlay (`GroupState::with_overlay`).
+  The overlay is one persistent map (`Ahead`, an `imbl::OrdMap`): each entry built ahead adds
+  its rows and each entry the group applied takes out the keys no later entry in flight wrote
+  again, so a build reads it with no copy of the rows in flight. Regressions (`lib.rs`,
+  `ahead_rows`):
+  `a_key_a_later_entry_in_flight_rewrote_outlives_the_earlier_ones_apply`,
+  `a_view_taken_earlier_is_unchanged_by_later_adds_and_applies`. The builder gets `Basis::digest`,
   the digest of the state it reads (`StateTx::digest`: the batch's base digest plus its
   writes so far), and must put it in the entry; the machine refuses the entry at apply on any
   other digest. An entry that took another index than predicted, failed, or answered

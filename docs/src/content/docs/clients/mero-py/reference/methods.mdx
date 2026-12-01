@@ -45,6 +45,7 @@ Generated from core's `docs/public/openapi.json`.
 | `delete(app)` | `DELETE /apps/{app}` | Delete an app. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `409 UNIT_MEMBER` |
 | `egress(app)` | `GET /apps/{app}/egress` | Where an app's unit may send data |
 | `exports_export(app, id, recipient)` | `POST /apps/{app}/files/{id}/export` | Export a sealed file's key. *Refusals:* `400 BAD_RECIPIENT`, `429 TOO_MANY_EXPORTS` |
+| `exports_export_run(app, run, recipient)` | `POST /apps/{app}/pipeline-runs/{run}/export` | Export a pipeline run's outputs. *Refusals:* `400 BAD_RECIPIENT`, `409 RUN_NOT_ENDED`, `429 TOO_MANY_EXPORTS` |
 | `exports_segment(app, id, k)` | `GET /apps/{app}/files/{id}/segments/{k}` | One segment of a sealed file. *Refusals:* `404 NO_SUCH_SEGMENT` |
 | `file_info(app, id)` | `GET /apps/{app}/files/{id}` | One sealed file |
 | `files_list(app)` | `GET /apps/{app}/files` | List an app's sealed files |
@@ -65,6 +66,8 @@ Generated from core's `docs/public/openapi.json`.
 | `origins(app)` | `GET /apps/{app}/origins` | An instance's web origins |
 | `outbound_log(app)` | `GET /apps/{app}/outbound-log` | An app's outbound requests |
 | `pipeline_receipt_receipt(app, run, version=…)` | `GET /apps/{app}/pipeline-runs/{run}/receipt` | A pipeline run's receipt. *Refusals:* `400 BAD_VERSION`, `409 RUN_NOT_ENDED` |
+| `pipeline_settings(app)` | `GET /apps/{app}/pipeline-settings` | An app's pipeline settings |
+| `pipeline_settings_set(app, result_days, confirm=None)` | `PUT /apps/{app}/pipeline-settings` | Set how long an app's pipeline results are kept. **passkey**. *Refusals:* `400 BAD_RESULT_DAYS`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE` |
 | `pipelines_cancel(app, run)` | `POST /apps/{app}/pipeline-runs/{run}/cancel` | Cancel a pipeline run |
 | `pipelines_estimate_run(app, name, inputs=…, counts=…, params=…)` | `POST /apps/{app}/pipelines/{name}/estimate` | Estimate a pipeline run. *Refusals:* `400 BAD_INPUTS`, `400 BAD_PARAMS`, `404 NO_SUCH_PIPELINE` |
 | `pipelines_get(app, run)` | `GET /apps/{app}/pipeline-runs/{run}` | One pipeline run |
@@ -124,7 +127,7 @@ Generated from core's `docs/public/openapi.json`.
 | `apikey_create(label=…, apps=…, methods=…, pipelines=…, read_only=…, allow_confirm=…, ttl_secs=…, upgrades=…, then=…, confirm=None)` | `POST /auth/apikeys` | Make an API key. **passkey**. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_PIPELINE_SCOPE`, `400 BAD_UPGRADE_KEY`, `400 RESERVED_METHOD`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `413 ARGS_TOO_LARGE`, `422 FOLLOW_UP_FAILED`, `429 QUOTA_EXCEEDED` |
 | `apikey_list()` | `GET /auth/apikeys` | The account's API keys |
 | `apikey_revoke(key, confirm=None)` | `DELETE /auth/apikeys/{key}` | Revoke an API key. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED` |
-| `login_begin(origin=…, holder_key=…)` | `POST /auth/passkey/login/begin` | Start a sign-in. *Refusals:* `400 BAD_HOLDER_KEY`, `409 FEATURE_NOT_ACTIVE` |
+| `login_begin(origin=…, holder_key=…, then=…)` | `POST /auth/passkey/login/begin` | Start a sign-in. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_HOLDER_KEY`, `409 FEATURE_NOT_ACTIVE` |
 | `login_finish(challenge_id, assertion)` | `POST /auth/passkey/login/finish` | Finish a sign-in. *Refusals:* `401 PASSKEY_UNKNOWN_HERE`, `403 SIGN_COUNT_REPLAYED` |
 | `logout()` | `POST /auth/logout` | End this session |
 | `logout_all()` | `POST /auth/logout-all` | End every session of the account |

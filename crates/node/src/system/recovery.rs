@@ -272,7 +272,7 @@ fn authorize_account_recovery_finish(
     {
         return Err(SESSION_FOR_ANOTHER_PASSKEY);
     }
-    let stated = sign_in_args(&refresh.hash, &refresh.record);
+    let stated = sign_in_args(&refresh.hash, &refresh.record, &[]);
     proofs.states(&statement, "session", "__sign_in", &|args| *args == stated)?;
     Ok(Some(used))
 }

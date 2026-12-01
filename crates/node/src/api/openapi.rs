@@ -996,6 +996,12 @@ fn components() -> Vec<Component> {
         )
         .of::<super::pipelines::PipelineCancelled>(),
         component(
+            "PipelineRunExport",
+            "What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files of the run's final steps, each as a file export answers it, and the ids of those the app no longer holds (`missing`).",
+            "{ files: #FileExport[], missing?: string[] }",
+        )
+        .of::<super::exports::PipelineRunExport>(),
+        component(
             "PipelineRunList",
             "`GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.",
             "{ runs: #PipelineRunView[] }",
@@ -1133,6 +1139,18 @@ fn components() -> Vec<Component> {
             "{ logs: { attempt: uint, id: string, size: uint, sha256: string }[] }",
         )
         .of::<super::calls::RunLogs>(),
+        component(
+            "PipelineSettings",
+            "`GET /apps/{app}/pipeline-settings`: the days a pipeline run's final outputs are held after it ends.",
+            "{ resultDays: uint }",
+        )
+        .of::<super::apps::PipelineSettings>(),
+        component(
+            "PipelineSettingsSet",
+            "What `PUT /apps/{app}/pipeline-settings` answers: the days and the app log's entry.",
+            "{ resultDays: uint, index: uint }",
+        )
+        .of::<super::apps::PipelineSettingsSet>(),
         component(
             "SecretCleared",
             "What `DELETE /apps/{app}/secrets/{name}` answers: the app log's entry.",
@@ -1800,8 +1818,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "Session",
-            "A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`.",
-            "{ accountId: string, sessionToken: string, expiresAt: uint, refreshToken: string }",
+            "A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`. `then`: what each step-up a sign-in approved with it answered, in order.",
+            "{ accountId: string, sessionToken: string, expiresAt: uint, refreshToken: string, then?: { index: uint, org: string, result?: any, error?: any }[] }",
         )
         .of::<super::SessionAnswer>(),
         component(
@@ -2395,14 +2413,14 @@ fn operations() -> Vec<Op> {
             .step_up_uv_preferred()
             .errors(&[(400, "BAD_HOLDER_KEY"), (400, "BAD_REGISTRATION"), (400, "WRONG_CHALLENGE"), (401, "PASSKEY_UNKNOWN_HERE"), (403, "SIGN_UP_REFUSED"), (409, "FEATURE_NOT_ACTIVE"), (421, "WRONG_NODE"), (429, "RATE_LIMITED")]),
         post("/auth/passkey/login/begin", "login_begin", Anyone, "Start a sign-in")
-            .about("A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
-            .opt_json::<super::LoginBegin>("{ origin?: string, holderKey?: string }")
+            .about("A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
+            .opt_json::<super::LoginBegin>("{ origin?: string, holderKey?: string, then?: { approveOutbound: { org?: string, newOrg?: string, package: string, prefixes: string[], replace?: bool } }[] }")
             .ok("#PasskeyChallenge")
-            .errors(&[(400, "BAD_HOLDER_KEY"), (409, "FEATURE_NOT_ACTIVE"), (429, "RATE_LIMITED")]),
+            .errors(&[(400, "BAD_HOLDER_KEY"), (400, "BAD_FOLLOW_UP"), (409, "FEATURE_NOT_ACTIVE"), (429, "RATE_LIMITED")]),
         post("/auth/passkey/login/finish", "login_finish", Anyone, "Finish a sign-in")
             .json::<super::AssertionBody>("{ challengeId: string, assertion: #Assertion }")
             .ok("#Session")
-            .errors(&[(400, "WRONG_CHALLENGE"), (400, "UNKNOWN_CHALLENGE"), (400, "EXPIRED_CHALLENGE"), (401, "PASSKEY_UNKNOWN_HERE"), (403, "SIGN_COUNT_REPLAYED"), (421, "WRONG_NODE")]),
+            .errors(&[(400, "WRONG_CHALLENGE"), (400, "UNKNOWN_CHALLENGE"), (400, "EXPIRED_CHALLENGE"), (401, "PASSKEY_UNKNOWN_HERE"), (403, "FORBIDDEN"), (403, "SIGN_COUNT_REPLAYED"), (421, "WRONG_NODE")]),
         post("/auth/passkeys/add/begin", "passkey_add_begin", AccountHolder, "Start adding a passkey")
             .about("Creation options for another passkey (a device) on the caller's account. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
             .ok("#PasskeyChallenge"),
@@ -2699,6 +2717,16 @@ fn operations() -> Vec<Op> {
             .ok("#UpgradeRun")
             .step_up()
             .errors(&[(400, "NOT_A_UNIT"), (400, "NO_REGISTRY"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CONFLICT"), (409, "OUTSIDE_DEPLOYMENT"), (409, "FEATURE_NOT_ACTIVE"), (409, "USES_NOT_INSTALLED")]),
+        get("/apps/{app}/pipeline-settings", "app_pipeline_settings", SignedIn, "An app's pipeline settings")
+            .about("`resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.")
+            .ok("#PipelineSettings")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
+        put("/apps/{app}/pipeline-settings", "app_pipeline_settings_set", AccountHolder, "Set how long an app's pipeline results are kept")
+            .about("Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.")
+            .json::<super::apps::PipelineSettingsBody>("{ resultDays: uint, confirm?: #Confirm }")
+            .ok("#PipelineSettingsSet")
+            .step_up()
+            .errors(&[(400, "BAD_RESULT_DAYS"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CONFLICT"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/apps/{app}/secrets", "app_secrets", SignedIn, "The secrets an app's release declares")
             .about("For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line (\"sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound one). Never a value. The owner, or whoever manages the organization's apps.")
             .ok("#AppSecrets")
@@ -2919,6 +2947,11 @@ fn operations() -> Vec<Op> {
             .query::<super::pipeline_receipt::ReceiptQuery>("{ version?: uint }")
             .ok("#SignedPipelineReceipt")
             .errors(&[(400, "BAD_VERSION"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RUN_NOT_ENDED")]),
+        post("/apps/{app}/pipeline-runs/{run}/export", "exports::export_run", SignedIn, "Export a pipeline run's outputs")
+            .about("The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.")
+            .json::<super::exports::ExportBody>("{ recipient: string }")
+            .ok("#PipelineRunExport")
+            .errors(&[(400, "BAD_RECIPIENT"), (400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RUN_NOT_ENDED"), (429, "TOO_MANY_EXPORTS")]),
         post("/apps/{app}/pipeline-runs/{run}/cancel", "pipelines::cancel", SignedIn, "Cancel a pipeline run")
             .about("The owner and the organization's members. Its pending steps end cancelled and its running steps' runs stop.")
             .ok("#PipelineCancelled")

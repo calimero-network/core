@@ -326,6 +326,32 @@ extension CalimeroClient {
             }
         }
 
+        /// An app's pipeline settings: `GET /apps/{app}/pipeline-settings` (`app_pipeline_settings`).
+        ///
+        /// `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func pipelineSettings(app: Swift.String) async throws -> Components.Schemas.PipelineSettings {
+            let input = Operations.AppPipelineSettings.Input(path: .init(app: app))
+            return try await client.perform { api in
+                try await api.appPipelineSettings(input).ok.body.json
+            }
+        }
+
+        /// Set how long an app's pipeline results are kept: `PUT /apps/{app}/pipeline-settings` (`app_pipeline_settings_set`).
+        ///
+        /// Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func pipelineSettingsSet(app: Swift.String, resultDays: Swift.Int64, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.PipelineSettingsSet {
+            let input = Operations.AppPipelineSettingsSet.Input(path: .init(app: app), body: .json(.init(resultDays: resultDays)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.appPipelineSettingsSet(input).ok.body.json
+            }
+        }
+
         /// The update policy an app follows: `GET /apps/{app}/upgrade-policy` (`app_policy`).
         ///
         /// For whoever may read the app. Its own policy where an owner or admin set one, else its organization's, else the defaults: nothing updates on its own, one approval applies an update.
@@ -686,6 +712,19 @@ extension CalimeroClient {
             let input = Operations.ExportsExport.Input(path: .init(app: app, id: id), body: .json(.init(recipient: recipient)))
             return try await client.perform { api in
                 try await api.exportsExport(input).ok.body.json
+            }
+        }
+
+        /// Export a pipeline run's outputs: `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`).
+        ///
+        /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func exportsExportRun(app: Swift.String, run: Swift.String, recipient: Swift.String) async throws -> Components.Schemas.PipelineRunExport {
+            let input = Operations.ExportsExportRun.Input(path: .init(app: app, run: run), body: .json(.init(recipient: recipient)))
+            return try await client.perform { api in
+                try await api.exportsExportRun(input).ok.body.json
             }
         }
 
@@ -1229,12 +1268,12 @@ extension CalimeroClient {
 
         /// Start a sign-in: `POST /auth/passkey/login/begin` (`login_begin`).
         ///
-        /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+        /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
         ///
         /// **Who:** anyone.
         @discardableResult
-        public func loginBegin(origin: Swift.String? = nil, holderKey: Swift.String? = nil) async throws -> Components.Schemas.PasskeyChallenge {
-            let input = Operations.LoginBegin.Input(body: .json(.init(origin: origin, holderKey: holderKey)))
+        public func loginBegin(origin: Swift.String? = nil, holderKey: Swift.String? = nil, then: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayload? = nil) async throws -> Components.Schemas.PasskeyChallenge {
+            let input = Operations.LoginBegin.Input(body: .json(.init(origin: origin, holderKey: holderKey, then: then)))
             return try await client.perform { api in
                 try await api.loginBegin(input).ok.body.json
             }

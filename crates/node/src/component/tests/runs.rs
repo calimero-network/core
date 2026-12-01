@@ -26,7 +26,7 @@ impl World {
     pub(super) fn new() -> Self {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let _f = r.apply(2, &file_cmd(INPUT, 0, None));
+        let _f = r.apply(2, &file_by(INPUT, 0, None, Some("a")));
         Self { r, last: 2 }
     }
 
@@ -49,7 +49,7 @@ impl World {
     }
 
     /// A call that starts `starts` and cancels `cancels`.
-    fn call(&mut self, starts: Vec<ComputeStart>, cancels: &[&str]) -> Applied {
+    pub(super) fn call(&mut self, starts: Vec<ComputeStart>, cancels: &[&str]) -> Applied {
         let mut cmd: ComponentCmd =
             crate::component::decode_entry(&super::call(self.last, None, Vec::new())).unwrap();
         if let ComponentCmd::Call(c) = &mut cmd {
@@ -119,7 +119,7 @@ pub(super) fn job_key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
 }
 
-fn started(run: &str) -> ComputeStart {
+pub(super) fn started(run: &str) -> ComputeStart {
     ComputeStart {
         run: run.into(),
         method: "digest".into(),

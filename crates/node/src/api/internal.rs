@@ -223,6 +223,12 @@ async fn internal_raft(
             }
         }
     }
+    #[cfg(feature = "testing")]
+    if crate::testing::raft_held(&node.config.public_url, body.group) {
+        return Err(ApiError::unavailable(
+            "a test holds this group's Raft messages",
+        ));
+    }
     admit_raft(&node, &caller, body.group, &body.rpc)?;
     let r = node.engine.handle_rpc(body.group, body.rpc).await;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
@@ -685,6 +691,7 @@ async fn internal_storage(
         "keys": stats.keys,
         "bytes": stats.bytes,
         "blobBytes": stats.blob_bytes,
+        "hiddenFiles": stats.hidden_files,
         "blobs": stats.blobs.iter().map(|(id, s)| (hex::encode(id), *s)).collect::<Vec<_>>(),
         "files": stats.files.iter().map(|(id, s, h)| (hex::encode(id), *s, hex::encode(h))).collect::<Vec<_>>(),
     })))
@@ -927,7 +934,8 @@ async fn internal_blob_pin(
     Ok(Json(json!({ "token": token })))
 }
 
-/// The system leader's applied index, once it confirmed it leads.
+/// The system leader's applied index, once it confirmed it leads (`Node::system_read_index`:
+/// peers asking at the same moment share one confirmation).
 async fn internal_system_index(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -935,8 +943,7 @@ async fn internal_system_index(
 ) -> ApiResult {
     let _caller = peer(&node, &headers, key).await?;
     let index = node
-        .system
-        .read_strong(|_, applied| applied)
+        .system_read_index()
         .await
         .map_err(|e| ApiError::unavailable(&e.to_string()))?;
     Ok(Json(json!({ "index": index })))
@@ -956,11 +963,11 @@ async fn internal_session_index(
     Json(body): Json<SessionIndexBody>,
 ) -> ApiResult {
     let _caller = peer(&node, &headers, key).await?;
-    let g = node
-        .hosted_session(body.shard)
-        .ok_or_else(|| ApiError::not_found("no such session group here"))?;
-    let index = g
-        .read_strong(|_, applied| applied)
+    if node.hosted_session(body.shard).is_none() {
+        return Err(ApiError::not_found("no such session group here"));
+    }
+    let index = node
+        .session_read_index(body.shard)
         .await
         .map_err(|e| ApiError::unavailable(&e.to_string()))?;
     Ok(Json(json!({ "index": index })))
@@ -987,6 +994,37 @@ async fn internal_tenant_index(
     Ok(Json(json!({ "index": index })))
 }
 
+/// Several system-family groups' read indexes in one request, from a follower that asks this
+/// node about all of them at once (`Node::leader_index`): each from a round begun after the
+/// request arrived, `null` for a group this node does not lead. At most
+/// `read_index::MAX_READ_INDEXES` groups.
+async fn internal_read_index(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(body): Json<crate::node::read_index::ReadIndexRequest>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    if node.read_index_route_gone() {
+        return Err(ApiError::new(404, "NOT_FOUND", "no such route"));
+    }
+    if body.groups.len() > crate::node::read_index::MAX_READ_INDEXES {
+        return Err(ApiError::new(
+            413,
+            "TOO_MANY_GROUPS",
+            &format!(
+                "{} groups in one request; at most {}",
+                body.groups.len(),
+                crate::node::read_index::MAX_READ_INDEXES
+            ),
+        ));
+    }
+    let indexes = node.read_indexes_here(&body.groups).await;
+    Ok(Json(json!(crate::node::read_index::ReadIndexAnswer {
+        indexes
+    })))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AppIndexBody {
@@ -1007,6 +1045,17 @@ async fn internal_app_index(
     caller_may_hold_app(&node, &caller, &b.app_id).await?;
     let index = node.app_read_index_here(&b.app_id).await?;
     Ok(Json(json!({ "index": index })))
+}
+
+/// Whether this node's clock source is the CPU's own counter (`tsc`), whose rate its host
+/// cannot change: what a peer's `auto` read lease needs of every node (`Node::clocks_trusted`).
+async fn internal_clock(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    Ok(Json(json!({ "tsc": crate::node::trusted_clock() })))
 }
 
 /// This node's state digests of the app groups a peer leads
@@ -1129,7 +1178,9 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/system/index", post(internal_system_index))
         .route("/internal/session/index", post(internal_session_index))
         .route("/internal/tenant/index", post(internal_tenant_index))
+        .route("/internal/read-index", post(internal_read_index))
         .route("/internal/app/index", post(internal_app_index))
+        .route("/internal/clock", post(internal_clock))
         .route("/internal/runtime", post(internal_runtime))
         .route("/internal/digests", post(internal_digests))
         .route("/internal/call", post(internal_call))
