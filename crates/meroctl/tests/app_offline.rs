@@ -144,6 +144,13 @@ fn pack_ships_what_it_is_given_and_declares_it() {
     assert_eq!(declared[0]["path"], "pipelines/first.yaml");
     assert_eq!(declared[1]["path"], "pipelines/second.yaml");
 
+    // Pipelines alone, for a package whose steps all name registry modules.
+    let files = pack(d, &["--pipeline", "first.yaml"], false).unwrap();
+    assert_eq!(names(&files), ["manifest.json", "pipelines/first.yaml"]);
+    let m = manifest(&files);
+    assert!(m.get("wasm").is_none() && m.get("compute").is_none());
+    assert_eq!(m["pipelines"][0]["path"], "pipelines/first.yaml");
+
     // A frontend build, under frontend/.
     std::fs::create_dir_all(d.join("dist/assets")).unwrap();
     std::fs::write(d.join("dist/index.html"), "<!doctype html><title>x</title>").unwrap();
