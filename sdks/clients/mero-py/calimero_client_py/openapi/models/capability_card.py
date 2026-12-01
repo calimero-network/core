@@ -6,7 +6,7 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-from ..models.capability_card_file_grants import CapabilityCardFileGrants
+from ..models.capability_card_file_grants_item import CapabilityCardFileGrantsItem
 from ..types import UNSET, Unset
 from typing import cast
 from typing import cast, Union
@@ -43,7 +43,7 @@ class CapabilityCard:
             abi (Any): Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             destinations (Union[None, list[str]]):
             members (Union['CapabilityCardMembersType0', None]):
-            file_grants (Union[Unset, CapabilityCardFileGrants]):
+            file_grants (Union[Unset, list[CapabilityCardFileGrantsItem]]):
     """
 
     package: str
@@ -62,7 +62,7 @@ class CapabilityCard:
     abi: Any
     destinations: Union[None, list[str]]
     members: Union["CapabilityCardMembersType0", None]
-    file_grants: Union[Unset, CapabilityCardFileGrants] = UNSET
+    file_grants: Union[Unset, list[CapabilityCardFileGrantsItem]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -112,9 +112,12 @@ class CapabilityCard:
         else:
             members = self.members
 
-        file_grants: Union[Unset, str] = UNSET
+        file_grants: Union[Unset, list[str]] = UNSET
         if not isinstance(self.file_grants, Unset):
-            file_grants = self.file_grants.value
+            file_grants = []
+            for file_grants_item_data in self.file_grants:
+                file_grants_item = file_grants_item_data.value
+                file_grants.append(file_grants_item)
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -221,12 +224,12 @@ class CapabilityCard:
 
         members = _parse_members(d.pop("members"))
 
+        file_grants = []
         _file_grants = d.pop("fileGrants", UNSET)
-        file_grants: Union[Unset, CapabilityCardFileGrants]
-        if isinstance(_file_grants, Unset):
-            file_grants = UNSET
-        else:
-            file_grants = CapabilityCardFileGrants(_file_grants)
+        for file_grants_item_data in _file_grants or []:
+            file_grants_item = CapabilityCardFileGrantsItem(file_grants_item_data)
+
+            file_grants.append(file_grants_item)
 
         capability_card = cls(
             package=package,

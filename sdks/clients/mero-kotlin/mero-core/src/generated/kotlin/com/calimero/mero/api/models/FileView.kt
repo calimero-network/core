@@ -29,12 +29,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A file of an app: its ids, size and SHA-256 (hex).
+ * A file of an app: its ids, size, SHA-256 (hex) and content type (absent for none).
  *
  * @param blobId 
  * @param id 
  * @param propertySize 
  * @param sha256 
+ * @param contentType 
  */
 @Serializable
 
@@ -50,7 +51,10 @@ data class FileView (
     val propertySize: kotlin.Long,
 
     @SerialName(value = "sha256")
-    val sha256: kotlin.String
+    val sha256: kotlin.String,
+
+    @SerialName(value = "contentType")
+    val contentType: kotlin.String? = null
 
 ) {
 

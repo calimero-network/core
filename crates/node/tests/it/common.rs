@@ -464,8 +464,25 @@ pub fn mpk_granting_exports(
     wasm: &[u8],
     key: &ed25519_dalek::SigningKey,
 ) -> Vec<u8> {
+    mpk_with_file_grants(
+        package,
+        version,
+        wasm,
+        &[calimero_bundle::FileGrants::Export],
+        key,
+    )
+}
+
+/// A signed single-service `.mpk` of `wasm` whose manifest declares `files.grants = grants`.
+pub fn mpk_with_file_grants(
+    package: &str,
+    version: &str,
+    wasm: &[u8],
+    grants: &[calimero_bundle::FileGrants],
+    key: &ed25519_dalek::SigningKey,
+) -> Vec<u8> {
     let files = calimero_bundle::BundleFiles {
-        grants: vec![calimero_bundle::FileGrants::Export],
+        grants: grants.to_vec(),
     };
     mpk_build(
         package,

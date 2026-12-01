@@ -113,6 +113,10 @@ from .openapi.api.apps import pipelines_start as _pipelines_start
 from .openapi.api.apps import pipelines_validate as _pipelines_validate
 from .openapi.api.apps import presence_get as _presence_get
 from .openapi.api.apps import presence_publish as _presence_publish
+from .openapi.api.apps import public_files_approve as _public_files_approve
+from .openapi.api.apps import public_files_list as _public_files_list
+from .openapi.api.apps import public_files_make_private as _public_files_make_private
+from .openapi.api.apps import public_files_read as _public_files_read
 from .openapi.api.apps import public_link_create as _public_link_create
 from .openapi.api.apps import public_link_list as _public_link_list
 from .openapi.api.apps import public_link_revoke as _public_link_revoke
@@ -694,6 +698,31 @@ _PRESENCE_PUBLISH = Operation(
     body=PresencePublishBody,
     answer="json",
 )
+_PUBLIC_FILES_APPROVE = Operation(
+    _public_files_approve,
+    "public_files_approve",
+    body=ConfirmOnly,
+    answer="json",
+    confirm=True,
+)
+_PUBLIC_FILES_LIST = Operation(
+    _public_files_list,
+    "public_files_list",
+    body="none",
+    answer="json",
+)
+_PUBLIC_FILES_MAKE_PRIVATE = Operation(
+    _public_files_make_private,
+    "public_files_make_private",
+    body="none",
+    answer="json",
+)
+_PUBLIC_FILES_READ = Operation(
+    _public_files_read,
+    "public_files_read",
+    body="none",
+    answer="bytes",
+)
 _PUBLIC_LINK_CREATE = Operation(
     _public_link_create,
     "public_link_create",
@@ -1273,7 +1302,7 @@ class Apps(Group):
     def files_upload(self, *, app, body):
         """Upload a file (`POST /apps/{app}/files`, `files_upload`).
 
-        Up to 16 MiB in one request; the owner and the organization's members.
+        Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).
 
         **Who:** signed in (a session or an API key).
 
@@ -1849,6 +1878,91 @@ class Apps(Group):
         """
         return self._run(_PRESENCE_PUBLISH, (app,), {}, {"seq": seq, "state": state})
 
+    def public_files_approve(self, *, app, id, confirm=None):
+        """Approve a public file (`POST /apps/{app}/files/{id}/public`, `public_files_approve`).
+
+        Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id, size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+
+        **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            app: path
+            id: path
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: Logged
+        """
+        return self._run(
+            _PUBLIC_FILES_APPROVE,
+            (
+                app,
+                id,
+            ),
+            {},
+            {},
+            confirm=confirm,
+        )
+
+    def public_files_list(self, *, app):
+        """An app's public files (`GET /apps/{app}/files/public`, `public_files_list`).
+
+        Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+
+        Returns: PublicFiles
+        """
+        return self._run(_PUBLIC_FILES_LIST, (app,), {}, None)
+
+    def public_files_make_private(self, *, app, id):
+        """Make a file private (`DELETE /apps/{app}/files/{id}/public`, `public_files_make_private`).
+
+        The file is private again, or its pending request dropped: the app's owner or an admin of its organization, no passkey. A file the app does not hold is `404`.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+            id: path
+
+        Returns: Logged
+        """
+        return self._run(
+            _PUBLIC_FILES_MAKE_PRIVATE,
+            (
+                app,
+                id,
+            ),
+            {},
+            None,
+        )
+
+    def public_files_read(self, *, app, id):
+        """Read a public file (`GET /apps/{app}/files/{id}/public`, `public_files_read`).
+
+        The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+
+        **Who:** anyone.
+
+        Args:
+            app: path
+            id: path
+
+        Returns: File
+        """
+        return self._run(
+            _PUBLIC_FILES_READ,
+            (
+                app,
+                id,
+            ),
+            {},
+            None,
+        )
+
     def public_link_create(
         self, *, app, label=UNSET, expires_at=UNSET, rate_per_minute=UNSET, confirm=None
     ):
@@ -2261,20 +2375,23 @@ class Apps(Group):
             None,
         )
 
-    def upload_begin(self, *, app, size):
+    def upload_begin(self, *, app, size, content_type=UNSET):
         """Begin a file upload (`POST /apps/{app}/files/uploads`, `upload_begin`).
 
-        A session for a file of `size` bytes, sent in parts of `partBytes`.
+        A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII, at most 127 bytes) is the file's.
 
         **Who:** signed in (a session or an API key).
 
         Args:
             app: path
             size: body `size`
+            content_type: body `contentType`
 
         Returns: UploadView
         """
-        return self._run(_UPLOAD_BEGIN, (app,), {}, {"size": size})
+        return self._run(
+            _UPLOAD_BEGIN, (app,), {}, {"size": size, "contentType": content_type}
+        )
 
     def upload_complete(self, *, app, upload):
         """Commit an upload (`POST /apps/{app}/files/uploads/{upload}/complete`, `upload_complete`).

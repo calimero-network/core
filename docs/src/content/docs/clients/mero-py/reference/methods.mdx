@@ -48,7 +48,7 @@ Generated from core's `docs/public/openapi.json`.
 | `exports_segment(app, id, k, grant=…)` | `GET /apps/{app}/files/{id}/segments/{k}` | One segment of a file. *Refusals:* `404 NO_SUCH_SEGMENT` |
 | `file_info(app, id)` | `GET /apps/{app}/files/{id}` | One file |
 | `files_list(app)` | `GET /apps/{app}/files` | List an app's files |
-| `files_upload(app, body)` | `POST /apps/{app}/files` | Upload a file. *Refusals:* `429 KEY_UPLOAD_LIMIT`, `429 QUOTA_EXCEEDED` |
+| `files_upload(app, body)` | `POST /apps/{app}/files` | Upload a file. *Refusals:* `400 BAD_CONTENT_TYPE`, `429 KEY_UPLOAD_LIMIT`, `429 QUOTA_EXCEEDED` |
 | `get(app)` | `GET /apps/{app}` | One app |
 | `invite_create(app, ttl_secs=…, uses=…, scope=…, confirm=None)` | `POST /apps/{app}/invites` | Invite someone to an instance. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `429 QUOTA_EXCEEDED` |
 | `invite_list(app)` | `GET /apps/{app}/invites` | An instance's invites |
@@ -76,6 +76,10 @@ Generated from core's `docs/public/openapi.json`.
 | `policy_set(app, policy=…, confirm=None)` | `POST /apps/{app}/upgrade-policy` | Set an app's own update policy. **passkey**. *Refusals:* `400 BAD_UPGRADE_POLICY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE` |
 | `presence_get(app)` | `GET /apps/{app}/presence` | Who is present |
 | `presence_publish(app, seq, state=…)` | `POST /apps/{app}/presence` | Publish presence. *Refusals:* `400 BAD_STATE` |
+| `public_files_approve(app, id, confirm=None)` | `POST /apps/{app}/files/{id}/public` | Approve a public file. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 PUBLIC_NOT_DECLARED` |
+| `public_files_list(app)` | `GET /apps/{app}/files/public` | An app's public files. *Refusals:* `409 FEATURE_NOT_ACTIVE` |
+| `public_files_make_private(app, id)` | `DELETE /apps/{app}/files/{id}/public` | Make a file private. *Refusals:* `409 FEATURE_NOT_ACTIVE` |
+| `public_files_read(app, id)` | `GET /apps/{app}/files/{id}/public` | Read a public file. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `429 TOO_MANY_READS` |
 | `public_link_create(app, label=…, expires_at=…, rate_per_minute=…, confirm=None)` | `POST /apps/{app}/public-links` | Make a public link of an instance. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 PUBLIC_LINKS_OFF`, `429 QUOTA_EXCEEDED` |
 | `public_link_list(app)` | `GET /apps/{app}/public-links` | An instance's public links |
 | `public_link_revoke(app, link, confirm=None)` | `DELETE /apps/{app}/public-links/{link}` | Revoke a public link. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED` |
@@ -96,7 +100,7 @@ Generated from core's `docs/public/openapi.json`.
 | `upgrade(app, bundle=…, package=…, version=…, service=…, migrate=…, confirm=None)` | `POST /apps/{app}/upgrade` | Upgrade an app instance. **passkey**. *Refusals:* `400 AMBIGUOUS_COMPUTE`, `400 BAD_BUNDLE`, `400 VERSION_REQUIRED`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `409 LINEAGE_OLDER_RELEASE`, `409 OUTSIDE_DEPLOYMENT`, `409 OUTSIDE_LINEAGE`, `409 OUTSIDE_UNIT_RANGE`, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`, `422 UPGRADE_FAILED` |
 | `upgrade_unit(app, version, confirm=None)` | `POST /apps/{app}/upgrade-unit` | Upgrade an app and the apps it created, in one consent. **passkey**. *Refusals:* `400 NOT_A_UNIT`, `400 NO_REGISTRY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `409 OUTSIDE_DEPLOYMENT`, `409 USES_NOT_INSTALLED` |
 | `upload_abort(app, upload)` | `DELETE /apps/{app}/files/uploads/{upload}` | Abort an upload |
-| `upload_begin(app, size)` | `POST /apps/{app}/files/uploads` | Begin a file upload. *Refusals:* `429 KEY_UPLOAD_LIMIT`, `429 QUOTA_EXCEEDED` |
+| `upload_begin(app, size, content_type=…)` | `POST /apps/{app}/files/uploads` | Begin a file upload. *Refusals:* `400 BAD_CONTENT_TYPE`, `429 KEY_UPLOAD_LIMIT`, `429 QUOTA_EXCEEDED` |
 | `upload_complete(app, upload)` | `POST /apps/{app}/files/uploads/{upload}/complete` | Commit an upload. *Refusals:* `409 UPLOAD_INCOMPLETE` |
 | `upload_part(app, upload, k, body)` | `PUT /apps/{app}/files/uploads/{upload}/parts/{k}` | Send one part. *Refusals:* `400 BAD_PART`, `409 PART_CONFLICT`, `409 PART_OUT_OF_ORDER`, `503 FILES_UNAVAILABLE` |
 | `upload_status(app, upload)` | `GET /apps/{app}/files/uploads/{upload}` | Where an upload is |

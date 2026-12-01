@@ -2385,7 +2385,8 @@ mod tests {
         propose(&mut nodes, &pinned_import(true)).unwrap();
         // rc.40's (a pipeline key; releases granting file exports) wait past rc.39: an rc.39
         // node drops `pipelines` and would take the key for one that calls every method, and
-        // drops a release's `fileGrants` and cannot check the grants its runs make.
+        // drops a release's `fileGrants` and cannot check the grants its runs make, nor serve
+        // the public files it asks for.
         assert_eq!(
             rc40,
             [
@@ -2396,9 +2397,14 @@ mod tests {
         );
         for &feature in &rc40 {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
+            // A release declaring public files declares `files.grants`, refused first.
+            let first = match feature {
+                Feature::PublicFiles => Feature::FileGrants,
+                _ => feature,
+            };
             assert_eq!(
                 (refused.feature, refused.active.as_deref()),
-                (feature, Some(RC39))
+                (first, Some(RC39))
             );
         }
         for n in &mut nodes {

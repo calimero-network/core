@@ -106,18 +106,19 @@ data class CapabilityCard (
     val members: kotlin.collections.Map<kotlin.String, UnitMember>?,
 
     @SerialName(value = "fileGrants")
-    val fileGrants: CapabilityCard.FileGrants? = null
+    val fileGrants: kotlin.collections.List<CapabilityCard.FileGrants>? = null
 
 ) {
 
     /**
      * 
      *
-     * Values: EXPORT
+     * Values: EXPORT,PUBLIC
      */
     @Serializable
     enum class FileGrants(val value: kotlin.String) {
-        @SerialName(value = "export") EXPORT("export");
+        @SerialName(value = "export") EXPORT("export"),
+        @SerialName(value = "public") PUBLIC("public");
     }
 
 }

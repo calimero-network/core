@@ -128,7 +128,7 @@ from .bundle_release import BundleRelease
 from .bundle_stored import BundleStored
 from .capabilities_body import CapabilitiesBody
 from .capability_card import CapabilityCard
-from .capability_card_file_grants import CapabilityCardFileGrants
+from .capability_card_file_grants_item import CapabilityCardFileGrantsItem
 from .capability_card_members_type_0 import CapabilityCardMembersType0
 from .cluster_identity import ClusterIdentity
 from .cluster_owner_named import ClusterOwnerNamed
@@ -562,6 +562,8 @@ from .price_table_view import PriceTableView
 from .proof_only import ProofOnly
 from .public_deployment import PublicDeployment
 from .public_deployment_app import PublicDeploymentApp
+from .public_files import PublicFiles
+from .public_files_files_item import PublicFilesFilesItem
 from .public_link_create_body import PublicLinkCreateBody
 from .public_link_made import PublicLinkMade
 from .public_link_revoke_response_200 import PublicLinkRevokeResponse200
@@ -910,7 +912,7 @@ __all__ = (
     "BundleStored",
     "CapabilitiesBody",
     "CapabilityCard",
-    "CapabilityCardFileGrants",
+    "CapabilityCardFileGrantsItem",
     "CapabilityCardMembersType0",
     "ClusterIdentity",
     "ClusterOwnerNamed",
@@ -1300,6 +1302,8 @@ __all__ = (
     "ProofOnly",
     "PublicDeployment",
     "PublicDeploymentApp",
+    "PublicFiles",
+    "PublicFilesFilesItem",
     "PublicLinkCreateBody",
     "PublicLinkMade",
     "PublicLinkRevokeResponse200",
