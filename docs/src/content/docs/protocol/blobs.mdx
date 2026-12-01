@@ -257,6 +257,33 @@ The app decides who, in its own terms, and the node keeps custody: the bytes lea
 - **Rate.** Exports with grants count per app per node, 300 a minute, instead of the 30 a minute per account of an owner's or member's own exports, so one app's many callers share its budget and cannot starve another app's.
 - **Rollout.** Releases declaring `files.grants` install, and grants hold, only from the cluster version that brings the `fileGrants` feature (1.0.0-rc.40); below it the routes answer `409 FEATURE_NOT_ACTIVE`.
 
+## Public files
+
+Some files are meant for everyone: a product image, a published report, an avatar.
+The app may ask for that, but code alone never decides it: a person approves each file.
+The app's code is the developer's, and the data is the customer's, so a release cannot make a file public on its own, whatever it does.
+
+- **Declared by the release.** A run may ask only if its release's signed manifest names `public` in `files.grants` (`"files": { "grants": ["export", "public"] }`; one word or a list).
+  The consent page shows it at install, and an update that adds it is red (`grantsPublicFiles`).
+- **Asked by a run.** `runs.request-public(id)` (`files::request_public` in the Rust SDK) records a pending request for a file the app holds.
+  Logged writes only (a call, timer, `init` or xcall delivery), so the log records which run asked; a view, an action or a compute run is refused.
+  A request for a file already pending or public changes nothing, and a run makes at most 16 such changes (`too many public changes`).
+- **Approved by a person.** The app's owner or an admin of its organization lists the requests with `GET /apps/{app}/files/public` (`{ files: [{ id, size, contentType, uploader, requestedMs, approvedBy, approvedMs }] }`) and approves one with `POST /apps/{app}/files/{id}/public`.
+  The approval is a passkey step-up over `{ id, size, contentType }` (`412 CONFIRM_REQUIRED` first), so the person sees what they make public; it is logged as a command of the node's own, naming the account that approved.
+  A file with no pending request is `404`, and a release that does not declare `public` is `409 PUBLIC_NOT_DECLARED`.
+- **Read by anyone.** `GET /apps/{app}/files/{id}/public` answers an approved file's bytes, with its content type, to anyone, signed in or not.
+  It is also served in the clear, outside the sealed channel and with `Access-Control-Allow-Origin: *`, so a browser's `<img>` can load it.
+  The answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, so the bytes never run as a page on the node's origin, and may be cached for 60 seconds.
+  Every other file, a pending one, and every file of an app whose release no longer declares `public`, answers `404`, which never says whether the app or the file exists.
+  A node serves at most 600 public reads a minute per app and 6,000 in all (`429 TOO_MANY_READS`).
+- **Private again.** `runs.make-private(id)` (`files::make_private`) or `DELETE /apps/{app}/files/{id}/public` (the owner or an admin, no passkey: it only narrows who reads) drops the approval or the pending request; readers stop within the 60 seconds a cache may keep the file.
+- **Rollout.** Releases declaring `public` install, and the routes answer, only from the cluster version that brings the `publicFiles` feature (1.0.0-rc.40); below it they answer `409 FEATURE_NOT_ACTIVE`.
+
+A file's content type comes from its upload: the `Content-Type` of a single upload (other than `application/octet-stream`) or the `contentType` of `POST /apps/{app}/files/uploads`, printable ASCII of at most 127 bytes (else `400 BAD_CONTENT_TYPE`).
+A run names it with `files.create-typed`.
+A file is named by its bytes, so the first record of them keeps its type.
+The owner and the organization's members always export a file, public or not.
+
 ## Limits
 
 | Limit | Value |

@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 
-use crate::env::Env;
+use crate::env::{to_json, DevPasskey, Env};
 
 #[derive(Debug, Subcommand)]
 pub enum FileCmd {
@@ -28,6 +28,35 @@ pub enum FileCmd {
         id: String,
         #[arg(long, short)]
         out: PathBuf,
+    },
+    /// Files an app's runs asked to make readable by anyone: list them, approve one with a
+    /// passkey, or make one private again.
+    #[command(subcommand)]
+    Public(PublicCmd),
+}
+
+/// `meroctl file public`: only the app's owner or an admin of its organization.
+#[derive(Debug, Subcommand)]
+pub enum PublicCmd {
+    /// The files the app's runs asked to make public: pending (no `approvedBy`) or approved.
+    List {
+        /// The app instance (alias or id).
+        app: String,
+    },
+    /// Make file `id` readable by anyone at `GET /apps/{app}/files/{id}/public`, approving its
+    /// pending request with a passkey (without `--dev-passkey`, approve in the console).
+    Approve {
+        /// The app instance (alias or id).
+        app: String,
+        id: String,
+        #[arg(long)]
+        dev_passkey: Option<PathBuf>,
+    },
+    /// Make file `id` private again, or drop its pending request.
+    Revoke {
+        /// The app instance (alias or id).
+        app: String,
+        id: String,
     },
 }
 
@@ -95,6 +124,30 @@ pub async fn run(cmd: FileCmd, env: &Env) -> eyre::Result<Value> {
         FileCmd::Download { app, id, out } => {
             download(env, &env.app(&app).await?, &id, &out).await?
         }
+        FileCmd::Public(cmd) => public(cmd, env).await?,
+    })
+}
+
+async fn public(cmd: PublicCmd, env: &Env) -> eyre::Result<Value> {
+    let apps = env.client.apps();
+    Ok(match cmd {
+        PublicCmd::List { app } => to_json(&apps.public_files_list(&env.app(&app).await?).await?)?,
+        PublicCmd::Approve {
+            app,
+            id,
+            dev_passkey,
+        } => {
+            let app = env.app(&app).await?;
+            let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
+            let out = apps.public_files_approve(&app, &id, pk.get()).await;
+            pk.save()?;
+            to_json(&out?)?
+        }
+        PublicCmd::Revoke { app, id } => to_json(
+            &apps
+                .public_files_make_private(&env.app(&app).await?, &id)
+                .await?,
+        )?,
     })
 }
 

@@ -314,6 +314,9 @@ An instance's files.
 | --- | --- | --- |
 | `file upload FILE -i INSTANCE` | `POST /apps/{app}/files`, or a session under `/apps/{app}/files/uploads` | Upload a file (its owner or an org member): one request up to 16 MiB, else parts that resume after a dropped connection; prints its `id`, `size`, `sha256` and `index`. |
 | `file download APP ID (-o\|--out) PATH` | `POST /apps/{app}/files/{id}/export`, `GET /apps/{app}/files/{id}/segments/{k}` | Download a file: the segments come over the attested sealed channel, and each is checked against its hash, the list against the id, and the size and SHA-256 at the end before anything is written. |
+| `file public list APP` | `GET /apps/{app}/files/public` | The files the app's runs asked to make public, pending (no `approvedBy`) or approved, with size, content type and uploader (the owner or an org admin). |
+| `file public approve APP ID [--dev-passkey FILE]` | `POST /apps/{app}/files/{id}/public` | Make a requested file readable by anyone at `GET /apps/{app}/files/{id}/public`, with a passkey over its id, size and content type; without `--dev-passkey`, approve in the console. See [Public files](/protocol/blobs/#public-files). |
+| `file public revoke APP ID` | `DELETE /apps/{app}/files/{id}/public` | Make the file private again, or drop its pending request; no passkey. |
 
 ## org
 
