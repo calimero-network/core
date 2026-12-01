@@ -1217,18 +1217,26 @@ impl OutboundService {
         started: Instant,
     ) -> Result<(u16, Vec<u8>), String> {
         let _before = sent.fetch_add(1, Ordering::Relaxed);
+        // The answer and the body bytes the host sent: an event stream's run gets only the
+        // text its events carry, but every byte the host sent was received.
         let answer = if prepared.stream {
             let mut streamed = Streamed::new(&prepared.redactor, prepared.text.as_deref());
             self.transport
                 .send_streamed(prepared, &mut streamed)
-                .and_then(|()| streamed.finish())
+                .and_then(|()| {
+                    let read = streamed.read();
+                    streamed.finish().map(|answer| (answer, read))
+                })
         } else {
-            self.transport.send(prepared)
+            self.transport.send(prepared).map(|answer| {
+                let read = answer.1.len();
+                (answer, read)
+            })
         };
         let (status, body) = match answer {
-            Ok(answer) => {
+            Ok((answer, read)) => {
                 bytes.add_sent(Some(answer.0), prepared.body.len());
-                bytes.add_received(answer.1.len());
+                bytes.add_received(read);
                 answer
             }
             Err(error) => {

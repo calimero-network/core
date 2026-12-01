@@ -1738,6 +1738,35 @@ fn a_streamed_request_goes_out_as_written_and_answers_its_events() {
     assert_eq!(String::from_utf8(response.body).unwrap(), events);
 }
 
+/// A streamed answer is metered as the host sent it: every byte received, the comment
+/// lines the run never sees included, not the events the run gets.
+#[test]
+fn a_streamed_answer_counts_every_byte_the_host_sent() {
+    let events = text_events(&["a", "b"]);
+    let sent_by_host = format!(": hello\n{events}");
+    let transport = Streams::new(200, true, sent_by_host.clone());
+    let bytes = Arc::new(OutboundBytes::default());
+    let run = OutboundService::with_parts(&["api.example.com"], None, transport.clone())
+        .for_run_metered(
+            streaming_app(&[]),
+            vec![STREAM_URL.to_owned()],
+            Some(approving(&BTreeSet::from([STREAM_URL.to_owned()]))),
+            "ctx".to_owned(),
+            Arc::default(),
+            Arc::clone(&bytes),
+            Arc::default(),
+            Duration::from_millis(TIMEOUT_MS),
+        )
+        .expect("the app declares a URL");
+    let answer = run
+        .send(&borsh::to_vec(&streamed_request(&[], "abc")).unwrap())
+        .map(|b| OutboundResponse::try_from_slice(&b).unwrap())
+        .expect("sent");
+    assert_eq!(String::from_utf8(answer.body).unwrap(), events);
+    assert_eq!(bytes.received(), sent_by_host.len() as u64);
+    assert_eq!(bytes.sent_answered(), [3, 0, 0, 0]);
+}
+
 /// A header binding of `/v1/` on the stream's host, declaring its text at `text`.
 fn stream_binding(header: &str, text: Option<&str>) -> BundleSecret {
     BundleSecret {

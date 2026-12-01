@@ -229,6 +229,12 @@ impl<'r> Streamed<'r> {
         }
     }
 
+    /// The body bytes the host sent so far, as they came (before any event was read or
+    /// redacted): what the node meters as received.
+    pub(crate) const fn read(&self) -> usize {
+        self.read
+    }
+
     /// The status and body the run gets, before the whole-body redaction.
     ///
     /// # Errors
