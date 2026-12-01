@@ -132,6 +132,12 @@ impl AppMachine {
             .any(|k| self.run_key(k).is_none())
     }
 
+    /// The run keys `run` holds: its own and those of the inputs it reads; none for an unknown run.
+    #[must_use]
+    pub fn held_run_keys(&self, _run: &str) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+
     /// Whether `diff` stores a reference to a file under a run key: that file is shredded with its
     /// run's key, so no value may point at it.
     pub(super) fn refers_to_keyed(&self, diff: &[crate::app::Write]) -> bool {

@@ -1016,7 +1016,7 @@ impl Node {
             let room = host::MAX_ACTIVE_RUNS.saturating_sub(m.active_runs().len());
             let view = CacheView {
                 sha: &|id| m.file_sha256(id),
-                hit: &|key| m.cache_hit(key, &held),
+                hit: &|key| m.cache_hit(key, &held, false),
                 secrets: &secrets,
             };
             plan(

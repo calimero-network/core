@@ -2050,6 +2050,7 @@ async fn a_pipeline_whose_definition_is_gone_fails() {
         final_steps: None,
         retention: None,
         run_key: None,
+        scoped_cache: false,
         ts_ms: 0,
     };
     let req = CallRequest::host(
@@ -3466,9 +3467,10 @@ async fn a_retry_keeps_the_original_release_after_an_upgrade() {
         "the old definition: {done}"
     );
     assert_eq!(
-        done["steps"]["a"]["cached"], false,
-        "an intermediate is computed again, never taken from another run: {done}"
+        done["steps"]["a"]["cached"], true,
+        "a retry holds the original's run key, so it takes its intermediate: {done}"
     );
+    assert_eq!(done["steps"]["b"]["status"], "succeeded", "{done}");
 }
 
 const VIA_MODULE: &str = "apiVersion: compute.calimero.network/v1

@@ -626,6 +626,7 @@ async fn start_launch(
             .collect(),
         final_steps: Some(launch.pipeline.final_steps()),
         run_key: None,
+        scoped_cache: false,
         ts_ms: 0,
     };
     let a = node

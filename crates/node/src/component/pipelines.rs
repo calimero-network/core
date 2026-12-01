@@ -403,6 +403,9 @@ pub struct Retention {
     /// ([`super::run_keys`]); on the record only.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub run_keys: BTreeSet<String>,
+    /// The start's `scoped_cache`, kept for the run's steps.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scoped_cache: bool,
 }
 
 /// The record of one pipeline run.
@@ -555,6 +558,10 @@ pub struct PipelineStartEntry {
     /// brings `Feature::RunScopedFiles`; only with `retention`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_key: Option<RunKeyGrant>,
+    /// Set by the leader once the cluster brings `Feature::ScopedStepCache`: the run's steps
+    /// under a run key write step cache entries tagged with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scoped_cache: bool,
     pub ts_ms: u64,
 }
 

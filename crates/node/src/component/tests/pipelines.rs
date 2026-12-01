@@ -43,6 +43,7 @@ fn start_entry(id: &str, steps: &[&str]) -> PipelineStartEntry {
         final_steps: None,
         retention: None,
         run_key: None,
+        scoped_cache: false,
         ts_ms: 5,
     }
 }
@@ -2679,14 +2680,24 @@ fn a_run_whose_input_key_is_gone_can_never_read_it() {
     assert!(w.r.machine.inputs_lost(&w.record(step)), "the key is gone");
 }
 
-/// Run `id` (steps `a` and `b`, no finals) holds `grant`; its step `a` makes output 3 under
-/// the run key and a cache entry `ck`.
-fn scoped_entry(w: &mut World, id: &str, grant: &crate::component::run_keys::RunKeyGrant) {
-    let signer = job_key(1);
+/// Run `id` (steps `a` and `b`) holds `grant` and hands out the steps `finals`; `stamped` is
+/// the leader's mark that the cluster brings the scoped step cache.
+fn scoped_start(
+    w: &mut World,
+    id: &str,
+    grant: &crate::component::run_keys::RunKeyGrant,
+    finals: &[&str],
+    stamped: bool,
+) {
     let mut start = start_entry(id, &["a", "b"]);
     start.run_key = Some(grant.clone());
-    let a = retained_start(w, start, &[]);
+    start.scoped_cache = stamped;
+    let a = retained_start(w, start, finals);
     assert_eq!(a.status, Status::Ok, "{a:?}");
+}
+
+/// Step `a` of `id` starts with cache key `ck` and is assigned, not finished.
+fn scoped_step_assigned(w: &mut World, id: &str) {
     let runs = vec![keyed(id, "a", 0, "ck")];
     let start = StepVerdict::Start {
         runs,
@@ -2694,12 +2705,32 @@ fn scoped_entry(w: &mut World, id: &str, grant: &crate::component::run_keys::Run
         cached: Vec::new(),
     };
     let _d = decide(w, id, "a", start);
+    let _at = w.assign(&format!("{id}.a.0"), &job_key(1));
+}
+
+/// Step `a` of `id` ends done with output 3 wrapped under the run key.
+fn scoped_step_done(w: &mut World, id: &str) {
+    let signer = job_key(1);
     let run = format!("{id}.a.0");
-    let _at = w.assign(&run, &signer);
     let mut entry = done_with(w, &run, &signer, 3);
     entry.outputs[0].scope = Some(id.into());
     let fin = w.finish(entry);
     assert_eq!(fin.status, Status::Ok, "{fin:?}");
+}
+
+/// A stamped run `id` whose intermediate step `a` made a cache entry `ck` under its key.
+fn scoped_entry(w: &mut World, id: &str, grant: &crate::component::run_keys::RunKeyGrant) {
+    scoped_start(w, id, grant, &[], true);
+    scoped_step_assigned(w, id);
+    scoped_step_done(w, id);
+}
+
+/// Deletes the key row of run `id`, as a restore that does not bring run keys back leaves it.
+fn lose_key_row(w: &World, id: &str) {
+    let state = w.r.engine.group_state(5);
+    let mut tx = calimero_log::StateTx::new(&state);
+    tx.delete_hidden(rows::CRUNKEY, id.as_bytes());
+    tx.commit().unwrap();
 }
 
 fn answer_from_cache(w: &mut World, id: &str, step: &str) -> Applied {
@@ -2709,6 +2740,10 @@ fn answer_from_cache(w: &mut World, id: &str, step: &str) -> Applied {
         cached: vec![hit(0, "ck")],
     };
     decide(w, id, step, start)
+}
+
+fn keys(held: &[&str]) -> BTreeSet<String> {
+    held.iter().map(|k| (*k).to_owned()).collect()
 }
 
 #[test]
@@ -2723,31 +2758,110 @@ fn a_step_whose_outputs_are_under_a_run_key_writes_a_cache_entry_tagged_with_it(
 }
 
 #[test]
+fn a_run_the_leader_did_not_stamp_writes_no_entry_for_a_step_under_a_run_key() {
+    let mut w = World::new();
+    scoped_start(&mut w, "first", &grant(7, &[]), &[], false);
+    scoped_step_assigned(&mut w, "first");
+    scoped_step_done(&mut w, "first");
+    assert!(
+        w.r.machine.cache_entry("ck").is_none(),
+        "an unstamped run applies as before the scoped cache"
+    );
+}
+
+#[test]
 fn a_scoped_entry_answers_a_later_step_of_the_same_run() {
     let mut w = World::new();
     scoped_entry(&mut w, "first", &grant(7, &[]));
     let a = answer_from_cache(&mut w, "first", "b");
     assert_eq!(a.status, Status::Ok, "{a:?}");
+    assert!(w.r.machine.cache_hit("ck", &keys(&["first"]), false));
 }
 
 #[test]
-fn a_scoped_entry_answers_a_retry_that_holds_its_key() {
+fn a_scoped_entry_answers_a_retry_that_holds_its_key_and_its_files_open() {
     let mut w = World::new();
     scoped_entry(&mut w, "first", &grant(7, &[(INPUT, 9)]));
     let _s = decide(&mut w, "first", "b", StepVerdict::Skipped);
-    let retry = granted_start(&mut w, "retry", &["a"], &grant(8, &[]));
-    assert_eq!(retry.status, Status::Ok, "{retry:?}");
+    let mut retry = start_entry("retry", &["a", "b"]);
+    retry.run_key = Some(grant(8, &[]));
+    retry.scoped_cache = true;
+    let started = retained_start(&mut w, retry, &[]);
+    assert_eq!(started.status, Status::Ok, "{started:?}");
     let a = answer_from_cache(&mut w, "retry", "a");
     assert_eq!(a.status, Status::Ok, "{a:?}");
+    let mut next = step_run("retry", "b", 0);
+    next.inputs = vec![fid(3)];
+    let start = StepVerdict::Start {
+        runs: vec![next],
+        fan: FanOut::SINGLE,
+        cached: Vec::new(),
+    };
+    let b = decide(&mut w, "retry", "b", start);
+    assert_eq!(b.status, Status::Ok, "{b:?}");
+    assert!(
+        !w.r.machine.inputs_lost(&w.record("retry.b.0")),
+        "the retry reads the hit's files through the key it holds"
+    );
 }
 
 #[test]
 fn a_scoped_entry_never_answers_a_run_that_does_not_hold_its_key() {
     let mut w = World::new();
     scoped_entry(&mut w, "first", &grant(7, &[]));
-    let other = granted_start(&mut w, "other", &["a"], &grant(8, &[]));
+    let other = granted_start(&mut w, "other", &[], &grant(8, &[]));
     assert_eq!(other.status, Status::Ok, "{other:?}");
     assert_eq!(why(&answer_from_cache(&mut w, "other", "a")), CACHE_GONE);
+    assert!(!w.r.machine.cache_hit("ck", &keys(&["other"]), false));
+}
+
+#[test]
+fn a_scoped_entry_whose_key_row_is_gone_answers_nobody() {
+    let mut w = World::new();
+    scoped_entry(&mut w, "first", &grant(7, &[]));
+    lose_key_row(&w, "first");
+    assert!(
+        w.r.machine.cache_entry("ck").is_some(),
+        "the entry came back"
+    );
+    assert!(!w.r.machine.cache_hit("ck", &keys(&["first"]), false));
+    assert_eq!(why(&answer_from_cache(&mut w, "first", "b")), CACHE_GONE);
+}
+
+#[test]
+fn a_step_that_finishes_after_its_key_is_gone_writes_no_entry() {
+    let mut w = World::new();
+    scoped_start(&mut w, "first", &grant(7, &[]), &[], true);
+    scoped_step_assigned(&mut w, "first");
+    lose_key_row(&w, "first");
+    scoped_step_done(&mut w, "first");
+    assert!(w.r.machine.cache_entry("ck").is_none());
+}
+
+#[test]
+fn a_final_step_never_takes_a_scoped_entry() {
+    let mut w = World::new();
+    scoped_start(&mut w, "first", &grant(7, &[]), &["b"], true);
+    scoped_step_assigned(&mut w, "first");
+    scoped_step_done(&mut w, "first");
+    assert!(w.r.machine.cache_entry("ck").is_some());
+    assert!(!w.r.machine.cache_hit("ck", &keys(&["first"]), true));
+    assert_eq!(why(&answer_from_cache(&mut w, "first", "b")), CACHE_GONE);
+}
+
+#[test]
+fn a_run_holds_its_own_key_and_the_keys_of_its_inputs() {
+    let mut w = World::new();
+    scoped_entry(&mut w, "first", &grant(7, &[(INPUT, 9)]));
+    let _s = decide(&mut w, "first", "b", StepVerdict::Skipped);
+    let retry = granted_start(&mut w, "retry", &[], &grant(8, &[]));
+    assert_eq!(retry.status, Status::Ok, "{retry:?}");
+    assert_eq!(
+        w.r.machine.held_run_keys("retry"),
+        keys(&["first", "retry"])
+    );
+    assert_eq!(w.r.machine.held_run_keys("first"), keys(&["first"]));
+    assert!(w.r.machine.held_run_keys("nobody").is_empty());
 }
 
 #[test]

@@ -83,7 +83,7 @@ impl AppMachine {
     /// Whether `key` has an entry whose outputs are all still held files of the app and that a
     /// run holding the run keys `held` may use: a scoped entry only for a holder of its key.
     #[must_use]
-    pub fn cache_hit(&self, key: &str, held: &BTreeSet<String>) -> bool {
+    pub fn cache_hit(&self, key: &str, held: &BTreeSet<String>, _final_step: bool) -> bool {
         self.cache_entry(key)
             .is_some_and(|e| self.usable_entry(&e, held))
     }
