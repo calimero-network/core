@@ -1,5 +1,7 @@
 # calimero-outbound
 
+No provider's API shapes, endpoints or wire formats in this crate: a connector crate owns them.
+
 Outbound HTTPS requests from a run, and the secrets they may carry: the
 `OutboundHost` the node hands a run (`Node::outbound_for`), which the component
 host's outgoing HTTP (`wasi:http`, `calimero_app_host::HttpHost`, `NodeHttp` in
@@ -58,7 +60,7 @@ name the guest wrote; the guest gets the refusal's words (`log_tests`).
 
 A failed request reaches the guest and the `outbound request failed` log line (which
 ships to the operator) only as its `FailureKind` (`timeout`, `connect`, `too large`,
-`redirect`, `other`), never in the transport's words, which can quote the request.
+`redirect`, `bad stream`, `other`), never in the transport's words, which can quote the request.
 
 Redaction (`src/redact.rs`) replaces each secret a request carried in the response
 body, as sent and in the encodings an API commonly
@@ -66,8 +68,8 @@ echoes: hex (lower, upper), base64 (standard and URL-safe, padded or not, and th
 part the secret alone decides inside a longer base64 value such as Basic
 credentials), percent-encoding (RFC 3986 either case, `encodeURIComponent`, form)
 and JSON string escapes (`serde_json`, Python's ASCII-only, PHP's `\/`). The
-patterns are built once per request into one leftmost-longest Aho-Corasick scan;
-responses are read whole, so a match never spans chunks. Bounds:
+patterns are built once per request into one leftmost-longest Aho-Corasick scan over
+the whole body. Bounds:
 `MAX_SECRETS_PER_REQUEST` (32 distinct values, more is refused),
 `PATTERNS_PER_SECRET` (20), encodings only for a secret of
 `MIN_ENCODED_SECRET_BYTES` (8) to `MAX_ENCODED_SECRET_BYTES` (4096) bytes.
@@ -76,6 +78,23 @@ transformation (another or a nested encoding, mixed-case hex, compression,
 encryption), a hash or MAC of a secret, and a partial echo (a prefix, a suffix, a
 slice). Bindings keep the app from placing a secret where it is echoed; what the
 key may do at its bound host is still the app's to use.
+
+Streamed answers (`src/event_stream.rs`): a request carrying `STREAM_HEADER: sse`
+(`calimero_primitives::outbound`) loses that header and goes out through
+`Transport::send_streamed`, its body as the app wrote it (asking the API for a stream is the
+app's or its connector's). A 2xx `text/event-stream` answer is read by the SSE framing
+(`data:`, `event:`, `id:`, comments, CR, LF or CRLF lines, blank-line events), each event under
+`MAX_STREAM_EVENT` and the whole under `MAX_RESPONSE_BODY`, and answered as the events it held:
+`event:`, `id:` and `data:` lines, comments and `retry:` dropped, an unended last event dropped.
+A secret echoed across events is in no one event for the whole-body redaction to find, so a
+request that carries one may ask for a stream only when each attached binding declares the same
+`stream.text` (`calimero_bundle::BundleStream`, a JSON Pointer into each event's `data` JSON):
+the string there goes through one `StreamRedactor` across events, which holds back the last
+`longest pattern - 1` bytes and writes them into a later event, and the answer is then redacted
+whole as any other (`stream_text`, test
+`a_secret_split_across_events_is_redacted_from_the_streamed_answer`). Any other answer passes
+through as it came; an event too long or not UTF-8 fails as `FailureKind::Stream`.
+`read_event_stream` answers a recorded stream as the node would, for a connector's tests.
 
 - `OutboundService::from_settings` → `for_run(app, declared, approval, context)`;
   `for_run_counted(.., sent, audit)` also counts each request handed to the transport

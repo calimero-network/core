@@ -115,6 +115,7 @@ install (`400 BAD_SECRETS`):
 - a header that is not lowercase `a-z0-9-`, or one the node sets itself (`host`,
   `cookie`, `content-type`, a hop-by-hop or `proxy-` header);
 - a `format` without exactly one `{}`;
+- a `stream.text` that is not a JSON Pointer (`/`, then printable ASCII with `~` only as `~0` or `~1`, at most 256 bytes);
 - two secrets bound to the same place on one host on a path both cover;
 - more than 16 secrets.
 
@@ -244,6 +245,31 @@ The request runs once, on the app's leader, which runs the call. The other
 replicas apply the diff the call wrote; they never repeat the request and never
 see its response. Store the decision, not the response.
 </Aside>
+
+## Streamed answers
+
+An API that streams its answer as server-sent events (`text/event-stream`) can be read that way: the request carries the header `calimero-stream: sse`, and the body asks the API for a stream however that API takes it.
+The node takes the header off, sends the body as the app wrote it, and reads a 2xx `text/event-stream` answer by the SSE framing: `data:`, `event:` and `id:` fields, `:` comments, lines ended by CR, LF or CRLF, and a blank line ending each event.
+The app still gets one response: the events, each written back as its `event:`, `id:` and `data:` lines (comments and `retry:` are dropped, and so is a last event the stream never ended).
+Any other status or content type comes back as it came.
+One event over 64 KiB, or one that is not UTF-8, fails as `bad stream`; the whole stream is bounded by the 1 MiB response limit.
+
+A request that carries a secret may ask for a stream only when the binding says where each event carries the answer's text, as a JSON Pointer into the event's `data` JSON:
+
+```toml
+[package.metadata.calimero.secrets.API_KEY]
+host = "api.example.com"
+paths = ["/v1/generate"]
+header = "authorization"
+format = "Bearer {}"
+stream = { text = "/output/0/text" }
+```
+
+A model can echo a key a few characters at a time across events, where no one event holds it.
+So the node runs one redaction over the text at that pointer across all events, holding back what could still begin a secret and writing it into a later event, and also redacts each event's data whole.
+Every binding the request carries must declare the same pointer; without one the request is refused.
+A release with a binding that declares `stream` installs only on a cluster at 1.0.0-rc.40 or later.
+The node knows no API's events: a [connector](/build/guides/connectors/) declares its API's pointer, asks for the stream, and reads the events.
 
 ## Approving the prefixes
 

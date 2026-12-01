@@ -316,3 +316,172 @@ fn the_retry_key_is_stable_per_request_and_differs_across_apps_and_prompts() {
         "the log position is not sent as is"
     );
 }
+
+/// `message` as NEAR AI streams it: a role chunk, reasoning, the content three characters
+/// at a time, each tool call's arguments in pieces, then `finish_reason`, usage and `[DONE]`.
+fn streamed(message: &Value, finish_reason: &str) -> Vec<u8> {
+    let event = |choices: Value, usage: Value| {
+        let chunk = json!({
+            "id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1_764_200_000,
+            "model": "qwen/qwen3.8-27b-fp8", "choices": choices, "usage": usage
+        });
+        format!("data: {chunk}\n\n")
+    };
+    let delta = |delta: Value| {
+        event(
+            json!([{ "index": 0, "delta": delta, "finish_reason": null }]),
+            Value::Null,
+        )
+    };
+    let mut out = delta(json!({ "role": "assistant", "content": "" }));
+    out += &delta(json!({ "reasoning_content": "Let me think about this." }));
+    let content: Vec<char> = message["content"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .collect();
+    for piece in content.chunks(3) {
+        out += &delta(json!({ "content": piece.iter().collect::<String>() }));
+    }
+    for (index, call) in message["tool_calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        out += &delta(json!({ "tool_calls": [{
+            "index": index, "id": call["id"], "type": "function",
+            "function": { "name": call["function"]["name"], "arguments": "" }
+        }] }));
+        let arguments: Vec<char> = call["function"]["arguments"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .collect();
+        for piece in arguments.chunks(5) {
+            out += &delta(json!({ "tool_calls": [{
+                "index": index, "function": { "arguments": piece.iter().collect::<String>() }
+            }] }));
+        }
+    }
+    out += &event(
+        json!([{ "index": 0, "delta": {}, "finish_reason": finish_reason }]),
+        Value::Null,
+    );
+    out += &event(
+        json!([]),
+        json!({ "prompt_tokens": 12, "completion_tokens": 30, "total_tokens": 42 }),
+    );
+    (out + "data: [DONE]\n\n").into_bytes()
+}
+
+/// The JSON Pointer this crate's `Cargo.toml` signs into the key's binding.
+fn declared_text() -> String {
+    let manifest: toml::Value =
+        toml::from_str(include_str!("../Cargo.toml")).expect("the crate's Cargo.toml");
+    manifest["package"]["metadata"]["calimero"]["connector"]["secrets"]["NEAR_AI_API_KEY"]["stream"]
+        ["text"]
+        .as_str()
+        .expect("the binding declares stream.text")
+        .to_owned()
+}
+
+/// `stream` as the node answers it to a run whose request carried `secrets`.
+fn through_the_node(stream: &[u8], secrets: &[&str]) -> Vec<u8> {
+    calimero_outbound::read_event_stream(stream, Some(&declared_text()), secrets)
+        .expect("a stream the node reads")
+}
+
+#[test]
+fn a_streamed_request_asks_for_a_stream_with_its_usage() {
+    let request = streamed_request(http_request(&ask("Capital of France?"), "run-7"));
+    let headers: Vec<(&str, &str)> = request
+        .headers
+        .iter()
+        .map(|(n, v)| (n.as_str(), v.as_str()))
+        .collect();
+    assert_eq!(headers[0].0, "content-type");
+    assert_eq!(headers[2], ("calimero-stream", "sse"));
+    let body = body_of(&request);
+    assert_eq!(body["stream"], json!(true));
+    assert_eq!(body["stream_options"], json!({ "include_usage": true }));
+    assert_eq!(body["messages"][0]["content"], "Capital of France?");
+}
+
+#[test]
+fn a_streamed_answer_is_the_answer_a_whole_one_is() {
+    let tool_only = json!({ "role": "assistant", "content": null, "tool_calls": [ticket_call()] });
+    for (message, finish_reason) in [
+        (assistant(json!("Paris is the capital of France.")), "stop"),
+        (tool_only, "tool_calls"),
+        (assistant(json!(null)), "length"),
+    ] {
+        let events = through_the_node(&streamed(&message, finish_reason), &[]);
+        assert_eq!(
+            streamed_answer(200, &events),
+            answer(200, &completion(message.clone(), finish_reason)),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn a_key_echoed_across_deltas_reaches_the_app_redacted() {
+    let key = "sk-near-0123456789abcdef";
+    let message = assistant(json!(format!("Your key is {key}, keep it safe.")));
+    let events = through_the_node(&streamed(&message, "stop"), &[key]);
+    let Ok(Answer {
+        message: Message::Assistant { content, .. },
+        ..
+    }) = streamed_answer(200, &events)
+    else {
+        panic!("an answer");
+    };
+    assert_eq!(
+        content.as_deref(),
+        Some("Your key is [redacted], keep it safe.")
+    );
+}
+
+#[test]
+fn an_error_mid_stream_reaches_the_app_as_an_error_status() {
+    for (kind, status) in [
+        ("rate_limit_exceeded", 429),
+        ("invalid_request_error", 400),
+        ("server_error", 502),
+    ] {
+        let stream = format!(
+            "data: {}\n\ndata: {}\n\n",
+            json!({ "choices": [{ "index": 0, "delta": { "content": "par" } }] }),
+            json!({ "error": { "message": "Rate limit exceeded", "type": kind } }),
+        );
+        assert_eq!(
+            streamed_answer(200, &through_the_node(stream.as_bytes(), &[])),
+            Err(Error::Status {
+                status,
+                message: Some("Rate limit exceeded".into())
+            })
+        );
+    }
+}
+
+#[test]
+fn a_stream_cut_short_or_not_of_chunks_is_unusable_and_an_error_status_reads_as_whole() {
+    let whole = streamed(&assistant(json!("hi")), "stop");
+    let cut = &whole[..whole.len() - "data: [DONE]\n\n".len()];
+    assert_eq!(
+        streamed_answer(200, cut),
+        Err(unusable("NEAR AI's stream ended before [DONE]"))
+    );
+    assert!(matches!(
+        streamed_answer(200, b"data: [1]\n\n"),
+        Err(Error::Unusable { reason }) if reason.contains("not a chunk")
+    ));
+    assert_eq!(
+        streamed_answer(401, br#"{"error":{"message":"bad key"}}"#),
+        Err(Error::Status {
+            status: 401,
+            message: Some("bad key".into())
+        })
+    );
+}
