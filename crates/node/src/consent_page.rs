@@ -3648,10 +3648,10 @@ async fn approve(node: &Arc<Node>, id: &str, body: &[u8]) -> Result<Value, ApiEr
         ));
     }
     let (sys_index, _caught_up) = node.sys_fresh_index().await;
-    // A deletion's count is read from the organization's own shard: read fresh as root is,
-    // so a change committed through another node (an invite made since) makes it stale.
-    if let Action::Org(orgs::OrgAction::Delete { org, .. }) = &req.action {
-        let _caught_up = node.org_fresh(org).await;
+    // The facts the page counted live in the organization's own group: a stale page is
+    // judged on it as of now, not on a replica that has not applied the latest change.
+    if let Action::Org(a) = &req.action {
+        let _org_fresh = node.org_fresh(a.org()).await;
     }
     still_current(node, &req)?;
     let req = with_chosen_org(node, req, body.org)?;

@@ -2022,6 +2022,25 @@ impl Node {
         }
     }
 
+    /// Bring root and every session group this node hosts up to its committed
+    /// state, each by a round of its own: what an account's session list reads,
+    /// so a session ended through another node a moment ago is not listed.
+    pub(crate) async fn sessions_fresh(&self) {
+        let groups: Vec<u32> = self
+            .hosted_sessions_by_shard()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        let _rounds = tokio::join!(
+            self.sys_fresh_with(Duration::ZERO),
+            futures_util::future::join_all(
+                groups
+                    .into_iter()
+                    .map(|k| self.session_group_fresh_with(k, Duration::ZERO)),
+            ),
+        );
+    }
+
     /// Bring session `session`'s state up to its group's committed state
     /// ([`Node::sys_fresh`] for root).
     pub(crate) async fn session_fresh(&self, session: &str) -> bool {

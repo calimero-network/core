@@ -629,6 +629,10 @@ async fn create_instance(
         (Some(org), 1..) => org.clone(),
         _ => instance_org(node, &owner, &body, release.as_ref()).await?,
     };
+    // An organization made a moment ago (or approvals changed) may not be in this replica yet,
+    // and an org it lacks reads as unrestricted: place the app on none it did not approve.
+    let _caught_up = node.sys_fresh().await;
+    let _org_fresh = node.org_fresh(&org).await;
     // Past a release deadline the app's approver has not met, no new app;
     // `CreateApp` asks again at the same time.
     if let Some(stall) = node.sys(|s| {
