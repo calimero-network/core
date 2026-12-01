@@ -23,8 +23,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
-use openraft::error::{CheckIsLeaderError, ClientWriteError, InitializeError, RaftError};
-use openraft::{BasicNode, ServerState};
+use futures_util::FutureExt;
+use openraft::error::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
+use openraft::{BasicNode, ReadPolicy, ServerState};
 use tokio::sync::{watch, Mutex};
 
 pub mod digest;
@@ -49,9 +50,10 @@ use network::Batcher;
 pub use network::{
     BoxFuture, RpcRequest, RpcResponse, Transport, HEARTBEAT_BATCH_WINDOW, MAX_HEARTBEATS_PER_BATCH,
 };
+pub use openraft::async_runtime::WatchReceiver;
 use store::{Db, LogStore};
 pub use store::{GroupState, StateTx};
-pub use types::{Bytes, GroupId, NodeId, Raft};
+pub use types::{Bytes, GroupId, Metrics, NodeId, Raft};
 
 /// Timing and compaction settings shared by all groups on a node.
 #[derive(Clone, Debug)]
@@ -75,8 +77,8 @@ pub struct Config {
     /// its last snapshot file: a state within one `scale` keeps the base
     /// cadence, a `k`-unit state snapshots every `k` intervals (capped at
     /// [`MAX_SNAPSHOT_SCALE`]), so the re-seal stays a bounded fraction of the
-    /// bytes written. The engine drives these builds itself, since openraft 0.9
-    /// offers only `LogsSinceLast(n)` and `Never`. The trade is a longer log
+    /// bytes written. The engine drives these builds itself, since openraft's
+    /// policies are only `LogsSinceLast(n)` and `Never`. The trade is a longer log
     /// between snapshots (more to replay for a catch-up, more log on disk);
     /// leave it `None` to keep the fixed cadence unchanged.
     pub snapshot_scale_bytes: Option<u64>,
@@ -403,7 +405,7 @@ pub struct Group<M: Machine> {
     id: GroupId,
     node: NodeId,
     /// The group's Raft core here; replaced when a stopped one is restarted.
-    raft: RwLock<Raft>,
+    raft: RwLock<Raft<M>>,
     reopen: Reopen,
     shared: Shared<M>,
     state: GroupState,
@@ -418,10 +420,31 @@ pub struct Group<M: Machine> {
     /// The term this node last caught up in ([`Group::propose_led`]): it applied
     /// its whole log once after taking the lead in that term. 0: never.
     caught_up: std::sync::atomic::AtomicU64,
+    /// The snapshot a leader is sending this node, piece by piece ([`network::SnapshotChunk`]).
+    receiving: Arc<Mutex<Option<Receiving>>>,
+}
+
+/// A snapshot file being received: the pieces so far, written to `path`.
+struct Receiving {
+    vote: types::Vote,
+    id: String,
+    path: PathBuf,
+    /// Where the next piece starts.
+    next: u64,
+}
+
+impl Drop for Receiving {
+    /// A file never installed (a newer send began, the group stopped) is deleted; an
+    /// installed one is the group's served snapshot and is taken out first (`path` empty).
+    fn drop(&mut self) {
+        if !self.path.as_os_str().is_empty() {
+            let _removed = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// Whether `node` is one of the voters `m` names and knows no voter that leads them.
-fn electing(node: NodeId, m: &openraft::RaftMetrics<NodeId, BasicNode>) -> bool {
+fn electing(node: NodeId, m: &types::Metrics) -> bool {
     let membership = m.membership_config.membership();
     let voter = |id: NodeId| membership.voter_ids().any(|v| v == id);
     voter(node) && !m.current_leader.is_some_and(voter)
@@ -441,24 +464,38 @@ impl<M: Machine> Group<M> {
 
     /// The group's Raft core on this node (a new one after a restart).
     #[must_use]
-    pub fn raft(&self) -> Raft {
+    pub fn raft(&self) -> Raft<M> {
         self.raft
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
+    /// The group's Raft metrics on this node, as they stand.
+    #[must_use]
+    pub fn metrics(&self) -> types::Metrics {
+        self.raft().metrics().borrow_watched().clone()
+    }
+
+    /// How long ago a majority last acknowledged this node as leader; `None` when it does
+    /// not lead or has heard from none yet.
+    #[must_use]
+    pub fn quorum_ack_age(&self) -> Option<Duration> {
+        use openraft::Instant as _;
+        self.metrics().last_quorum_acked.map(|at| at.elapsed())
+    }
+
     /// Why this node's Raft core of the group stopped, while it is stopped.
     #[must_use]
     pub fn stopped(&self) -> Option<String> {
-        let m = self.raft().metrics();
-        let reason = match &m.borrow().running_state {
+        let mut m = self.raft().metrics();
+        let reason = match &m.borrow_watched().running_state {
             Ok(()) => None,
             Err(e) => Some(e.to_string()),
         };
+        // A closed watch answers at once; an open one with nothing new waits.
         reason.or_else(|| {
-            m.has_changed()
-                .is_err()
+            matches!(m.changed().now_or_never(), Some(Err(_)))
                 .then(|| "the Raft core ended".to_owned())
         })
     }
@@ -501,6 +538,7 @@ impl<M: Machine> Group<M> {
         );
         let log = LogStore::new(self.id, Arc::clone(&self.reopen.db));
         let network = network::Network {
+            node: self.node,
             group: self.id,
             batcher: Arc::clone(&self.reopen.batcher),
         };
@@ -563,15 +601,15 @@ impl<M: Machine> Group<M> {
         loop {
             let round = tokio::time::Instant::now();
             let before = self.leadership_now().await;
-            match self.raft().ensure_linearizable().await {
+            match self.raft().ensure_linearizable(ReadPolicy::ReadIndex).await {
                 Ok(read) => {
                     self.renew_lease(before, round + lease_len(&config)).await;
-                    return Ok(read.map_or(0, |l| l.index));
+                    return Ok(read.index());
                 }
-                Err(RaftError::APIError(CheckIsLeaderError::ForwardToLeader(f))) => {
+                Err(RaftError::APIError(LinearizableReadError::ForwardToLeader(f))) => {
                     return forward(f.leader_id, f.leader_node)
                 }
-                Err(RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(_)))
+                Err(RaftError::APIError(LinearizableReadError::QuorumNotEnough(_)))
                     if round + heartbeat < deadline =>
                 {
                     tokio::time::sleep_until(round + heartbeat).await;
@@ -613,8 +651,8 @@ impl<M: Machine> Group<M> {
             .with_raft_state(|st| {
                 (
                     st.server_state == ServerState::Leader,
-                    st.vote_ref().leader_id().get_term(),
-                    st.committed.map_or(0, |l| l.index),
+                    st.vote_ref().leader_id().term,
+                    st.cluster_committed().map_or(0, |l| l.index),
                     st.membership_state.effective().log_id().map(|l| l.index),
                 )
             })
@@ -685,7 +723,7 @@ impl<M: Machine> Group<M> {
     /// at once (no round trip), so it is not handed a build (a WASM run) it
     /// could not append, and a leader the metrics do not show yet confirms.
     async fn leads_here(&self) -> Result<(), WriteError> {
-        if self.raft().metrics().borrow().state == ServerState::Leader {
+        if self.raft().metrics().borrow_watched().state == ServerState::Leader {
             return Ok(());
         }
         self.confirm_leader().await.map(|_read| ())
@@ -702,7 +740,7 @@ impl<M: Machine> Group<M> {
     async fn led_term(&self) -> Result<Leadership, WriteError> {
         {
             let m = self.raft().metrics();
-            let m = m.borrow();
+            let m = m.borrow_watched();
             if m.state == ServerState::Leader {
                 return Ok(Leadership {
                     term: m.current_term,
@@ -715,7 +753,7 @@ impl<M: Machine> Group<M> {
             .with_raft_state(|st| {
                 (
                     st.server_state == ServerState::Leader,
-                    st.vote_ref().leader_id().get_term(),
+                    st.vote_ref().leader_id().term,
                 )
             })
             .await
@@ -723,7 +761,7 @@ impl<M: Machine> Group<M> {
         if leads {
             return Ok(Leadership { term });
         }
-        let m = self.raft().metrics().borrow().clone();
+        let m = self.raft().metrics().borrow_watched().clone();
         forward(
             m.current_leader,
             m.current_leader
@@ -743,7 +781,12 @@ impl<M: Machine> Group<M> {
         if self.caught_up.load(Ordering::Acquire) == leadership.term {
             return Ok(());
         }
-        let last = self.raft().metrics().borrow().last_log_index.unwrap_or(0);
+        let last = self
+            .raft()
+            .metrics()
+            .borrow_watched()
+            .last_log_index
+            .unwrap_or(0);
         if !self.wait_applied(last, CATCH_UP).await {
             return Err(WriteError::Unavailable(
                 "the leader has not applied its own log yet".into(),
@@ -991,7 +1034,14 @@ impl<M: Machine> Group<M> {
         // The index Raft gives it: after the last entry in flight, or after the log.
         let predicted = match &spec {
             Some(s) => s.last + 1,
-            None => self.raft().metrics().borrow().last_log_index.unwrap_or(0) + 1,
+            None => {
+                self.raft()
+                    .metrics()
+                    .borrow_watched()
+                    .last_log_index
+                    .unwrap_or(0)
+                    + 1
+            }
         };
         // Apply it ahead of the log, to a copy of the machine.
         let (next, ahead_out) = match self.apply_ahead(spec, predicted, &cmd) {
@@ -1004,10 +1054,14 @@ impl<M: Machine> Group<M> {
             ),
             None => (None, None),
         };
-        let rx = match self.raft().client_write_ff(Bytes(cmd)).await {
-            Ok(rx) => rx,
-            Err(e) => return Err(WriteError::Unavailable(e.to_string())),
-        };
+        let (responder, rx) = openraft::impls::ProgressResponder::complete_only();
+        if let Err(e) = self
+            .raft()
+            .client_write_ff(Bytes(cmd), Some(responder))
+            .await
+        {
+            return Err(WriteError::Unavailable(e.to_string()));
+        }
         let pipeline = Arc::clone(&self.pipeline);
         pipeline.inflight.send_modify(|n| *n += 1);
         if next.is_none() {
@@ -1169,7 +1223,7 @@ impl<M: Machine> Group<M> {
 
     /// Whether this node is a voter and knows no voter that leads.
     fn electing(&self) -> bool {
-        electing(self.node, &self.raft().metrics().borrow())
+        electing(self.node, &self.raft().metrics().borrow_watched())
     }
 
     /// Read this node's applied state. While an apply commits (its batch may wait
@@ -1231,7 +1285,7 @@ impl<M: Machine> Group<M> {
     /// The current leader and its address, if known.
     pub async fn leader(&self) -> Option<(NodeId, String)> {
         let id = self.raft().current_leader().await?;
-        let metrics = self.raft().metrics().borrow().clone();
+        let metrics = self.raft().metrics().borrow_watched().clone();
         let addr = metrics
             .membership_config
             .membership()
@@ -1245,7 +1299,7 @@ impl<M: Machine> Group<M> {
     /// for a node outside its membership.
     #[must_use]
     pub fn member_addr(&self, id: NodeId) -> Option<String> {
-        let m = self.raft().metrics().borrow().clone();
+        let m = self.raft().metrics().borrow_watched().clone();
         m.membership_config
             .membership()
             .get_node(&id)
@@ -1254,10 +1308,10 @@ impl<M: Machine> Group<M> {
 
     #[must_use]
     pub fn status(&self) -> Status {
-        let m = self.raft().metrics().borrow().clone();
+        let m = self.raft().metrics().borrow_watched().clone();
         let membership = m.membership_config.membership();
         let voters: Vec<NodeId> = membership.voter_ids().collect();
-        let learners: Vec<NodeId> = membership.learner_ids().collect();
+        let learners: Vec<NodeId> = membership.non_write_voter_ids().collect();
         Status {
             group: self.id,
             leader: m.current_leader,
@@ -1300,9 +1354,9 @@ impl<M: Machine> Group<M> {
         if !status.voters.contains(&target) {
             return Err(WriteError::Unavailable("target is not a voter".into()));
         }
-        // openraft 0.9 has no leader transfer; stepping down by triggering an
-        // election elsewhere is done by the target. We ask the local node to
-        // trigger nothing and report the current leader; callers retry.
+        // Not implemented: openraft's transfer needs the network's
+        // `transfer_leader` RPC, which this transport does not carry. We trigger
+        // nothing and report the current leader; callers retry.
         if status.leader == Some(target) {
             return Ok(());
         }
@@ -1402,7 +1456,12 @@ impl<M: Machine> Group<M> {
     pub async fn purge_log_through(&self, index: u64, timeout: Duration) -> eyre::Result<()> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let purged = self.raft().metrics().borrow().purged.map_or(0, |l| l.index);
+            let purged = self
+                .raft()
+                .metrics()
+                .borrow_watched()
+                .purged
+                .map_or(0, |l| l.index);
             if purged >= index {
                 return Ok(());
             }
@@ -1425,20 +1484,23 @@ impl<M: Machine> Group<M> {
 impl<M: Machine> RpcTarget for Group<M> {
     fn handle(&self, request: RpcRequest) -> BoxFuture<RpcResponse> {
         let raft = self.raft();
+        let (db, group) = (Arc::clone(&self.reopen.db), self.id);
+        let receiving = Arc::clone(&self.receiving);
         Box::pin(async move {
             match request {
                 RpcRequest::Append(r) => match raft.append_entries(r).await {
-                    Ok(r) => RpcResponse::Append(r),
+                    Ok(r) => RpcResponse::Append(r.map_err(Into::into)),
                     Err(e) => RpcResponse::Error(e.to_string()),
                 },
                 RpcRequest::Vote(r) => match raft.vote(r).await {
                     Ok(r) => RpcResponse::Vote(r),
                     Err(e) => RpcResponse::Error(e.to_string()),
                 },
-                RpcRequest::Snapshot(r) => match raft.install_snapshot(r).await {
-                    Ok(r) => RpcResponse::Snapshot(r),
-                    Err(e) => RpcResponse::Error(e.to_string()),
-                },
+                RpcRequest::Snapshot(chunk) => {
+                    receive_snapshot(&raft, &db, group, &receiving, chunk)
+                        .await
+                        .unwrap_or_else(|e| RpcResponse::Error(e.to_string()))
+                }
             }
         })
     }
@@ -1506,6 +1568,75 @@ impl<M: Machine> RpcTarget for Group<M> {
         self.state.removed.store(true, Ordering::Release);
         self.state.db.drop_group(self.id)
     }
+}
+
+/// Take one piece of a snapshot the leader sends: written to a file in the snapshot
+/// directory, in order, and the whole file installed once the last arrives
+/// (`Raft::install_full_snapshot`, which checks the leader's vote). A piece out of order
+/// (a send that began again, one this node restarted in the middle of) is refused, and the
+/// leader sends the snapshot again from its start. A node whose vote is greater answers it
+/// without taking the piece, which stops the sending.
+async fn receive_snapshot<M: Machine>(
+    raft: &Raft<M>,
+    db: &Arc<Db>,
+    group: GroupId,
+    receiving: &Mutex<Option<Receiving>>,
+    chunk: network::SnapshotChunk,
+) -> eyre::Result<RpcResponse> {
+    let current = raft.metrics().borrow_watched().vote;
+    if current > chunk.vote {
+        return Ok(RpcResponse::Snapshot(openraft::raft::SnapshotResponse {
+            vote: current,
+        }));
+    }
+    let mut slot = receiving.lock().await;
+    if chunk.offset == 0 {
+        *slot = Some(Receiving {
+            vote: chunk.vote,
+            id: chunk.id.clone(),
+            path: machine::receiving_path(db, group),
+            next: 0,
+        });
+    }
+    let Some(r) = slot
+        .as_mut()
+        .filter(|r| r.id == chunk.id && r.vote == chunk.vote && r.next == chunk.offset)
+    else {
+        eyre::bail!("group {group}: a snapshot piece out of order; send it again from its start");
+    };
+    // A write to the disk: on the blocking pool.
+    let (path, first, data) = (r.path.clone(), chunk.offset == 0, chunk.data.0);
+    let len = data.len() as u64;
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(first)
+            .truncate(first)
+            .append(!first)
+            .write(true)
+            .open(&path)?;
+        file.write_all(&data)
+    })
+    .await??;
+    r.next += len;
+    if !chunk.done {
+        return Ok(RpcResponse::Snapshot(openraft::raft::SnapshotResponse {
+            vote: chunk.vote,
+        }));
+    }
+    let mut done = slot
+        .take()
+        .ok_or_else(|| eyre::eyre!("no snapshot is being received"))?;
+    let snapshot = machine::Snapshot {
+        meta: chunk.meta,
+        snapshot: machine::SnapshotFile {
+            id: std::mem::take(&mut done.id),
+            path: std::mem::take(&mut done.path),
+        },
+    };
+    drop(slot);
+    let answer = raft.install_full_snapshot(chunk.vote, snapshot).await?;
+    Ok(RpcResponse::Snapshot(answer))
 }
 
 /// Watch a group's Raft core and start it again from the disk whenever it
@@ -1843,6 +1974,7 @@ impl Engine {
         let state = sm.state();
         let log = LogStore::new(id, Arc::clone(&self.db));
         let network = network::Network {
+            node: self.node,
             group: id,
             batcher: Arc::clone(&self.batcher),
         };
@@ -1887,6 +2019,7 @@ impl Engine {
             }),
             lease: std::sync::Mutex::new(None),
             caught_up: std::sync::atomic::AtomicU64::new(0),
+            receiving: Arc::new(Mutex::new(None)),
         });
         // Checked under the lock a removal takes the group out under: a
         // removal that began while this opened the group wins.
