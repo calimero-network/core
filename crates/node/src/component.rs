@@ -4449,12 +4449,11 @@ mod tests {
         assert_eq!(c.keys.as_deref(), Some(&[b"k".to_vec()][..]));
         assert!(rx.try_recv().is_err(), "one change per entry");
 
-        let upgrade = serde_json::to_vec(&ComponentCmd::Upgrade {
+        let upgrade = encode_entry(&ComponentCmd::Upgrade {
             bundle: "b2".into(),
             compute_bundle: None,
             base_index: 3,
-        })
-        .unwrap();
+        });
         let _ = r.apply(4, &upgrade);
         let c = rx.try_recv().expect("an upgrade");
         assert_eq!(c.index, 4);
