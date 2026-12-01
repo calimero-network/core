@@ -1023,7 +1023,7 @@ pub(crate) enum OwnTeam {
 /// the team its arguments name (`team`), as [`Principal::within_team`]
 /// judges it. The routes judge it first; [`step_up`] judges it again, so no
 /// other organization consent is ever asked of such a session.
-const BOUND_TEAM_STEP_UPS: [(&str, OwnTeam); 3] = [
+const BOUND_TEAM_STEP_UPS: &[(&str, OwnTeam)] = &[
     ("__set_team_member", OwnTeam::AppTeamOrBelow),
     ("__remove_team_member", OwnTeam::AppTeamOrBelow),
     ("__delete_team", OwnTeam::BelowHoldingOwnApps),
