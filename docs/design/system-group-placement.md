@@ -1,6 +1,6 @@
 # Design: placing tenant and session groups beyond the system voters
 
-Status: **proposed**, for
+Status: **accepted, being built**, for
 [calimero-network/core#5639](https://github.com/calimero-network/core/issues/5639). Read it
 with the [sharding design note](system-group-sharding.md) (whose "Membership and placement"
 section this fills in), the [system group chapter](../src/content/docs/protocol/system-group.mdx)
@@ -183,12 +183,15 @@ Each item names the break it catches.
    before and after, then decide on the rebalance of older groups and on
    [calimero-network/core#5675](https://github.com/calimero-network/core/issues/5675).
 
+## Decisions
+
+- **Three voters per group**, like apps and root.
+- **Draining is part of `DELETE /ops/nodes/{id}`** (`DrainNode`, carrying the same operator
+  signature as `RemoveNode`), not a separate route.
+- **Session groups are placed in the same change** as tenant groups.
+
 ## Open questions
 
-- **Voters per group.** Three, like apps and root? Five would survive two failures at more
-  write cost per group.
-- **Draining.** Is `DrainNode` the right shape, or should removal stay as it is and draining be
-  its own operator route (`POST /ops/nodes/{id}/drain`) that mdma calls before removing?
 - **Leadership.** Placement spreads first leaderships only. After failovers, leadership piles
   up where it lands (openraft 0.9 has no leader transfer). Is the cluster manager's rebalance
   through moves enough here, as it is for apps?

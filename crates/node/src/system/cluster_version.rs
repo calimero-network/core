@@ -352,6 +352,12 @@ pub enum Feature {
     /// an earlier release would hold it as a compute component it cannot load, so its apps
     /// could neither be created nor start a run.
     PipelinesOnly,
+    /// Tenant and session groups founded on voters placed across the fleet, kept there
+    /// rather than following the system voters, and `DrainNode`: an earlier release's
+    /// group leader would move a placed group back onto the system voters, and cannot
+    /// decode `DrainNode`
+    /// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
+    PlacedSystemGroups,
 }
 
 /// Every feature, oldest first.
@@ -432,6 +438,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::FrontendConnect,
     Feature::SecretStreams,
     Feature::PipelinesOnly,
+    Feature::PlacedSystemGroups,
 ];
 
 impl Feature {
@@ -515,6 +522,7 @@ impl Feature {
             Self::FrontendConnect => "frontendConnect",
             Self::SecretStreams => "secretStreams",
             Self::PipelinesOnly => "pipelinesOnly",
+            Self::PlacedSystemGroups => "placedSystemGroups",
         }
     }
 
@@ -622,7 +630,8 @@ impl Feature {
             | Self::SiteGrants
             | Self::FrontendConnect
             | Self::SecretStreams
-            | Self::PipelinesOnly => "1.0.0-rc.40",
+            | Self::PipelinesOnly
+            | Self::PlacedSystemGroups => "1.0.0-rc.40",
         }
     }
 }
@@ -874,6 +883,7 @@ impl SystemCmd {
     pub fn features(&self) -> Vec<Feature> {
         match self {
             Self::SetClusterVersion { .. } => vec![Feature::ClusterVersion],
+            Self::DrainNode { .. } => vec![Feature::PlacedSystemGroups],
             Self::StartUpgradeRun {
                 by_release,
                 run,
@@ -1643,6 +1653,10 @@ mod tests {
             },
             Feature::ComputePools => SystemCmd::SetPools {
                 pools: BTreeMap::new(),
+                proof: Value::Null,
+            },
+            Feature::PlacedSystemGroups => SystemCmd::DrainNode {
+                id: 2,
                 proof: Value::Null,
             },
             Feature::TeamCloseDropsBelow => SystemCmd::UpdateTeam {
@@ -2485,7 +2499,8 @@ mod tests {
                 Feature::SiteGrants,
                 Feature::FrontendConnect,
                 Feature::SecretStreams,
-                Feature::PipelinesOnly
+                Feature::PipelinesOnly,
+                Feature::PlacedSystemGroups
             ]
         );
         for &feature in &rc40 {

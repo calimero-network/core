@@ -929,6 +929,11 @@ pub struct SystemState {
     /// the operator (`/ops/nodes`).
     #[serde(default)]
     pub removed_nodes: std::collections::BTreeSet<u64>,
+    /// Nodes being drained for their removal (`DrainNode`): placement picks none of them, and
+    /// the tenant and session groups that vote on one move off it. Registering the node again
+    /// or removing it ends the drain.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub draining_nodes: std::collections::BTreeSet<u64>,
     /// Moves with every registration and removal of a node id, so what a
     /// node kept about an id (an attestation) is dropped when the id changes.
     #[serde(default)]
@@ -6604,7 +6609,7 @@ impl SystemCmd {
     pub(crate) const fn area(&self) -> Area {
         match self {
             Self::RegisterNode { .. } => Area::Fleet,
-            Self::RemoveNode { .. } => Area::Fleet,
+            Self::RemoveNode { .. } | Self::DrainNode { .. } => Area::Fleet,
             Self::PutBundle { .. } => Area::Packages,
             Self::InstallPackage { .. } => Area::Packages,
             Self::UninstallPackage { .. } => Area::Packages,
@@ -7400,6 +7405,18 @@ pub enum SystemCmd {
     RemoveNode {
         id: u64,
         /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
+    /// Mark node `id` draining (`SystemState::draining_nodes`): the first step of its removal
+    /// while a tenant or session group still votes on it, written by the system leader for
+    /// `DELETE /ops/nodes/{id}`. Placement picks a draining node for nothing, and each such
+    /// group's leader moves its vote off it; the removal then goes ahead
+    /// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
+    DrainNode {
+        id: u64,
+        /// The operator's signature for the removal (`cluster / __remove_node / { id }`),
+        /// judged but not spent: the `RemoveNode` that ends the removal spends it.
         #[serde(default)]
         proof: Value,
     },
