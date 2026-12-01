@@ -1224,6 +1224,10 @@ pub struct SliceAccount {
     pub name: String,
     pub created_at: u64,
     pub passkeys: Vec<Credential>,
+    /// The account's [`Account::passkey_sites`] (`Feature::PasskeyScopes`). Absent: a slice
+    /// written before they were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkey_sites: Option<BTreeMap<String, String>>,
 }
 
 /// One app an `ImportHolder` brings back: the replicas its new group gets
@@ -4433,6 +4437,7 @@ impl SystemState {
                 name: a.name.clone(),
                 created_at: a.created_at,
                 passkeys: a.passkeys.clone(),
+                passkey_sites: Some(a.passkey_sites.clone()),
             })
             .collect();
         let hashes: BTreeSet<&String> = apps

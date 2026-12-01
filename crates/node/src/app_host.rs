@@ -371,13 +371,19 @@ impl Node {
     /// What a `Host` header (`name[:port]`) under the apps domain serves.
     #[must_use]
     pub fn app_host_site(&self, host: &str) -> Option<Site> {
+        self.sys(|s| self.app_host_site_in(s, host))
+    }
+
+    /// [`Self::app_host_site`] on the state `s`.
+    #[must_use]
+    pub fn app_host_site_in(&self, s: &crate::system::SystemState, host: &str) -> Option<Site> {
         let domain = self.config.apps_domain.as_deref()?;
         let (name, _port) = host_parts(host);
         let label = name.strip_suffix(domain)?.strip_suffix('.')?;
         if label.len() != 52 || label.contains('.') {
             return None;
         }
-        self.sys(|s| {
+        {
             let cluster = self.config.cluster.as_str();
             if let Some(p) = s
                 .packages
@@ -397,7 +403,7 @@ impl Node {
                 package: deployment_package(d)?.to_owned(),
                 deployment: Some(d.id.clone()),
             })
-        })
+        }
     }
 
     /// What a `Host` header names when it is a custom domain: the package
@@ -447,6 +453,14 @@ impl Node {
     /// `https`, or `http` on a `localhost` apps domain.
     #[must_use]
     pub fn app_origin_package(&self, origin: &str) -> Option<String> {
+        self.sys(|s| self.app_origin_site_in(s, origin))
+            .map(|s| s.package)
+    }
+
+    /// What the frontend origin `origin` serves on the state `s`, as
+    /// [`Self::app_origin_package`] reads it.
+    #[must_use]
+    pub fn app_origin_site_in(&self, s: &crate::system::SystemState, origin: &str) -> Option<Site> {
         let domain = self.config.apps_domain.as_deref()?;
         let local = domain == "localhost" || domain.ends_with(".localhost");
         let host = origin
@@ -455,7 +469,7 @@ impl Node {
         if host.contains('/') {
             return None;
         }
-        self.app_host_package(host)
+        self.app_host_site_in(s, host)
     }
 
     /// `package@version`'s frontend, verified; `None` when it ships none.

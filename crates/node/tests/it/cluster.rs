@@ -3727,27 +3727,10 @@ async fn app_frontends_are_served_and_their_sessions_are_bound() {
         .map(|k| (k.key_id, k.key))
         .is_err());
 
-    // The same person on the cluster's own origin is not bound.
-    let carol_home = c.client(2);
+    // A passkey made on the frontend is the frontend's: the cluster's own origin refuses it.
     let mut home_key = SoftAuthenticator::with_key(&there_key, "localhost", ORIGIN);
-    let _s = carol_home.sign_in(&mut home_key).await.unwrap();
-    let _ = carol_home
-        .apps()
-        .call(
-            &other,
-            "set",
-            Some(json!({ "key": "k", "value": "v" })),
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-    assert!(carol_home
-        .auth()
-        .apikey_create(typed(json!({ "label": "k" })), Some(&mut home_key))
-        .await
-        .map(|k| (k.key_id, k.key))
-        .is_ok());
+    let e = c.client(2).sign_in(&mut home_key).await.unwrap_err();
+    assert_eq!(crate::package_origins::status(&e), 401, "{e}");
 }
 
 /// A session opened on a package's frontend manages nothing of the account:
