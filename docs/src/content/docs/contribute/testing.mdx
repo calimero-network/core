@@ -432,7 +432,7 @@ Safari cannot be driven with a virtual authenticator, so it is not covered.
 
 `scripts/pipeline-e2e.py` proves a pipeline end to end on a real cluster in one command.
 It packs the compute fixture and its `fanout.yaml` into a package signed with `--key` (or a generated key), installs it and creates the compute-only app.
-It then uploads three sealed files, runs the fan-out and collect pipeline, and waits for it to end within `--timeout`.
+It then uploads three files, runs the fan-out and collect pipeline, and waits for it to end within `--timeout`.
 It checks the run succeeded, the `each` outputs byte for byte, the `all` output's size, `meroctl cloud compute pipeline receipt --verify`, and that a re-run is answered from the step cache with the same bytes.
 Each step prints `PASS` or `FAIL`, and the exit code is 1 if any failed.
 
@@ -470,7 +470,7 @@ the latest published one, against this tree:
    and an app of it with a history of writes, overwrites, removals and a note;
    plain blobs, one referenced from the app's state; the compute fixture, built
    from the release's tag and signed with its own tools
-   (`scripts/build-release-fixtures.sh`), with a sealed file of three segments
+   (`scripts/build-release-fixtures.sh`), with a file of three segments
    and a compute run finished on the job node.
    This tree's `merod` and `meroctl` build in the background meanwhile
    (`scripts/upgrade-path.sh`), since the seed needs only the release; the
@@ -490,8 +490,8 @@ the latest published one, against this tree:
    back on the new nodes, the saved sessions included (issued by a node that is
    gone, refreshed by the client); then new data is written: an account, a key,
    the old invite redeemed, a team, the app upgraded to this tree's kv (signed as
-   kv 2.0.0, its history kept), a blob, a new sealed file, and compute runs on a
-   new job node over the old sealed files and the new one. One new node is
+   kv 2.0.0, its history kept), a blob, a new file, and compute runs on a
+   new job node over the old files and the new one. One new node is
    restarted from its data directory and everything is read again.
 
 </Steps>
@@ -565,7 +565,7 @@ upgrades with a state migration and organization upgrade runs; app instances
 (history, access kinds, public links, xcall and batched xcalls, search, presence,
 transfer and move, usage); units and the apps an instance uses (created, attached,
 acting as a person, upgraded and deleted whole); declared secrets and a
-deployment's; sealed files and upload sessions; governance and the operator's
+deployment's; files and upload sessions; governance and the operator's
 state. Each is a
 `DeepCase` (`crates/node/tests/fault/upgrade_deep.py`), whose steps the
 harness runs:

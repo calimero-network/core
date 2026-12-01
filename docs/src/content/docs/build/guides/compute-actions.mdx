@@ -1,6 +1,6 @@
 ---
 title: Compute actions
-description: Run long, private work over sealed files outside the log - write a compute method and its result method, build both components, start and cancel runs, publish an output with a grant link, and test it locally.
+description: Run long, private work over files outside the log - write a compute method and its result method, build both components, start and cancel runs, publish an output with a grant link, and test it locally.
 sidebar:
   order: 6.4
 ---
@@ -17,7 +17,7 @@ Every snippet is from `apps/compute-redact` (a CSV redactor) or `apps/fixture-co
 ## A compute method or a normal method
 
 A call stops at 2 s, and its whole log entry stays under 1 MiB.
-A compute run may take up to 15 minutes, reads and writes sealed files, and leaves only a small result in the log.
+A compute run may take up to 15 minutes, reads and writes files, and leaves only a small result in the log.
 
 - Use a normal method for anything that reads or writes state.
 - Use a compute method for work that only turns files into files, such as redaction, transcoding or a digest.
@@ -139,21 +139,21 @@ pub fn on_then(&mut self, outcome: ComputeOutcome) -> app::Result<()> {
 ```
 
 `start(method, &args, &inputs)` takes the arguments as anything serializable (`&()` sends none) and answers a `RunId`.
-Each input must be one of the app's own sealed files.
+Each input must be one of the app's own files.
 A run with the same method, arguments and inputs that is still active is answered instead of a second one, so a retried call starts nothing twice.
 A call may start at most 16 runs, and an app may have 64 active.
 A refused start (for example when the release ships no compute component) returns an error you can handle, as `compute-redact` does by failing the job.
 
-## Sealed files and who may submit
+## Files and who may submit
 
-A sealed file is a blob whose bytes the app can read only inside a compute run.
+A file is a blob whose bytes the app can read only inside a compute run.
 A call or a view can ask a file's size and hash (`file.info()`), and `files::open` is refused there.
 The bytes leave only through an export or as a compute output you publish.
 
 A client uploads one through `/apps/{app}/files`: one request up to 16 MiB, else a session of parts that can be resumed.
 Only the app's owner and members of its organization may upload, and the answer carries the file's `id`, which a call takes as a `BlobRef`.
 `calimero-client`'s `Client::upload_file` picks between the two and resumes a dropped upload, and `meroctl file upload` runs it on a file.
-`meroctl blob upload` uploads an ordinary blob, not a sealed file.
+`meroctl blob upload` uploads an ordinary blob, not a file.
 
 The app sets the policy for who may start a run.
 `compute-redact` lets a member submit only a file they uploaded, and admins any file:
@@ -176,17 +176,16 @@ It is `None` for a file a call or a run made, and cannot be called inside a comp
 
 ## Exporting a file
 
-The node never hands out a sealed file's plaintext or its key in the clear.
-`Client::export_file(app, id)` makes a fresh X25519 key pair for the call and asks `POST /apps/{app}/files/{id}/export { recipient }`.
-The node answers the file's segment hashes and its data key wrapped to that public key, and serves each ciphertext segment at `GET /apps/{app}/files/{id}/segments/{k}`.
-The client checks the segment list against the file id, each segment against its hash, then the plaintext size and SHA-256, and returns bytes only when all of it matches.
+A file's bytes leave the node only over the exporter's attested sealed channel.
+`Client::export_file(app, id)` asks `POST /apps/{app}/files/{id}/export`, which takes no body and answers the file's size, SHA-256 and segment hashes, then reads each segment at `GET /apps/{app}/files/{id}/segments/{k}`.
+The client checks the segment list against the file id, each segment against its hash, then the size and SHA-256, and returns bytes only when all of it matches.
 Only the app's owner and members of its organization may export on their own, even where an `anyone` grant admits others, and one account gets `429 TOO_MANY_EXPORTS` past 30 exports a minute on a node.
 To let someone else export one file, declare `grants = "export"` under `[package.metadata.calimero.files]` and hand them `files::grant_export(&file, ttl_secs)` from a call or view they make: a grant for that caller and file for up to 10 minutes, which they pass as `?grant=` (`Client::export_granted_file` in Rust). See [Export grants](/protocol/blobs/#export-grants).
 `meroctl file download APP ID --out PATH` runs it on one file, and `meroctl cloud compute pipeline download APP RUN [--out DIR]` on every output of every step of an ended run, as `STEP-INDEX.bin`.
 
 ## Pipeline run receipts
 
-Writing a pipeline, shipping it in a release and starting its runs: [Sealed files and pipelines](/build/guides/files-and-pipelines/).
+Writing a pipeline, shipping it in a release and starting its runs: [Files and pipelines](/build/guides/files-and-pipelines/).
 
 `GET /apps/{app}/pipeline-runs/{run}/receipt` answers `{ receipt, node, signature }` once the run has ended (`409 RUN_NOT_ENDED` before), for the app's owner and members of its organization.
 The receipt names the cluster identity, release, pipeline hash, the compute component of each module, the inputs and params, and per step the status and, for each run, the job node, job key, assignment digest, the hash and signature of the job's report and the files it made; a run answered from the step cache is listed as `cached` with its cache key.

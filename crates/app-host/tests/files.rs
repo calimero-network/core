@@ -53,11 +53,13 @@ impl FileWrite for CountingWriter {
         Ok(())
     }
     fn finish(self: Box<Self>) -> Result<NewFile, FileError> {
+        // Files are named by their content; these stand for distinct ones.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(NewFile {
-            id: "counted".to_owned(),
+            id: format!("counted-{n}"),
             size: self.0,
             sha256: Vec::new(),
-            wrapped_key: Vec::new(),
             segments: Vec::new(),
         })
     }
@@ -352,6 +354,25 @@ fn finishing_twice_and_writing_after_finish_are_soft_errors() {
     assert_eq!(h.writer_write(w, b"x").unwrap().unwrap_err(), FILE_FINISHED);
     let out = finish(h, Status::Ok);
     assert_eq!(out.new_files.len(), 1);
+}
+
+#[test]
+fn the_same_content_written_twice_is_one_file() {
+    let files = MemoryFiles::default();
+    let held = files.insert(b"held");
+    let mut h = call_host(&files);
+    let mut ids = Vec::new();
+    for bytes in [&b"same"[..], b"same", b"held"] {
+        let w = h.files_create().unwrap().unwrap();
+        h.writer_write(w, bytes).unwrap().unwrap();
+        ids.push(h.writer_finish(w).unwrap().unwrap());
+    }
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(ids[2], held);
+    // The app holds `held` already, and `same` is new once.
+    let out = finish(h, Status::Ok);
+    assert_eq!(out.new_files.len(), 1);
+    assert_eq!(out.new_files[0].id, ids[0]);
 }
 
 #[test]

@@ -143,7 +143,7 @@ export interface paths {
         put?: never;
         /**
          * Upload a blob
-         * @description A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*\/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: sealed files go through `/files`.
+         * @description A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*\/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -332,13 +332,13 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List an app's sealed files
+         * List an app's files
          * @description **Who:** signed in (a session or an API key).
          */
         get: operations["files_list"];
         put?: never;
         /**
-         * Upload a sealed file
+         * Upload a file
          * @description Up to 16 MiB in one request; the owner and the organization's members.
          *
          *     **Who:** signed in (a session or an API key).
@@ -448,7 +448,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * One sealed file
+         * One file
          * @description Its plaintext size and SHA-256, never its key.
          *
          *     **Who:** signed in (a session or an API key).
@@ -472,8 +472,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Export a sealed file's key
-         * @description The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. `recipient` is an X25519 public key (64 hex characters); the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public key. The node never answers plaintext or a key in the clear.
+         * A file's record, to export it
+         * @description The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -492,8 +492,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * One segment of a sealed file
-         * @description Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
+         * One segment of a file
+         * @description Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -4810,7 +4810,7 @@ export interface components {
             /** Format: int64 */
             written: number;
         };
-        /** @description `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a sealed file) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here). */
+        /** @description `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here). */
         CapabilityCard: {
             package: string;
             version: string;
@@ -4871,7 +4871,7 @@ export interface components {
             offBy?: "organization" | "instance";
             summary?: string;
         };
-        /** @description What `POST /apps/{app}/files/{id}/export` answers: the file's size, plaintext SHA-256 and segments, and its data key wrapped to the recipient (`ephemeral`, `wrapped`). */
+        /** @description What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against. */
         FileExport: {
             app: string;
             id: string;
@@ -4879,8 +4879,6 @@ export interface components {
             size: number;
             sha256: string;
             segments: string[];
-            ephemeral: string;
-            wrapped: string;
         };
         /** @description What `SetDeploymentsGranted` answers: the cluster's governance after. */
         GovernanceSet: {
@@ -5462,7 +5460,7 @@ export interface components {
         FileList: {
             files: components["schemas"]["FileView"][];
         };
-        /** @description A sealed file stored, and the index of the app's log entry that holds it. */
+        /** @description A file stored, and the index of the app's log entry that holds it. */
         FileStored: {
             blobId: string;
             id: string;
@@ -5472,7 +5470,7 @@ export interface components {
             /** Format: int64 */
             index: number;
         };
-        /** @description A sealed file of an app: its ids, plaintext size and SHA-256 (hex), never its key. */
+        /** @description A file of an app: its ids, size and SHA-256 (hex). */
         FileView: {
             blobId: string;
             id: string;
@@ -6623,7 +6621,7 @@ export interface components {
             signer: string;
             destinations: string[];
         };
-        /** @description Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its sealed files. */
+        /** @description Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files. */
         UpdateReason: {
             /** @enum {string} */
             code: "signerChanged";
@@ -9070,13 +9068,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": {
-                    recipient: string;
-                };
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description OK */
             200: {
@@ -9087,7 +9079,7 @@ export interface operations {
                     "application/json": components["schemas"]["FileExport"];
                 };
             };
-            /** @description `BAD_RECIPIENT`; `BAD_REQUEST`: the request is malformed */
+            /** @description `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9167,7 +9159,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description OK: the segment's ciphertext, `application/octet-stream`. */
+            /** @description OK: the segment's bytes, `application/octet-stream`. */
             200: {
                 headers: {
                     [name: string]: unknown;

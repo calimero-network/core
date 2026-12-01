@@ -481,8 +481,8 @@ fn a_valid_job_final_marks_the_outputs_records_the_usage_and_applies_the_result(
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
     let seal = record.file.as_ref().expect("an output is a sealed file");
     assert_eq!(
-        (record.size, record.refs, &seal.sha256, &seal.wrapped_key),
-        (out(1).size, 0, &out(1).sha256, &out(1).wrapped_key)
+        (record.size, record.refs, &seal.sha256),
+        (out(1).size, 0, &out(1).sha256)
     );
     assert_eq!(w.wrote("result"), Some(b"r1".to_vec()));
     let rec = w.record("r1");

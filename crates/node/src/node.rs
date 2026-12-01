@@ -4784,8 +4784,8 @@ impl Node {
         })
     }
 
-    /// Removes this node's bytes of the sealed files of an app that was deleted. Files are per
-    /// app and never shared; plain blobs are content-addressed and may be another app's.
+    /// Removes this node's bytes of the files of an app that was deleted (its group no longer
+    /// hosted), but a segment another app hosted here lists too: a file is named by its content.
     fn drop_deleted_files(&self, g: &Group<AppMachine>) {
         let segments: Vec<String> = g.read_local(|m, _| {
             (m.state.component.blobs.records.values())
@@ -4793,10 +4793,7 @@ impl Node {
                 .flat_map(|f| f.segments.clone())
                 .collect()
         });
-        self.disk()
-            .delete_segments(segments.iter().map(String::as_str), |hash, e| {
-                warn!(segment = %hash, error = %e, "file bytes not deleted");
-            });
+        self.delete_unheld_segments(segments.iter().map(String::as_str));
     }
 
     /// Whether `hash` is code (a bundle, a package release): any node may fetch it, and it is

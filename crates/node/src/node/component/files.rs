@@ -20,16 +20,12 @@ use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 use tracing::warn;
-use zeroize::Zeroizing;
 
 use crate::app::AppMachine;
 use crate::component::blobs::{BlobRecord, Blobs, FileSeal};
 use crate::component::{parse_hex32, ComponentCmd, FileMark};
 use crate::error::ApiError;
-use crate::files::{
-    sealed_len, unwrap_key, wrap_key, Segment, SegmentReader, SegmentWriter, CHUNK_BYTES,
-    SEGMENT_BYTES, SEGMENT_CHUNKS, TAG_BYTES,
-};
+use crate::files::{Segment, SegmentReader, SegmentWriter, SEGMENT_BYTES};
 use crate::node::blob_guards::Pins;
 use crate::node::disk::Disk;
 use crate::node::{off_workers, status_of, Node, FORWARD_TIMEOUT, MAX_BLOB_BYTES};
@@ -60,8 +56,8 @@ const MAX_UPLOADER_BYTES: usize = 128;
 const KEY_UPLOADER_SEP: char = '#';
 /// The bytes being pushed to replicas at once, across all calls of the node.
 pub(in crate::node) const MAX_PUSH_BYTES: usize = 512 << 20;
-/// What an open reader holds at most: a segment's ciphertext and the plaintext it opens to.
-const OPEN_READER_BYTES: u64 = (SEGMENT_BYTES + SEGMENT_CHUNKS * CHUNK_BYTES) as u64;
+/// What an open reader holds at most: one segment, as fetched.
+const OPEN_READER_BYTES: u64 = SEGMENT_BYTES as u64;
 /// Segments or blobs of one push sent at once.
 const MAX_PUSHING_BLOBS: usize = 2;
 /// Files whose bytes a removal deletes at once.
@@ -422,17 +418,7 @@ impl NodeFiles {
         let dropped = made
             .iter()
             .filter(|hash| !kept.iter().any(|b| b.segment && b.id == **hash));
-        node.disk()
-            .delete_segments(dropped.map(String::as_str), |_, _| {});
-    }
-
-    /// The key the app's data keys are wrapped under, derived when a run touches a file.
-    fn file_key(&self) -> Option<Zeroizing<[u8; 32]>> {
-        let node = self.node.upgrade()?;
-        Some(Zeroizing::new(crate::backup::file_key(
-            &node.cluster_key,
-            &self.app_id,
-        )))
+        node.delete_unheld_segments(dropped.map(String::as_str));
     }
 
     /// Takes `held` bytes from the run's budget and from the node's.
@@ -491,17 +477,14 @@ impl Files for NodeFiles {
         let (raw, seal) = self
             .sealed(id)
             .ok_or_else(|| FileError::Failed(NO_SUCH_FILE.to_owned()))?;
-        let held = u32::try_from(sealed_len(raw.size).min(OPEN_READER_BYTES))
-            .map_err(|_| FileError::Unavailable)?;
+        let held =
+            u32::try_from(raw.size.min(OPEN_READER_BYTES)).map_err(|_| FileError::Unavailable)?;
         let permits = self.reserve(held).ok_or(FileError::Unavailable)?;
-        let file_key = self.file_key().ok_or(FileError::Unavailable)?;
         let source = self.source();
         Ok(Box::new(SealedReader::new(
             Box::new(move |hash| source.get(hash)),
             raw.size,
             seal,
-            &self.app_id,
-            &file_key,
             permits,
         )))
     }
@@ -557,7 +540,6 @@ impl Files for NodeFiles {
     }
 
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
-        let file_key = self.file_key().ok_or(FileError::Unavailable)?;
         Ok(Box::new(SealedWriter {
             writer: Some(SegmentWriter::new()),
             segments: Vec::new(),
@@ -565,8 +547,6 @@ impl Files for NodeFiles {
             made: Arc::clone(&self.made),
             pending: Arc::clone(&self.pending),
             reserved: 0,
-            app_id: self.app_id.clone(),
-            file_key,
         }))
     }
 }
@@ -606,8 +586,8 @@ fn publishable(size: u64) -> Result<(), FileError> {
     Ok(())
 }
 
-/// Seals what the guest writes and stores each segment here as it completes, so a writer holds
-/// at most its partial segment in memory, counted against the node's pending budget.
+/// Cuts what the guest writes into segments and stores each here as it completes, so a writer
+/// holds at most its partial segment in memory, counted against the node's pending budget.
 struct SealedWriter {
     writer: Option<SegmentWriter>,
     /// The stored segments' hashes, without bytes.
@@ -617,8 +597,6 @@ struct SealedWriter {
     pending: Arc<PendingBytes>,
     /// Bytes of the pending budget this writer holds now.
     reserved: usize,
-    app_id: String,
-    file_key: Zeroizing<[u8; 32]>,
 }
 
 impl SealedWriter {
@@ -680,18 +658,13 @@ impl FileWrite for SealedWriter {
     }
 
     fn finish(mut self: Box<Self>) -> Result<NewFile, FileError> {
-        self.hold(self.buffered() + TAG_BYTES)?;
         let writer = self.writer.take().ok_or_else(Self::failed)?;
-        let data_key = Zeroizing::new(*writer.data_key());
-        let sealed = writer.finish().map_err(|_| Self::failed())?;
-        self.store(sealed.last)?;
-        let wrapped_key =
-            wrap_key(&self.file_key, &self.app_id, &data_key).map_err(|_| Self::failed())?;
+        let done = writer.finish().map_err(|_| Self::failed())?;
+        self.store(done.last)?;
         Ok(NewFile {
-            id: hex::encode(sealed.id),
-            size: sealed.size,
-            sha256: sealed.sha256.to_vec(),
-            wrapped_key,
+            id: hex::encode(done.id),
+            size: done.size,
+            sha256: done.sha256.to_vec(),
             segments: std::mem::take(&mut self.segments),
         })
     }
@@ -700,13 +673,14 @@ impl FileWrite for SealedWriter {
 /// Gives a segment's bytes by its hex hash, or none when nobody can.
 type FetchSegment = Box<dyn Fn(&str) -> Option<Vec<u8>> + Send>;
 
-/// Decrypts a file as the guest reads it, a segment at a time: an opener failure is
-/// [`ReadError::Corrupt`], a segment nobody can give [`ReadError::Unavailable`].
+/// Reads a file as the guest asks, a segment at a time, each checked against its hash and the
+/// whole against the mark's size and SHA-256: a failed check is [`ReadError::Corrupt`], a
+/// segment nobody can give [`ReadError::Unavailable`].
 struct SealedReader {
     fetch: FetchSegment,
     segments: Vec<String>,
     next: usize,
-    /// `None` once the stream is proven, or when the mark's key does not open.
+    /// `None` once the stream is proven, or when the mark is malformed.
     check: Option<Check>,
     proven: bool,
     pending: Vec<u8>,
@@ -725,8 +699,6 @@ impl SealedReader {
         fetch: FetchSegment,
         size: u64,
         seal: &FileSeal,
-        app_id: &str,
-        file_key: &[u8; 32],
         held: (OwnedSemaphorePermit, OwnedSemaphorePermit),
     ) -> Self {
         let hashes: Option<Vec<[u8; 32]>> = seal
@@ -734,12 +706,10 @@ impl SealedReader {
             .iter()
             .map(|s| hex::decode(s).ok()?.try_into().ok())
             .collect();
-        let check = unwrap_key(file_key, app_id, &seal.wrapped_key.0)
-            .ok()
-            .zip(hashes)
+        let check = hashes
             .zip(<[u8; 32]>::try_from(seal.sha256.0.as_slice()).ok())
-            .map(|((key, hashes), sha256)| Check {
-                reader: SegmentReader::new(&key, hashes),
+            .map(|(hashes, sha256)| Check {
+                reader: SegmentReader::new(hashes),
                 size,
                 sha256,
             });
@@ -759,12 +729,13 @@ impl SealedReader {
         let check = self.check.as_mut().ok_or(ReadError::Corrupt)?;
         if let Some(hash) = self.segments.get(self.next) {
             let bytes = (self.fetch)(hash).ok_or(ReadError::Unavailable)?;
-            self.pending = check.reader.push(&bytes).map_err(|_| ReadError::Corrupt)?;
+            check.reader.check(&bytes).map_err(|_| ReadError::Corrupt)?;
+            self.pending = bytes;
             self.next += 1;
             return Ok(());
         }
         let check = self.check.take().ok_or(ReadError::Corrupt)?;
-        self.pending = check
+        check
             .reader
             .finish_expecting(check.size, &check.sha256)
             .map_err(|_| ReadError::Corrupt)?;
@@ -811,8 +782,27 @@ impl Node {
     /// Deletes this node's copy of the segments of `blobs`: files no entry will mark.
     pub(super) fn forget_local(&self, blobs: &[Blob]) {
         let segments = blobs.iter().filter(|b| b.segment);
-        self.disk()
-            .delete_segments(segments.map(|b| b.id.as_str()), |_, _| {});
+        self.delete_unheld_segments(segments.map(|b| b.id.as_str()));
+    }
+
+    /// Deletes this node's copy of each of `hashes` that no file of an app hosted here lists and
+    /// nothing pins. A file is named by its content, so the same segment may belong to another
+    /// file of this app or of another.
+    pub(crate) fn delete_unheld_segments<'h>(&self, hashes: impl IntoIterator<Item = &'h str>) {
+        let unheld: Vec<&str> = hashes
+            .into_iter()
+            .filter(|hash| !self.segment_pinned(hash) && !self.holds_segment(hash))
+            .collect();
+        self.disk().delete_segments(unheld, |hash, e| {
+            warn!(segment = %hash, error = %e, "file bytes not deleted");
+        });
+    }
+
+    /// Whether an upload session or a pending entry holds `hash` out of the sweep.
+    fn segment_pinned(&self, hash: &str) -> bool {
+        (self.pinned_segments.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(hash)
     }
 
     /// Stores a run's new files here and on the app's replicas; `503 FILES_UNAVAILABLE` unless
@@ -1060,12 +1050,7 @@ impl Node {
     }
 
     fn delete_segment(&self, hash: &str) {
-        if self.holds_segment(hash) {
-            return;
-        }
-        if let Err(e) = self.disk().delete_segment(hash) {
-            warn!(segment = %hash, error = %e, "file bytes not deleted");
-        }
+        self.delete_unheld_segments([hash]);
     }
 }
 
@@ -1419,10 +1404,11 @@ impl Node {
                 .map(|_| files.create())
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(failed)?;
-            let piece = vec![7u8; 64 * 1024];
-            for _ in 0..len / piece.len() {
-                for writer in &mut writers {
-                    writer.write(&piece).map_err(failed)?;
+            // A byte of its own per writer: the same bytes would be one file.
+            let pieces: Vec<Vec<u8>> = (0..count).map(|i| vec![i as u8; 64 * 1024]).collect();
+            for _ in 0..len / (64 * 1024) {
+                for (writer, piece) in writers.iter_mut().zip(&pieces) {
+                    writer.write(piece).map_err(failed)?;
                 }
             }
             (writers.into_iter())
@@ -1464,7 +1450,6 @@ impl Node {
 mod tests {
     use super::*;
     use crate::component::FileMark;
-    use crate::files::CHUNK_BYTES;
 
     #[test]
     fn a_file_over_the_blob_cap_is_too_large_to_publish() {
@@ -1582,9 +1567,8 @@ mod tests {
         assert_eq!(done, Some(1));
     }
 
-    /// A sealed file as its segments, and the mark that describes it.
-    fn sealed(plain: &[u8]) -> (Vec<Vec<u8>>, FileMark, [u8; 32]) {
-        let file_key = [7u8; 32];
+    /// A file as its segments, and the mark that describes it.
+    fn sealed(plain: &[u8]) -> (Vec<Vec<u8>>, FileMark) {
         let mut writer = SegmentWriter::new();
         let mut segments: Vec<Vec<u8>> = writer
             .write(plain)
@@ -1592,28 +1576,21 @@ mod tests {
             .into_iter()
             .map(|s| s.bytes)
             .collect();
-        let data_key = *writer.data_key();
         let done = writer.finish().unwrap();
         segments.push(done.last.bytes);
         let mark = FileMark {
             id: hex::encode(done.id),
             size: done.size,
             sha256: calimero_log::Bytes(done.sha256.to_vec()),
-            wrapped_key: calimero_log::Bytes(wrap_key(&file_key, "app", &data_key).unwrap()),
             segments: done.segments.iter().map(hex::encode).collect(),
         };
-        (segments, mark, file_key)
+        (segments, mark)
     }
 
-    fn read_all(
-        segments: Vec<Vec<u8>>,
-        mark: &FileMark,
-        file_key: &[u8; 32],
-    ) -> Result<Vec<u8>, ReadError> {
+    fn read_all(segments: Vec<Vec<u8>>, mark: &FileMark) -> Result<Vec<u8>, ReadError> {
         let permit = || Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
         let seal = FileSeal {
             sha256: mark.sha256.clone(),
-            wrapped_key: mark.wrapped_key.clone(),
             segments: mark.segments.clone(),
             output: false,
             log: false,
@@ -1624,8 +1601,6 @@ mod tests {
             Box::new(move |hash| held.get(hash).cloned()),
             mark.size,
             &seal,
-            "app",
-            file_key,
             (permit(), permit()),
         );
         let mut out = Vec::new();
@@ -1640,43 +1615,31 @@ mod tests {
 
     #[test]
     fn a_reader_returns_the_file_and_traps_on_any_alteration() {
-        let plain: Vec<u8> = (0..crate::files::SEGMENT_CHUNKS * CHUNK_BYTES + 100)
-            .map(|i| (i % 251) as u8)
-            .collect();
-        let (segments, mark, key) = sealed(&plain);
+        let plain: Vec<u8> = (0..SEGMENT_BYTES + 100).map(|i| (i % 251) as u8).collect();
+        let (segments, mark) = sealed(&plain);
         assert_eq!(segments.len(), 2);
-        assert_eq!(read_all(segments.clone(), &mark, &key).unwrap(), plain);
+        assert_eq!(read_all(segments.clone(), &mark).unwrap(), plain);
 
         let mut altered = segments.clone();
         altered[1][5] ^= 1;
-        assert_eq!(read_all(altered, &mark, &key), Err(ReadError::Corrupt));
+        assert_eq!(read_all(altered, &mark), Err(ReadError::Corrupt));
 
         // A segment nobody can give is unavailable, not corrupt.
         assert_eq!(
-            read_all(segments[..1].to_vec(), &mark, &key),
+            read_all(segments[..1].to_vec(), &mark),
             Err(ReadError::Unavailable)
         );
-        // A list that ends early: every segment opens, the stream ends too early.
+        // A list that ends early: every segment checks out, the stream ends too early.
         let short = FileMark {
             segments: mark.segments[..1].to_vec(),
             ..mark.clone()
         };
-        assert_eq!(
-            read_all(segments.clone(), &short, &key),
-            Err(ReadError::Corrupt)
-        );
-
-        let (other, _other_mark, _) = sealed(&plain);
-        assert_eq!(read_all(other, &mark, &key), Err(ReadError::Corrupt));
+        assert_eq!(read_all(segments.clone(), &short), Err(ReadError::Corrupt));
 
         let wrong_hash = FileMark {
             sha256: calimero_log::Bytes(vec![0; 32]),
             ..mark.clone()
         };
-        assert_eq!(
-            read_all(segments.clone(), &wrong_hash, &key),
-            Err(ReadError::Corrupt)
-        );
-        assert_eq!(read_all(segments, &mark, &[8; 32]), Err(ReadError::Corrupt));
+        assert_eq!(read_all(segments, &wrong_hash), Err(ReadError::Corrupt));
     }
 }

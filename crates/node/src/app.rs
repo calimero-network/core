@@ -472,14 +472,7 @@ impl AppMachine {
                     Some((*id, r.size, sha256.ok()?))
                 })
                 .collect(),
-            blob_bytes: blobs
-                .values()
-                .map(|r| {
-                    r.file
-                        .as_ref()
-                        .map_or(r.size, |_| crate::files::sealed_len(r.size))
-                })
-                .sum(),
+            blob_bytes: blobs.values().map(|r| r.size).sum(),
         }
     }
 

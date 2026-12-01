@@ -29,15 +29,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * What `POST /apps/{app}/files/{id}/export` answers: the file's size, plaintext SHA-256 and segments, and its data key wrapped to the recipient (`ephemeral`, `wrapped`).
+ * What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against.
  *
  * @param app 
  * @param id 
  * @param propertySize 
  * @param sha256 
  * @param segments 
- * @param ephemeral 
- * @param wrapped 
  */
 @Serializable
 
@@ -56,13 +54,7 @@ data class FileExport (
     val sha256: kotlin.String,
 
     @SerialName(value = "segments")
-    val segments: kotlin.collections.List<kotlin.String>,
-
-    @SerialName(value = "ephemeral")
-    val ephemeral: kotlin.String,
-
-    @SerialName(value = "wrapped")
-    val wrapped: kotlin.String
+    val segments: kotlin.collections.List<kotlin.String>
 
 ) {
 

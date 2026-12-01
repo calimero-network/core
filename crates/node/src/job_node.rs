@@ -318,10 +318,6 @@ pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
             "/job/runs/{app}/{run}/{attempt}/outputs/{i}/{k}",
             get(runs::output_segment),
         )
-        .route(
-            "/job/runs/{app}/{run}/{attempt}/outputs/{i}/key",
-            get(runs::output_key),
-        )
         // Deprecated: a run keeps no log, so both answer `404 NO_LOG` (`api-deprecations.toml`).
         .route(
             "/job/runs/{app}/{run}/{attempt}/log/{k}",

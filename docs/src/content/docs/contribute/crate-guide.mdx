@@ -24,7 +24,7 @@ beside it) has its commands and detail. The same index, for agents, is
 
 | Crate | Package | What it is | Spec |
 | --- | --- | --- | --- |
-| `crates/node` | `calimero-node` | The node: system group, app groups, executor glue, routing, the HTTP API and Ops API, packages, follow-ups, blobs, sealed files, compute and pipeline runs, the job node, the consent page, presence, search, app frontends, backups and the recovery disk, the storage key. | [Protocol overview](/protocol/overview/), [Architecture](/contribute/architecture/) |
+| `crates/node` | `calimero-node` | The node: system group, app groups, executor glue, routing, the HTTP API and Ops API, packages, follow-ups, blobs, files, compute and pipeline runs, the job node, the consent page, presence, search, app frontends, backups and the recovery disk, the storage key. | [Protocol overview](/protocol/overview/), [Architecture](/contribute/architecture/) |
 | `crates/log` | `calimero-log` | Multi-group Raft (openraft) over one sealed RocksDB per node; snapshots; the `log.redb` migration. | [Replication](/protocol/replication/), [Storage](/protocol/storage/) |
 | `crates/sealed` | `calimero-sealed` | The sealed HTTP transport (wire format v2), server middleware and client; byte-compatible with mero-js. | [The sealed channel](/protocol/networking/#the-sealed-channel), [Encryption in transit](/protocol/encryption/#in-transit) |
 | `crates/identity` | `calimero-identity` | WebAuthn passkeys, session tokens, API keys, confirm challenges; `testing`: a software authenticator. | [Accounts, passkeys & sessions](/protocol/identities/), [Sessions and authority](/protocol/sessions-and-authority/) |
@@ -45,7 +45,7 @@ beside it) has its commands and detail. The same index, for agents, is
 | Crate | Package | What it is | Spec |
 | --- | --- | --- | --- |
 | `crates/bundle` | `calimero-bundle` | The `.mpk` manifest, JCS canonicalization and Ed25519 signatures; shared with `meroctl-sign`. | [What a release carries](/protocol/applications/#what-a-release-carries), [Packaging & signing](/build/packaging-signing/) |
-| `crates/pipeline` | `calimero-pipeline` | The pipeline YAML language: compile, canonical JSON, apply-time checks, worst-case fuel, prices and estimates. | [Pipeline runs](/protocol/compute-actions/#pipeline-runs), [Sealed files and pipelines](/build/guides/files-and-pipelines/) |
+| `crates/pipeline` | `calimero-pipeline` | The pipeline YAML language: compile, canonical JSON, apply-time checks, worst-case fuel, prices and estimates. | [Pipeline runs](/protocol/compute-actions/#pipeline-runs), [Files and pipelines](/build/guides/files-and-pipelines/) |
 | `crates/app-downloader` | `calimero-app-downloader` | Fetching signed releases from a package registry (`HttpRegistry`). | [Installing a release](/protocol/applications/#installing-a-release) |
 
 ## The app runtime

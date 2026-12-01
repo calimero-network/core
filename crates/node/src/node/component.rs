@@ -490,11 +490,6 @@ impl Node {
         self.clock.advance(ms);
     }
 
-    /// The key `app`'s file data keys are wrapped under.
-    pub(crate) fn file_key_of(&self, app: &str) -> zeroize::Zeroizing<[u8; 32]> {
-        zeroize::Zeroizing::new(crate::backup::file_key(&self.cluster_key, app))
-    }
-
     /// The key `app`'s file data keys are wrapped under. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -3926,7 +3921,6 @@ mod tests {
             id: "ab".repeat(32),
             size,
             sha256: calimero_log::Bytes(vec![1; 32]),
-            wrapped_key: calimero_log::Bytes(vec![2; 60]),
             segments: vec!["cd".repeat(32)],
         };
         let entry = FinalEntry {
@@ -3963,7 +3957,6 @@ mod tests {
             id: format!("{i:064x}"),
             size: 10,
             sha256: calimero_log::Bytes(vec![1; 32]),
-            wrapped_key: calimero_log::Bytes(vec![2; 60]),
             segments: vec!["cd".repeat(32)],
         };
         ComponentCmd::ComputeFinal(Box::new(FinalEntry {

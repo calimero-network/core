@@ -912,7 +912,7 @@ class AppsFacade internal constructor(
     /**
      * Upload a blob
      *
-     * A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*&#47;*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: sealed files go through `/files`.
+     * A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*&#47;*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -945,9 +945,9 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.events(app = app, from = from)
 
     /**
-     * Export a sealed file's key
+     * A file's record, to export it
      *
-     * The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. `recipient` is an X25519 public key (64 hex characters); the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public key. The node never answers plaintext or a key in the clear.
+     * The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -958,15 +958,14 @@ class AppsFacade internal constructor(
     suspend fun exportsExport(
         app: kotlin.String,
         id: kotlin.String,
-        recipient: kotlin.String,
         grant: kotlin.String? = null,
     ): FileExport =
-        api(null, null, emptySet()).apps.exportsExport(app = app, id = id, exportsExportRequest = ExportsExportRequest(recipient = recipient), grant = grant)
+        api(null, null, emptySet()).apps.exportsExport(app = app, id = id, grant = grant)
 
     /**
-     * One segment of a sealed file
+     * One segment of a file
      *
-     * Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
+     * Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -983,7 +982,7 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.exportsSegment(app = app, id = id, k = k, grant = grant)
 
     /**
-     * One sealed file
+     * One file
      *
      * Its plaintext size and SHA-256, never its key.
      *
@@ -1000,7 +999,7 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.fileInfo(app = app, id = id)
 
     /**
-     * List an app's sealed files
+     * List an app's files
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -1014,7 +1013,7 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.filesList(app = app)
 
     /**
-     * Upload a sealed file
+     * Upload a file
      *
      * Up to 16 MiB in one request; the owner and the organization's members.
      *

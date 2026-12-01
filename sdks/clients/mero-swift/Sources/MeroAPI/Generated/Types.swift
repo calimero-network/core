@@ -89,7 +89,7 @@ public protocol APIProtocol: Sendable {
     func blobList(_ input: Operations.BlobList.Input) async throws -> Operations.BlobList.Output
     /// Upload a blob
     ///
-    /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: sealed files go through `/files`.
+    /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -184,14 +184,14 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /apps/{app}/events`.
     /// - Remark: Generated from `#/paths//apps/{app}/events/get(events)`.
     func events(_ input: Operations.Events.Input) async throws -> Operations.Events.Output
-    /// List an app's sealed files
+    /// List an app's files
     ///
     /// **Who:** signed in (a session or an API key).
     ///
     /// - Remark: HTTP `GET /apps/{app}/files`.
     /// - Remark: Generated from `#/paths//apps/{app}/files/get(files_list)`.
     func filesList(_ input: Operations.FilesList.Input) async throws -> Operations.FilesList.Output
-    /// Upload a sealed file
+    /// Upload a file
     ///
     /// Up to 16 MiB in one request; the owner and the organization's members.
     ///
@@ -241,7 +241,7 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `PUT /apps/{app}/files/uploads/{upload}/parts/{k}`.
     /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/parts/{k}/put(upload_part)`.
     func uploadPart(_ input: Operations.UploadPart.Input) async throws -> Operations.UploadPart.Output
-    /// One sealed file
+    /// One file
     ///
     /// Its plaintext size and SHA-256, never its key.
     ///
@@ -250,18 +250,18 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /apps/{app}/files/{id}`.
     /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/get(file_info)`.
     func fileInfo(_ input: Operations.FileInfo.Input) async throws -> Operations.FileInfo.Output
-    /// Export a sealed file's key
+    /// A file's record, to export it
     ///
-    /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. `recipient` is an X25519 public key (64 hex characters); the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public key. The node never answers plaintext or a key in the clear.
+    /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
     /// - Remark: HTTP `POST /apps/{app}/files/{id}/export`.
     /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/export/post(exports_export)`.
     func exportsExport(_ input: Operations.ExportsExport.Input) async throws -> Operations.ExportsExport.Output
-    /// One segment of a sealed file
+    /// One segment of a file
     ///
-    /// Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
+    /// Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -1914,7 +1914,7 @@ extension APIProtocol {
     }
     /// Upload a blob
     ///
-    /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: sealed files go through `/files`.
+    /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -2109,7 +2109,7 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// List an app's sealed files
+    /// List an app's files
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2124,7 +2124,7 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// Upload a sealed file
+    /// Upload a file
     ///
     /// Up to 16 MiB in one request; the owner and the organization's members.
     ///
@@ -2228,7 +2228,7 @@ extension APIProtocol {
             body: body
         ))
     }
-    /// One sealed file
+    /// One file
     ///
     /// Its plaintext size and SHA-256, never its key.
     ///
@@ -2245,9 +2245,9 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// Export a sealed file's key
+    /// A file's record, to export it
     ///
-    /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. `recipient` is an X25519 public key (64 hex characters); the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public key. The node never answers plaintext or a key in the clear.
+    /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2256,19 +2256,17 @@ extension APIProtocol {
     public func exportsExport(
         path: Operations.ExportsExport.Input.Path,
         query: Operations.ExportsExport.Input.Query = .init(),
-        headers: Operations.ExportsExport.Input.Headers = .init(),
-        body: Operations.ExportsExport.Input.Body
+        headers: Operations.ExportsExport.Input.Headers = .init()
     ) async throws -> Operations.ExportsExport.Output {
         try await exportsExport(Operations.ExportsExport.Input(
             path: path,
             query: query,
-            headers: headers,
-            body: body
+            headers: headers
         ))
     }
-    /// One segment of a sealed file
+    /// One segment of a file
     ///
-    /// Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
+    /// Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -7356,7 +7354,7 @@ public enum Components {
                 case next
             }
         }
-        /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a sealed file) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+        /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
         ///
         /// - Remark: Generated from `#/components/schemas/CapabilityCard`.
         public struct CapabilityCard: Codable, Hashable, Sendable {
@@ -7650,7 +7648,7 @@ public enum Components {
                 case summary
             }
         }
-        /// What `POST /apps/{app}/files/{id}/export` answers: the file's size, plaintext SHA-256 and segments, and its data key wrapped to the recipient (`ephemeral`, `wrapped`).
+        /// What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against.
         ///
         /// - Remark: Generated from `#/components/schemas/FileExport`.
         public struct FileExport: Codable, Hashable, Sendable {
@@ -7664,10 +7662,6 @@ public enum Components {
             public var sha256: Swift.String
             /// - Remark: Generated from `#/components/schemas/FileExport/segments`.
             public var segments: [Swift.String]
-            /// - Remark: Generated from `#/components/schemas/FileExport/ephemeral`.
-            public var ephemeral: Swift.String
-            /// - Remark: Generated from `#/components/schemas/FileExport/wrapped`.
-            public var wrapped: Swift.String
             /// Creates a new `FileExport`.
             ///
             /// - Parameters:
@@ -7676,24 +7670,18 @@ public enum Components {
             ///   - size:
             ///   - sha256:
             ///   - segments:
-            ///   - ephemeral:
-            ///   - wrapped:
             public init(
                 app: Swift.String,
                 id: Swift.String,
                 size: Swift.Int64,
                 sha256: Swift.String,
-                segments: [Swift.String],
-                ephemeral: Swift.String,
-                wrapped: Swift.String
+                segments: [Swift.String]
             ) {
                 self.app = app
                 self.id = id
                 self.size = size
                 self.sha256 = sha256
                 self.segments = segments
-                self.ephemeral = ephemeral
-                self.wrapped = wrapped
             }
             public enum CodingKeys: String, CodingKey {
                 case app
@@ -7701,8 +7689,6 @@ public enum Components {
                 case size
                 case sha256
                 case segments
-                case ephemeral
-                case wrapped
             }
         }
         /// What `POST /recover/holder` answers: each app restored from the holder's files.
@@ -9829,7 +9815,7 @@ public enum Components {
                 case files
             }
         }
-        /// A sealed file stored, and the index of the app's log entry that holds it.
+        /// A file stored, and the index of the app's log entry that holds it.
         ///
         /// - Remark: Generated from `#/components/schemas/FileStored`.
         public struct FileStored: Codable, Hashable, Sendable {
@@ -9872,7 +9858,7 @@ public enum Components {
                 case index
             }
         }
-        /// A sealed file of an app: its ids, plaintext size and SHA-256 (hex), never its key.
+        /// A file of an app: its ids, size and SHA-256 (hex).
         ///
         /// - Remark: Generated from `#/components/schemas/FileView`.
         public struct FileView: Codable, Hashable, Sendable {
@@ -14344,7 +14330,7 @@ public enum Components {
                 case destinations
             }
         }
-        /// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its sealed files.
+        /// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files.
         ///
         /// - Remark: Generated from `#/components/schemas/UpdateReason`.
         @frozen public enum UpdateReason: Codable, Hashable, Sendable {
@@ -22425,7 +22411,7 @@ public enum Operations {
     }
     /// Upload a blob
     ///
-    /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: sealed files go through `/files`.
+    /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -24055,7 +24041,7 @@ public enum Operations {
             }
         }
     }
-    /// List an app's sealed files
+    /// List an app's files
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -24185,7 +24171,7 @@ public enum Operations {
             }
         }
     }
-    /// Upload a sealed file
+    /// Upload a file
     ///
     /// Up to 16 MiB in one request; the owner and the organization's members.
     ///
@@ -25058,7 +25044,7 @@ public enum Operations {
             }
         }
     }
-    /// One sealed file
+    /// One file
     ///
     /// Its plaintext size and SHA-256, never its key.
     ///
@@ -25197,9 +25183,9 @@ public enum Operations {
             }
         }
     }
-    /// Export a sealed file's key
+    /// A file's record, to export it
     ///
-    /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. `recipient` is an X25519 public key (64 hex characters); the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public key. The node never answers plaintext or a key in the clear.
+    /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -25253,54 +25239,20 @@ public enum Operations {
                 }
             }
             public var headers: Operations.ExportsExport.Input.Headers
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/requestBody`.
-            @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/requestBody/json`.
-                public struct JsonPayload: Codable, Hashable, Sendable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/requestBody/json/recipient`.
-                    public var recipient: Swift.String
-                    /// Creates a new `JsonPayload`.
-                    ///
-                    /// - Parameters:
-                    ///   - recipient:
-                    public init(recipient: Swift.String) {
-                        self.recipient = recipient
-                    }
-                    public enum CodingKeys: String, CodingKey {
-                        case recipient
-                    }
-                    public init(from decoder: any Decoder) throws {
-                        let container = try decoder.container(keyedBy: CodingKeys.self)
-                        self.recipient = try container.decode(
-                            Swift.String.self,
-                            forKey: .recipient
-                        )
-                        try decoder.ensureNoAdditionalProperties(knownKeys: [
-                            "recipient"
-                        ])
-                    }
-                }
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/requestBody/content/application\/json`.
-                case json(Operations.ExportsExport.Input.Body.JsonPayload)
-            }
-            public var body: Operations.ExportsExport.Input.Body
             /// Creates a new `Input`.
             ///
             /// - Parameters:
             ///   - path:
             ///   - query:
             ///   - headers:
-            ///   - body:
             public init(
                 path: Operations.ExportsExport.Input.Path,
                 query: Operations.ExportsExport.Input.Query = .init(),
-                headers: Operations.ExportsExport.Input.Headers = .init(),
-                body: Operations.ExportsExport.Input.Body
+                headers: Operations.ExportsExport.Input.Headers = .init()
             ) {
                 self.path = path
                 self.query = query
                 self.headers = headers
-                self.body = body
             }
         }
         @frozen public enum Output: Sendable, Hashable {
@@ -25386,9 +25338,9 @@ public enum Operations {
             }
         }
     }
-    /// One segment of a sealed file
+    /// One segment of a file
     ///
-    /// Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
+    /// Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -25492,7 +25444,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// OK: the segment's ciphertext, `application/octet-stream`.
+            /// OK: the segment's bytes, `application/octet-stream`.
             ///
             /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/segments/{k}/get(exports_segment)/responses/200`.
             ///

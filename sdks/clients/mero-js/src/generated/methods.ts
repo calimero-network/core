@@ -149,15 +149,15 @@ export function createRoutes(api: RouteClient) {
       egress: (args: operations['app_egress']['parameters']['path'], options?: MethodOptions): Promise<operations['app_egress']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/egress","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_egress']['responses'][200]['content']['application/json']>,
       /**
-       * Export a sealed file's key.
+       * A file's record, to export it.
        *
        * `POST /apps/{app}/files/{id}/export` (`exports_export`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      exportsExport: (args: operations['exports_export']['parameters']['path'] & NonNullable<operations['exports_export']['parameters']['query']> & operations['exports_export']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['exports_export']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"POST","path":"/apps/{app}/files/{id}/export","pathParams":["app","id"],"query":["grant"],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['exports_export']['responses'][200]['content']['application/json']>,
+      exportsExport: (args: operations['exports_export']['parameters']['path'] & NonNullable<operations['exports_export']['parameters']['query']>, options?: MethodOptions): Promise<operations['exports_export']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/apps/{app}/files/{id}/export","pathParams":["app","id"],"query":["grant"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['exports_export']['responses'][200]['content']['application/json']>,
       /**
-       * One segment of a sealed file.
+       * One segment of a file.
        *
        * `GET /apps/{app}/files/{id}/segments/{k}` (`exports_segment`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
@@ -165,7 +165,7 @@ export function createRoutes(api: RouteClient) {
       exportsSegment: (args: operations['exports_segment']['parameters']['path'] & NonNullable<operations['exports_segment']['parameters']['query']>, options?: MethodOptions): Promise<Blob> =>
         route(api, {"method":"GET","path":"/apps/{app}/files/{id}/segments/{k}","pathParams":["app","id","k"],"query":["grant"],"body":"none","optionalBody":false,"reply":"bytes"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
       /**
-       * One sealed file.
+       * One file.
        *
        * `GET /apps/{app}/files/{id}` (`file_info`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
@@ -173,7 +173,7 @@ export function createRoutes(api: RouteClient) {
       fileInfo: (args: operations['file_info']['parameters']['path'], options?: MethodOptions): Promise<operations['file_info']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/files/{id}","pathParams":["app","id"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['file_info']['responses'][200]['content']['application/json']>,
       /**
-       * List an app's sealed files.
+       * List an app's files.
        *
        * `GET /apps/{app}/files` (`files_list`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
@@ -181,7 +181,7 @@ export function createRoutes(api: RouteClient) {
       filesList: (args: operations['files_list']['parameters']['path'], options?: MethodOptions): Promise<operations['files_list']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/files","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['files_list']['responses'][200]['content']['application/json']>,
       /**
-       * Upload a sealed file.
+       * Upload a file.
        *
        * `POST /apps/{app}/files` (`files_upload`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.

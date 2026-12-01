@@ -18,7 +18,6 @@ use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Policy};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::component::blobs::BlobRecord;
-use calimero_node::files::{unwrap_key, FileOpener};
 use calimero_node::node::{CallRequest, PeerBlobs, SEGMENT_GRACE};
 use calimero_node::types::Caller;
 use common::{signed_up, typed, wire, Cluster};
@@ -336,15 +335,13 @@ async fn three_writers_hold_one_segment_each_and_store_the_rest() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_stored_bytes_are_ciphertext_that_only_the_marks_key_opens() {
+async fn a_file_is_stored_as_its_content_addressed_segments() {
     let f = start().await;
     let (id, sha, index) = f.put(LEN, 11).await;
     let plain = stream(LEN, 11);
-    let window = &plain[LEN / 2..LEN / 2 + 32];
     f.read_on(2, &id, index).await.unwrap();
 
     for i in f.holders(&id) {
-        let stored = f.stored(i, &id);
         let segments = f.segments_of(&id);
         let hashes: Vec<[u8; 32]> = segments
             .iter()
@@ -355,29 +352,12 @@ async fn the_stored_bytes_are_ciphertext_that_only_the_marks_key_opens() {
             hex::encode(calimero_node::files::file_id(&hashes)),
             "the id is the hash of the segment list"
         );
-        assert!(stored.len() > LEN);
-        assert!(
-            !stored.windows(window.len()).any(|w| w == window),
-            "node {i} stores plaintext"
-        );
-
+        // The TD's disk is encrypted, so a segment is the file's own bytes.
+        assert!(f.stored(i, &id) == plain, "node {i}");
         let record = f.mark(i, &id).unwrap();
         let mark = record.file.as_ref().unwrap();
         assert_eq!(record.size, LEN as u64);
         assert_eq!(hex::encode(&mark.sha256.0), sha);
-        let file_key = f.node(i).app_file_key(&f.app);
-        let data_key = unwrap_key(&file_key, &f.app, &mark.wrapped_key.0).unwrap();
-        let mut opener = FileOpener::new(&data_key);
-        let mut opened = opener.push(&stored).unwrap();
-        opened.extend(
-            opener
-                .finish_expecting(record.size, mark.sha256.0.as_slice().try_into().unwrap())
-                .unwrap(),
-        );
-        assert_eq!(opened, plain, "node {i}");
-
-        assert!(unwrap_key(&[0; 32], &f.app, &mark.wrapped_key.0).is_err());
-        assert!(unwrap_key(&file_key, "another-app", &mark.wrapped_key.0).is_err());
     }
 }
 
@@ -410,13 +390,17 @@ const PAST_IDLE_MS: i64 = 3_700_000;
 impl Fixture {
     /// Advances every clock past the idle time and logs an entry, which forgets what is due.
     async fn pass_the_idle_time(&self) -> u64 {
+        // Eight bytes of their own each time (the stream is a bijection of its seed): the same
+        // bytes would be the file the last pass made.
+        static SEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(99);
+        let seed = SEED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.c.advance_all(PAST_IDLE_MS);
         let r = self.clients[0]
             .apps()
             .call(
                 &self.app,
                 "putUnkept",
-                Some(json!({ "len": "1", "seed": "99" })),
+                Some(json!({ "len": "8", "seed": seed.to_string() })),
                 None,
                 None,
             )
@@ -698,7 +682,7 @@ async fn open_file_bytes_are_bounded_across_runs_and_freed_with_the_reader() {
     let f = start().await;
     let (id, sha, index) = f.put(500_000, 8).await;
     let leader = f.leader();
-    // Room for the stored file only once at a time (500_000 bytes and 8 chunk tags).
+    // Room for the file only once at a time (500_000 bytes).
     f.node(leader).limit_open_file_bytes(500_128);
     for _ in 0..2 {
         assert_eq!(f.read_on(leader, &id, index).await.unwrap()["sha256"], sha);
@@ -1021,7 +1005,7 @@ async fn a_reader_holds_one_segment_so_a_larger_file_opens_under_a_small_cap() {
     let f = start_with(Cluster::start_with(3, more_time).await).await;
     let (id, sha, index) = f.put(40 * MIB, 62).await;
     let leader = f.leader();
-    // A segment and its plaintext fit in 34 MiB, the whole file does not.
+    // A segment fits in 34 MiB, the whole file does not.
     f.node(leader).limit_run_open_bytes(34 * MIB);
     assert_eq!(f.read_on(leader, &id, index).await.unwrap()["sha256"], sha);
 }
@@ -1031,7 +1015,7 @@ async fn one_run_cannot_hold_more_than_its_cap_open() {
     let f = start().await;
     let (id, _sha, _index) = f.put(500_000, 8).await;
     let leader = f.leader();
-    // Room for the file once (500_000 bytes and 8 chunk tags) in one run, not twice.
+    // Room for the file once (500_000 bytes) in one run, not twice.
     f.node(leader).limit_run_open_bytes(600_000);
     assert!(f.node(leader).read_sealed_file(&f.app, &id, 1).is_ok());
     let e = f.node(leader).read_sealed_file(&f.app, &id, 2).unwrap_err();
@@ -1363,7 +1347,7 @@ async fn the_blob_routes_refuse_a_file_id() {
         "delete",
     );
     // The preimage of the id, uploaded as a blob, would claim the file's id.
-    let mut preimage = b"calimero.file.segments.v1\0".to_vec();
+    let mut preimage = b"calimero.file.segments.v2\0".to_vec();
     let hashes = f.segments_of(&id);
     preimage.extend_from_slice(&u32::try_from(hashes.len()).unwrap().to_be_bytes());
     for h in &hashes {
@@ -1550,7 +1534,7 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_uploaded_file_is_read_by_the_app_and_stored_sealed() {
+async fn an_uploaded_file_is_read_by_the_app_and_stored_as_its_bytes() {
     let f = start().await;
     let plain = stream(LEN, 21);
     let up = f.upload(1, LEN, 21).await.unwrap();
@@ -1567,13 +1551,8 @@ async fn an_uploaded_file_is_read_by_the_app_and_stored_sealed() {
         );
     }
     assert!(f.holders(&id).len() >= 2, "held by {:?}", f.holders(&id));
-    let window = &plain[LEN / 2..LEN / 2 + 32];
     for i in f.holders(&id) {
-        let stored = f.stored(i, &id);
-        assert!(
-            !stored.windows(window.len()).any(|w| w == window),
-            "node {i}"
-        );
+        assert!(f.stored(i, &id) == plain, "node {i}");
         assert!(f.mark(i, &id).is_some_and(|r| r.file.is_some()));
     }
 
@@ -1617,11 +1596,7 @@ async fn an_uploaded_file_answers_its_uploader_through_every_node_and_a_made_fil
     }
     ids.sort();
     ids.dedup();
-    assert_eq!(
-        ids.len(),
-        3,
-        "each upload is sealed under a key of its own: three files"
-    );
+    assert_eq!(ids.len(), 1, "a file is named by its bytes: one file");
     for id in ids {
         assert_eq!(who(id).await, json!(alice));
     }
@@ -1767,13 +1742,13 @@ async fn an_unreferenced_file_is_forgotten_after_the_idle_time_and_releases_its_
     assert_eq!(f.charged().await, 32_000);
     let _index = f.pass_the_idle_time().await;
     // The unreferenced upload is collected and released; the file a value refers to stays
-    // charged, and the run's own unreferenced file (1 byte) is not due yet.
+    // charged, and the run's own unreferenced file (8 bytes) is not due yet.
     f.until("a replica keeps the upload's record", || {
         !f.recorded_anywhere(&id)
     })
     .await;
     f.wait_gone(&id).await;
-    f.until_charged(2_000 + 1).await;
+    f.until_charged(2_000 + 8).await;
     assert!(f.mark(0, &kept).is_some());
     assert!(f.holders(&kept).len() >= 2);
 }
@@ -1802,13 +1777,13 @@ async fn each_collection_releases_only_what_it_collected() {
     let f = start().await;
     let first = f.upload(0, 30_000, 1).await.unwrap();
     let _index = f.pass_the_idle_time().await;
-    f.until_charged(1).await;
+    f.until_charged(8).await;
     assert!(!f.recorded_anywhere(first["id"].as_str().unwrap()));
-    // A later upload and collection leave the one-byte file of the run that is not due.
+    // A later upload and collection leave the eight-byte file of the run that is not due.
     let second = f.upload(0, 20_000, 2).await.unwrap();
-    f.until_charged(20_001).await;
+    f.until_charged(20_008).await;
     let _index = f.pass_the_idle_time().await;
-    f.until_charged(1).await;
+    f.until_charged(8).await;
     assert!(!f.recorded_anywhere(second["id"].as_str().unwrap()));
 }
 
@@ -1817,7 +1792,7 @@ async fn the_file_commands_are_not_methods_anyone_can_call() {
     let f = start().await;
     let _up = f.upload(0, 1_000, 9).await.unwrap();
     let before = (f.applied(), f.charged().await);
-    let mark = json!({ "id": "ab".repeat(32), "size": 5, "sha256": "", "wrappedKey": "" });
+    let mark = json!({ "id": "ab".repeat(32), "size": 5, "sha256": "" });
     let args = json!({ "mark": mark });
     let e = f.clients[0]
         .apps()
@@ -2933,8 +2908,6 @@ async fn a_failed_push_is_retried_and_complete_answers_503_until_it_lands() {
     assert_eq!(f.charged().await, plain.len() as u64);
 }
 
-const ORDER_8: &str = "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800";
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_owner_exports_a_sealed_file_and_reads_exactly_its_plaintext() {
     let f = start().await;
@@ -2951,47 +2924,20 @@ async fn an_owner_exports_a_sealed_file_and_reads_exactly_its_plaintext() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_export_answer_holds_only_ciphertext_hashes_and_a_wrapped_key() {
+async fn the_export_answer_is_the_files_record() {
     let f = start().await;
     let up = f.upload(0, 5_000, 33).await.unwrap();
     let id = up["id"].as_str().unwrap();
-    let (secret, public) = calimero_sealed::wrap::export_keypair();
     let answer = f.clients[0]
         .apps()
-        .exports_export(&f.app, id, &hex::encode(public), None)
+        .exports_export(&f.app, id, None)
         .await
         .map(wire)
         .unwrap();
     let mut keys: Vec<_> = answer.as_object().unwrap().keys().cloned().collect();
     keys.sort();
-    assert_eq!(
-        keys,
-        [
-            "app",
-            "ephemeral",
-            "id",
-            "segments",
-            "sha256",
-            "size",
-            "wrapped"
-        ]
-    );
-    // The wrapped key opens only for the key pair it was made for, and is not the data key.
-    let seal = f.mark(0, id).unwrap().file.unwrap();
-    let data_key =
-        unwrap_key(&f.node(0).app_file_key(&f.app), &f.app, &seal.wrapped_key.0).unwrap();
-    let wrapped = hex::decode(answer["wrapped"].as_str().unwrap()).unwrap();
-    assert!(!wrapped.windows(32).any(|w| w == *data_key));
-    let ephemeral =
-        <[u8; 32]>::try_from(hex::decode(answer["ephemeral"].as_str().unwrap()).unwrap()).unwrap();
-    let wrap = calimero_sealed::wrap::ExportWrap {
-        app_id: &f.app,
-        file_id: id,
-    };
-    let opened = calimero_sealed::wrap::unwrap_export(&secret, &ephemeral, &wrap, &wrapped);
-    assert_eq!(*opened.unwrap(), *data_key);
-    let other = calimero_sealed::wrap::export_keypair().0;
-    assert!(calimero_sealed::wrap::unwrap_export(&other, &ephemeral, &wrap, &wrapped).is_err());
+    assert_eq!(keys, ["app", "id", "segments", "sha256", "size"]);
+    assert_eq!(answer["segments"], json!(f.segments_of(id)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3003,15 +2949,10 @@ async fn a_stranger_on_a_public_app_cannot_export_or_fetch_segments() {
         .await
         .unwrap();
     let id = up["id"].as_str().unwrap();
-    let recipient = hex::encode(calimero_sealed::wrap::export_keypair().1);
     for (who, c) in [("guest", &o.guest), ("stranger", &o.stranger)] {
         let e = c.export_file(&o.app, id).await.unwrap_err();
         assert_eq!(status(e), (403, "FORBIDDEN".to_owned()), "{who} export");
-        let e = c
-            .apps()
-            .exports_export(&o.app, id, &recipient, None)
-            .await
-            .unwrap_err();
+        let e = c.apps().exports_export(&o.app, id, None).await.unwrap_err();
         assert_eq!(status(e), (403, "FORBIDDEN".to_owned()), "{who} raw export");
         let e = c
             .apps()
@@ -3066,38 +3007,14 @@ async fn exporting_a_file_the_app_does_not_hold_answers_404() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_bad_recipient_is_refused() {
-    let f = start().await;
-    let up = f.upload(0, 5_000, 35).await.unwrap();
-    let one = format!("01{}", "00".repeat(31));
-    for bad in [
-        "".to_owned(),
-        "zz".repeat(32),
-        "ab".repeat(31),
-        "ab".repeat(33),
-        "00".repeat(32),
-        one,
-        ORDER_8.to_owned(),
-    ] {
-        let e = f.clients[0]
-            .apps()
-            .exports_export(&f.app, up["id"].as_str().unwrap(), &bad, None)
-            .await
-            .unwrap_err();
-        assert_eq!(status(e), (400, "BAD_RECIPIENT".to_owned()), "{bad}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn exports_are_rate_limited() {
     let f = start().await;
     let up = f.upload(0, 5_000, 36).await.unwrap();
-    let recipient = hex::encode(calimero_sealed::wrap::export_keypair().1);
     let mut refused = None;
     for n in 0..60 {
         match f.clients[0]
             .apps()
-            .exports_export(&f.app, up["id"].as_str().unwrap(), &recipient, None)
+            .exports_export(&f.app, up["id"].as_str().unwrap(), None)
             .await
         {
             Ok(_) => {}

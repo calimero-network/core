@@ -68,7 +68,6 @@ import com.calimero.mero.api.models.Delegations
 import com.calimero.mero.api.models.EgressSet
 import com.calimero.mero.api.models.EgressView
 import com.calimero.mero.api.models.Error
-import com.calimero.mero.api.models.ExportsExportRequest
 import com.calimero.mero.api.models.FileExport
 import com.calimero.mero.api.models.FileList
 import com.calimero.mero.api.models.FileStored
@@ -3886,7 +3885,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/blobs
      * Upload a blob
-     * A plain blob, stored with the request&#39;s &#x60;Content-Type&#x60;, which a component app&#39;s download answers with: any media type (printable ASCII, 127 bytes at most; another is &#x60;400 BAD_REQUEST&#x60;), &#x60;application/octet-stream&#x60; when the request names none. Send the blob&#39;s own type, not &#x60;*_/_*&#x60;, which would be stored as its type. Any &#x60;sealed&#x60; parameter, &#x60;true&#x60; or &#x60;false&#x60;, is refused &#x60;400 USE_FILES_API&#x60;: sealed files go through &#x60;/files&#x60;.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * A plain blob, stored with the request&#39;s &#x60;Content-Type&#x60;, which a component app&#39;s download answers with: any media type (printable ASCII, 127 bytes at most; another is &#x60;400 BAD_REQUEST&#x60;), &#x60;application/octet-stream&#x60; when the request names none. Send the blob&#39;s own type, not &#x60;*_/_*&#x60;, which would be stored as its type. Any &#x60;sealed&#x60; parameter, &#x60;true&#x60; or &#x60;false&#x60;, is refused &#x60;400 USE_FILES_API&#x60;: files go through &#x60;/files&#x60;.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param body the blob; its &#x60;Content-Type&#x60; is the type it is stored and served with
      * @param `sealed`  (optional)
@@ -3920,7 +3919,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/blobs
      * Upload a blob
-     * A plain blob, stored with the request&#39;s &#x60;Content-Type&#x60;, which a component app&#39;s download answers with: any media type (printable ASCII, 127 bytes at most; another is &#x60;400 BAD_REQUEST&#x60;), &#x60;application/octet-stream&#x60; when the request names none. Send the blob&#39;s own type, not &#x60;*_/_*&#x60;, which would be stored as its type. Any &#x60;sealed&#x60; parameter, &#x60;true&#x60; or &#x60;false&#x60;, is refused &#x60;400 USE_FILES_API&#x60;: sealed files go through &#x60;/files&#x60;.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * A plain blob, stored with the request&#39;s &#x60;Content-Type&#x60;, which a component app&#39;s download answers with: any media type (printable ASCII, 127 bytes at most; another is &#x60;400 BAD_REQUEST&#x60;), &#x60;application/octet-stream&#x60; when the request names none. Send the blob&#39;s own type, not &#x60;*_/_*&#x60;, which would be stored as its type. Any &#x60;sealed&#x60; parameter, &#x60;true&#x60; or &#x60;false&#x60;, is refused &#x60;400 USE_FILES_API&#x60;: files go through &#x60;/files&#x60;.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param body the blob; its &#x60;Content-Type&#x60; is the type it is stored and served with
      * @param `sealed`  (optional)
@@ -4051,11 +4050,10 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
 
     /**
      * POST /apps/{app}/files/{id}/export
-     * Export a sealed file&#39;s key
-     * The owner and the organization&#39;s members, 30 a minute per account; or, with &#x60;grant&#x60;, an export grant one of the app&#39;s runs made (&#x60;runs.grant-export&#x60;, a release declaring &#x60;files.grants &#x3D; export&#x60;) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is &#x60;404&#x60;, and below cluster version 1.0.0-rc.40 &#x60;409 FEATURE_NOT_ACTIVE&#x60;. &#x60;recipient&#x60; is an X25519 public key (64 hex characters); the file&#39;s data key comes back wrapped to it, with the file&#39;s &#x60;segments&#x60; (each one&#39;s hash, hex) and &#x60;ephemeral&#x60; public key. The node never answers plaintext or a key in the clear.  **Who:** signed in (a session or an API key).
+     * A file&#39;s record, to export it
+     * The owner and the organization&#39;s members, 30 a minute per account; or, with &#x60;grant&#x60;, an export grant one of the app&#39;s runs made (&#x60;runs.grant-export&#x60;, a release declaring &#x60;files.grants &#x3D; export&#x60;) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is &#x60;404&#x60;, and below cluster version 1.0.0-rc.40 &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Answers the file&#39;s size, SHA-256 and &#x60;segments&#x60; (each one&#39;s hash, hex); the client then fetches each segment from &#x60;segments/{k}&#x60; and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param id 
-     * @param exportsExportRequest 
      * @param grant  (optional)
      * @return FileExport
      * @throws IllegalStateException If the request is not correctly configured
@@ -4066,8 +4064,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun exportsExport(app: kotlin.String, id: kotlin.String, exportsExportRequest: ExportsExportRequest, grant: kotlin.String? = null) : FileExport = withContext(Dispatchers.IO) {
-        val localVarResponse = exportsExportWithHttpInfo(app = app, id = id, exportsExportRequest = exportsExportRequest, grant = grant)
+    suspend fun exportsExport(app: kotlin.String, id: kotlin.String, grant: kotlin.String? = null) : FileExport = withContext(Dispatchers.IO) {
+        val localVarResponse = exportsExportWithHttpInfo(app = app, id = id, grant = grant)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as FileExport
@@ -4086,11 +4084,10 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
 
     /**
      * POST /apps/{app}/files/{id}/export
-     * Export a sealed file&#39;s key
-     * The owner and the organization&#39;s members, 30 a minute per account; or, with &#x60;grant&#x60;, an export grant one of the app&#39;s runs made (&#x60;runs.grant-export&#x60;, a release declaring &#x60;files.grants &#x3D; export&#x60;) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is &#x60;404&#x60;, and below cluster version 1.0.0-rc.40 &#x60;409 FEATURE_NOT_ACTIVE&#x60;. &#x60;recipient&#x60; is an X25519 public key (64 hex characters); the file&#39;s data key comes back wrapped to it, with the file&#39;s &#x60;segments&#x60; (each one&#39;s hash, hex) and &#x60;ephemeral&#x60; public key. The node never answers plaintext or a key in the clear.  **Who:** signed in (a session or an API key).
+     * A file&#39;s record, to export it
+     * The owner and the organization&#39;s members, 30 a minute per account; or, with &#x60;grant&#x60;, an export grant one of the app&#39;s runs made (&#x60;runs.grant-export&#x60;, a release declaring &#x60;files.grants &#x3D; export&#x60;) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is &#x60;404&#x60;, and below cluster version 1.0.0-rc.40 &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Answers the file&#39;s size, SHA-256 and &#x60;segments&#x60; (each one&#39;s hash, hex); the client then fetches each segment from &#x60;segments/{k}&#x60; and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param id 
-     * @param exportsExportRequest 
      * @param grant  (optional)
      * @return ApiResponse<FileExport?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -4098,10 +4095,10 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun exportsExportWithHttpInfo(app: kotlin.String, id: kotlin.String, exportsExportRequest: ExportsExportRequest, grant: kotlin.String?) : ApiResponse<FileExport?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = exportsExportRequestConfig(app = app, id = id, exportsExportRequest = exportsExportRequest, grant = grant)
+    suspend fun exportsExportWithHttpInfo(app: kotlin.String, id: kotlin.String, grant: kotlin.String?) : ApiResponse<FileExport?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = exportsExportRequestConfig(app = app, id = id, grant = grant)
 
-        return@withContext request<ExportsExportRequest, FileExport>(
+        return@withContext request<Unit, FileExport>(
             localVariableConfig
         )
     }
@@ -4111,12 +4108,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      *
      * @param app 
      * @param id 
-     * @param exportsExportRequest 
      * @param grant  (optional)
      * @return RequestConfig
      */
-    fun exportsExportRequestConfig(app: kotlin.String, id: kotlin.String, exportsExportRequest: ExportsExportRequest, grant: kotlin.String?) : RequestConfig<ExportsExportRequest> {
-        val localVariableBody = exportsExportRequest
+    fun exportsExportRequestConfig(app: kotlin.String, id: kotlin.String, grant: kotlin.String?) : RequestConfig<Unit> {
+        val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
             .apply {
                 if (grant != null) {
@@ -4124,7 +4120,6 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
                 }
             }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Content-Type"] = "application/json"
         localVariableHeaders["Accept"] = "application/json"
 
         return RequestConfig(
@@ -4139,8 +4134,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
 
     /**
      * GET /apps/{app}/files/{id}/segments/{k}
-     * One segment of a sealed file
-     * Segment &#x60;k&#x60; (from 0) of the file&#39;s ciphertext, raw; the owner and the organization&#39;s members, or the holder of an export &#x60;grant&#x60; for the file (as &#x60;export&#x60;).  **Who:** signed in (a session or an API key).
+     * One segment of a file
+     * Segment &#x60;k&#x60; (from 0) of the file, raw; the owner and the organization&#39;s members, or the holder of an export &#x60;grant&#x60; for the file (as &#x60;export&#x60;).  **Who:** signed in (a session or an API key).
      * @param app 
      * @param id 
      * @param k 
@@ -4174,8 +4169,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
 
     /**
      * GET /apps/{app}/files/{id}/segments/{k}
-     * One segment of a sealed file
-     * Segment &#x60;k&#x60; (from 0) of the file&#39;s ciphertext, raw; the owner and the organization&#39;s members, or the holder of an export &#x60;grant&#x60; for the file (as &#x60;export&#x60;).  **Who:** signed in (a session or an API key).
+     * One segment of a file
+     * Segment &#x60;k&#x60; (from 0) of the file, raw; the owner and the organization&#39;s members, or the holder of an export &#x60;grant&#x60; for the file (as &#x60;export&#x60;).  **Who:** signed in (a session or an API key).
      * @param app 
      * @param id 
      * @param k 
@@ -4226,7 +4221,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
 
     /**
      * GET /apps/{app}/files/{id}
-     * One sealed file
+     * One file
      * Its plaintext size and SHA-256, never its key.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param id 
@@ -4259,7 +4254,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
 
     /**
      * GET /apps/{app}/files/{id}
-     * One sealed file
+     * One file
      * Its plaintext size and SHA-256, never its key.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param id 
@@ -4302,7 +4297,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
 
     /**
      * GET /apps/{app}/files
-     * List an app&#39;s sealed files
+     * List an app&#39;s files
      * **Who:** signed in (a session or an API key).
      * @param app 
      * @return FileList
@@ -4334,7 +4329,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
 
     /**
      * GET /apps/{app}/files
-     * List an app&#39;s sealed files
+     * List an app&#39;s files
      * **Who:** signed in (a session or an API key).
      * @param app 
      * @return ApiResponse<FileList?>
@@ -4375,7 +4370,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
 
     /**
      * POST /apps/{app}/files
-     * Upload a sealed file
+     * Upload a file
      * Up to 16 MiB in one request; the owner and the organization&#39;s members.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param body the file
@@ -4408,7 +4403,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
 
     /**
      * POST /apps/{app}/files
-     * Upload a sealed file
+     * Upload a file
      * Up to 16 MiB in one request; the owner and the organization&#39;s members.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param body the file

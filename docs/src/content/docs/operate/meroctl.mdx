@@ -189,7 +189,7 @@ registry) is called at `/api/...` only; one that serves nothing but
 
 The old top-level `pipeline` is the same command.
 
-An instance's pipeline runs: DAGs of compute steps over sealed files, which a
+An instance's pipeline runs: DAGs of compute steps over files, which a
 package's release registers and job nodes run. `APP` is an instance (alias or
 id).
 
@@ -308,12 +308,12 @@ An instance's blobs. `-i` is `--instance` and `-o` is `--output`.
 
 ## file
 
-An instance's sealed files.
+An instance's files.
 
 | Command | Route | Meaning |
 | --- | --- | --- |
-| `file upload FILE -i INSTANCE` | `POST /apps/{app}/files`, or a session under `/apps/{app}/files/uploads` | Upload a sealed file (its owner or an org member): one request up to 16 MiB, else parts that resume after a dropped connection; prints its `id`, `size`, `sha256` and `index`. |
-| `file download APP ID (-o\|--out) PATH` | `POST /apps/{app}/files/{id}/export`, `GET /apps/{app}/files/{id}/segments/{k}` | Download a sealed file's plaintext: the node sends ciphertext and the file key wrapped to a key made for the call, and every byte is checked before anything is written. |
+| `file upload FILE -i INSTANCE` | `POST /apps/{app}/files`, or a session under `/apps/{app}/files/uploads` | Upload a file (its owner or an org member): one request up to 16 MiB, else parts that resume after a dropped connection; prints its `id`, `size`, `sha256` and `index`. |
+| `file download APP ID (-o\|--out) PATH` | `POST /apps/{app}/files/{id}/export`, `GET /apps/{app}/files/{id}/segments/{k}` | Download a file: the segments come over the attested sealed channel, and each is checked against its hash, the list against the id, and the size and SHA-256 at the end before anything is written. |
 
 ## org
 

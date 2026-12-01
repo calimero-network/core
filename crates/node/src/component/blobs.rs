@@ -95,7 +95,6 @@ impl BlobRecord {
             idle_since_ms: ts_ms,
             file: Some(FileSeal {
                 sha256: mark.sha256.clone(),
-                wrapped_key: mark.wrapped_key.clone(),
                 segments: mark.segments.clone(),
                 output: false,
                 log: false,
@@ -109,15 +108,13 @@ impl BlobRecord {
     }
 }
 
-/// What the record of a sealed file adds to a blob's: the plaintext hash and the data key.
+/// What the record of a sealed file adds to a blob's: its content's hash and its segments.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileSeal {
-    /// SHA-256 of the plaintext.
+    /// SHA-256 of the content.
     pub sha256: Bytes,
-    /// The data key, wrapped under the app's file key.
-    pub wrapped_key: Bytes,
-    /// Hex SHA-256 of each segment of the ciphertext, in order.
+    /// Hex SHA-256 of each segment, in order.
     pub segments: Vec<String>,
     /// Set when the file is an output of a done compute run: the only kind of file that
     /// can be published.
@@ -148,8 +145,9 @@ pub struct BlobTable {
     /// Above the epoch of every grantable blob forgotten so far: a record made again starts
     /// here, so a grant of a forgotten blob never holds for its successor.
     floor: u32,
-    /// The segments the sealed files list, by hash, to the file: rebuilt from the records on load.
-    segments: HashMap<String, [u8; 32]>,
+    /// The segments the files list, by hash, to how many times they are listed (a file is named
+    /// by its content, so files may share a segment): rebuilt from the records on load.
+    segments: HashMap<String, usize>,
 }
 
 impl BlobTable {
@@ -159,9 +157,9 @@ impl BlobTable {
         self.segments.contains_key(hash)
     }
 
-    fn index_segments(&mut self, id: &[u8; 32], record: &BlobRecord) {
+    fn index_segments(&mut self, record: &BlobRecord) {
         for hash in record.file.iter().flat_map(|f| &f.segments) {
-            let _prev = self.segments.insert(hash.clone(), *id);
+            *self.segments.entry(hash.clone()).or_default() += 1;
         }
     }
 
@@ -170,8 +168,11 @@ impl BlobTable {
             return;
         };
         for hash in &file.segments {
-            if self.segments.get(hash) == Some(id) {
-                let _gone = self.segments.remove(hash);
+            if let Some(n) = self.segments.get_mut(hash) {
+                *n -= 1;
+                if *n == 0 {
+                    let _gone = self.segments.remove(hash);
+                }
             }
         }
     }
@@ -197,14 +198,13 @@ impl BlobTable {
             .filter(|(_, r)| r.refs == 0)
             .map(|(id, r)| (r.idle_since_ms, *id))
             .collect();
-        self.segments = (records.iter())
-            .flat_map(|(id, r)| {
-                r.file
-                    .iter()
-                    .flat_map(|f| &f.segments)
-                    .map(|h| (h.clone(), *id))
-            })
-            .collect();
+        self.segments = HashMap::new();
+        for hash in records
+            .values()
+            .flat_map(|r| r.file.iter().flat_map(|f| &f.segments))
+        {
+            *self.segments.entry(hash.clone()).or_default() += 1;
+        }
         self.records = Arc::new(records);
         self.floor = floor;
         Ok(())
@@ -293,7 +293,27 @@ impl BlobTable {
         let Some((id, mut record)) = BlobRecord::sealed(mark, ts_ms) else {
             return;
         };
-        if self.records.get(&id).is_some_and(|r| r.file.is_none()) {
+        if let Some(prev) = self.records.get(&id) {
+            // A file is named by its content: a file the app holds is this one. Its references
+            // and its first uploader stay; an output or log mark adds to it, and an unreferenced
+            // file is held again from this mark, so whoever made it has the idle time to keep it.
+            let Some(mut kept) = prev.file.is_some().then(|| prev.clone()) else {
+                return;
+            };
+            if let Some(seal) = kept.file.as_mut() {
+                let first = seal.uploader.take();
+                tag(seal);
+                seal.uploader = first.or(seal.uploader.take());
+            }
+            if kept.refs == 0 && kept.idle_since_ms < ts_ms {
+                let _was = self.idle.remove(&(kept.idle_since_ms, id));
+                kept.idle_since_ms = ts_ms;
+                let _new = self.idle.insert((ts_ms, id));
+            }
+            let prev = &self.records[&id];
+            if kept != *prev {
+                self.put(tx, id, kept);
+            }
             return;
         }
         if let Some(seal) = record.file.as_mut() {
@@ -427,7 +447,7 @@ impl BlobTable {
             Err(e) => tx.fail(e),
         }
         self.unindex_segments(&id);
-        self.index_segments(&id, &record);
+        self.index_segments(&record);
         let _prev = Arc::make_mut(&mut self.records).insert(id, record);
     }
 }
@@ -612,7 +632,6 @@ mod tests {
             idle_since_ms: 0,
             file: file.then(|| FileSeal {
                 sha256: Bytes(vec![9; 32]),
-                wrapped_key: Bytes(vec![8; 60]),
                 segments: vec![hex::encode([7; 32])],
                 output: false,
                 log: false,

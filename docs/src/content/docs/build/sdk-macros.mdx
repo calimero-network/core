@@ -31,7 +31,7 @@ use calimero_sdk::prelude::*;
 | `#[app::allow(app = "<id>")]` / `allow(app = "*")` | method | Another app may call it with a cross-app call. |
 | `#[app::action]` | method | An action: may fetch over HTTP and read and call the app, outside the log. |
 | `#[app::allow(action)]` | method | Only the app's own actions may call it. |
-| `#[app::compute(fuel = .., result = "..")]` | method | A compute method: runs on a job node over sealed files, outside the log. |
+| `#[app::compute(fuel = .., result = "..")]` | method | A compute method: runs on a job node over files, outside the log. |
 | `#[app::compute_result]` | method | The logged call the node runs with a compute run's outcome. |
 | `#[app::error]` | enum | The app's errors: variant name = error code. |
 | `#[app::event]` | enum | The app's events: variant name = event name. |

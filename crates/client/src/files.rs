@@ -4,7 +4,6 @@ use std::io::SeekFrom;
 use std::time::Duration;
 
 use calimero_sealed::file::{file_id, SegmentReader, SEGMENT_BYTES};
-use calimero_sealed::wrap::{export_keypair, unwrap_export, ExportWrap};
 use eyre::WrapErr;
 use reqwest::Method;
 use serde_json::Value;
@@ -113,10 +112,10 @@ impl Client {
         Ok(plaintext)
     }
 
-    /// Writes the plaintext of sealed file `id` (64 hex characters) of component app `app` to `out`,
-    /// one segment at a time. The node answers only ciphertext and the file's data key wrapped to a
-    /// key made here for this call. Each segment is checked against its hash before it is opened,
-    /// and the segment list, size and plaintext hash are checked against the file's mark at the end.
+    /// Writes the content of file `id` (64 hex characters) of component app `app` to `out`, one
+    /// segment at a time, over the sealed channel. Each segment is checked against its hash before
+    /// any of it is written, and the segment list, size and SHA-256 against the file's record at
+    /// the end.
     /// Until this returns `Ok`, what `out` received is authentic but may be a prefix of the file.
     ///
     /// # Errors
@@ -152,11 +151,7 @@ impl Client {
     where
         W: AsyncWrite + Unpin,
     {
-        let (secret, public) = export_keypair();
-        let export = self
-            .apps()
-            .exports_export(app, id, &hex::encode(public), grant)
-            .await?;
+        let export = self.apps().exports_export(app, id, grant).await?;
         let segments = export
             .segments
             .iter()
@@ -168,18 +163,7 @@ impl Client {
                 eyre::eyre!("the node answered segments that are not the file {id}").into(),
             );
         }
-        let wrap = ExportWrap {
-            app_id: &export.app,
-            file_id: id,
-        };
-        let data_key = unwrap_export(
-            &secret,
-            &hex32(&export.ephemeral, "ephemeral key")?,
-            &wrap,
-            &hex::decode(&export.wrapped)
-                .map_err(|_| eyre::eyre!("the node answered a bad wrapped key"))?,
-        )?;
-        let mut reader = SegmentReader::new(&data_key, segments.clone());
+        let mut reader = SegmentReader::new(segments.clone());
         let sha256 = hex32(&export.sha256, "sha256")?;
         for k in 0..segments.len() {
             let path = format!(
@@ -192,9 +176,10 @@ impl Client {
                 req = req.query("grant", grant);
             }
             let segment = route::bytes_up_to(self.transport(), req, SEGMENT_BYTES).await?;
-            write_plaintext(out, &reader.push(&segment)?).await?;
+            reader.check(&segment)?;
+            write_plaintext(out, &segment).await?;
         }
-        write_plaintext(out, &reader.finish_expecting(export.size, &sha256)?).await?;
+        reader.finish_expecting(export.size, &sha256)?;
         Ok(ExportedFile {
             size: export.size,
             sha256,
@@ -355,8 +340,7 @@ mod tests {
     use axum::response::{IntoResponse, Response};
     use axum::routing::any;
     use axum::{Json, Router};
-    use calimero_sealed::file::{file_id, SegmentWriter, CHUNK_BYTES, SEGMENT_BYTES};
-    use calimero_sealed::wrap::{wrap_export, ExportWrap};
+    use calimero_sealed::file::{file_id, SegmentWriter, SEGMENT_BYTES};
     use calimero_sealed::{intercept, SealedOptions, SealedTransport as Server};
     use serde_json::{json, Value};
     use sha2::{Digest, Sha256};
@@ -408,9 +392,8 @@ mod tests {
         file: Option<Stored>,
     }
 
-    /// A file sealed by the real sealer, as the node would hold and answer it.
+    /// A file cut by the real writer, as the node would hold and answer it.
     struct Stored {
-        key: [u8; 32],
         segments: Vec<Vec<u8>>,
         /// The list the export answer names; tests change it to cut or reorder the file.
         listed: Vec<[u8; 32]>,
@@ -420,12 +403,10 @@ mod tests {
 
     fn seal(data: &[u8]) -> Stored {
         let mut writer = SegmentWriter::new();
-        let key = *writer.data_key();
         let mut done = writer.write(data).unwrap();
         let file = writer.finish().unwrap();
         done.push(file.last);
         Stored {
-            key,
             listed: file.segments,
             segments: done.into_iter().map(|s| s.bytes).collect(),
             size: file.size,
@@ -434,20 +415,13 @@ mod tests {
     }
 
     impl Stored {
-        fn export(&self, requested: &str, recipient: [u8; 32]) -> Value {
-            let wrap = ExportWrap {
-                app_id: "app",
-                file_id: requested,
-            };
-            let (ephemeral, wrapped) = wrap_export(&recipient, &wrap, &self.key).unwrap();
+        fn export(&self) -> Value {
             json!({
                 "id": hex::encode(file_id(&self.listed)),
                 "app": "app",
                 "size": self.size,
                 "sha256": hex::encode(self.sha256),
                 "segments": self.listed.iter().map(hex::encode).collect::<Vec<_>>(),
-                "ephemeral": hex::encode(ephemeral),
-                "wrapped": hex::encode(wrapped),
             })
         }
     }
@@ -498,15 +472,7 @@ mod tests {
                         "index": 1,
                     }),
                 ),
-                ("POST", [_, "export"]) => {
-                    let recipient = serde_json::from_slice::<Value>(body).unwrap()["recipient"]
-                        .as_str()
-                        .and_then(|r| hex::decode(r).ok())
-                        .and_then(|r| <[u8; 32]>::try_from(r).ok())
-                        .unwrap();
-                    let id = path.split('/').next().unwrap();
-                    Outcome::Say(200, self.file.as_ref().unwrap().export(id, recipient))
-                }
+                ("POST", [_, "export"]) => Outcome::Say(200, self.file.as_ref().unwrap().export()),
                 ("GET", [_, "segments", k]) => Outcome::Bytes(
                     self.file.as_ref().unwrap().segments[k.parse::<usize>().unwrap()].clone(),
                 ),
@@ -1050,10 +1016,9 @@ mod tests {
             .export_file_to("app", &id, &mut out)
             .await
             .unwrap_err();
-        let kept = FILE_PART_BYTES as usize - CHUNK_BYTES; // the opener holds back a possible last chunk
         assert!(
-            out == plain[..kept],
-            "only the first segment's opened chunks"
+            out == plain[..FILE_PART_BYTES as usize],
+            "only the first segment, which checked out"
         );
         stored(&mock, |f| f.segments[0][0] ^= 1);
         let mut out = Vec::new();
@@ -1085,7 +1050,8 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            err.to_string().contains("not the one that was sealed"),
+            err.to_string()
+                .contains("not the size and hash it was recorded with"),
             "{err}"
         );
     }

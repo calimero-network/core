@@ -741,7 +741,9 @@ impl AppMachine {
             else {
                 return Err(BAD_OUTPUT_ID);
             };
-            if blobs.contains_key(&id) || !seen.insert(id) {
+            // A file the app holds is this output (a file is named by its bytes); any other
+            // record of the id, or an output named twice, refuses the final.
+            if blobs.get(&id).is_some_and(|r| r.file.is_none()) || !seen.insert(id) {
                 return Err(OUTPUT_TAKEN);
             }
         }

@@ -100,10 +100,10 @@ def sync_detailed(
     client: AuthenticatedClient,
     grant: Union[Unset, str] = UNSET,
 ) -> Response[Union[Error, File]]:
-    """One segment of a sealed file
+    """One segment of a file
 
-     Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the
-    holder of an export `grant` for the file (as `export`).
+     Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an
+    export `grant` for the file (as `export`).
 
     **Who:** signed in (a session or an API key).
 
@@ -143,10 +143,10 @@ def sync(
     client: AuthenticatedClient,
     grant: Union[Unset, str] = UNSET,
 ) -> Optional[Union[Error, File]]:
-    """One segment of a sealed file
+    """One segment of a file
 
-     Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the
-    holder of an export `grant` for the file (as `export`).
+     Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an
+    export `grant` for the file (as `export`).
 
     **Who:** signed in (a session or an API key).
 
@@ -181,10 +181,10 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     grant: Union[Unset, str] = UNSET,
 ) -> Response[Union[Error, File]]:
-    """One segment of a sealed file
+    """One segment of a file
 
-     Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the
-    holder of an export `grant` for the file (as `export`).
+     Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an
+    export `grant` for the file (as `export`).
 
     **Who:** signed in (a session or an API key).
 
@@ -222,10 +222,10 @@ async def asyncio(
     client: AuthenticatedClient,
     grant: Union[Unset, str] = UNSET,
 ) -> Optional[Union[Error, File]]:
-    """One segment of a sealed file
+    """One segment of a file
 
-     Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the
-    holder of an export `grant` for the file (as `export`).
+     Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an
+    export `grant` for the file (as `export`).
 
     **Who:** signed in (a session or an API key).
 

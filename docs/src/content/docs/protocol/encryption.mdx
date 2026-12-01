@@ -46,7 +46,7 @@ release that holds that K_r opens it.
 Each node's snapshot frames and backups, and the node rows that mark its store,
 are sealed under one 32-byte **cluster key**, K_c, which the node keeps on disk
 wrapped under its **storage key**, K_r, from mero-kms. Its Raft entries, votes,
-state rows and blobs are kept as they are (store formats 2 and 3) on the data disk the TD
+state rows, blobs and app files' segments are kept as they are (store formats 2 and 3) on the data disk the TD
 encrypts with a key from mero-kms: `merod kms disk-key` fetches it for the image's
 boot script under the same signed release policy, and the boot script opens the
 LUKS2 volume (`aes-xts-plain64`, `hmac-sha256` integrity) inside the TD. A node
@@ -164,7 +164,7 @@ is: on the cluster that wrote it, whatever release its nodes run.
 | Hidden-key HMAC key | `HMAC-SHA256(K_c, "calimero.log.hidden-keys.v1")` | Hiding row keys in the store |
 | Snapshot key | `HMAC-SHA256(K_c, "calimero.log.snapshot.v1")` | Sealing snapshot frames (streamed to followers as they are) |
 | Backup manifest key | `HMAC-SHA256(K_c, "calimero.backup.manifest.v1")` | Sealing a backup's manifest, bound to its app and file name |
-| App file key | `HMAC-SHA256(K_c, "calimero.files.v1\|" ‖ app)` | Wrapping each sealed file's random data key; a compute run's seed and token |
+| App file key | `HMAC-SHA256(K_c, "calimero.files.v1\|" ‖ app)` | A compute run's seed and token; sealing the app's file segments on the recovery disk |
 | Cluster identity | Ed25519 seed `HMAC-SHA256(K_c, "calimero.cluster-identity.v1")` | Signing job nodes' assignments and bundles; named in `purpose=orchestrator` quotes |
 | Backup code key | `HMAC-SHA256(K_c, "calimero.backup.code.v1")` | Sealing the code a system backup names |
 | Component cache key | `HMAC-SHA256(K_c, "calimero.components.v1")` (`component_cache_key`) | The MAC on compiled components in `<data-dir>/components` |
@@ -283,18 +283,22 @@ the app's organization or owner account).
   Only the public half reaches the cluster, logged by `SetBackupKey`
   (`POST /ops/backup-key`, operator-signed; `POST /orgs/{org}/backup-key` and
   `POST /auth/backup-key`, passkey; the `backupKeys` feature, 1.0.0-rc.20).
-- Each file's body is sealed under a fresh data key, as a sealed file is
+- Each file's body is sealed under a fresh data key
   (64 KiB AES-256-GCM chunks), and the data key is sealed to the holder's key
   with HPKE (RFC 9180, base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256,
   AES-256-GCM). The node's receipt key signs the header, which carries its
   attestation ([Attestation](/protocol/tee-attestation/#recovery-files-carry-an-attestation)).
+- The segments of an app's files are written beside its recovery file
+  (`seg-{app}.{hash}`), each sealed in the same chunks under a key derived
+  from the app's file key and the segment's hash, and the app's recovery file
+  carries that file key.
 - To recover, the holder opens the data keys on its own device and sends only
   those over the sealed channel (`POST /ops/recover` and
   `POST /ops/apps/{app}/restore { recovery }` for the operator,
   `POST /recover/holder` for an organization or account). The state comes
-  back under the new cluster's K_c: rows are sealed again, hidden keys hidden
-  again, and each sealed file's data key is wrapped again under the new
-  cluster's file key. No node ever holds a holder's private key.
+  back under the new cluster's K_c: rows are sealed again and hidden keys hidden
+  again; each file segment is opened with the old cluster's file key, checked
+  against its hash and stored as it is. No node ever holds a holder's private key.
 
 The file format is in [Storage schema](/protocol/storage/#recovery-files);
 the procedure in [Recover after every key service is

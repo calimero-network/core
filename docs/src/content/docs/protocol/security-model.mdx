@@ -60,8 +60,8 @@ code, and app code beyond what its owner approved.
   binding generation, verified at apply, so it is neither forged nor replayed.
 - **New code reaching data** — app upgrades held by one named party, with a
   passkey step-up for owners.
-- **A sealed file leaving through the API** — an export hands only ciphertext
-  and its key wrapped to the exporter, to the app's owner and its
+- **An app's file leaving through the API** — an export hands the bytes only
+  over the exporter's attested sealed channel, to the app's owner and its
   organization's members, or to the one caller an
   [export grant](/protocol/blobs/#export-grants) names; a run mints a grant only
   for a release whose signed manifest declares `files.grants`, shown before

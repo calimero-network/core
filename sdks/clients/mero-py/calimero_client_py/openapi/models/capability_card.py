@@ -22,9 +22,9 @@ T = TypeVar("T", bound="CapabilityCard")
 @_attrs_define
 class CapabilityCard:
     """`GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound
-    prefixes, secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a sealed file) and
-    ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a
-    member release is not installed here).
+    prefixes, secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file) and ABI, as
+    the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member
+    release is not installed here).
 
         Attributes:
             package (str):

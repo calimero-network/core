@@ -179,7 +179,7 @@ impl From<host::HttpExchange> for HttpRecord {
     }
 }
 
-/// What a run finished of a file, as the log carries it (ciphertext lives outside the log, by
+/// What a run finished of a file, as the log carries it (its bytes live outside the log, by
 /// `id`); applying it records the file as a blob of the app.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -188,11 +188,9 @@ pub struct FileMark {
     pub id: String,
     /// Plaintext bytes.
     pub size: u64,
-    /// SHA-256 of the plaintext.
+    /// SHA-256 of the content.
     pub sha256: Bytes,
-    /// The data key, wrapped under the app's file key.
-    pub wrapped_key: Bytes,
-    /// Hex SHA-256 of each segment of the ciphertext, in order; at least one.
+    /// Hex SHA-256 of each segment, in order; at least one.
     pub segments: Vec<String>,
 }
 
@@ -223,7 +221,6 @@ impl FileMark {
             id: hex::encode(Self::fixture_id(n)),
             size,
             sha256: Bytes(vec![n + 1; 32]),
-            wrapped_key: Bytes(vec![2; 60]),
             segments: vec![hex::encode([n; 32])],
         }
     }
@@ -520,7 +517,6 @@ impl From<host::NewFile> for FileMark {
             id: file.id,
             size: file.size,
             sha256: Bytes(file.sha256),
-            wrapped_key: Bytes(file.wrapped_key),
             segments: file.segments.iter().map(|s| hex::encode(s.hash)).collect(),
         }
     }
@@ -1709,7 +1705,10 @@ impl AppMachine {
             }) => {
                 let c = &mut self.state.component;
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                let raw = parse_hex32(&mark.id).filter(|id| !c.blobs.records.contains_key(id));
+                // A file the app holds already is this one (a file is named by its bytes); any
+                // other record of the id refuses it.
+                let raw = parse_hex32(&mark.id)
+                    .filter(|id| c.blobs.records.get(id).is_none_or(|r| r.file.is_some()));
                 let a = if raw.is_some() {
                     c.blobs.add_uploaded(tx, &mark, ts_ms, uploader);
                     c.head.note_write(ts_ms);
@@ -2530,7 +2529,6 @@ mod tests {
                 id: fid(1),
                 size: 5,
                 sha256: vec![1; 32],
-                wrapped_key: vec![2; 60],
                 segments: vec![calimero_app_host::NewSegment {
                     hash: [1; 32],
                     bytes: vec![3; 21],
@@ -3234,7 +3232,7 @@ mod tests {
             &file_call(1, 1, Status::Ok, vec![mark(1), mark(2)], vec![]),
         );
         let stats = r.machine.storage_stats();
-        assert_eq!(stats.blob_bytes, 2 * (5 + 16));
+        assert_eq!(stats.blob_bytes, 2 * 5);
         assert!(stats.blobs.is_empty());
     }
 
@@ -3250,7 +3248,6 @@ mod tests {
         let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
         let seal = record.file.as_ref().expect("the seal is kept");
         assert_eq!(seal.sha256, mark(1).sha256);
-        assert_eq!(seal.wrapped_key, mark(1).wrapped_key);
         assert_eq!((record.size, record.refs), (5, 1));
     }
 

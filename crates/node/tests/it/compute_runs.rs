@@ -2552,7 +2552,7 @@ impl Case<'_> {
     }
 
     /// Files have no delete and no plain-blob id: one is forgotten after its idle time and its
-    /// segments, which no new upload shares, go with the sweep after its grace.
+    /// segments go with the sweep after its grace; storing the bytes again brings them back.
     async fn run_file(&self, up: usize, del: usize, baseline: u64) {
         let id = self.put(up).await;
         self.assert_file_reads_from_a_majority(&id).await;
@@ -2569,13 +2569,10 @@ impl Case<'_> {
             })
             .await;
 
+        // The same bytes stored again are the same file, its segments stored afresh.
         let again = self.put(up).await;
-        assert_ne!(again, id, "a file got an id it had before");
-        let fresh = self.rig.segments(&again);
-        assert!(
-            fresh.iter().all(|h| !old.contains(h)),
-            "an upload shares segments with an earlier one"
-        );
+        assert_eq!(again, id, "a file is named by its bytes");
+        assert_eq!(self.rig.segments(&again), old);
         self.assert_file_reads_from_a_majority(&again).await;
         self.forget_unreferenced(del, &again).await;
         self.rig

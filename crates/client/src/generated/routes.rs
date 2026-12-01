@@ -280,19 +280,15 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// Export a sealed file's key.
+    /// A file's record, to export it.
     ///
     /// `POST /apps/{app}/files/{id}/export` (`exports_export`). Who: signed in (a session or an API key).
     pub async fn exports_export(
         self,
         app: &str,
         id: &str,
-        recipient: &str,
         grant: Option<&str>,
     ) -> Result<FileExport> {
-        let mut fields = Map::new();
-        route::put(&mut fields, "recipient", &recipient)?;
-        let body = Value::Object(fields);
         let mut req = Request::new(
             Method::POST,
             format!(
@@ -300,15 +296,14 @@ impl Apps<'_> {
                 route::segment(app),
                 route::segment(id)
             ),
-        )
-        .json(body);
+        );
         if let Some(v) = grant {
             req = req.query("grant", v);
         }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// One segment of a sealed file.
+    /// One segment of a file.
     ///
     /// `GET /apps/{app}/files/{id}/segments/{k}` (`exports_segment`). Who: signed in (a session or an API key).
     pub async fn exports_segment(
@@ -333,7 +328,7 @@ impl Apps<'_> {
         route::bytes(self.client.transport(), req).await
     }
 
-    /// One sealed file.
+    /// One file.
     ///
     /// `GET /apps/{app}/files/{id}` (`file_info`). Who: signed in (a session or an API key).
     pub async fn file_info(self, app: &str, id: &str) -> Result<FileView> {
@@ -344,7 +339,7 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// List an app's sealed files.
+    /// List an app's files.
     ///
     /// `GET /apps/{app}/files` (`files_list`). Who: signed in (a session or an API key).
     pub async fn files_list(self, app: &str) -> Result<FileList> {
@@ -352,7 +347,7 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// Upload a sealed file.
+    /// Upload a file.
     ///
     /// `POST /apps/{app}/files` (`files_upload`). Who: signed in (a session or an API key).
     pub async fn files_upload(self, app: &str, bytes: Vec<u8>) -> Result<FileStored> {
