@@ -382,7 +382,7 @@ impl Transport {
     }
 
     /// Send an app's calls to its leader, once a node named it ([`LEADER_HEADER`]), when that
-    /// answers faster than through this transport's node, which forwards them ([`Route`]):
+    /// answers faster than through this transport's node, which forwards them (`Route`):
     /// a client near the leader skips the forward, one far from it keeps its nearby node.
     /// The leader is attested under this transport's policy first, as any node is. A leader
     /// that cannot be reached or answers `421` is forgotten, and the call goes to this
