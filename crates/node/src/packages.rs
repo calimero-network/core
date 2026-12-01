@@ -136,27 +136,19 @@ fn compile_refusal(e: ApiError, service: &str, compute: bool) -> ApiError {
     }
 }
 
+/// A verified `.mpk`: its bundle, its services and its recipe files by archive path.
+pub type VerifiedPackage = (VerifiedBundle, Vec<Service>, Vec<(String, Arc<[u8]>)>);
+
 /// Verify a `.mpk`: signature, digests, runtime version, and that it has WASM.
 /// Unpacking and hashing a large package takes long enough to stop an async
 /// worker, so it runs on the blocking pool.
-pub async fn verify(mpk: Arc<[u8]>) -> Result<(VerifiedBundle, Vec<Service>), ApiError> {
+pub async fn verify(mpk: Arc<[u8]>) -> Result<VerifiedPackage, ApiError> {
     tokio::task::spawn_blocking(move || verify_sync(&mpk))
         .await
         .map_err(|e| ApiError::internal(&e.to_string()))?
 }
 
-/// The recipes of a `.mpk`: verified and digest-checked, nothing else read.
-pub(crate) async fn verify_recipes(mpk: Arc<[u8]>) -> Result<Vec<(String, Arc<[u8]>)>, ApiError> {
-    tokio::task::spawn_blocking(move || {
-        let bad = |e: eyre::Report| ApiError::bad_request("BAD_PACKAGE", &format!("{e:#}"));
-        let bundle = VerifiedBundle::open(mpk, &runtime_version()).map_err(bad)?;
-        Ok(bundle.contents().map_err(bad)?.recipes)
-    })
-    .await
-    .map_err(|e| ApiError::internal(&e.to_string()))?
-}
-
-fn verify_sync(mpk: &Arc<[u8]>) -> Result<(VerifiedBundle, Vec<Service>), ApiError> {
+fn verify_sync(mpk: &Arc<[u8]>) -> Result<VerifiedPackage, ApiError> {
     if mpk.len() > MAX_MPK_BYTES {
         return Err(ApiError::new(
             413,
@@ -169,7 +161,6 @@ fn verify_sync(mpk: &Arc<[u8]>) -> Result<(VerifiedBundle, Vec<Service>), ApiErr
     let contents = bundle
         .contents()
         .map_err(|e| ApiError::bad_request("BAD_PACKAGE", &format!("{e:#}")))?;
-    let _text = recipes::listed(contents.recipes)?;
     if contents.wasm.is_empty() {
         return Err(ApiError::bad_request(
             "BAD_PACKAGE",
@@ -190,7 +181,7 @@ fn verify_sync(mpk: &Arc<[u8]>) -> Result<(VerifiedBundle, Vec<Service>), ApiErr
                 .collect(),
         })
         .collect();
-    Ok((bundle, wasm))
+    Ok((bundle, wasm, contents.recipes))
 }
 
 /// A service's compute component must run exactly the compute methods its main ABI declares:
@@ -426,7 +417,7 @@ impl Node {
     ) -> Result<Verified, ApiError> {
         let mpk_hash = hex::encode(calimero_identity::sha256(&mpk));
         let mpk_size = mpk.len() as u64;
-        let (bundle, wasm) = verify(mpk).await?;
+        let (bundle, wasm, recipe_files) = verify(mpk).await?;
         crate::consent_page::remember_release_facts(self, &mpk_hash, &bundle, &wasm);
         let manifest = bundle.manifest();
         let package = manifest.package.clone();
@@ -630,6 +621,7 @@ impl Node {
             let _prev = wasm_by_hash.insert(compiled.hash, compiled.canonical);
             let _prev = pipeline_refs.insert(compiled.name, record);
         }
+        let _prev = wasm_by_hash.insert(recipes::key(&mpk_hash), recipes::listing(recipe_files)?);
         let metadata = manifest
             .metadata
             .as_ref()
@@ -805,7 +797,7 @@ impl Node {
     /// checked against the hash the log recorded and verified again.
     pub async fn release_wasm(&self, hash: &str, r: &Release) -> Result<Vec<u8>, ApiError> {
         let mpk = self.release_mpk(&r.at.package, &r.version).await?;
-        let (_bundle, wasm) = verify(mpk).await?;
+        let (_bundle, wasm, _recipes) = verify(mpk).await?;
         let service = r.at.service.clone().unwrap_or_default();
         let bytes = wasm
             .into_iter()
