@@ -4376,6 +4376,7 @@ async fn a_cluster_started_on_one_node_grows_and_survives_losing_it() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
     let watch = {
         let seen = std::sync::Arc::clone(&seen);
+        use calimero_log::WatchReceiver as _;
         let mut rx = first.system.raft().metrics();
         let first = std::sync::Arc::clone(&first);
         tokio::spawn(async move {

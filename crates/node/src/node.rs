@@ -3057,7 +3057,7 @@ impl Node {
             ids(&status.learners),
         );
         if status.is_leader {
-            let metrics = self.system.raft().metrics().borrow().clone();
+            let metrics = self.system.metrics();
             let last = metrics.last_log_index.unwrap_or(0);
             let behind: Vec<NodeId> = metrics
                 .replication
@@ -3985,7 +3985,7 @@ impl Node {
         let Some(me) = self.this.lock().ok().and_then(|w| w.upgrade()) else {
             return;
         };
-        let metrics = self.system.raft().metrics().borrow().clone();
+        let metrics = self.system.metrics();
         let last = metrics.last_log_index.unwrap_or(0);
         let matched: BTreeMap<NodeId, u64> = metrics
             .replication
