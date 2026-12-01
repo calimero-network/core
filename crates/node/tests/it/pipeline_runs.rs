@@ -4882,7 +4882,7 @@ fn backed_up_blobs(
             if let calimero_log::PortableRow::Hidden { tag, key, value } = row {
                 keyed |= tag == calimero_node::testing::RUN_KEY_ROWS;
                 if tag == calimero_node::testing::BLOB_ROWS && key.len() == 32 {
-                    let record: BlobRecord = serde_json::from_slice(&value).unwrap();
+                    let record: BlobRecord = calimero_node::stored::read(&value).unwrap();
                     let _prev = blobs.insert(hex::encode(&key), record);
                 }
             }

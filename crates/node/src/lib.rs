@@ -49,6 +49,7 @@ pub mod report;
 pub mod rollback;
 pub mod runtime;
 pub mod signing_key;
+pub mod stored;
 pub mod system;
 #[cfg(feature = "testing")]
 pub mod testing;

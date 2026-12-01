@@ -190,7 +190,7 @@ struct Head {
 /// The bundle and compute component a state's head (its [`rows::HEAD`] row)
 /// runs: what a backup of the state is restored onto (`crate::node::restore`).
 pub(crate) fn backup_code(head: &[u8]) -> eyre::Result<(Option<String>, Option<String>)> {
-    let head: Head = serde_json::from_slice(head)?;
+    let head: Head = crate::stored::read(head)?;
     Ok((head.bundle, head.component.and_then(|c| c.compute_bundle)))
 }
 
@@ -312,7 +312,7 @@ impl AppMachine {
     /// Append `rec` to the event ring, dropping the oldest past [`EVENT_RING`],
     /// and hand it to live subscribers.
     pub(crate) fn push_event(&mut self, tx: &mut StateTx<'_>, rec: EventRecord) {
-        match serde_json::to_vec(&rec) {
+        match crate::stored::row(&rec) {
             Ok(v) => tx.put(rows::event(self.state.events_next), v),
             Err(e) => tx.fail(e),
         }
@@ -335,7 +335,7 @@ impl AppMachine {
             if k.first() != Some(&rows::EVENT) {
                 return Ok(false);
             }
-            let rec: EventRecord = serde_json::from_slice(v)?;
+            let rec: EventRecord = crate::stored::read(v)?;
             if rec.index >= from {
                 out.push(rec);
             }
@@ -564,7 +564,7 @@ impl Machine for AppMachine {
             return out;
         }
         self.state.last_index = index;
-        match serde_json::to_vec(&self.state.head()) {
+        match crate::stored::row(&self.state.head()) {
             Ok(h) => tx.put(rows::HEAD.to_vec(), h),
             Err(e) => tx.fail(e),
         }
@@ -578,7 +578,7 @@ impl Machine for AppMachine {
             None => None,
         };
         let head = match raw {
-            Some(raw) => serde_json::from_slice(&raw)?,
+            Some(raw) => crate::stored::read(&raw)?,
             None => Head::default(),
         };
         self.state.set_head(head);

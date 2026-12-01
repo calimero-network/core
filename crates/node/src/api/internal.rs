@@ -397,7 +397,7 @@ async fn internal_system(
     // wrong shard)
     // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     let shard = node.shard_of(&cmd);
-    let bytes = serde_json::to_vec(&cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
+    let bytes = crate::system::encode_cmd(&cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
     // Only the leader answers; a follower refuses rather than forwarding again.
     match node.system_shard(&shard).write(bytes).await {
         Ok((index, out)) => {

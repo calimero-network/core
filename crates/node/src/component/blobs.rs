@@ -244,11 +244,11 @@ impl BlobTable {
         let mut floor = 0;
         state.scan_hidden(rows::CBLOB, |k, v| {
             if k == FLOOR_KEY {
-                floor = serde_json::from_slice(v)
+                floor = crate::stored::read(v)
                     .map_err(|e| eyre::eyre!("the blob epoch floor is unreadable: {e}"))?;
             }
             if let Ok(id) = <[u8; 32]>::try_from(k) {
-                let r = serde_json::from_slice::<BlobRecord>(v)
+                let r = crate::stored::read::<BlobRecord>(v)
                     .map_err(|e| eyre::eyre!("a blob record is unreadable: {e}"))?;
                 let _prev = records.insert(id, r);
             }
@@ -466,7 +466,7 @@ impl BlobTable {
         let next = prev.epoch.checked_add(1).filter(|n| *n > self.floor);
         if let (None, Some(next)) = (&prev.file, next) {
             self.floor = next;
-            match serde_json::to_vec(&self.floor) {
+            match crate::stored::row(&self.floor) {
                 Ok(v) => tx.put_hidden(rows::CBLOB, FLOOR_KEY, &v),
                 Err(e) => tx.fail(e),
             }
@@ -554,7 +554,7 @@ impl BlobTable {
     }
 
     fn put(&mut self, tx: &mut StateTx<'_>, id: [u8; 32], record: BlobRecord) {
-        match serde_json::to_vec(&record) {
+        match crate::stored::row(&record) {
             Ok(v) => tx.put_hidden(rows::CBLOB, &id, &v),
             Err(e) => tx.fail(e),
         }

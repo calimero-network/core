@@ -56,10 +56,18 @@ that implements it. A module's own detail is in its `//!` doc. Read
   `internal/read-index` (`Node::leader_index`, `node/read_index.rs`), and a leader shares one
   confirmation among the peers asking (`led_read_index`); each index is still from a round begun
   after the request arrived. A peer that answers `404` is asked group by group.
-- **Entry format** (`component::ENTRY_FORMAT`). An entry starting `{"v":N,` is format `N`; no
-  marker is format 1. An entry this release cannot decode stops the group on that replica
-  (`StateTx::fail`), never a partial or skipped apply. A release that raises the format writes it
-  only once every replica of the group reads it.
+- **Entry format** (`component::ENTRY_FORMAT`, 2). An app entry is its format as one byte (a
+  CBOR integer below 24), then the command as CBOR (`component::encode_entry`,
+  `decode_entry`); a JSON entry (format 1, `{` first) is from before the cutover. An entry this
+  release cannot decode, or of another format, stops the group on that replica
+  (`StateTx::fail`), never a partial or skipped apply. A release that raises the format writes
+  it only once every replica of the group reads it, or declares a cutover.
+- **Everything stored is CBOR** (`stored.rs`, through `calimero-cbor`): `stored::row` for a row
+  a replica writes on its own (an app's head and events, idempotency, blob, run, proof and
+  pipeline records, the system state's checkpoint), deterministic so replicas hold the same
+  bytes; `stored::entry` for a log entry (app and system: `system::encode_cmd`,
+  `decode_cmd`), its maps in their own order. The HTTP API, peer RPCs and apply's answers stay
+  JSON. A decode error is logged by kind (`log_safe::cbor`), never its words.
 - **Stored formats** are `calimero-log`'s (`STORE_FORMAT`, `SNAPSHOT_FORMAT`); a change raises
   the version and keeps a reader for the old one.
 - **Feature gates** (`system/cluster_version.rs`). An entry shape an older release cannot apply

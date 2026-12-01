@@ -2673,7 +2673,7 @@ impl Node {
         &self,
         bytes: Vec<u8>,
     ) -> Result<(u64, Vec<u8>), calimero_log::WriteError> {
-        let cmd = serde_json::from_slice::<SystemCmd>(&bytes).ok();
+        let cmd = crate::system::decode_cmd(&bytes).ok();
         let shard = cmd
             .as_ref()
             .map_or(crate::system::shard::ShardId::Root, |cmd| {
@@ -2890,7 +2890,8 @@ impl Node {
         sync: bool,
         deadline: tokio::time::Instant,
     ) -> Result<Value, ApiError> {
-        let bytes = serde_json::to_vec(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
+        let bytes =
+            crate::system::encode_cmd(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
         let shard = self.shard_of(cmd);
         // A command bound for a tenant group must find it formed and seeded with
         // its org: an organization's first command can arrive before the node
@@ -4396,14 +4397,14 @@ impl Node {
                     app_groups_from: crate::system::shard::tenant_app_groups(group),
                     apps,
                 };
-                match serde_json::to_vec(&cmd) {
+                match crate::system::encode_cmd(&cmd) {
                     Ok(bytes) => {
                         if let Err(e) = g.write(bytes).await {
                             debug!(org = %org, group, error = %e, "tenant seed not yet written");
                         }
                     }
                     Err(e) => {
-                        let error_kind = crate::log_safe::serde(&e);
+                        let error_kind = crate::log_safe::cbor(&e);
                         warn!(org = %org, error_kind = %error_kind, "a tenant seed does not serialize");
                     }
                 }
@@ -4771,14 +4772,14 @@ impl Node {
     /// organization `org`'s tenant group `g`; a write that does not land is
     /// tried again on the next reconcile.
     async fn write_tenant(&self, g: &Group<SystemMachine>, org: &str, cmd: &SystemCmd) {
-        match serde_json::to_vec(cmd) {
+        match crate::system::encode_cmd(cmd) {
             Ok(bytes) => {
                 if let Err(e) = g.write(bytes).await {
                     debug!(org = %org, error = %e, "tenant write not yet made");
                 }
             }
             Err(e) => {
-                let error_kind = crate::log_safe::serde(&e);
+                let error_kind = crate::log_safe::cbor(&e);
                 warn!(org = %org, error_kind = %error_kind, "a tenant command does not serialize");
             }
         }

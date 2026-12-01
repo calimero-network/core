@@ -2580,8 +2580,8 @@ mod tests {
     #[test]
     fn set_cluster_version_reads_back_from_the_log() {
         let cmd = uses(Feature::ClusterVersion);
-        let bytes = serde_json::to_vec(&cmd).unwrap();
-        let back: SystemCmd = serde_json::from_slice(&bytes).unwrap();
+        let bytes = crate::system::encode_cmd(&cmd).unwrap();
+        let back = crate::system::decode_cmd(&bytes).unwrap();
         let (
             SystemCmd::SetClusterVersion { version, nodes },
             SystemCmd::SetClusterVersion {

@@ -6,6 +6,8 @@
 //!   value has one encoding, so replicas write the same rows and a content hash (the SDK's
 //!   `Frozen`) is an address. These are the bytes the SDK wrote with ciborium before, to the
 //!   byte (`tests/identity.rs`).
+//! - [`to_vec_in_order`] writes the same CBOR with maps in the value's own order, for bytes
+//!   written once and stored as written (log entries).
 //! - [`from_slice`] reads the first item of a slice, as ciborium did: tags before a typed
 //!   field skipped, byte strings readable as sequences, bytes after the item not read.
 //! - [`Value`] is any item, and [`Tagged`] a value under a required tag.
@@ -71,7 +73,26 @@ impl serde::de::Error for Error {
 /// [`Error::Nan`] for a NaN anywhere in it; [`Error::Custom`] for what its `Serialize` refuses.
 pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, Error> {
     let mut out = Vec::with_capacity(64);
-    value.serialize(ser::Encoder(&mut out))?;
+    value.serialize(ser::Encoder {
+        out: &mut out,
+        sorted: true,
+    })?;
+    Ok(out)
+}
+
+/// `value` as CBOR with its maps in the order it gives them (a struct's fields as declared),
+/// otherwise as [`to_vec`] writes it. For bytes written once and kept as written, a log entry:
+/// faster, as no map is held to be sorted, but not one encoding per value (a `HashMap`'s
+/// order varies), so never for a row replicas write each on their own, nor for a content hash.
+///
+/// # Errors
+/// As [`to_vec`].
+pub fn to_vec_in_order<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::with_capacity(256);
+    value.serialize(ser::Encoder {
+        out: &mut out,
+        sorted: false,
+    })?;
     Ok(out)
 }
 

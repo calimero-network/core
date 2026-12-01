@@ -7,6 +7,9 @@
 //! the sign-ups of `alice` and `bob` (each with a passkey, and a personal
 //! organization `p-<name>`), so entries that need no proof of their own (an
 //! organization, a team, an alias) reach the rules past the proof check.
+//! Entries are CBOR, as the log holds them (`system::encode_cmd`): a line that is
+//! JSON (every seed) is logged as that value in CBOR, any other line as its own
+//! bytes, so the rules and the decoder are both reached.
 //! Apply never panics; an entry that does not decode stops the group
 //! (`StateTx::fail`) and changes nothing, and one that decodes never stops it; and
 //! a second machine, restored from the genesis state's snapshot, gives every
@@ -20,7 +23,8 @@ use calimero_identity::RelyingParty;
 use calimero_log::{Engine, GroupState, Machine, StateTx};
 use calimero_node::proof::{Consent, Statement};
 use calimero_node::system::{
-    account_args, Authority, Governance, PersonalOrgSeed, SystemCmd, SystemMachine,
+    account_args, decode_cmd, encode_cmd, Authority, Governance, PersonalOrgSeed, SystemCmd,
+    SystemMachine,
 };
 use calimero_node::types::{Account, NodeRecord, NodeRole};
 use libfuzzer_sys::fuzz_target;
@@ -133,7 +137,7 @@ fn genesis() -> &'static [u8] {
         };
         let mut m = SystemMachine::root(CLUSTER.into());
         for (index, cmd) in [cmd, sign_up("alice"), sign_up("bob")].iter().enumerate() {
-            let entry = serde_json::to_vec(cmd).expect("a command serializes");
+            let entry = encode_cmd(cmd).expect("a command serializes");
             let out = m.apply(index as u64 + 1, &entry, &mut StateTx::new(group()));
             assert!(
                 out.starts_with(b"{\"ok\""),
@@ -152,13 +156,21 @@ fn machine() -> SystemMachine {
     m
 }
 
+/// A line of the input as a log entry: a JSON value as CBOR, anything else as it is.
+fn entry(line: &[u8]) -> Vec<u8> {
+    serde_json::from_slice::<serde_json::Value>(line).map_or_else(
+        |_| line.to_vec(),
+        |v| calimero_node::stored::entry(&v).expect("a JSON value encodes"),
+    )
+}
+
 fuzz_target!(|data: &[u8]| {
-    let entries: Vec<&[u8]> = data.split(|b| *b == b'\n').collect();
+    let entries: Vec<Vec<u8>> = data.split(|b| *b == b'\n').map(entry).collect();
     let mut first = machine();
     let mut answers = Vec::with_capacity(entries.len());
     for (i, entry) in entries.iter().enumerate() {
         let index = i as u64 + FIRST;
-        let decodes = serde_json::from_slice::<SystemCmd>(entry).is_ok();
+        let decodes = decode_cmd(entry).is_ok();
         let before = (!decodes).then(|| first.snapshot().expect("the state serializes"));
         let mut tx = StateTx::new(group());
         answers.push(first.apply(index, entry, &mut tx));

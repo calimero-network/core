@@ -9799,6 +9799,22 @@ fn recovery_key_of(public_key: String, at: u64) -> Result<crate::types::OrgRecov
     })
 }
 
+/// A system command as the bytes it is logged as: CBOR (`crate::stored::entry`).
+///
+/// # Errors
+/// What its `Serialize` refuses (nothing a command holds: no NaN).
+pub fn encode_cmd(cmd: &SystemCmd) -> Result<Vec<u8>, calimero_cbor::Error> {
+    crate::stored::entry(cmd)
+}
+
+/// A system log entry's command.
+///
+/// # Errors
+/// When it is not a command this release decodes.
+pub fn decode_cmd(bytes: &[u8]) -> Result<SystemCmd, calimero_cbor::Error> {
+    crate::stored::read(bytes)
+}
+
 impl Machine for SystemMachine {
     const IN_MEMORY: bool = true;
 
@@ -9811,7 +9827,7 @@ impl Machine for SystemMachine {
         self.index = index;
         // Whatever the entry changes, what was derived from the state goes.
         self.routing.forget();
-        match serde_json::from_slice::<SystemCmd>(command) {
+        match decode_cmd(command) {
             Ok(cmd) => match self.run(cmd) {
                 Ok(v) => ok(v),
                 Err(e) => err(&e),
@@ -9823,10 +9839,10 @@ impl Machine for SystemMachine {
                 // joined on an older one). Skipping it would leave this node
                 // serving a state the others no longer have (a revoked key
                 // still working here), so the group stops on it instead.
-                // Named, never quoted: serde_json's words quote the entry (a name, an
+                // Named, never quoted: a decoder's words can quote the entry (a name, an
                 // email), and the operator reads this line and the stop reason.
                 let n = crate::metrics::undecodable_entry(crate::metrics::LogKind::System);
-                let named = crate::log_safe::serde(&e);
+                let named = crate::log_safe::cbor(&e);
                 error!(index, error_kind = %named, undecodable = n,
                     "a system entry this node cannot decode: the system group stops here; run a release that reads it");
                 state.fail(format_args!(
@@ -9840,7 +9856,7 @@ impl Machine for SystemMachine {
     fn snapshot(&self) -> eyre::Result<Vec<u8>> {
         // Never an empty snapshot: restoring one fails on the node that receives it,
         // far from here, with nothing logged where it happened.
-        let bytes = serde_json::to_vec(&self.state)
+        let bytes = crate::stored::row(&self.state)
             .map_err(|e| eyre::eyre!("the system state does not serialize: {e}"))?;
         crate::metrics::system_state_bytes(bytes.len());
         Ok(bytes)
@@ -9851,7 +9867,7 @@ impl Machine for SystemMachine {
         self.state = if data.is_empty() {
             SystemState::default()
         } else {
-            serde_json::from_slice(data)?
+            crate::stored::read(data)?
         };
         self.state.own_org = self.role.tenant_org();
         crate::metrics::system_state_bytes(data.len());
