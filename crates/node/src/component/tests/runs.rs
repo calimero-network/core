@@ -1009,7 +1009,7 @@ fn a_leader_outcome_has_no_outputs_and_a_lost_or_timed_out_run_no_usage() {
 }
 
 #[test]
-fn an_output_that_is_already_a_file_or_listed_twice_is_refused() {
+fn an_output_the_app_holds_is_that_file_and_one_listed_twice_is_refused() {
     let k = job_key(1);
     let mut w = World::new();
     w.start("r1");
@@ -1024,7 +1024,11 @@ fn an_output_that_is_already_a_file_or_listed_twice_is_refused() {
     });
     let _a = w.push(&ComponentCmd::Call(held));
     let entry = w.done("r1", &k);
-    assert_eq!(why(&w.finish(entry)), "output is already a file");
+    // A file is named by its bytes: the output is the file a call made, now also an output.
+    let a = w.finish(entry);
+    assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
+    let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
+    assert!(record.file.as_ref().is_some_and(|f| f.output));
 
     let mut w = World::new();
     w.start("r1");
