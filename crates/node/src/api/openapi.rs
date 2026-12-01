@@ -1021,7 +1021,7 @@ fn components() -> Vec<Component> {
         .of::<super::pipelines::PipelineCostView>(),
         component(
             "PipelineRunOutput",
-            "A file a pipeline step made: its size and hash only to those who handle the app's files.",
+            "A file a pipeline step made or a run took in: its size and hash only to those who handle the app's files.",
             "{ id: string, size?: uint, sha256?: string }",
         )
         .of::<super::pipelines::PipelineOutputView>(),
@@ -1034,7 +1034,7 @@ fn components() -> Vec<Component> {
         component(
             "PipelineRunView",
             "A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap.",
-            r#"{ id: string, pipeline: string, version: string, hash: string, computeBundle: string, modules?: { [string]: string }, owner: string, inputs: { [string]: string[] }, inputFiles?: { [string]: { id: string, size: uint, sha256: string } }, params: { [string]: any }, caller: #PipelineCaller, payer: string, startTsMs: uint, state: "running" | "succeeded" | "succeededWithFailures" | "failed" | "cancelled", cancelRequested: bool, failFast: bool, stopping: bool, steps: { [string]: #PipelineRunStep }, endTsMs: uint | null, cost?: #PipelineRunCost, costSoFar?: u64, retryOf?: string, limits?: { [string]: { fuel: uint | null, memoryMib: uint | null, wallSecs: uint | null } }, secretParams?: string[] }"#,
+            r#"{ id: string, pipeline: string, version: string, hash: string, computeBundle: string, modules?: { [string]: string }, owner: string, inputs: { [string]: string[] }, inputFiles?: { [string]: #PipelineRunOutput }, params: { [string]: any }, caller: #PipelineCaller, payer: string, startTsMs: uint, state: "running" | "succeeded" | "succeededWithFailures" | "failed" | "cancelled", cancelRequested: bool, failFast: bool, stopping: bool, steps: { [string]: #PipelineRunStep }, endTsMs: uint | null, cost?: #PipelineRunCost, costSoFar?: u64, retryOf?: string, limits?: { [string]: { fuel: uint | null, memoryMib: uint | null, wallSecs: uint | null } }, secretParams?: string[] }"#,
         )
         .of::<super::pipelines::PipelineRunView>(),
         component(

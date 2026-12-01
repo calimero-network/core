@@ -26,7 +26,7 @@ use super::{
 use crate::app::Status;
 use crate::component::{
     idem_key, parse_hex32, CostCap, FanOut, PipelineStartEntry, PipelineState, Retention,
-    RunInputRef, StepStatus, INPUT_NOT_HELD, KEY_TAKEN, TOO_MANY_PIPELINE_RUNS,
+    StepStatus, INPUT_NOT_HELD, KEY_TAKEN, TOO_MANY_PIPELINE_RUNS,
 };
 use crate::error::ApiError;
 use crate::node::{Node, PIPELINE_VIEW};
@@ -1168,7 +1168,7 @@ pub(crate) struct PipelineRunView {
     owner: String,
     inputs: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    input_files: BTreeMap<String, RunInputRef>,
+    input_files: BTreeMap<String, PipelineOutputView>,
     params: BTreeMap<String, Value>,
     caller: Caller,
     payer: String,
@@ -1240,7 +1240,7 @@ pub(crate) struct PipelineStepView {
     results: Option<Vec<Value>>,
 }
 
-/// A file a step made: its size and hash only to those who may list the app's files.
+/// A file a step made or a run took in: its size and hash only to those who may list the app's files.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)] // read only as a schema and by tests
