@@ -881,7 +881,7 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
     }
 }
 
-/// What an exchanged token's record keeps from `BoundedRotatedTokens` on: the account, the
+/// What an exchanged token's record keeps from `IndexedSessions` on: the account, the
 /// session, its expiry and its holder key, which reuse detection reads; the rest (its passkey,
 /// package, origin, registration, signing key, opening time) is the live token's business and is
 /// dropped, so the record serializes small.
@@ -915,6 +915,7 @@ pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
     // Root's indexes (`rotated_by_session`, `rotated_expiry`) are built again from the folded
     // tokens on its next prune.
     root.rotated_indexed = false;
+    root.refresh_indexed = false;
     root.rotated_refresh.extend(
         group
             .rotated_refresh
@@ -1130,21 +1131,29 @@ pub struct SystemState {
     pub revoked_at: BTreeMap<String, u64>,
     /// Refresh tokens already exchanged (hash -> whose session, until when): a
     /// second use is a stolen token, and revokes the session. From
-    /// `BoundedRotatedTokens` on, each holds only what that judgement reads (account, session,
+    /// `IndexedSessions` on, each holds only what that judgement reads (account, session,
     /// expiry, holder key: [`SystemState::note_rotated`]), and a session keeps its latest
     /// [`MAX_ROTATED_PER_SESSION`].
     #[serde(default)]
     pub rotated_refresh: BTreeMap<String, RefreshRecord>,
     /// The hashes in `rotated_refresh` of each session, oldest first, from
-    /// `BoundedRotatedTokens` on: what bounds a session's exchanged tokens.
+    /// `IndexedSessions` on: what bounds a session's exchanged tokens.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rotated_by_session: BTreeMap<String, Vec<String>>,
-    /// The hashes in `rotated_refresh` by when they expire, from `BoundedRotatedTokens` on: an
+    /// The hashes in `rotated_refresh` by when they expire, from `IndexedSessions` on: an
     /// entry forgets the expired ones without reading the rest ([`SystemState::prune_sessions`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rotated_expiry: BTreeMap<u64, Vec<String>>,
+    /// The hashes in `refresh` of each session, from `IndexedSessions` on: revoking a session
+    /// reads its own tokens, not every live one ([`SystemState::revoke_session`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub refresh_by_session: BTreeMap<String, BTreeSet<String>>,
+    /// Whether `refresh_by_session` indexes every live token: set by the first change of
+    /// `refresh` once `IndexedSessions` is active, which indexes the ones issued before it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refresh_indexed: bool,
     /// Whether `rotated_by_session` and `rotated_expiry` index every exchanged token: set by the
-    /// first prune once `BoundedRotatedTokens` is active, which indexes (and trims) the ones
+    /// first prune once `IndexedSessions` is active, which indexes (and trims) the ones
     /// exchanged before it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rotated_indexed: bool,
@@ -2181,7 +2190,7 @@ impl PublisherProof {
 pub const REVOKED_SESSION_KEEP_SECS: u64 = 60 * 60;
 
 /// The most exchanged refresh tokens a session keeps for reuse detection, once the cluster
-/// version brings `BoundedRotatedTokens`. A token exchanged earlier than the latest this many
+/// version brings `IndexedSessions`. A token exchanged earlier than the latest this many
 /// is refused as unknown when presented again, rather than revoking its session: refused either
 /// way, it only no longer ends the session. Without a bound, a session refreshed every hour keeps
 /// one record per exchange for the tokens' 30 days, about 700 for one in steady use, held by every
@@ -6145,7 +6154,14 @@ impl SystemState {
 
     /// Revoke `session`: its refresh tokens go and its tokens stop verifying.
     fn revoke_session(&mut self, session: &str, now: u64) {
-        self.refresh.retain(|_, r| r.session != session);
+        if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
+            self.index_refresh();
+            for hash in self.refresh_by_session.remove(session).unwrap_or_default() {
+                let _gone = self.refresh.remove(&hash);
+            }
+        } else {
+            self.refresh.retain(|_, r| r.session != session);
+        }
         let _new = self.revoked_sessions.insert(session.to_owned());
         let _prev = self.revoked_at.insert(session.to_owned(), now);
     }
@@ -6183,7 +6199,7 @@ impl SystemState {
             let _gone = self.revoked_at.remove(&s);
             let _gone = self.revoked_sessions.remove(&s);
         }
-        if self.cluster_brings(cluster_version::Feature::BoundedRotatedTokens) {
+        if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
             self.index_rotated();
             self.forget_expired_rotated(now);
         } else {
@@ -6194,12 +6210,90 @@ impl SystemState {
         }
     }
 
-    /// Note refresh token `hash` exchanged: before `BoundedRotatedTokens`, its whole record; from
+    /// Put live refresh token `hash`, indexed by its session from `IndexedSessions` on.
+    pub(crate) fn insert_refresh(&mut self, hash: String, record: RefreshRecord) {
+        if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
+            self.index_refresh();
+            let _new = self
+                .refresh_by_session
+                .entry(record.session.clone())
+                .or_default()
+                .insert(hash.clone());
+        }
+        if let Some(prev) = self.refresh.insert(hash.clone(), record) {
+            self.unindex_refresh(&hash, &prev.session);
+        }
+    }
+
+    /// Take live refresh token `hash` out, and out of its session's index.
+    pub(crate) fn remove_refresh(&mut self, hash: &str) -> Option<RefreshRecord> {
+        if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
+            self.index_refresh();
+        }
+        let gone = self.refresh.remove(hash)?;
+        self.unindex_refresh(hash, &gone.session);
+        Some(gone)
+    }
+
+    /// Drop `hash` from `session`'s index, if it is indexed.
+    fn unindex_refresh(&mut self, hash: &str, session: &str) {
+        if !self.refresh_indexed {
+            return;
+        }
+        // A token re-put under another session (never, in practice) keeps the new one indexed.
+        let still = self.refresh.get(hash).is_some_and(|r| r.session == session);
+        if still {
+            return;
+        }
+        if let Some(hashes) = self.refresh_by_session.get_mut(session) {
+            let _gone = hashes.remove(hash);
+            if hashes.is_empty() {
+                let _gone = self.refresh_by_session.remove(session);
+            }
+        }
+    }
+
+    /// The live tokens of `session` (their records), by the index from `IndexedSessions` on,
+    /// else by reading every live token.
+    pub(crate) fn session_tokens(&self, session: &str) -> Vec<&RefreshRecord> {
+        if self.refresh_indexed {
+            return self
+                .refresh_by_session
+                .get(session)
+                .into_iter()
+                .flatten()
+                .filter_map(|h| self.refresh.get(h))
+                .collect();
+        }
+        self.refresh
+            .values()
+            .filter(|r| r.session == session)
+            .collect()
+    }
+
+    /// Index the live tokens issued before `IndexedSessions`, once: every replica does it at the
+    /// same entry, so they end alike.
+    fn index_refresh(&mut self) {
+        if self.refresh_indexed {
+            return;
+        }
+        self.refresh_indexed = true;
+        self.refresh_by_session.clear();
+        for (hash, record) in &self.refresh {
+            let _new = self
+                .refresh_by_session
+                .entry(record.session.clone())
+                .or_default()
+                .insert(hash.clone());
+        }
+    }
+
+    /// Note refresh token `hash` exchanged: before `IndexedSessions`, its whole record; from
     /// it on, only what a second use is judged by (`accounts::authorize_reuse` reads the holder
     /// key, `RefreshReused` the session), indexed by session and expiry, and the session's
     /// oldest exchanged token dropped past [`MAX_ROTATED_PER_SESSION`].
     pub(crate) fn note_rotated(&mut self, hash: String, record: RefreshRecord) {
-        if !self.cluster_brings(cluster_version::Feature::BoundedRotatedTokens) {
+        if !self.cluster_brings(cluster_version::Feature::IndexedSessions) {
             let _prev = self.rotated_refresh.insert(hash, record);
             return;
         }
@@ -6207,7 +6301,7 @@ impl SystemState {
         self.insert_rotated(hash, record);
     }
 
-    /// [`Self::note_rotated`] from `BoundedRotatedTokens` on, the index complete.
+    /// [`Self::note_rotated`] from `IndexedSessions` on, the index complete.
     fn insert_rotated(&mut self, hash: String, record: RefreshRecord) {
         let record = rotated_only(record);
         if let Some(prev) = self.rotated_refresh.insert(hash.clone(), record.clone()) {
@@ -6252,7 +6346,7 @@ impl SystemState {
         }
     }
 
-    /// Index (and trim) the tokens exchanged before `BoundedRotatedTokens`, once: every replica
+    /// Index (and trim) the tokens exchanged before `IndexedSessions`, once: every replica
     /// does it at the same entry (the first that prunes or exchanges past the mark), in the
     /// order of the map, so they end alike.
     fn index_rotated(&mut self) {

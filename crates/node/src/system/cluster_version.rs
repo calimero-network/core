@@ -367,7 +367,7 @@ pub enum Feature {
     /// latest `MAX_ROTATED_PER_SESSION`, indexed so a prune reads only what expired
     /// (`SystemState::note_rotated`): a rule apply reads from the logged version, which an
     /// earlier release would apply otherwise. No entry names it.
-    BoundedRotatedTokens,
+    IndexedSessions,
 }
 
 /// Every feature, oldest first.
@@ -450,7 +450,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::PipelinesOnly,
     Feature::HeldDeletedOrgs,
     Feature::PlacedSystemGroups,
-    Feature::BoundedRotatedTokens,
+    Feature::IndexedSessions,
 ];
 
 impl Feature {
@@ -536,7 +536,7 @@ impl Feature {
             Self::PipelinesOnly => "pipelinesOnly",
             Self::HeldDeletedOrgs => "heldDeletedOrgs",
             Self::PlacedSystemGroups => "placedSystemGroups",
-            Self::BoundedRotatedTokens => "boundedRotatedTokens",
+            Self::IndexedSessions => "indexedSessions",
         }
     }
 
@@ -544,7 +544,7 @@ impl Feature {
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
     /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention` and `RunScopedFiles` shape an
-    /// app's entry (and `BoundedRotatedTokens` is a rule apply reads), which the node writes by the logged version: no system entry names them.
+    /// app's entry (and `IndexedSessions` is a rule apply reads), which the node writes by the logged version: no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
         !matches!(
@@ -562,7 +562,7 @@ impl Feature {
                 | Self::FinalOutputsOnly
                 | Self::FileRetention
                 | Self::RunScopedFiles
-                | Self::BoundedRotatedTokens
+                | Self::IndexedSessions
         )
     }
 
@@ -646,7 +646,7 @@ impl Feature {
             | Self::FrontendConnect
             | Self::SecretStreams
             | Self::PipelinesOnly => "1.0.0-rc.40",
-            Self::HeldDeletedOrgs | Self::PlacedSystemGroups | Self::BoundedRotatedTokens => {
+            Self::HeldDeletedOrgs | Self::PlacedSystemGroups | Self::IndexedSessions => {
                 "1.0.0-rc.41"
             }
         }
@@ -1820,7 +1820,7 @@ mod tests {
             | Feature::FinalOutputsOnly
             | Feature::FileRetention
             | Feature::RunScopedFiles
-            | Feature::BoundedRotatedTokens => unreachable!("no system entry names {feature:?}"),
+            | Feature::IndexedSessions => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "args": { "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big" }

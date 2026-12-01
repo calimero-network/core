@@ -360,14 +360,21 @@ A refresh token younger than that mints a session from the system state at a rea
 older, unkeyed, not caught up or not held fresh, it goes through `UseRefresh` as above.
 Every active session then writes once per rotation, not once per `SESSION_TTL`.
 
-### Exchanged tokens kept for reuse detection
+### Session state, indexed
 
 Code: `SystemState::note_rotated`, `MAX_ROTATED_PER_SESSION` (8), `rotated_by_session`,
-`rotated_expiry`, `Feature::BoundedRotatedTokens`.
+`rotated_expiry`, `insert_refresh`, `remove_refresh`, `refresh_by_session`, `session_tokens`,
+`Feature::IndexedSessions`.
 
-An exchanged token's record stays in `rotated_refresh` until the token would have expired, so a
+**Live tokens.** Once the cluster version brings `indexedSessions`, `refresh_by_session` holds each
+session's live token hashes. Revoking a session (`RevokeSession`, a reused token, a removed
+passkey's sessions) removes its own tokens through it, and `RevokeSession`'s check that the session
+is the caller's reads only that session's tokens. Each was a pass over every live token of the
+group before: about 50 ms at 200,000 live tokens, 8 µs through the index (debug build).
+
+**Exchanged tokens.** An exchanged token's record stays in `rotated_refresh` until the token would have expired, so a
 second use of it is told from an unknown token and revokes its session (`RefreshReused`). Once the
-cluster version brings `boundedRotatedTokens`:
+cluster version brings `indexedSessions`:
 
 - **It keeps only what that judgement reads:** the account, the session, its expiry and its holder
   key. The passkey, package, origin, registration, signing key and opening time stay with the live
@@ -384,7 +391,9 @@ for 30 days: about 700 for one in steady use, on every replica of its group.
 Tests: `system::tests::a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads`,
 `a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry`,
 `tokens_exchanged_before_the_mark_are_indexed_and_trimmed_once_it_comes`,
-`reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown`.
+`reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown`,
+`the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own`,
+`live_tokens_issued_before_the_mark_are_indexed_once_it_comes`.
 
 ### Holder-bound refresh tokens
 

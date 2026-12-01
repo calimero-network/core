@@ -18615,11 +18615,11 @@ fn full_record(session: &str, expires_at: u64) -> crate::types::RefreshRecord {
     .unwrap()
 }
 
-/// A state on a cluster version that brings `BoundedRotatedTokens`.
+/// A state on a cluster version that brings `IndexedSessions`.
 fn bounded() -> SystemState {
     SystemState {
         cluster_version: Some(
-            super::cluster_version::Feature::BoundedRotatedTokens
+            super::cluster_version::Feature::IndexedSessions
                 .since()
                 .to_owned(),
         ),
@@ -18627,7 +18627,7 @@ fn bounded() -> SystemState {
     }
 }
 
-/// Once the cluster version brings `BoundedRotatedTokens`, a session keeps only its latest
+/// Once the cluster version brings `IndexedSessions`, a session keeps only its latest
 /// `MAX_ROTATED_PER_SESSION` exchanged tokens, each holding only what reuse detection reads.
 /// Before, a session refreshed every hour kept a whole record per exchange for the tokens'
 /// 30 days: about 700 for one in steady use, on every replica of its group.
@@ -18695,7 +18695,7 @@ fn a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry() {
     assert_eq!(s.rotated_expiry.keys().collect::<Vec<_>>(), [&200]);
 }
 
-/// Tokens exchanged before the cluster version brought `BoundedRotatedTokens` are kept whole and
+/// Tokens exchanged before the cluster version brought `IndexedSessions` are kept whole and
 /// unbounded, as before; the first prune past the mark indexes and trims them, the same on every
 /// replica.
 #[test]
@@ -18710,7 +18710,7 @@ fn tokens_exchanged_before_the_mark_are_indexed_and_trimmed_once_it_comes() {
     assert!(s.rotated_by_session.is_empty() && !s.rotated_indexed);
 
     s.cluster_version = Some(
-        super::cluster_version::Feature::BoundedRotatedTokens
+        super::cluster_version::Feature::IndexedSessions
             .since()
             .to_owned(),
     );
@@ -18735,7 +18735,7 @@ fn reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown() {
     use super::MAX_ROTATED_PER_SESSION;
     let mut m = SystemMachine::default();
     m.state.cluster_version = Some(
-        super::cluster_version::Feature::BoundedRotatedTokens
+        super::cluster_version::Feature::IndexedSessions
             .since()
             .to_owned(),
     );
@@ -18756,4 +18756,60 @@ fn reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown() {
     assert!(!m.state.revoked_sessions.contains("s1"));
     m.run_authorized(reuse("h05")).unwrap();
     assert!(m.state.revoked_sessions.contains("s1"));
+}
+
+/// The session index (`refresh_by_session`) holds exactly the live tokens of each session, through
+/// puts, removals and revocations, and revoking one session leaves every other session's tokens.
+#[test]
+fn the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own() {
+    let mut s = bounded();
+    for (hash, session) in [("a", "s1"), ("b", "s1"), ("c", "s2"), ("d", "s3")] {
+        s.insert_refresh(hash.into(), full_record(session, 9_999));
+    }
+    let gone = s.remove_refresh("b").unwrap();
+    assert_eq!(gone.session, "s1");
+    s.revoke_session("s2", 10);
+    let live: Vec<&String> = s.refresh.keys().collect();
+    assert_eq!(live, ["a", "d"]);
+    let index: Vec<(&String, Vec<&String>)> = s
+        .refresh_by_session
+        .iter()
+        .map(|(k, v)| (k, v.iter().collect()))
+        .collect();
+    assert_eq!(
+        index,
+        [
+            (&"s1".to_owned(), vec![&"a".to_owned()]),
+            (&"s3".to_owned(), vec![&"d".to_owned()])
+        ]
+    );
+    assert!(s.revoked_sessions.contains("s2"));
+    assert_eq!(s.session_tokens("s1").len(), 1);
+}
+
+/// Live tokens issued before the cluster version brought `IndexedSessions` are indexed by the
+/// first change past the mark, the same on every replica; below the mark nothing is indexed.
+#[test]
+fn live_tokens_issued_before_the_mark_are_indexed_once_it_comes() {
+    let mut s = SystemState::default();
+    for i in 0..6_u64 {
+        s.insert_refresh(format!("h{i}"), full_record(&format!("s{}", i % 2), 9_999));
+    }
+    assert!(s.refresh_by_session.is_empty() && !s.refresh_indexed);
+    s.cluster_version = Some(
+        super::cluster_version::Feature::IndexedSessions
+            .since()
+            .to_owned(),
+    );
+    let mut other = s.clone();
+    s.revoke_session("s0", 10);
+    other.revoke_session("s0", 10);
+    assert!(s.refresh_indexed);
+    assert_eq!(s.refresh.len(), 3);
+    assert!(s.refresh.values().all(|r| r.session == "s1"));
+    assert_eq!(s.refresh_by_session["s1"].len(), 3);
+    assert_eq!(
+        crate::stored::row(&s).unwrap(),
+        crate::stored::row(&other).unwrap()
+    );
 }
