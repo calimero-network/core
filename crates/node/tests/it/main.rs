@@ -61,6 +61,7 @@ mod package_origins;
 mod peer_tls;
 mod pipeline_runs;
 mod public_links;
+mod read_indexes;
 mod recovery;
 mod recovery_disk;
 mod refresh;

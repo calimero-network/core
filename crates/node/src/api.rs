@@ -1101,11 +1101,12 @@ async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal
         return api_key(node, token).await.map(Some);
     }
     let (claims, issuer) = signed_session(node, token).await?;
-    let (sys_index, _caught_up) = node.sys_fresh_index().await;
-    let issuer_release = session_issuer_serves(node, &claims, issuer)?;
     // A session's revocation is its session group's, judged at that group's
-    // read index.
-    let _caught_up = node.session_fresh(&claims.session).await;
+    // read index; root's round and the group's run together, as a refresh's do.
+    let ((sys_index, _sys_caught_up), _session_caught_up) =
+        futures_util::future::join(node.sys_fresh_index(), node.session_fresh(&claims.session))
+            .await;
+    let issuer_release = session_issuer_serves(node, &claims, issuer)?;
     // Root's too: a cluster founded again from its backups holds the sessions
     // revoked before it on root (`system::fold_sessions`).
     let revoked = |s: &SystemState| s.revoked_sessions.contains(&claims.session);
