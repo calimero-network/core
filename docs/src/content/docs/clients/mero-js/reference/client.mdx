@@ -86,7 +86,6 @@ The hand-written methods: each is more than one route, or a stream.
 | `addPasskey(newPasskey, approver)` → credential id | `POST auth/passkeys/add/begin`, `…/finish` |
 | `startAccountRecovery(code, passkey)`, `finishAccountRecovery(passkey, accountId?)` | `POST auth/recovery/begin`, `…/start`, `…/finish` |
 | `startRecovery(org, seed)` (the seed signs here) | `GET auth/me`, `POST orgs/{org}/recovery/start` |
-| `downloadBlob(app, id)`, `downloadBlobGranted(app, id, grant)` → bytes | `GET apps/{app}/blobs/{id}` |
 | `uploadFile(app, data)` → `FileInfo` | `POST apps/{app}/files`, or a session: `POST .../files/uploads`, `PUT .../uploads/{u}/parts/{k}`, `POST .../uploads/{u}/complete` |
 | `events(app, from?, signal?)`, `presenceStream(app, signal?)` → server-sent events | `GET apps/{app}/events`, `apps/{app}/presence/stream` |
 | `appsReportAll(org)`, `pendingApprovals(org?)` | `GET orgs/{org}/apps` or `auth/apps` (every page), `GET releases` |
@@ -127,12 +126,6 @@ Every generated method, by group (`?` marks an optional argument):
 | `abi({ app })` | `GET apps/{app}/abi` |
 | `access({ app, access })` | `POST apps/{app}/access` |
 | `attestation({ app, nonce })` | `GET apps/{app}/attestation` |
-| `blobDelete({ app, id })` | `DELETE apps/{app}/blobs/{id}` |
-| `blobDownload({ app, id, grant? })` | `GET apps/{app}/blobs/{id}` |
-| `blobInfo({ app, id })` | `GET apps/{app}/blobs/{id}/info` |
-| `blobList({ app })` | `GET apps/{app}/blobs` |
-| `blobRevoke({ app, id })` | `POST apps/{app}/blobs/{id}/revoke` |
-| `blobUpload({ app, sealed?, body, contentType? })` | `POST apps/{app}/blobs` |
 | `call({ app, method, args?, idempotencyKey? })` (retried on 503) | `POST apps/{app}/intents` |
 | `create({ name?, bundle?, package?, version?, service?, org?, access?, initArgs?, metadata?, deployment? })` | `POST apps` |
 | `delete({ app })` | `DELETE apps/{app}` |

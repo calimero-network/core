@@ -120,9 +120,7 @@ client.orgs.invite_create(org=org, role="member", teams=[team], ttl_secs=3600)
   the string (`consistency="stale"`) or the generated enum member.
 - **Raw bodies.** A route that takes bytes takes them as `body=`:
   `packages.bundle_put(body=wasm)`, `packages.upload(body=mpk)`,
-  `apps.files_upload(app=..., body=data)`. `apps.blob_upload` also takes
-  `content_type=`, the media type the blob is stored and served with
-  (default `application/octet-stream`).
+  `apps.files_upload(app=..., body=data)`.
 - **Open bodies.** A body that takes fields the document does not name takes
   them as further keyword arguments, by their JSON names. The current document
   has none: `POST /ops/quotas` lists every limit, so `quotas_set` takes each by
@@ -302,7 +300,6 @@ client.orgs.recovery_finish(org=org)            # approved with that account's p
 | --- | --- |
 | A bundle | `client.packages.bundle_put(body=wasm).hash_` |
 | A signed package | `client.packages.upload(body=mpk)`, or from the registry: `client.packages.install(package=..., version=...)` |
-| A blob | `client.apps.blob_upload(app=..., body=data, content_type="image/png")` |
 | A file, up to 16 MiB | `client.apps.files_upload(app=..., body=data)` |
 | A larger file | In parts, below |
 

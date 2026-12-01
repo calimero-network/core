@@ -67,7 +67,7 @@ the key helpers and the calls on any path (`get`, `post`, `post_confirmed`,
 | `app_storage(app)` | `client.apps.storage(...)` |
 | `approve_outbound(package, passkey, org, prefixes, replace)` | `client.orgs.outbound_approval(...)` (an account's own apps are their organization's) |
 | `approve_release(version, passkey, org)` | `client.orgs.release_approval(...)` (an account's own apps are their organization's) |
-| `blob_info(app, id)` | `client.apps.blob_info(...)` |
+| `blob_info(app, id)` | `client.apps.file_info(...)`: plain blobs are gone, files are an app's only bytes |
 | `call(app, method, args, idempotency_key)` | `client.apps.call(...)` |
 | `call_confirmed(app, method, args, passkey)` | `client.apps.call(...)` |
 | `cancel_account_recovery(passkey)` | `client.auth.account_recovery_cancel(...)` |
@@ -80,10 +80,10 @@ the key helpers and the calls on any path (`get`, `post`, `post_confirmed`,
 | `create_team(org, name, join, parent)` | `client.orgs.team_create(...)` |
 | `delete_alias(alias)` | `client.auth.alias_delete(...)` |
 | `delete_app(app)` | `client.apps.delete(...)` |
-| `delete_blob(app, id)` | `client.apps.blob_delete(...)` |
+| `delete_blob(app, id)` | Removed: a file has no delete; it goes once nothing refers to it |
 | `delete_org(org, passkey)` | `client.orgs.delete(...)` |
 | `delete_team(org, team, passkey)` | `client.orgs.team_delete(...)` |
-| `download_blob(app, id)` | `client.apps.blob_download(...)` |
+| `download_blob(app, id)` | `client.apps.exports_export(...)` for the segment list, then `client.apps.exports_segment(...)` per segment |
 | `finish_recovery(org, passkey)` | `client.orgs.recovery_finish(...)` |
 | `get_app(app)` | `client.apps.get(...)` |
 | `get_org(org)` | `client.orgs.get(...)` |
@@ -94,7 +94,7 @@ the key helpers and the calls on any path (`get`, `post`, `post_confirmed`,
 | `list_api_keys()` | `client.auth.apikey_list(...)` |
 | `list_app_teams(org)` | `client.orgs.app_team_list(...)` |
 | `list_apps()` | `client.apps.list(...)` |
-| `list_blobs(app)` | `client.apps.blob_list(...)` |
+| `list_blobs(app)` | `client.apps.files_list(...)` |
 | `list_package_origins(package)` | `client.packages.origins_list(...)` |
 | `me()` | `client.auth.me(...)` |
 | `move_app(app, to_org, passkey, bring_members)` | `client.apps.move(...)` |
@@ -150,7 +150,7 @@ the key helpers and the calls on any path (`get`, `post`, `post_confirmed`,
 | `upgrade_app(app, bundle, migrate, version, passkey, package, service)` | `client.apps.upgrade(...)` |
 | `upgrade_org(org, package, version, passkey, team, cascade, migrate)` | `client.orgs.upgrade(...)` |
 | `upgrade_run(org, run)` | `client.orgs.upgrade_status(...)` |
-| `upload_blob(app, data)` | `client.apps.blob_upload(...)` |
+| `upload_blob(app, data)` | `client.apps.files_upload(...)`, or an upload session (`client.apps.upload_begin(...)`) for a large one |
 | `upload_bundle(wasm)` | `client.packages.bundle_put(...)` |
 | `upload_package(mpk)` | `client.packages.upload(...)` |
 | `usage()` | `client.auth.usage(...)` |
@@ -173,7 +173,7 @@ an API key, then use the groups.
 | `list_contexts`, `get_context` | `client.apps.list()`, `client.apps.get(app=...)` |
 | `execute_function` | `client.apps.call(...)` (writes), `client.apps.view(...)` (reads) |
 | `update_context_application` | `client.apps.upgrade(...)` |
-| `upload_blob`, `download_blob` | `client.apps.blob_upload(...)`, `client.apps.blob_download(...)` (scoped to an app) |
+| `upload_blob`, `download_blob` | `client.apps.files_upload(...)`, `client.apps.exports_segment(...)` (scoped to an app) |
 | Namespaces | Organizations: `client.orgs.create`, `get`, `set_member`, `remove_member`, `capabilities`, `invite_create`, `invite_redeem` |
 | Groups | Teams: `client.orgs.team_create`, `team_get`, `team_update`, `team_delete`, `team_set_member`, `team_remove_member` |
 | `AuthMode`, `JwtToken`, the token cache | `sign_up` / `sign_in` with a passkey, `use_session`, `refresh`, or `use_api_key` (sessions are not cached on disk) |

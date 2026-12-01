@@ -112,8 +112,6 @@ export type AppInfo = ApiSchema<'AppEntry'>;
  */
 export type UpgradeRun = ApiSchema<'UpgradeRun'>;
 
-/** One of an app's blobs: `blobId` base58 (what apps print), `id` hex. */
-export type BlobInfo = ApiAnswer<'blob_info'>;
 
 /** A sealed file: `id` and `sha256` hex, `blobId` base58 (what apps print), `index` the log index that recorded it. */
 export type FileInfo = ApiAnswer<'file_info'>;
@@ -869,11 +867,6 @@ export class CalimeroClient {
 
   // ---------------------------------------------------------------- apps
 
-  /** One of `app`'s blobs, by id (base58 or hex). */
-  async downloadBlob(app: string, id: string): Promise<Uint8Array> {
-    return new Uint8Array(await (await this.apps.blobDownload({ app, id })).arrayBuffer());
-  }
-
   private get exportClient() {
     return { exportsExport: this.apps.exportsExport, request: this.transport.request.bind(this.transport) };
   }
@@ -926,16 +919,7 @@ export class CalimeroClient {
   }
 
   /**
-   * Download a component app's blob with a grant one of its runs handed out
-   * (`BlobRef::grant`, up to 24 h). No session needed: the grant is the
-   * permission. A bad or expired grant answers `NotFound`, as a missing blob.
-   */
-  async downloadBlobGranted(app: string, id: string, grant: string): Promise<Uint8Array> {
-    return new Uint8Array(await (await this.apps.blobDownload({ app, id, grant })).arrayBuffer());
-  }
-
-  /**
-   * Upload a sealed file for component app `app`; answers `{ id, blobId, size, sha256, index }`.
+   * Upload a file for component app `app`; answers `{ id, blobId, size, sha256, index }`.
    * Up to {@link FILE_PART_BYTES} it is one request, sent once (the node mints a new
    * file for each, so one that may have reached it is never repeated); a larger file
    * is a session of parts, each sent again after a dropped connection or a `503`.

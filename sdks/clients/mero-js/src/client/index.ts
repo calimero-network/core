@@ -63,7 +63,6 @@ export type {
   AppInfo,
   AppTeam,
   AppTeams,
-  BlobInfo,
   FileData,
   FileInfo,
   DeadLetter,

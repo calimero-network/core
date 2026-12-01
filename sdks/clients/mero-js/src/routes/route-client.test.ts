@@ -73,9 +73,9 @@ describe('the generated client over the sealed transport', () => {
 
   it('sends a raw body as it is, with its content type', async () => {
     const api = createRouteClient(transport());
-    node.answer = () => ({ status: 200, json: { blobId: 'b', id: 'ab', size: 3, index: 1 } });
+    node.answer = () => ({ status: 200, json: { blobId: 'b', id: 'ab', size: 3, sha256: 'cd', index: 1 } });
     const data = await unwrap(
-      api.POST('/apps/{app}/blobs', {
+      api.POST('/apps/{app}/files', {
         params: { path: { app: 'a-1' } },
         body: new Uint8Array([104, 105, 33]) as unknown as string,
         bodySerializer: (body: unknown) => body,
@@ -90,8 +90,8 @@ describe('the generated client over the sealed transport', () => {
   it('reads a download as bytes', async () => {
     const api = createRouteClient(transport());
     node.answer = () => ({ status: 200, bytes: new Uint8Array([1, 2, 3]), contentType: 'image/png' });
-    const { data, response } = await api.GET('/apps/{app}/blobs/{id}', {
-      params: { path: { app: 'a-1', id: 'ab' } },
+    const { data, response } = await api.GET('/apps/{app}/files/{id}/segments/{k}', {
+      params: { path: { app: 'a-1', id: 'ab', k: '0' } },
       parseAs: 'arrayBuffer',
     });
     expect(new Uint8Array(data as ArrayBuffer)).toEqual(new Uint8Array([1, 2, 3]));

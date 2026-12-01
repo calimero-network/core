@@ -280,18 +280,17 @@ def test_organizations_gate_apps(cluster, wasm):
     assert code(e.value) == "NOT_FOUND"
 
 
-def test_blobs_belong_to_their_app(cluster, wasm):
+def test_files_belong_to_their_app(cluster, wasm):
     alice, _pk = person(cluster, 0, "alice-blobs")
     bundle = alice.json.packages.bundle_put(body=wasm)["hash"]
     app = alice.json.apps.create(name="files", bundle=bundle)["appId"]
     other = alice.json.apps.create(name="other", bundle=bundle)["appId"]
     data = b"%PDF-1.7 " * 500
-    up = alice.json.apps.blob_upload(app=app, body=data)
+    up = alice.json.apps.files_upload(app=app, body=data)
     assert up["size"] == len(data)
-    assert alice.json.apps.blob_download(app=app, id=up["blobId"]) == data
-    assert alice.json.apps.blob_download(app=app, id=up["id"]) == data
+    assert alice.json.apps.exports_segment(app=app, id=up["id"], k="0") == data
     with pytest.raises(CloudError) as e:
-        alice.json.apps.blob_download(app=other, id=up["blobId"])
+        alice.json.apps.exports_segment(app=other, id=up["id"], k="0")
     assert code(e.value) == "NOT_FOUND"
 
 
