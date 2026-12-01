@@ -2126,6 +2126,11 @@ async fn internal_storage_answers_strongly_only_as_the_leader() {
     let mut f = start_with(Cluster::start_with(3, slow_raft).await).await;
     let leader = f.leader();
     let follower = (leader + 1) % 3;
+    // The follower must not have applied the upload when it is asked locally: its applies
+    // of the app's group are held across its restart, not left to the timing of its
+    // catching up.
+    let group = f.node(follower).hosted(&f.app).unwrap().id();
+    let dir = f.c.configs[follower].data_dir.clone();
     f.c.stop(follower).await;
     let up = f.clients[leader]
         .apps()
@@ -2134,6 +2139,7 @@ async fn internal_storage_answers_strongly_only_as_the_leader() {
         .map(wire)
         .unwrap();
     let id = hex_id(up["id"].as_str().unwrap());
+    calimero_log::testing::hold_apply(&dir, group);
     f.c.restart(follower, |_| {}).await;
     hosted_after_restart(&f, follower).await;
 
@@ -2161,6 +2167,7 @@ async fn internal_storage_answers_strongly_only_as_the_leader() {
         .await
         .unwrap();
     assert!(listed(&strong, &id), "{strong}");
+    calimero_log::testing::release_apply(&dir, group);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
