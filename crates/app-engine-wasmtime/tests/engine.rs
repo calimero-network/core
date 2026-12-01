@@ -17,7 +17,6 @@ use calimero_app_engine_wasmtime::{
 use calimero_app_host::{
     Budget, Caller, ComputeCtx, Directory, Engine, HostCore, Invocation, InvocationKind,
     MemoryFiles, OrgRole, Outcome, PrepareError, Prepared, Status, TrapKind, FILES_DISABLED,
-    NOT_A_RUN_OUTPUT,
 };
 use sha2::{Digest, Sha256};
 
@@ -279,8 +278,10 @@ fn an_older_wasi_patch_of_a_stubbed_interface_is_accepted() {
     assert_eq!(out.status, Status::Ok);
 }
 
+/// `calimero:app` 0.6 dropped what 0.5 had (`blobs`, `runs.publish`): a component built on 0.5
+/// is refused at install, and is rebuilt with the 0.6 SDK.
 #[test]
-fn a_component_built_against_0_5_0_still_links_and_runs() {
+fn a_component_built_on_0_5_is_refused() {
     let fx = fixture();
     let component = guest("legacy_050");
     let imports = calimero_app_build::imports_of(&component).unwrap();
@@ -288,19 +289,15 @@ fn a_component_built_against_0_5_0_still_links_and_runs() {
         imports.iter().any(|i| i == "calimero:app/storage@0.5.0"),
         "{imports:?}"
     );
+    let err = fx
+        .engine
+        .prepare("legacy", &component)
+        .err()
+        .expect("refused");
     assert!(
-        !imports.iter().any(|i| i.ends_with("@0.5.1")),
-        "{imports:?}"
+        matches!(&err, PrepareError::ForbiddenImport(i) if i.ends_with("@0.5.0")),
+        "{err:?}"
     );
-    let app = fx.engine.prepare("legacy", &component).expect("accepted");
-    let out = fx.engine.invoke(
-        &app,
-        host(InvocationKind::Call, "bump", b""),
-        Budget::call(),
-    );
-    assert_eq!(out.status, Status::Ok, "{:?}", out.status);
-    assert_eq!(out.result, 1u32.to_le_bytes());
-    assert_eq!(out.diff.len(), 1);
 }
 
 #[test]
@@ -346,46 +343,6 @@ fn creating_a_file_in_a_view_traps_host_denied() {
         "{:?}",
         out.status
     );
-}
-
-#[test]
-fn a_guest_publishes_a_run_output_in_a_call_and_is_denied_in_a_view() {
-    let fx = fixture();
-    let app = prepare(&fx, "files");
-    let files = MemoryFiles::default();
-    let output = files.insert(b"sealed output");
-    files.mark_output(&output);
-
-    let call = host(InvocationKind::Call, "publish", output.as_bytes())
-        .with_files(Arc::new(files.clone()));
-    let out = fx.engine.invoke(&app, call, Budget::call());
-    assert_eq!(out.status, Status::Ok, "{:?}", out.status);
-    let blob = hex::encode(Sha256::digest(b"sealed output"));
-    assert_eq!(out.result, blob.as_bytes());
-    assert_eq!(out.published.len(), 1);
-    assert_eq!(out.published[0].bytes, b"sealed output");
-
-    let view =
-        host(InvocationKind::View, "peek", output.as_bytes()).with_files(Arc::new(files.clone()));
-    let out = fx.engine.invoke(&app, view, Budget::view());
-    assert_eq!(
-        trap_kind(&out),
-        Some(TrapKind::HostDenied),
-        "{:?}",
-        out.status
-    );
-
-    let other = files.insert(b"uploaded");
-    let call = host(InvocationKind::Call, "publish", other.as_bytes()).with_files(Arc::new(files));
-    match fx.engine.invoke(&app, call, Budget::call()).status {
-        Status::AppError { code, message } => {
-            assert_eq!(
-                (code.as_str(), message.as_str()),
-                ("Files", NOT_A_RUN_OUTPUT)
-            );
-        }
-        other => panic!("{other:?}"),
-    }
 }
 
 #[test]
@@ -1154,7 +1111,7 @@ fn abi_of_reads_a_compute_components_abi_without_compiling_it() {
     assert_eq!(engine.compiles(), 1);
     assert_eq!(abi, prepared.abi);
 
-    let err = engine.abi_of(&guest("compute_publish")).unwrap_err();
+    let err = engine.abi_of(&guest("compute_runs")).unwrap_err();
     assert!(matches!(err, PrepareError::ForbiddenImport(_)), "{err:?}");
     let err = engine.abi_of(&guest("global_counter")).unwrap_err();
     assert!(
@@ -1168,9 +1125,9 @@ fn abi_of_reads_a_compute_components_abi_without_compiling_it() {
 }
 
 #[test]
-fn a_compute_component_that_imports_the_publish_call_is_refused_at_prepare() {
+fn a_compute_component_that_imports_runs_is_refused_at_prepare() {
     let err = compute_engine()
-        .prepare("publisher-hash", &guest("compute_publish"))
+        .prepare("starter-hash", &guest("compute_runs"))
         .err()
         .expect("a compute component importing runs");
     assert!(
@@ -1540,26 +1497,20 @@ fn a_compute_run_of_the_fixture_writes_its_input_xor_the_seeded_stream() {
     assert_eq!(a.result, format!("[\"{hash}\"]").into_bytes());
 }
 
-/// A compute component built before the newest `calimero:app` patch names the compute
-/// world at that older patch; a job node after the upgrade still runs it.
+/// A compute component built on `calimero:app` 0.5 names that world; a job node on 0.6 refuses
+/// it, as the replica engine refuses a 0.5 app.
 #[test]
-fn a_compute_abi_naming_an_older_patch_still_prepares() {
+fn a_compute_abi_naming_0_5_is_refused() {
     let older = serde_json::json!({
         "abiVersion": 1,
-        "world": "calimero:app/compute@0.5.1",
+        "world": "calimero:app/compute@0.5.9",
         "methods": {},
     });
     let job = calimero_app_build::with_abi(&guest("compute_probe"), &older).expect("patch");
-    if let Err(err) = compute_engine().prepare("older-job-hash", &job) {
-        panic!("a compute component naming calimero:app/compute@0.5.1: {err:?}");
-    }
-
-    let app = calimero_app_build::with_abi(&guest("probe"), &older).expect("patch");
-    let err = fixture()
-        .engine
-        .prepare("older-app-hash", &app)
+    let err = compute_engine()
+        .prepare("older-job-hash", &job)
         .err()
-        .expect("an app component whose ABI names an older compute world");
+        .expect("a compute component naming calimero:app/compute@0.5.9");
     assert!(matches!(err, PrepareError::BadAbi(_)), "{err:?}");
 }
 
@@ -1571,7 +1522,7 @@ fn each_engine_refuses_an_abi_of_the_other_world() {
     });
     let compute_abi = serde_json::json!({
         "abiVersion": 1,
-        "world": "calimero:app/compute@0.5.9",
+        "world": "calimero:app/compute@0.6.0",
         "methods": {},
     });
     let job = calimero_app_build::with_abi(&guest("compute_probe"), &plain).expect("patch");

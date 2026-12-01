@@ -1725,7 +1725,7 @@ async fn app_storage(
     Ok(Json(json!(AppStorage {
         keys: stats.keys,
         bytes: stats.bytes,
-        blobs: stats.blobs.len() as u64,
+        blobs: stats.files.len() as u64,
         blob_bytes: stats.blob_bytes,
         last_write_at: last_write.map(|ms| ms / 1000),
     })))

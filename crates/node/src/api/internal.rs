@@ -108,23 +108,6 @@ async fn caller_may_hold_app(
     caller_may_hold(node, caller, &app)
 }
 
-/// The apps hosted here whose state marks blob `hash`.
-fn hosted_holders(node: &Node, hash: &str) -> Vec<crate::types::AppRecord> {
-    let Some(raw) = hex::decode(hash)
-        .ok()
-        .and_then(|v| <[u8; 32]>::try_from(v).ok())
-    else {
-        return Vec::new();
-    };
-    let apps: Vec<crate::types::AppRecord> = node.sys(|s| s.apps.values().cloned().collect());
-    apps.into_iter()
-        .filter(|a| {
-            node.hosted(&a.app_id)
-                .is_some_and(|g| g.read_local(|m, _| m.holds_blob(&raw)))
-        })
-        .collect()
-}
-
 /// The apps hosted here whose sealed files list segment `hash`.
 fn hosted_segment_holders(node: &Node, hash: &str) -> Vec<crate::types::AppRecord> {
     let apps: Vec<crate::types::AppRecord> = node.sys(|s| s.apps.values().cloned().collect());
@@ -440,7 +423,7 @@ async fn internal_blob_put(
         return Err(ApiError::unavailable("blob puts are refused"));
     }
     node.disk()
-        .put_guarded_blob(&node.blob_guards, &body.hash, &wasm.0)
+        .put_blob(&body.hash, &wasm.0)
         .map_err(|e| ApiError::internal(&e.to_string()))?;
     #[cfg(feature = "testing")]
     if mode == crate::node::PeerBlobs::StoreThenFail {
@@ -459,17 +442,11 @@ async fn internal_blob_get(
     if !crate::job_wire::is_hash(&body.hash) {
         return Err(ApiError::bad_request("BAD_REQUEST", "not a blob hash"));
     }
-    // Code goes to any node of the cluster; an app's blob only to a node
-    // approved for an app hosted here that marks it.
+    // The blob store holds code (bundles, package releases), which goes to any node of the
+    // cluster; an app's bytes are files, served segment by segment (`internal/segment`).
+    let _caller = caller;
     if !node.is_code_blob(&body.hash) {
-        let allowed = hosted_holders(&node, &body.hash)
-            .iter()
-            .any(|app| caller_may_hold(&node, &caller, app).is_ok());
-        if !allowed {
-            return Err(ApiError::forbidden(
-                "the calling node's release is not approved for an app that holds this blob here",
-            ));
-        }
+        return Err(ApiError::forbidden("not a bundle or a package release"));
     }
     let wasm = node
         .engine
@@ -706,7 +683,6 @@ async fn internal_storage(
         "keys": stats.keys,
         "bytes": stats.bytes,
         "blobBytes": stats.blob_bytes,
-        "blobs": stats.blobs.iter().map(|(id, s)| (hex::encode(id), *s)).collect::<Vec<_>>(),
         "files": stats.files.iter().map(|(id, s, h)| (hex::encode(id), *s, hex::encode(h))).collect::<Vec<_>>(),
         "public": stats.public,
         "contentTypes": stats.content_types,
@@ -813,49 +789,13 @@ struct LastWriteBody {
     app: String,
 }
 
-/// Delete a blob's bytes here, at the request of the node that collected it.
-/// Code (a bundle, a package release) is never deleted this way.
-async fn internal_blob_delete(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    key: Option<Extension<calimero_sealed::PeerKey>>,
-    Json(body): Json<Value>,
-) -> ApiResult {
-    let _caller = peer(&node, &headers, key).await?;
-    let hash = body["hash"].as_str().unwrap_or_default().to_owned();
-    if !crate::job_wire::is_hash(&hash) {
-        return Err(ApiError::bad_request("BAD_REQUEST", "not a blob hash"));
-    }
-    let deletion = node.blob_guards.begin_deletion(&hash);
-    // The collecting node checked that no app holds it; this node asks the leaders again.
-    let raw = crate::job_wire::hash_bytes(&hash).map_err(|e| ApiError::internal(&e.to_string()))?;
-    if node.blob_in_use(&raw).await {
-        return Err(ApiError::forbidden("an app still holds that blob"));
-    }
-    #[cfg(feature = "testing")]
-    node.deletion_checkpoint().await;
-    if !node.is_code_blob(&hash) {
-        let deleted = node.disk().delete_blob(&deletion, &hash);
-        deleted
-            .ok_or_else(|| ApiError::conflict("the blob was stored again"))?
-            .map_err(|e| ApiError::internal(&e.to_string()))?;
-    }
-    Ok(Json(json!({})))
-}
-
 #[derive(Deserialize)]
 struct HeldBody {
     app: String,
     id: String,
     #[serde(default)]
     strong: bool,
-    /// Ask whether it is held as a sealed file, not whether it is held at all.
-    #[serde(default)]
-    file: bool,
-    /// Count bytes an entry stored here and has not committed yet as held (strong reads only).
-    #[serde(default)]
-    pinned: bool,
-    /// Answer a sealed file's size and seal too (`record`).
+    /// Answer the file's size and seal too (`record`).
     #[serde(default)]
     record: bool,
 }
@@ -874,13 +814,6 @@ async fn internal_blob_held(
         .hosted(&app.app_id)
         .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
     // `strong`: answered only by the app's leader, after it confirmed it leads.
-    let asks = |m: &AppMachine| {
-        if body.file {
-            m.is_sealed_file(&raw)
-        } else {
-            m.holds_blob(&raw) || (body.pinned && node.blob_guards.is_pinned(&body.id))
-        }
-    };
     let read = |m: &AppMachine| {
         let record = if body.record {
             m.file_record(&raw)
@@ -888,67 +821,20 @@ async fn internal_blob_held(
             None
         };
         let grants_off = m.state.component.blobs.grants_off();
-        (asks(m), m.blob_standing(&raw), (record, grants_off))
+        (m.holds_blob(&raw), (record, grants_off))
     };
-    let (held, standing, (record, grants_off)) = if body.strong {
+    let (held, (record, grants_off)) = if body.strong {
         g.read_strong(|m, _| read(m))
             .await
             .map_err(|e| ApiError::unavailable(&e.to_string()))?
     } else {
         g.read_local(|m, _| read(m))
     };
-    let (published, epoch) = standing.unwrap_or_default();
-    let mut answer = json!({ "held": held, "published": published, "epoch": epoch });
+    let mut answer = json!({ "held": held });
     if let Some((size, seal)) = record {
         answer["record"] = json!({ "size": size, "seal": seal, "grantsOff": grants_off });
     }
     Ok(Json(answer))
-}
-
-/// Pins ids on this node, the app's leader, for a peer that is about to store their bytes
-/// (`ids`), or releases such a pin (`release`).
-#[derive(Deserialize)]
-struct PinBody {
-    #[serde(default)]
-    app: String,
-    #[serde(default)]
-    ids: Vec<String>,
-    release: Option<u64>,
-}
-
-async fn internal_blob_pin(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    key: Option<Extension<calimero_sealed::PeerKey>>,
-    Json(body): Json<PinBody>,
-) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
-    let app = node.app(&body.app).await?;
-    caller_may_hold(&node, &caller, &app)?;
-    if let Some(token) = body.release {
-        node.blob_guards.release_lease(&app.app_id, token);
-        return Ok(Json(json!({})));
-    }
-    if body.ids.is_empty() || body.ids.len() > MAX_LEASE_IDS {
-        return Err(ApiError::bad_request(
-            "BAD_REQUEST",
-            "a pin names 1 to 16 blobs",
-        ));
-    }
-    for id in &body.ids {
-        parse_blob_id(id)?;
-    }
-    let g = node
-        .hosted(&app.app_id)
-        .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
-    g.read_strong(|_, _| ())
-        .await
-        .map_err(|e| ApiError::unavailable(&e.to_string()))?;
-    let token = node
-        .blob_guards
-        .lease(&app.app_id, body.ids)
-        .ok_or_else(|| ApiError::new(429, "TOO_MANY_PINS", "too many blob pins are open"))?;
-    Ok(Json(json!({ "token": token })))
 }
 
 /// The system leader's applied index, once it confirmed it leads.
@@ -1181,8 +1067,6 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         )
         .route("/internal/blob/get", post(internal_blob_get))
         .route("/internal/blob/held", post(internal_blob_held))
-        .route("/internal/blob/delete", post(internal_blob_delete))
-        .route("/internal/blob/pin", post(internal_blob_pin))
         .route("/internal/storage", post(internal_storage))
         .route("/internal/usage", post(internal_usage))
         .route("/internal/usage/today", post(internal_usage_today))

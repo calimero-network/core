@@ -127,7 +127,7 @@ impl Node {
             let seal = <[u8; 32]>::try_from(hex::decode(&input.id)?)
                 .ok()
                 .and_then(|id| blobs.get(&id))
-                .and_then(|record| record.file.as_ref())
+                .map(|record| &record.file)
                 .ok_or_else(|| eyre::eyre!("input {} is no longer a file", input.id))?;
             inputs.push(RunInput {
                 id: input.id.clone(),

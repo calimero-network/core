@@ -83,7 +83,7 @@ pub fn segments_of_row(row: &calimero_log::PortableRow) -> EyreResult<Vec<String
         {
             let record = serde_json::from_slice::<BlobRecord>(value)
                 .map_err(|e| eyre::eyre!("blob record {} does not read: {e}", hex::encode(key)))?;
-            Ok(record.file.map(|f| f.segments).unwrap_or_default())
+            Ok(record.file.segments)
         }
         _ => Ok(Vec::new()),
     }
@@ -260,8 +260,7 @@ impl Node {
                     .blobs
                     .records
                     .values()
-                    .filter_map(|r| r.file.as_ref())
-                    .flat_map(|f| f.segments.clone())
+                    .flat_map(|r| r.file.segments.clone())
                     .collect()
             });
             let file_key = crate::backup::file_key(&self.cluster_key, &app_id);

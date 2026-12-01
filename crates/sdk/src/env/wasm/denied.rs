@@ -60,14 +60,6 @@ pub fn emit(_name: &str, _data: Vec<u8>, _audience: Audience) -> Result<()> {
     denied()
 }
 
-pub fn blob_info(_id: &str) -> Option<crate::BlobInfo> {
-    denied()
-}
-
-pub fn blob_grant(_id: &str, _ttl_seconds: u32) -> String {
-    denied()
-}
-
 pub fn search_query(
     _table: &str,
     _text: &str,

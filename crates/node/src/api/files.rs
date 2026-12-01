@@ -1,11 +1,10 @@
-//! The API's routes for blobs, files and resumable uploads.
+//! The API's routes for files and resumable uploads: an app's only bytes.
 
 #[allow(
     clippy::wildcard_imports,
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::*;
-use crate::system::cluster_version::Feature::MeteredBlobs;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -60,26 +59,12 @@ pub(super) struct FileView {
     content_type: Option<String>,
 }
 
-/// A blob stored, and the index of the app's log entry that holds it.
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct BlobStored {
-    #[serde(flatten)]
-    blob: BlobView,
-    index: u64,
-}
-
 /// A file stored, and the index of the app's log entry that holds it.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct FileStored {
     #[serde(flatten)]
     file: FileView,
     index: u64,
-}
-
-/// `GET /apps/{app}/blobs`.
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct BlobList {
-    blobs: Vec<BlobView>,
 }
 
 /// `GET /apps/{app}/files`.
@@ -94,267 +79,18 @@ pub(super) struct Logged {
     pub(super) index: u64,
 }
 
-/// Refuses `raw` when it is one of the component `app`'s files: only its code reads
-/// those, so no route serves, replaces or deletes one.
-async fn refuse_sealed_file(
-    node: &Node,
-    app: &crate::types::AppRecord,
-    raw: &[u8; 32],
-) -> Result<(), ApiError> {
-    if app.executor != crate::types::Executor::Component {
-        return Ok(());
-    }
-    match node.file_held_strong(app, raw).await {
-        Some(false) => Ok(()),
-        Some(true) => Err(ApiError::new(
-            409,
-            "NOT_SUPPORTED",
-            "a sealed file is read only by the app's code",
-        )),
-        None => Err(ApiError::unavailable("the app's leader did not answer")),
-    }
-}
-
-#[derive(Deserialize)]
-pub(super) struct BlobUploadQuery {
-    /// Files have their own route; an old client's `?sealed=` is refused, not ignored.
-    sealed: Option<bool>,
-}
-
-/// Upload a blob for an app: the body is its bytes. Anyone who may call the
-/// app may add one; its runs then open it by id.
-async fn blob_upload(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path(app_id): Path<String>,
-    Query(q): Query<BlobUploadQuery>,
-    body: axum::body::Bytes,
-) -> ApiResult<Json<BlobStored>> {
-    if q.sealed.is_some() {
-        return Err(ApiError::bad_request(
-            "USE_FILES_API",
-            &format!("upload files to /apps/{app_id}/files"),
-        ));
-    }
-    let app_id = node.canonical_app_id(&app_id);
-    let app = node.app(&app_id).await?;
-    let p = gate(&node, &headers, &app, "__blob", true).await?;
-    if p.caller.account().is_none() {
-        return Err(ApiError::unauthenticated("sign in to upload"));
-    }
-    refuse_pipeline_key(&p)?;
-    let size = body.len() as u64;
-    if app.executor == crate::types::Executor::Component {
-        refuse_full_app(&node, &app, size).await?;
-    }
-    // A component records the upload's content type.
-    let mime = blob_mime(&headers)?;
-    // The bytes of a file would claim its id.
-    refuse_sealed_file(&node, &app, &sha256(&body)).await?;
-    // Charged to the app's payer before any byte is stored, once every node keeps the charge
-    // with the blob's record; below that version an upload is not charged.
-    let metered = node.require_features(&[MeteredBlobs]).await.is_ok();
-    if metered {
-        node.count_file_bytes(&app_id, i64::try_from(size).unwrap_or(i64::MAX))
-            .await?;
-    }
-    let pin = node
-        .pin_on_leader(&app, vec![hex::encode(sha256(&body))])
-        .await?;
-    let stored = async {
-        let id = node.store_blob(&body, Some(&app_id)).await?;
-        let a = node
-            .call(&CallRequest {
-                // The gate's round covers the leader's checks (`Node::sys_fresh_from`).
-                sys_index: p.sys_index,
-                ..CallRequest::host(
-                    app_id.clone(),
-                    "__blob",
-                    json!({ "id": id, "size": size, "mime": mime, "metered": metered }),
-                    p.caller,
-                )
-            })
-            .await?;
-        Ok::<_, ApiError>((id, a))
-    }
-    .await;
-    node.unpin_on_leader(pin).await;
-    // The record keeps the charge only when it took it: a refused upload, or bytes the app
-    // already held charged, give it back.
-    let kept = stored
-        .as_ref()
-        .is_ok_and(|(_, a)| a.result["metered"] == json!(true));
-    if metered && !kept {
-        node.refund_files(&app_id, size).await;
-    }
-    let (id, a) = stored?;
-    let raw = parse_blob_id(&id)?;
-    Ok(Json(BlobStored {
-        blob: blob_json(&raw, size),
-        index: a.index,
-    }))
-}
-
-/// A component holds a bounded number of blobs and files (`MAX_COMPONENT_BLOBS`), and plain
-/// blobs of at most `MAX_APP_BLOB_BYTES` in all, `size` more included.
-async fn refuse_full_app(
-    node: &Node,
-    app: &crate::types::AppRecord,
-    size: u64,
-) -> Result<(), ApiError> {
-    use crate::component::blobs::{MAX_APP_BLOB_BYTES, MAX_COMPONENT_BLOBS};
+/// A component holds a bounded number of files (`MAX_COMPONENT_BLOBS`).
+async fn refuse_full_app(node: &Node, app: &crate::types::AppRecord) -> Result<(), ApiError> {
+    use crate::component::blobs::MAX_COMPONENT_BLOBS;
     let stats = node.storage_stats(app).await?;
-    if stats.blobs.len() + stats.files.len() >= MAX_COMPONENT_BLOBS {
+    if stats.files.len() >= MAX_COMPONENT_BLOBS {
         return Err(ApiError::new(
             429,
             "QUOTA_EXCEEDED",
-            "the app holds as many blobs as it may",
-        ));
-    }
-    let held: u64 = stats.blobs.iter().map(|(_, size)| size).sum();
-    if held.saturating_add(size) > MAX_APP_BLOB_BYTES {
-        return Err(ApiError::new(
-            429,
-            "QUOTA_EXCEEDED",
-            "the app holds as many blob bytes as it may",
+            "the app holds as many files as it may",
         ));
     }
     Ok(())
-}
-
-/// A blob's content type as the uploader gave it (`Content-Type`, default
-/// `application/octet-stream`): printable ASCII, at most `MAX_BLOB_MIME_BYTES`.
-fn blob_mime(headers: &HeaderMap) -> Result<String, ApiError> {
-    let Some(v) = headers.get(axum::http::header::CONTENT_TYPE) else {
-        return Ok("application/octet-stream".to_owned());
-    };
-    let mime = v.to_str().unwrap_or_default();
-    if mime.is_empty()
-        || mime.len() > crate::component::blobs::MAX_BLOB_MIME_BYTES
-        || !mime.bytes().all(|b| b == b' ' || b.is_ascii_graphic())
-    {
-        return Err(ApiError::bad_request(
-            "BAD_REQUEST",
-            "unusable content type",
-        ));
-    }
-    Ok(mime.to_owned())
-}
-
-/// `?grant=` on a download: a component's run handed it out.
-#[derive(Deserialize)]
-pub(super) struct BlobGrant {
-    grant: Option<String>,
-}
-
-/// Download one of an app's blobs: as one who reaches the app, or, for a component, with a
-/// grant one of its runs handed out (no session needed).
-async fn blob_download(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path((app_id, id)): Path<(String, String)>,
-    Query(q): Query<BlobGrant>,
-) -> Result<Response, ApiError> {
-    let app_id = node.canonical_app_id(&app_id);
-    let app = node.app(&app_id).await?;
-    let raw = parse_blob_id(&id)?;
-    let component = app.executor == crate::types::Executor::Component;
-    // A bad or expired grant answers as a missing blob: it proves nothing.
-    let granted = match q.grant.as_deref() {
-        Some(grant) => Some(
-            component
-                .then(|| {
-                    crate::component::blobs::grant_epoch(
-                        &node.blob_grant_key(),
-                        &app.app_id,
-                        &raw,
-                        grant,
-                        node.app_clock().now_ms(),
-                    )
-                })
-                .flatten()
-                .ok_or_else(|| ApiError::not_found("no such blob in this app"))?,
-        ),
-        None => {
-            let p = gate(&node, &headers, &app, "__blob", false).await?;
-            reach_file(&node, &app, &p, &raw).await?;
-            None
-        }
-    };
-    refuse_sealed_file(&node, &app, &raw).await?;
-    // The app's leader decides: a replica that has not applied a delete or a revoke yet
-    // still serves the blob and its old grants.
-    let (published, epoch) = match node.blob_standing_strong(&app, &raw).await {
-        Some(Some(standing)) => standing,
-        Some(None) => return Err(ApiError::not_found("no such blob in this app")),
-        None => return Err(ApiError::unavailable("the app's leader did not answer")),
-    };
-    // A published blob is served only through a grant made since its last revoke.
-    if granted.is_some_and(|made| made != epoch) || (published && granted.is_none()) {
-        return Err(ApiError::not_found("no such blob in this app"));
-    }
-    let hex_id = hex::encode(raw);
-    let bytes = match node
-        .engine
-        .get_blob(&hex_id)
-        .map_err(|e| ApiError::internal(&e.to_string()))?
-    {
-        Some(b) => b,
-        None => node.fetch_blob(&hex_id).await?,
-    };
-    let mime = if component {
-        node.blob_mime(&app, &raw)
-            .unwrap_or_else(|| "application/octet-stream".to_owned())
-    } else {
-        "application/octet-stream".to_owned()
-    };
-    Ok(([(axum::http::header::CONTENT_TYPE, mime)], bytes).into_response())
-}
-
-/// The app's blobs.
-async fn blob_list(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path(app_id): Path<String>,
-) -> ApiResult<Json<BlobList>> {
-    let app_id = node.canonical_app_id(&app_id);
-    let app = node.app(&app_id).await?;
-    let p = gate(&node, &headers, &app, "__blob", false).await?;
-    let held = key_files(&node, &app, &p).await?;
-    let stats = node.storage_stats_strong(&app).await?;
-    let blobs = (stats.blobs.iter())
-        .filter(|(id, _)| held.as_ref().is_none_or(|h| h.contains(id)))
-        .map(|(id, size)| blob_json(id, *size))
-        .collect();
-    Ok(Json(BlobList { blobs }))
-}
-
-/// One blob's size; 404 if the app has no such blob.
-async fn blob_info(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path((app_id, id)): Path<(String, String)>,
-) -> ApiResult<Json<BlobView>> {
-    let app_id = node.canonical_app_id(&app_id);
-    let app = node.app(&app_id).await?;
-    let p = gate(&node, &headers, &app, "__blob", false).await?;
-    let raw = parse_blob_id(&id)?;
-    reach_file(&node, &app, &p, &raw).await?;
-    let stats = node.storage_stats_strong(&app).await?;
-    if stats.files.iter().any(|(f, ..)| *f == raw) {
-        return Err(ApiError::new(
-            409,
-            "NOT_SUPPORTED",
-            "a sealed file is read only by the app's code",
-        ));
-    }
-    let size = stats
-        .blobs
-        .iter()
-        .find(|(b, _)| *b == raw)
-        .map(|(_, s)| *s)
-        .ok_or_else(|| ApiError::not_found("no such blob in this app"))?;
-    Ok(Json(blob_json(&raw, size)))
 }
 
 /// The app and uploader name of a files route ([`Principal::uploader`]): a component app, and an
@@ -487,12 +223,10 @@ fn note_reach(app: &crate::types::AppRecord, p: &Principal, raw: &[u8; 32]) {
     let _prev = table.insert((app.app_id.clone(), k.key_id.clone(), *raw), Instant::now());
 }
 
-/// `403` for a pipeline key: it deletes and revokes nothing, and uploads no plain blob.
+/// `403` for a pipeline key, on a route it may not take.
 pub(super) fn refuse_pipeline_key(p: &Principal) -> Result<(), ApiError> {
     if p.pipeline_key() {
-        return Err(ApiError::forbidden(
-            "a pipeline key does not delete or revoke files",
-        ));
+        return Err(ApiError::forbidden("a pipeline key may not do this"));
     }
     Ok(())
 }
@@ -515,7 +249,7 @@ fn uploaded_json(up: &crate::node::Uploaded) -> Result<FileStored, ApiError> {
     })
 }
 
-/// Upload a file of up to one part (16 MiB): the body is its bytes, sealed under a key of its own.
+/// Upload a file of up to one part (16 MiB): the body is its bytes.
 async fn files_upload(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -523,7 +257,7 @@ async fn files_upload(
     body: axum::body::Bytes,
 ) -> ApiResult<Json<FileStored>> {
     let (app, account) = files_gate(&node, &headers, &app_id, true).await?;
-    refuse_full_app(&node, &app, 0).await?;
+    refuse_full_app(&node, &app).await?;
     let named = (headers.get(axum::http::header::CONTENT_TYPE))
         .map(|v| v.to_str().map_err(|_| bad_content_type()))
         .transpose()?;
@@ -599,7 +333,7 @@ async fn upload_begin(
     Json(body): Json<BeginUpload>,
 ) -> ApiResult {
     let (app, account) = files_gate(&node, &headers, &app_id, true).await?;
-    refuse_full_app(&node, &app, 0).await?;
+    refuse_full_app(&node, &app).await?;
     let content_type = content_type_of(body.content_type.as_deref())?;
     let op = crate::node::UploadOp::Begin {
         size: body.size,
@@ -662,88 +396,9 @@ async fn upload_abort(
     Ok(Json(node.upload_op(&app, &account, op).await?))
 }
 
-/// Delete one of the app's blobs: its owner's or an org admin's. The app
-/// forgets it at once; the bytes leave every node unless another app marks
-/// the same content.
-async fn blob_delete(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path((app_id, id)): Path<(String, String)>,
-) -> ApiResult<Json<Logged>> {
-    let app_id = node.canonical_app_id(&app_id);
-    let app = node.app(&app_id).await?;
-    let p = gate(&node, &headers, &app, "__blob", true).await?;
-    refuse_pipeline_key(&p)?;
-    if !manages_app(&node, &app, p.caller.account()) {
-        return Err(ApiError::forbidden(
-            "only the app's owner or an org admin deletes its blobs",
-        ));
-    }
-    let raw = parse_blob_id(&id)?;
-    refuse_sealed_file(&node, &app, &raw).await?;
-    if !node.blob_held(&app, &raw).await? {
-        return Err(ApiError::not_found("no such blob in this app"));
-    }
-    let a = node
-        .call(&CallRequest {
-            // The gate's round covers the leader's checks (`Node::sys_fresh_from`).
-            sys_index: p.sys_index,
-            ..CallRequest::host(
-                app_id,
-                "__blob_forget",
-                json!({ "id": hex::encode(raw) }),
-                p.caller,
-            )
-        })
-        .await?;
-    node.collect_blob(&raw).await;
-    Ok(Json(Logged { index: a.index }))
-}
-
-/// Revoke the grants made so far for one of the app's published blobs: its owner's or an org
-/// admin's. A grant made after this one holds.
-async fn blob_revoke(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path((app_id, id)): Path<(String, String)>,
-) -> ApiResult<Json<Logged>> {
-    let app_id = node.canonical_app_id(&app_id);
-    let app = node.app(&app_id).await?;
-    let p = gate(&node, &headers, &app, "__blob", true).await?;
-    refuse_pipeline_key(&p)?;
-    if !manages_app(&node, &app, p.caller.account()) {
-        return Err(ApiError::forbidden(
-            "only the app's owner or an org admin revokes grants",
-        ));
-    }
-    let raw = parse_blob_id(&id)?;
-    let a = node
-        .call(&CallRequest {
-            sys_index: p.sys_index,
-            ..CallRequest::host(
-                app_id,
-                "__blob_revoke",
-                json!({ "id": hex::encode(raw) }),
-                p.caller,
-            )
-        })
-        .await?;
-    if a.status != Status::Ok {
-        return Err(ApiError::not_found("no such published blob in this app"));
-    }
-    Ok(Json(Logged { index: a.index }))
-}
-
 /// This area's routes, merged into [`super::router`].
 pub(super) fn routes() -> Router<Arc<Node>> {
     Router::new()
-        .route("/apps/{app}/blobs", post(blob_upload).get(blob_list))
-        .route(
-            "/apps/{app}/blobs/{id}",
-            get(blob_download).delete(blob_delete),
-        )
-        .route("/apps/{app}/blobs/{id}/info", get(blob_info))
-        .route("/apps/{app}/blobs/{id}/revoke", post(blob_revoke))
         .route("/apps/{app}/files", post(files_upload).get(files_list))
         .route("/apps/{app}/files/uploads", post(upload_begin))
         .route(

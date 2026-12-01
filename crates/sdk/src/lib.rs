@@ -82,7 +82,7 @@ macro_rules! __calimero_compute_only {
 
 pub use abi::AbiType;
 pub use action::{ActionCtx, Request, Response};
-pub use blob::{BlobInfo, BlobRef};
+pub use blob::BlobRef;
 pub use collections::{
     CborSha256, Cell, ContentHash, Counter, Frozen, List, Mark, PerUser, RichText, Set, Span, Text,
     UnorderedMap, Vector,

@@ -17,10 +17,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use calimero_app_engine_wasmtime::WasmtimeEngine;
 use calimero_app_host::SearchMode as HostSearchMode;
 use calimero_app_host::{
-    blob_refs, stored_key as host_key, Audience as HostAudience, BlobHost, BlobInfo, Budget,
-    Caller as HostCaller, Engine, HostCore, Invocation, InvocationKind, MemoryFiles, MethodKind,
-    OrgRole, Outcome, Prepared, SearchHit as HostHit, SearchHost, SearchPage, SearchQuery, Status,
-    TimerCtx, Usage,
+    blob_refs, stored_key as host_key, Audience as HostAudience, Budget, Caller as HostCaller,
+    Engine, HostCore, Invocation, InvocationKind, MemoryFiles, MethodKind, OrgRole, Outcome,
+    Prepared, SearchHit as HostHit, SearchHost, SearchPage, SearchQuery, Status, TimerCtx, Usage,
 };
 use calimero_app_host::{entry_bytes, EntryIds, EntryOf, ENTRY_TOO_LARGE, MAX_ENTRY_BYTES};
 use calimero_app_host::{ActionHost, ActionStart, HttpHost};
@@ -38,19 +37,6 @@ pub use release::release_component;
 pub use scenario::{run_migration, run_scenario};
 
 use directory::HarnessDir;
-
-/// The harness's blobs: what `upload_blob` recorded; a grant is `"<id>.<expires_ms>"`.
-struct HarnessBlobs(BTreeMap<[u8; 32], BlobInfo>);
-
-impl BlobHost for HarnessBlobs {
-    fn info(&self, id: &[u8; 32]) -> Option<BlobInfo> {
-        self.0.get(id).cloned()
-    }
-
-    fn grant(&self, id: &[u8; 32], expires_ms: u64) -> String {
-        format!("{}.{expires_ms}", hex32(id))
-    }
-}
 
 /// The harness's search: the node's own index (`calimero-search`), built
 /// from the run's state the first time a view queries a table, with the node's documents
@@ -186,7 +172,6 @@ fn entry_checked(
         xcalls: Vec::new(),
         actions: Vec::new(),
         new_files: Vec::new(),
-        published: Vec::new(),
         compute_starts: Vec::new(),
         compute_cancels: Vec::new(),
         ..out
@@ -249,7 +234,6 @@ pub struct TestApp {
     last_tick: BTreeMap<String, u64>,
     events: Vec<Logged>,
     usage: Usage,
-    blobs: BTreeMap<[u8; 32], BlobInfo>,
     outbox: Vec<SentXcall>,
     /// Actions logged runs started, with their caller, not run yet.
     started: Vec<(HostCaller, ActionStart)>,
@@ -534,7 +518,6 @@ impl TestApp {
             last_tick: BTreeMap::new(),
             events: Vec::new(),
             usage: Usage::default(),
-            blobs: BTreeMap::new(),
             outbox: Vec::new(),
             started: Vec::new(),
             forwarding: None,
@@ -723,22 +706,6 @@ impl TestApp {
             e.frozen = Some(reached.collect());
         }
         self.org.remove(account);
-    }
-
-    /// Uploads a blob as a client would (`POST /apps/{app}/blobs`): the app holds it from
-    /// now on and runs may refer to it. Returns its id (64 lowercase hex digits).
-    pub fn upload_blob(&mut self, bytes: &[u8], mime: &str) -> String {
-        use sha2::Digest as _;
-        let sha: [u8; 32] = sha2::Sha256::digest(bytes).into();
-        let _prev = self.blobs.insert(
-            sha,
-            BlobInfo {
-                size: bytes.len() as u64,
-                sha256: sha.to_vec(),
-                mime: mime.to_owned(),
-            },
-        );
-        hex32(&sha)
     }
 
     /// How many stored values refer to blob `id` (hex): what the node's retention counts.
@@ -954,7 +921,6 @@ impl TestApp {
             last_tick: BTreeMap::new(),
             events: Vec::new(),
             usage: Usage::default(),
-            blobs: BTreeMap::new(),
             outbox: Vec::new(),
             started: Vec::new(),
             forwarding: None,
@@ -983,15 +949,6 @@ impl TestApp {
     #[must_use]
     pub fn add_file_by(&self, bytes: &[u8], uploader: &str) -> BlobRef {
         BlobRef::parse(&self.files.insert_by(bytes, uploader)).expect("a file id is a blob id")
-    }
-
-    /// Puts a file in the store as the output of a done compute run: the only kind of file
-    /// `compute::publish` accepts.
-    #[must_use]
-    pub fn add_run_output(&self, bytes: &[u8]) -> BlobRef {
-        let id = self.add_file(bytes);
-        self.files.mark_output(&id.id());
-        id
     }
 
     /// Plays a release whose manifest declares `files.grants = "export"`: from then on
@@ -1135,7 +1092,6 @@ impl TestApp {
         // SAFETY: the harness builds timer slots exactly for timer invocations, and a
         // via only for a person's delivery.
         .expect("harness builds valid invocations")
-        .with_blobs(Arc::new(HarnessBlobs(self.blobs.clone())))
         .with_search(search)
         .with_xcall_host(Arc::new(HarnessApps::new(self.apps.clone(), forward.clone())))
         .with_http(Arc::new(HarnessHttp(self.http.clone())))
@@ -1221,9 +1177,6 @@ impl TestApp {
                         } else {
                             let _had = self.public_requests.remove(&change.id);
                         }
-                    }
-                    for p in &out.published {
-                        let _id = self.upload_blob(&p.bytes, "");
                     }
                     for w in out.diff {
                         match w.value {

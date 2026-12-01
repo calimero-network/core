@@ -9,7 +9,7 @@ wit_bindgen::generate!({
     generate_all,
 });
 
-const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@0.5.6","methods":{"noop":{"kind":"call"},"sort":{"kind":"call"},"sieve":{"kind":"call"},"matmul":{"kind":"call"}}}"#;
+const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@0.6.0","methods":{"noop":{"kind":"call"},"sort":{"kind":"call"},"sieve":{"kind":"call"},"matmul":{"kind":"call"}}}"#;
 
 #[link_section = "calimero:abi"]
 #[used]

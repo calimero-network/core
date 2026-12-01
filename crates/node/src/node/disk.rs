@@ -21,7 +21,6 @@
 use calimero_log::Engine;
 use serde::Serialize;
 
-use super::blob_guards::{BlobGuards, Deletion};
 use super::{off_workers, Node};
 
 /// The store's writes, each off the async workers ([`off_workers`]).
@@ -33,25 +32,9 @@ impl<'a> Disk<'a> {
         Self(engine)
     }
 
-    /// Store code or a blob no deletion races (a bundle, a package release, a blob fetched
-    /// from a peer).
+    /// Store code: a bundle or a package release, here or fetched from a peer.
     pub(crate) fn put_blob(self, id: &str, bytes: &[u8]) -> eyre::Result<()> {
         off_workers(|| self.0.put_blob(id, bytes))
-    }
-
-    /// Store a blob a deletion of the same id may race ([`BlobGuards::put`]).
-    pub(crate) fn put_guarded_blob(
-        self,
-        guards: &BlobGuards,
-        id: &str,
-        bytes: &[u8],
-    ) -> eyre::Result<()> {
-        off_workers(|| guards.put(id, || self.0.put_blob(id, bytes)))
-    }
-
-    /// Delete blob `id` for `deletion`, unless a put of it landed since ([`Deletion::delete`]).
-    pub(crate) fn delete_blob(self, deletion: &Deletion, id: &str) -> Option<eyre::Result<()>> {
-        off_workers(|| deletion.delete(|| self.0.delete_blob(id)))
     }
 
     pub(crate) fn put_segment(self, hash: &str, bytes: &[u8]) -> eyre::Result<()> {

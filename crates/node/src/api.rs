@@ -38,7 +38,6 @@ use tracing::{info, warn};
 use crate::app::{AppMachine, Status};
 use crate::attest::{kms_report_data, report_data, AttestationDoc};
 use crate::error::ApiError;
-use crate::node::blob_guards::MAX_LEASE_IDS;
 use crate::node::{CallRequest, Issuer, JobAttestError, Node, ViewRequest};
 use crate::packages::Via;
 use crate::report::{self, Reader, MAX_REPORT_PAGE};

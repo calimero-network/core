@@ -41,8 +41,6 @@ pub struct MockState {
     pub id_prefix: String,
     /// Events emitted: name, JSON data, audience.
     pub events: Vec<(String, Vec<u8>, Audience)>,
-    /// The app's blobs by id (hex), as the node would record them at upload.
-    pub blobs: HashMap<String, crate::BlobInfo>,
     /// xcalls sent: target app, method, JSON arguments.
     pub xcalls: Vec<(String, String, Vec<u8>)>,
     /// What `search_query` answers, by table; a table not listed is not searchable.
@@ -76,7 +74,6 @@ impl Default for MockState {
             unique_n: 0,
             id_prefix: "1.1".into(),
             events: Vec::new(),
-            blobs: HashMap::new(),
             search: HashMap::new(),
             xcalls: Vec::new(),
             sync_xcalls: None,
@@ -174,20 +171,6 @@ pub fn emit(name: &str, data: Vec<u8>, audience: Audience) -> Result<()> {
     }
     with_mut(|s| s.events.push((name.to_owned(), data, audience)));
     Ok(())
-}
-
-pub fn blob_info(id: &str) -> Option<crate::BlobInfo> {
-    read(|s| s.blobs.get(id).cloned())
-}
-
-/// `"grant:<id>:<ttl>"`; panics, as the host traps, for an unknown blob or a TTL out of range.
-pub fn blob_grant(id: &str, ttl_seconds: u32) -> String {
-    // SAFETY: mirrors the host's trap (`HostDenied`), which ends the run.
-    assert!(
-        (1..=86_400).contains(&ttl_seconds) && blob_info(id).is_some(),
-        "host denied: unknown blob or grant ttl out of range"
-    );
-    format!("grant:{id}:{ttl_seconds}")
 }
 
 pub fn search_query(

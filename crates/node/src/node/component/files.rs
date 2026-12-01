@@ -6,12 +6,9 @@ use std::future::Future;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
 use calimero_app_host::{
     parse_blob_id, FileError, FileInfo, FileRead, FileWrite, Files, InvocationKind, NewFile,
-    NewSegment, PublishedFile, ReadError, FILE_CORRUPT, FILE_FAILED, FILE_UNAVAILABLE,
-    GRANTS_NOT_DECLARED, MAX_READ_CHUNK, NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
+    NewSegment, ReadError, FILE_FAILED, FILE_UNAVAILABLE, GRANTS_NOT_DECLARED, NO_SUCH_FILE,
 };
 use calimero_log::{Group, NodeId, Proposal, WriteError};
 use serde::{Deserialize, Serialize};
@@ -26,9 +23,8 @@ use crate::component::blobs::{BlobRecord, Blobs, FileSeal};
 use crate::component::{parse_hex32, ComponentCmd, FileMark};
 use crate::error::ApiError;
 use crate::files::{Segment, SegmentReader, SegmentWriter, SEGMENT_BYTES};
-use crate::node::blob_guards::Pins;
 use crate::node::disk::Disk;
-use crate::node::{off_workers, status_of, Node, FORWARD_TIMEOUT, MAX_BLOB_BYTES};
+use crate::node::{off_workers, status_of, Node, FORWARD_TIMEOUT};
 use crate::system::SystemCmd;
 use crate::types::Caller;
 
@@ -60,19 +56,13 @@ pub(in crate::node) const MAX_PUSH_BYTES: usize = 512 << 20;
 const OPEN_READER_BYTES: u64 = SEGMENT_BYTES as u64;
 /// Segments or blobs of one push sent at once.
 const MAX_PUSHING_BLOBS: usize = 2;
-/// Files whose bytes a removal deletes at once.
-const MAX_DELETE_CONCURRENCY: usize = 8;
 /// The code of a call whose files did not reach a majority of the replicas; the leader's
 /// forward loop does not retry it, the client does, with its key.
 pub const FILES_UNAVAILABLE: &str = "FILES_UNAVAILABLE";
 /// The code of an answer that names the app's leader in `details.leaderUrl`.
 pub(super) const NOT_LEADER: &str = "NOT_LEADER";
 
-const _: () = assert!(
-    MAX_PENDING_FILE_BYTES
-        >= 2 * (calimero_app_host::MAX_RUN_FILE_BYTES + calimero_app_host::MAX_PUBLISHED_BYTES)
-            as usize
-);
+const _: () = assert!(MAX_PENDING_FILE_BYTES >= 2 * calimero_app_host::MAX_RUN_FILE_BYTES as usize);
 const _: () =
     assert!(PUSH_WAIT.as_millis() + CHARGE_WAIT.as_millis() < FORWARD_TIMEOUT.as_millis());
 
@@ -135,32 +125,17 @@ impl PendingBytes {
     }
 }
 
-/// Bytes a run leaves to store: a published plain blob (named by its hex id) or a segment of a
-/// sealed file (named by its hex hash).
+/// A segment of a file a run leaves to store, named by its hex hash.
 #[derive(Clone)]
 pub struct Blob {
     pub id: String,
     /// `None` for a segment a writer already stored here: it is read back to be pushed.
     pub bytes: Option<axum::body::Bytes>,
-    pub segment: bool,
-}
-
-impl Blob {
-    #[must_use]
-    pub fn plain(id: String, bytes: Vec<u8>) -> Self {
-        Self {
-            id,
-            bytes: Some(bytes.into()),
-            segment: false,
-        }
-    }
 }
 
 /// What a logged entry stored and counted against the quota: undone if it does not commit.
 #[derive(Default)]
 pub(super) struct Stored {
-    /// The ids of the plain blobs stored for the entry.
-    pub ids: Vec<String>,
     /// The hashes of the segments stored for the entry.
     pub segments: Vec<String>,
     /// Plaintext bytes charged for them.
@@ -168,8 +143,6 @@ pub(super) struct Stored {
     /// The segments are a compute run's outputs, which another leader may have registered: deleted
     /// only once the blob records are known ([`Node::delete_unmarked_outputs`]).
     pub outputs: bool,
-    /// Keeps a collection from deleting the plain blobs until the entry commits or fails.
-    pub pin: Option<Pins>,
     /// Holds the entry's segments out of the sweep until the entry is decided.
     pub _pin: Option<crate::node::SegmentPin>,
 }
@@ -191,8 +164,6 @@ pub(crate) struct Probes {
     pub conflict_next_call: std::sync::atomic::AtomicBool,
     /// While set, every run final this node logs conflicts.
     pub conflict_finals: std::sync::atomic::AtomicBool,
-    /// Names a bogus source in the next call's publish marks, as a faulty leader would.
-    pub forge_next_publish: std::sync::atomic::AtomicBool,
     pub run_open_cap: std::sync::atomic::AtomicUsize,
     /// Fails the next mark commit: 1 before it is proposed, 2 after it applied, 3 after
     /// another upload committed under the same key.
@@ -222,8 +193,6 @@ pub(crate) struct Probes {
     pub barrier_fault: std::sync::atomic::AtomicBool,
     /// Holds the next push of files on this node after they are stored, before its entry commits.
     pub push_hold: std::sync::Mutex<Option<Hold>>,
-    /// Holds the next blob deletion on this node between its checks and its delete.
-    pub deletion_hold: std::sync::Mutex<Option<Hold>>,
 }
 
 /// A test's hold on a code path: it notifies `.0` on arrival and waits for `.1` to go on.
@@ -263,7 +232,6 @@ impl Default for Probes {
             blob_puts_seen: std::sync::atomic::AtomicU64::new(0),
             conflict_next_call: std::sync::atomic::AtomicBool::new(false),
             conflict_finals: std::sync::atomic::AtomicBool::new(false),
-            forge_next_publish: std::sync::atomic::AtomicBool::new(false),
             run_open_cap: std::sync::atomic::AtomicUsize::new(MAX_RUN_OPEN_BYTES),
             commit_fault: std::sync::atomic::AtomicU8::new(0),
             limits: std::sync::Mutex::new(crate::node::ComputeLimits::default()),
@@ -278,7 +246,6 @@ impl Default for Probes {
             segment_store_fault: std::sync::atomic::AtomicBool::new(false),
             barrier_fault: std::sync::atomic::AtomicBool::new(false),
             push_hold: std::sync::Mutex::new(None),
-            deletion_hold: std::sync::Mutex::new(None),
         }
     }
 }
@@ -296,13 +263,6 @@ pub(crate) fn files_unavailable() -> ApiError {
         "the replicas could not take the files; retry with the same key",
     )
     .with_details(json!({ "retryAfter": 1 }))
-}
-
-/// A peer's blob put: the bytes in base64, as `calimero_log::Bytes` serializes them.
-#[derive(Serialize)]
-struct BlobPut<'a> {
-    hash: &'a str,
-    wasm: String,
 }
 
 /// Where a push goes: the app group's voters and learners but this node.
@@ -418,7 +378,7 @@ impl NodeFiles {
         };
         let dropped = made
             .iter()
-            .filter(|hash| !kept.iter().any(|b| b.segment && b.id == **hash));
+            .filter(|hash| !kept.iter().any(|b| b.id == **hash));
         node.delete_unheld_segments(dropped.map(String::as_str));
     }
 
@@ -437,11 +397,11 @@ impl NodeFiles {
         Some((run, permit))
     }
 
-    /// The record of `id` and its seal, if it is one of the app's sealed files; a run's log is
-    /// not one the app's code sees.
+    /// The record of `id` and its seal, if it is one of the app's files; a run's log is not one
+    /// the app's code sees.
     fn sealed(&self, id: &str) -> Option<(&BlobRecord, &FileSeal)> {
         let record = self.blobs.get(&parse_blob_id(id)?)?;
-        Some((record, record.file.as_ref().filter(|f| !f.log)?))
+        Some((record, Some(&record.file).filter(|f| !f.log)?))
     }
 
     fn source(&self) -> SegmentSource {
@@ -539,21 +499,6 @@ impl Files for NodeFiles {
         ))
     }
 
-    fn publish(&self, id: &str) -> Result<PublishedFile, FileError> {
-        let not_an_output = || FileError::Failed(NOT_A_RUN_OUTPUT.to_owned());
-        let (record, seal) = self
-            .sealed(id)
-            .filter(|(_, s)| s.output)
-            .ok_or_else(not_an_output)?;
-        publishable(record.size)?;
-        Ok(PublishedFile {
-            source: id.to_owned(),
-            id: hex::encode(&seal.sha256.0),
-            size: record.size,
-            bytes: self.plaintext(id, record.size)?,
-        })
-    }
-
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
         Ok(Box::new(SealedWriter {
             writer: Some(SegmentWriter::new()),
@@ -564,41 +509,6 @@ impl Files for NodeFiles {
             reserved: 0,
         }))
     }
-}
-
-impl NodeFiles {
-    /// The whole plaintext of `id`, opened and proven like any read, held against the node's
-    /// pending budget until the entry that publishes it is proposed.
-    fn plaintext(&self, id: &str, size: u64) -> Result<Vec<u8>, FileError> {
-        let held = usize::try_from(size).map_err(|_| FileError::Unavailable)?;
-        if !self.pending.reserve(held) {
-            return Err(FileError::Unavailable);
-        }
-        let mut reader = self.open(id)?;
-        let mut bytes = Vec::with_capacity(held);
-        loop {
-            let chunk = reader.read(MAX_READ_CHUNK as usize).map_err(|e| match e {
-                ReadError::Corrupt => FileError::Failed(FILE_CORRUPT.to_owned()),
-                ReadError::Unavailable => FileError::Unavailable,
-                ReadError::Failed(why) => FileError::Failed(why),
-            })?;
-            if chunk.is_empty() {
-                return Ok(bytes);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-    }
-}
-
-/// Whether a file of `size` plaintext bytes may be published: the plain blob it becomes must
-/// reach the other nodes in one request.
-fn publishable(size: u64) -> Result<(), FileError> {
-    if size > MAX_BLOB_BYTES as u64 {
-        return Err(FileError::Failed(
-            calimero_app_host::FILE_TOO_LARGE.to_owned(),
-        ));
-    }
-    Ok(())
 }
 
 /// Cuts what the guest writes into segments and stores each here as it completes, so a writer
@@ -797,8 +707,7 @@ where
 impl Node {
     /// Deletes this node's copy of the segments of `blobs`: files no entry will mark.
     pub(super) fn forget_local(&self, blobs: &[Blob]) {
-        let segments = blobs.iter().filter(|b| b.segment);
-        self.delete_unheld_segments(segments.map(|b| b.id.as_str()));
+        self.delete_unheld_segments(blobs.iter().map(|b| b.id.as_str()));
     }
 
     /// Deletes this node's copy of each of `hashes` that no file of an app hosted here lists and
@@ -909,36 +818,19 @@ impl Node {
         ))
     }
 
-    async fn put_on(
-        &self,
-        addr: &str,
-        hash: &str,
-        bytes: axum::body::Bytes,
-        segment: bool,
-    ) -> eyre::Result<()> {
-        if segment {
-            return self.put_segment_on(addr, hash, bytes).await;
-        }
-        let body = BlobPut {
-            hash,
-            wasm: STANDARD.encode(&bytes),
-        };
-        self.peer_post(addr, "internal/blob", &body).await.map(drop)
+    async fn put_on(&self, addr: &str, hash: &str, bytes: axum::body::Bytes) -> eyre::Result<()> {
+        self.put_segment_on(addr, hash, bytes).await
     }
 
     /// The bytes of `blob`, stored here: a segment a writer stored is read back.
     async fn stored_bytes(&self, blob: &Blob) -> Result<axum::body::Bytes, ApiError> {
         let engine = Arc::clone(&self.engine);
-        let guards = Arc::clone(&self.blob_guards);
-        let (id, held, segment) = (blob.id.clone(), blob.bytes.clone(), blob.segment);
+        let (id, held) = (blob.id.clone(), blob.bytes.clone());
         let found = tokio::task::spawn_blocking(move || {
             let disk = Disk::of(&engine);
             match held {
                 None => engine.get_segment(&id),
-                Some(held) if segment => disk.put_segment(&id, &held).map(|()| Some(held.to_vec())),
-                Some(held) => disk
-                    .put_guarded_blob(&guards, &id, &held)
-                    .map(|()| Some(held.to_vec())),
+                Some(held) => disk.put_segment(&id, &held).map(|()| Some(held.to_vec())),
             }
         })
         .await
@@ -949,8 +841,7 @@ impl Node {
             .ok_or_else(files_unavailable)
     }
 
-    /// Stores `blob` here and on `targets`: a segment raw, a plain blob as JSON. Holds the push
-    /// budget for the bytes it sends, one body shared by every target.
+    /// Stores the segment `blob` here and on `targets`. Holds the push budget for the bytes it sends, one body shared by every target.
     async fn push_blob(&self, blob: &Blob, targets: &Targets) -> Result<(), ApiError> {
         let held = blob.bytes.as_ref().map_or(SEGMENT_BYTES, |b| b.len());
         let _budget = Arc::clone(&self.push_bytes)
@@ -963,13 +854,13 @@ impl Node {
             std::sync::atomic::Ordering::Relaxed,
         );
         let bytes = self.stored_bytes(blob).await?;
-        let (id, segment) = (blob.id.as_str(), blob.segment);
+        let id = blob.id.as_str();
         let (voters, _learners) = futures_util::future::join(
             futures_util::future::join_all(
-                (targets.voters.iter()).map(|a| self.put_on(a, id, bytes.clone(), segment)),
+                (targets.voters.iter()).map(|a| self.put_on(a, id, bytes.clone())),
             ),
             futures_util::future::join_all(
-                (targets.learners.iter()).map(|a| self.put_on(a, id, bytes.clone(), segment)),
+                (targets.learners.iter()).map(|a| self.put_on(a, id, bytes.clone())),
             ),
         )
         .await;
@@ -1033,8 +924,8 @@ impl Node {
         })
     }
 
-    /// Removes the plain blobs and segments of `stored` here and on the app's other replicas, in
-    /// a task of its own: nobody waits for it. A replica that misses it keeps unreachable bytes.
+    /// Removes the segments of `stored` here, in a task of its own: nobody waits for it. The
+    /// replicas' copies go with their sweep.
     pub(super) fn delete_files_later(&self, app_id: &str, stored: Stored) {
         let Some(node) = self.this.lock().ok().and_then(|w| w.upgrade()) else {
             return;
@@ -1049,24 +940,8 @@ impl Node {
     }
 
     async fn delete_files(&self, stored: &Stored) {
-        for batch in stored.ids.chunks(MAX_DELETE_CONCURRENCY) {
-            let _all =
-                futures_util::future::join_all(batch.iter().map(|id| self.delete_file(id))).await;
-        }
         // Replicas' copies of the segments go with the sweep, after its grace.
-        for hash in &stored.segments {
-            self.delete_segment(hash);
-        }
-    }
-
-    async fn delete_file(&self, id: &str) {
-        if let Some(raw) = parse_blob_id(id) {
-            self.collect_blob(&raw).await;
-        }
-    }
-
-    fn delete_segment(&self, hash: &str) {
-        self.delete_unheld_segments([hash]);
+        self.delete_unheld_segments(stored.segments.iter().map(String::as_str));
     }
 }
 
@@ -1142,10 +1017,9 @@ impl Node {
     }
 
     /// Undoes what a logged entry that did not commit stored and counted.
-    pub(super) fn discard(&self, app_id: &str, mut stored: Stored) {
-        drop(stored.pin.take());
+    pub(super) fn discard(&self, app_id: &str, stored: Stored) {
         let (charged, outputs) = (stored.charged, stored.outputs);
-        if !stored.ids.is_empty() || !stored.segments.is_empty() {
+        if !stored.segments.is_empty() {
             self.discard_bytes(app_id, stored, outputs);
         }
         if charged > 0 {
@@ -1297,7 +1171,6 @@ pub(super) fn segment_blob(hash: &[u8; 32]) -> Blob {
     Blob {
         id: hex::encode(hash),
         bytes: None,
-        segment: true,
     }
 }
 
@@ -1309,22 +1182,14 @@ pub(super) fn blobs_of(file: &mut NewFile) -> Vec<Blob> {
             bytes: Some(std::mem::take(&mut s.bytes))
                 .filter(|b| !b.is_empty())
                 .map(Into::into),
-            segment: true,
         })
         .collect()
 }
 
 /// What `blobs` hold, by name, as a [`Stored`] to delete.
 pub(super) fn stored_of_blobs(blobs: &[Blob]) -> Stored {
-    let named = |segment| {
-        (blobs.iter())
-            .filter(|b| b.segment == segment)
-            .map(|b| b.id.clone())
-            .collect()
-    };
     Stored {
-        ids: named(false),
-        segments: named(true),
+        segments: blobs.iter().map(|b| b.id.clone()).collect(),
         ..Stored::default()
     }
 }
@@ -1466,18 +1331,6 @@ impl Node {
 mod tests {
     use super::*;
     use crate::component::FileMark;
-
-    #[test]
-    fn a_file_over_the_blob_cap_is_too_large_to_publish() {
-        let cap = MAX_BLOB_BYTES as u64;
-        assert!(publishable(cap).is_ok());
-        assert_eq!(
-            publishable(cap + 1),
-            Err(FileError::Failed(
-                calimero_app_host::FILE_TOO_LARGE.to_owned()
-            ))
-        );
-    }
 
     #[test]
     fn an_uploader_a_peer_names_is_an_account_id_not_free_text() {

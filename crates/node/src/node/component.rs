@@ -39,7 +39,7 @@ pub(crate) use self::uploads::{UploadOp, Uploads};
 #[cfg(test)]
 pub(crate) use self::{files::files_unavailable, uploads::refusal as upload_refusal};
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -56,7 +56,7 @@ use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stor
 use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::pipelines::{self, AppMethod};
 use crate::app::{AppMachine, Status};
-use crate::component::blobs::{grant_key, Blobs, RunBlobs, COLLECT_BATCH};
+use crate::component::blobs::{Blobs, COLLECT_BATCH};
 use crate::component::xcall::{
     backoff_ms, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
@@ -344,9 +344,6 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::PipelineStart(_)
         | ComponentCmd::PipelineStep(_)
         | ComponentCmd::PipelineCancel(_)
-        | ComponentCmd::Blob { .. }
-        | ComponentCmd::BlobForget { .. }
-        | ComponentCmd::BlobRevoke { .. }
         | ComponentCmd::SecretSet { .. }
         | ComponentCmd::SecretClear { .. }
         | ComponentCmd::BlobsCollected { .. }
@@ -380,16 +377,6 @@ fn stored_outcome(cmd: &ComponentCmd) -> Option<&Outcome> {
     }
 }
 
-/// The ids `cmd` marks as stored blobs: its new files and the plain blobs it publishes.
-fn marked_ids(cmd: &ComponentCmd) -> Vec<&str> {
-    stored_outcome(cmd).map_or_else(Vec::new, |o| {
-        let files = o.files.iter().map(|f| f.id.as_str());
-        files
-            .chain(o.published.iter().map(|p| p.id.as_str()))
-            .collect()
-    })
-}
-
 /// The segment hashes of the files `cmd` marks.
 fn marked_segments(cmd: &ComponentCmd) -> Vec<&str> {
     stored_outcome(cmd).map_or_else(Vec::new, |o| {
@@ -402,39 +389,25 @@ fn marked_segments(cmd: &ComponentCmd) -> Vec<&str> {
 /// The blobs of `all` that are not in `kept`.
 fn unmarked(kept: &[Blob], all: &[Blob]) -> Vec<Blob> {
     (all.iter())
-        .filter(|b| !kept.iter().any(|k| k.segment == b.segment && k.id == b.id))
+        .filter(|b| !kept.iter().any(|k| k.id == b.id))
         .cloned()
         .collect()
 }
 
-/// The plaintext bytes `cmd` charges: its new files, and the published blobs among `blobs`
-/// (the app did not hold them yet), once each; none when they overflow a `u64`.
-fn new_file_bytes(cmd: &ComponentCmd, blobs: &[Blob]) -> Option<u64> {
+/// The bytes `cmd` charges: its new files; none when they overflow a `u64`.
+fn new_file_bytes(cmd: &ComponentCmd) -> Option<u64> {
     let Some(outcome) = stored_outcome(cmd) else {
         return Some(0);
     };
-    let mut charged = BTreeSet::new();
-    let published = outcome
-        .published
-        .iter()
-        .filter(|p| blobs.iter().any(|b| !b.segment && b.id == p.id) && charged.insert(&p.id))
-        .map(|p| p.size);
-    (outcome.files.iter().map(|f| f.size).chain(published)).try_fold(0u64, u64::checked_add)
+    (outcome.files.iter().map(|f| f.size)).try_fold(0u64, u64::checked_add)
 }
 
-/// The blobs of `blobs` that `cmd` marks: a replaced entry marks fewer than the run made.
+/// The segments of `blobs` that `cmd` marks: a replaced entry marks fewer than the run made.
 fn marked_blobs(cmd: &ComponentCmd, blobs: &[Blob]) -> Vec<Blob> {
-    let marked = marked_ids(cmd);
     let segments = marked_segments(cmd);
     blobs
         .iter()
-        .filter(|b| {
-            if b.segment {
-                segments.contains(&b.id.as_str())
-            } else {
-                marked.contains(&b.id.as_str())
-            }
-        })
+        .filter(|b| segments.contains(&b.id.as_str()))
         .cloned()
         .collect()
 }
@@ -446,7 +419,6 @@ fn writes(outcome: &Outcome) -> bool {
     !outcome.diff.is_empty()
         || !outcome.events.is_empty()
         || !outcome.files.is_empty()
-        || !outcome.published.is_empty()
         || !outcome.xcalls.is_empty()
         || !outcome.actions.is_empty()
         || moves_runs(outcome)
@@ -600,14 +572,6 @@ impl Node {
             .store(true, Ordering::Relaxed);
     }
 
-    /// Makes the next call this node logs name a source that is no run's output in its publish marks. Tests only.
-    #[cfg(feature = "testing")]
-    pub fn forge_next_publish(&self) {
-        self.probes
-            .forge_next_publish
-            .store(true, Ordering::Relaxed);
-    }
-
     /// Holds the next push of files or of a plain blob on this node once their bytes are stored, until the second
     /// notify is notified; the first is notified on arrival. Tests only.
     #[cfg(feature = "testing")]
@@ -616,23 +580,10 @@ impl Node {
         files::set_hold(&self.probes.push_hold)
     }
 
-    /// Holds the next blob deletion on this node after its checks, before it deletes. Tests only.
-    #[cfg(feature = "testing")]
-    #[must_use]
-    pub fn hold_next_deletion(&self) -> files::Hold {
-        files::set_hold(&self.probes.deletion_hold)
-    }
-
     /// Stops at the hold a test set for a push of bytes.
     #[cfg(feature = "testing")]
     pub(crate) async fn push_checkpoint(&self) {
         files::checkpoint(&self.probes.push_hold).await;
-    }
-
-    /// Stops at the hold a test set for a blob deletion. Tests only.
-    #[cfg(feature = "testing")]
-    pub(crate) async fn deletion_checkpoint(&self) {
-        files::checkpoint(&self.probes.deletion_hold).await;
     }
 
     /// Leaves only `leave` places for transfers to job nodes, node-wide. Tests only.
@@ -911,13 +862,6 @@ impl Node {
         self.config.budget.unwrap_or_else(Budget::call)
     }
 
-    /// The key download grants of every app are MACed with
-    /// ([grants](https://calimero-network.github.io/core/protocol/blobs/#reading-grants-and-listing)).
-    #[must_use]
-    pub fn blob_grant_key(&self) -> [u8; 32] {
-        grant_key(self.cluster_key())
-    }
-
     /// The key export grants of sealed files are signed under
     /// ([`crate::files::export_grant`]).
     #[must_use]
@@ -1032,16 +976,9 @@ impl Node {
         });
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
         let directory = Arc::new(SysDirectory::new(this, app_id.to_owned()));
-        let held = Arc::clone(&blobs);
-        let files = NodeFiles::new(self, app_id, Arc::clone(&blobs), invocation.kind)
-            .running(&prepared.hash);
+        let files = NodeFiles::new(self, app_id, blobs, invocation.kind).running(&prepared.hash);
         let pending = files.pending();
         let files = Arc::new(files);
-        let blobs = Arc::new(RunBlobs {
-            app_id: app_id.to_owned(),
-            records: blobs,
-            key: self.blob_grant_key(),
-        });
         let owner = self
             .sys(|s| s.apps.get(app_id).map(|a| a.owner.clone()))
             .unwrap_or_default();
@@ -1053,7 +990,6 @@ impl Node {
             Ok(host) => {
                 let host = host
                     .with_deadline(deadline)
-                    .with_blobs(blobs)
                     .with_files(files.clone())
                     .with_logs(self.config.app_logs);
                 let host = match extras.runs {
@@ -1076,17 +1012,7 @@ impl Node {
                 };
                 let mut out = self.wasm.invoke(prepared, host, self.budget());
                 print_app_logs(app_id, kind, &method, &out.logs);
-                let mut blobs: Vec<Blob> = out.new_files.iter_mut().flat_map(blobs_of).collect();
-                // A blob the app already holds (or that another publish of this run made) is
-                // neither stored nor charged again.
-                for p in &mut out.published {
-                    let known = calimero_app_host::parse_blob_id(&p.id)
-                        .is_some_and(|id| held.contains_key(&id))
-                        || blobs.iter().any(|b| !b.segment && b.id == p.id);
-                    if !known {
-                        blobs.push(Blob::plain(p.id.clone(), std::mem::take(&mut p.bytes)));
-                    }
-                }
+                let blobs: Vec<Blob> = out.new_files.iter_mut().flat_map(blobs_of).collect();
                 files.forget_made(&blobs);
                 let mut outcome = Outcome::from_host(out);
                 if !outcome.compute_starts.is_empty() {
@@ -1162,18 +1088,6 @@ impl Node {
             }
         }
         #[cfg(feature = "testing")]
-        if let ComponentCmd::Call(call) = &mut cmd {
-            if self
-                .probes
-                .forge_next_publish
-                .swap(false, Ordering::Relaxed)
-            {
-                for mark in &mut call.outcome.published {
-                    mark.source = "00".repeat(32);
-                }
-            }
-        }
-        #[cfg(feature = "testing")]
         if let ComponentCmd::ComputeFinal(entry) = &mut cmd {
             if self.probes.conflict_finals.load(Ordering::Relaxed) {
                 entry.base_index += 1;
@@ -1185,7 +1099,7 @@ impl Node {
         {
             return Err(final_too_large());
         }
-        let charged = new_file_bytes(&cmd, blobs)
+        let charged = new_file_bytes(&cmd)
             .ok_or_else(|| ApiError::internal("the sizes of the new files overflow"))?;
         if replaced && charged == 0 {
             self.forget_local(blobs);
@@ -1206,11 +1120,6 @@ impl Node {
                 return Err(e);
             }
         }
-        let plain: Vec<String> = (blobs.iter())
-            .filter(|b| !b.segment)
-            .map(|b| b.id.clone())
-            .collect();
-        let pin = self.blob_guards.pin(plain);
         if let Err(e) = self.persist_files(app_id, blobs) {
             self.discard(
                 app_id,
@@ -1221,13 +1130,9 @@ impl Node {
             );
             return Err(e);
         }
-        let segments: Vec<String> = (blobs.iter())
-            .filter(|b| b.segment)
-            .map(|b| b.id.clone())
-            .collect();
+        let segments: Vec<String> = blobs.iter().map(|b| b.id.clone()).collect();
         let stored = Stored {
             charged,
-            pin: Some(pin),
             _pin: Some(self.pin_segments(&segments)),
             ..stored_of_blobs(blobs)
         };
@@ -2591,11 +2496,10 @@ impl Node {
         })
     }
 
-    /// A component's blob command on its leader: `__blob { id, size, mime, metered }` (an upload),
-    /// `__blob_forget` or `__blob_revoke` (`{ id }`, the owner's), `__file_public` (`{ id, by }`)
-    /// or `__file_private` (`{ id }`), `__file_grants` (`{ off, by }`) or `__file_exported`
+    /// A component's file command on its leader: `__file_public` (`{ id, by }`) or
+    /// `__file_private` (`{ id }`), `__file_grants` (`{ off, by }`) or `__file_exported`
     /// (`{ id, by, count, firstMs }`), built by the API after judging who may.
-    pub(super) async fn component_blob_cmd(
+    pub(super) async fn component_file_cmd(
         &self,
         g: &Group<AppMachine>,
         req: &CallRequest,
@@ -2603,41 +2507,31 @@ impl Node {
         let id = req.args["id"].as_str().unwrap_or_default().to_owned();
         let p = g
             .propose_led(|m, _, _| {
+                let ts_ms = self.stamp(m);
                 let cmd = match req.method.as_str() {
-                    "__blob" => ComponentCmd::Blob {
-                        id: id.clone(),
-                        size: req.args["size"].as_u64().unwrap_or_default(),
-                        mime: req.args["mime"].as_str().unwrap_or_default().to_owned(),
-                        ts_ms: self.stamp(m),
-                        metered: req.args["metered"].as_bool().unwrap_or(false),
-                    },
-                    "__blob_revoke" => ComponentCmd::BlobRevoke { id: id.clone() },
                     "__file_public" => ComponentCmd::FilePublic {
                         id: id.clone(),
                         by: req.args["by"].as_str().map(str::to_owned),
-                        ts_ms: self.stamp(m),
-                    },
-                    "__file_private" => ComponentCmd::FilePublic {
-                        id: id.clone(),
-                        by: None,
-                        ts_ms: self.stamp(m),
+                        ts_ms,
                     },
                     "__file_grants" => ComponentCmd::FileGrants {
                         off: req.args["off"].as_bool().unwrap_or(false),
                         by: req.args["by"].as_str().unwrap_or_default().to_owned(),
-                        ts_ms: self.stamp(m),
+                        ts_ms,
                     },
-                    "__file_exported" => {
-                        let ts_ms = self.stamp(m);
-                        ComponentCmd::FileExported {
-                            id: id.clone(),
-                            by: req.args["by"].as_str().unwrap_or_default().to_owned(),
-                            count: req.args["count"].as_u64().unwrap_or(1),
-                            first_ms: req.args["firstMs"].as_u64().unwrap_or(ts_ms),
-                            ts_ms,
-                        }
-                    }
-                    _ => ComponentCmd::BlobForget { id: id.clone() },
+                    "__file_exported" => ComponentCmd::FileExported {
+                        id: id.clone(),
+                        by: req.args["by"].as_str().unwrap_or_default().to_owned(),
+                        count: req.args["count"].as_u64().unwrap_or(1),
+                        first_ms: req.args["firstMs"].as_u64().unwrap_or(ts_ms),
+                        ts_ms,
+                    },
+                    // `__file_private`, the one left.
+                    _ => ComponentCmd::FilePublic {
+                        id: id.clone(),
+                        by: None,
+                        ts_ms,
+                    },
                 };
                 Proposal::Append(crate::component::entry_json(&cmd))
             })
@@ -3094,18 +2988,11 @@ impl Node {
         })
     }
 
-    /// Collect the bytes of blobs the app forgot (idle past their time), at most
-    /// [`COLLECT_BATCH`] a round, and log that they are done. `collect_blob` keeps the bytes
-    /// another app still holds.
+    /// Release the quota of files the app forgot (idle past their time), at most
+    /// [`COLLECT_BATCH`] a round, and log that it did. Their segments go with every node's sweep
+    /// ([Who deletes segments](https://calimero-network.github.io/core/protocol/blobs/#who-deletes-segments)).
     async fn collect_component_blobs(&self, g: &Group<AppMachine>, queued: Vec<String>) {
         let ids: Vec<String> = queued.into_iter().take(COLLECT_BATCH).collect();
-        for id in &ids {
-            if let Ok(raw) = hex::decode(id) {
-                if let Ok(raw) = <[u8; 32]>::try_from(raw.as_slice()) {
-                    self.collect_blob(&raw).await;
-                }
-            }
-        }
         let cmd = ComponentCmd::BlobsCollected { ids };
         let logged = g
             .propose_led(|_, _, _| Proposal::Append(crate::component::entry_json(&cmd)))
@@ -3119,7 +3006,7 @@ impl Node {
                 let app_id = g.read_local(|m, _| m.app_id.clone());
                 self.refund_files(&app_id, freed.unwrap_or(0)).await;
             }
-            Err(e) => debug!(error = %e, "collected blobs not logged; collected again next round"),
+            Err(e) => debug!(error = %e, "collected files not logged; collected again next round"),
         }
     }
 

@@ -832,9 +832,7 @@ impl Node {
         let mark = mark_of(&st)?;
         // A file is named by its content: one the app holds already is charged already.
         let held = parse_hex32(&mark.id).is_some_and(|id| {
-            g.read_local(|m, _| {
-                (m.state.component.blobs.records.get(&id)).is_some_and(|r| r.file.is_some())
-            })
+            g.read_local(|m, _| m.state.component.blobs.records.contains_key(&id))
         });
         if held {
             st.charged = true;
@@ -986,7 +984,6 @@ async fn replayed(g: &Group<AppMachine>, key: &str, account: &str) -> Result<Val
                 .records
                 .get(&id)?
                 .file
-                .as_ref()?
                 .uploader
                 .clone();
             (by.as_deref() == Some(account)).then_some(up)

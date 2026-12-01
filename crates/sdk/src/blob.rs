@@ -1,15 +1,13 @@
-//! Blobs: a typed reference to an uploaded blob, kept in state like any value.
+//! A typed reference to one of the app's files, kept in state like any value.
 //!
-//! Clients upload a blob's bytes to the node (`POST /apps/{app}/blobs`) and pass its id to a
-//! method, which stores a [`BlobRef`]. The host finds every `BlobRef` in stored values and
-//! keeps the blob for as long as state refers to one (host-tracked retention); a reference
-//! to a blob the app does not hold traps `HostDenied`. A run reads the blob's metadata with
-//! [`BlobRef::info`] and hands out a time-limited download link with [`BlobRef::grant`]; the
-//! bytes themselves never enter the component.
+//! Files are an app's only bytes: a run makes one with [`crate::files`], or a client uploads one
+//! (`POST /apps/{app}/files`) and passes its id to a method, which stores a [`BlobRef`]. The host
+//! finds every `BlobRef` in stored values and keeps the file for as long as state refers to one
+//! (host-tracked retention); a reference to a file the app does not hold traps `HostDenied`.
 //!
 //! Encoding (the TypeScript SDK must match): in stored CBOR a `BlobRef` is tag 51,739
-//! (`0xCA1B`) around a 32-byte byte string, the blob's SHA-256; in JSON (arguments, results,
-//! events) it is the blob id, 64 lowercase hex digits.
+//! (`0xCA1B`) around a 32-byte byte string, the file's id; in JSON (arguments, results, events)
+//! it is the id, 64 lowercase hex digits.
 
 use std::fmt;
 
@@ -18,25 +16,12 @@ use ciborium::Value;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::env;
-
 /// The CBOR tag of a `BlobRef` (the host's `BLOB_REF_TAG`).
 pub const BLOB_REF_TAG: u64 = 0xCA1B;
 
-/// A reference to one of the app's blobs: its SHA-256.
+/// A reference to one of the app's files: its id.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlobRef([u8; 32]);
-
-/// A blob's metadata, as the node recorded it at upload.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlobInfo {
-    /// Its size in bytes.
-    pub size: u64,
-    /// Its SHA-256 (the id).
-    pub sha256: Vec<u8>,
-    /// The content type the uploader gave.
-    pub mime: String,
-}
 
 impl BlobRef {
     /// The reference to blob `id` (64 lowercase hex digits, what an upload answers as `id`).
@@ -72,22 +57,6 @@ impl BlobRef {
             let _ = write!(s, "{b:02x}");
             s
         })
-    }
-
-    /// The blob's metadata; none when the app does not hold it (never uploaded, or deleted
-    /// by its owner). Not in actions or migrations (`HostDenied`).
-    #[must_use]
-    pub fn info(&self) -> Option<BlobInfo> {
-        env::blob_info(&self.id())
-    }
-
-    /// A download grant valid for `ttl_seconds` (1 to 86,400) from the run's clock: a client
-    /// downloads with `GET /apps/{app}/blobs/{id}?grant=<grant>`, signed in or not. Traps
-    /// `HostDenied` for a blob the app does not hold, a TTL out of range, or a published blob in
-    /// a view.
-    #[must_use]
-    pub fn grant(&self, ttl_seconds: u32) -> String {
-        env::blob_grant(&self.id(), ttl_seconds)
     }
 }
 

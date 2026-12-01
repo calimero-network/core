@@ -36,7 +36,7 @@ wasmtime::component::bindgen!({
 });
 
 use self::calimero::app::{
-    action, blobs, context, events, files, rebuild, runs, search, storage, types, xcall,
+    action, context, events, files, rebuild, runs, search, storage, types, xcall,
 };
 
 /// Links the `calimero:app` interfaces of the app world and `wasi:http` onto `StoreData`.
@@ -47,7 +47,6 @@ pub(crate) fn add_to_linker(linker: &mut Linker<StoreData>) -> Result<()> {
     rebuild::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     context::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     events::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
-    blobs::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     search::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     files::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     xcall::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
@@ -340,21 +339,6 @@ impl events::Host for StoreData {
     }
 }
 
-impl blobs::Host for StoreData {
-    fn info(&mut self, id: String) -> Result<Option<types::BlobInfo>> {
-        let info = self.host.blobs_info(&id).map_err(denied)?;
-        Ok(info.map(|info| types::BlobInfo {
-            size: info.size,
-            sha256: info.sha256,
-            mime: info.mime,
-        }))
-    }
-
-    fn grant(&mut self, id: String, ttl_seconds: u32) -> Result<String> {
-        self.host.blobs_grant(&id, ttl_seconds).map_err(denied)
-    }
-}
-
 impl search::Host for StoreData {
     fn query(
         &mut self,
@@ -486,10 +470,6 @@ impl runs::Host for StoreData {
 
     fn uploader(&mut self, id: String) -> Result<Option<String>> {
         self.host.files_uploader(&id).map_err(denied)
-    }
-
-    fn publish(&mut self, id: String) -> Result<std::result::Result<String, String>> {
-        self.host.compute_publish(&id).map_err(denied)
     }
 
     fn grant_export(
@@ -664,13 +644,6 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         charged!(i, "emit", |d, e: types::Event| events::Host::emit(d, e));
     }
     {
-        let mut i = calimero(linker, "blobs")?;
-        charged!(i, "info", |d, id: String| blobs::Host::info(d, id));
-        charged!(i, "grant", |d, id: String, ttl: u32| blobs::Host::grant(
-            d, id, ttl
-        ));
-    }
-    {
         let mut i = calimero(linker, "search")?;
         charged!(i, "query", |d,
                               table: String,
@@ -692,7 +665,6 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         );
         charged!(i, "cancel", |d, run: String| runs::Host::cancel(d, run));
         charged!(i, "uploader", |d, id: String| runs::Host::uploader(d, id));
-        charged!(i, "publish", |d, id: String| runs::Host::publish(d, id));
         charged!(i, "grant-export", |d, id: String, ttl: u32| {
             runs::Host::grant_export(d, id, ttl)
         });
