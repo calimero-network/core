@@ -462,23 +462,21 @@ async fn key_takes_in(
     Ok(())
 }
 
-/// `400` for a run id no run has; `410 NOT_PREPARED` unless the caller prepared the run, and it
+/// `410 NOT_PREPARED` unless the caller prepared the run, and it
 /// still waits for its start (read from the app's leader).
 async fn check_prepared(
     node: &Node,
     app: &AppRecord,
-    p: &Principal,
+    caller: &Caller,
+    uploader: Option<&str>,
     run: &str,
 ) -> Result<(), ApiError> {
-    if !valid_run_id(run) {
-        return Err(ApiError::bad_request(BAD_RUN, "not a run id"));
-    }
     let held = node
         .view(&crate::node::ViewRequest {
             app_id: app.app_id.clone(),
             method: crate::node::PREPARED_RUN_VIEW.to_owned(),
             args: json!({ "run": run }),
-            caller: p.caller.clone(),
+            caller: caller.clone(),
             strong: true,
             min_index: 0,
             via: None,
@@ -486,7 +484,7 @@ async fn check_prepared(
         })
         .await?
         .result;
-    match (held["uploader"].as_str(), p.uploader()) {
+    match (held["uploader"].as_str(), uploader) {
         (Some(held), Some(own)) if held == own => Ok(()),
         _ => Err(not_prepared()),
     }
@@ -584,7 +582,9 @@ pub(super) async fn start(
     node.require_upgraded_nodes().await?;
     if let Some(run) = &body.run {
         node.require_features(&[Feature::PreparedRuns]).await?;
-        check_prepared(&node, &app, &p, run).await?;
+        if !valid_run_id(run) {
+            return Err(ApiError::bad_request(BAD_RUN, "not a run id"));
+        }
     }
     let key = body.idempotency_key.clone();
     let launch = launch_of(&node, &app, name, body).await?;
@@ -705,6 +705,10 @@ async fn start_launch(
         if let Some(answer) = started_before(node, app, &caller, key, &launch).await? {
             return Ok((StatusCode::OK, Json(json!(answer))));
         }
+    }
+    // After the idempotency answer: a retry of a start that succeeded finds its run, not a refusal.
+    if let Some(run) = &launch.prepared {
+        check_prepared(node, app, &caller, uploader.as_deref(), run).await?;
     }
     let run = launch.prepared.clone().unwrap_or_else(typed_id::<12>);
     let names: Vec<&str> = uploader.as_deref().into_iter().collect();

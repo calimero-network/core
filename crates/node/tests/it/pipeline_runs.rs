@@ -4724,9 +4724,6 @@ async fn a_prepared_run_takes_its_uploads_and_starts_under_its_own_id() {
     );
     let done = rig.ended(&run).await;
     assert_eq!(done["state"], "succeeded", "{done}");
-    // A prepared run starts once.
-    let (status, again) = start_prepared(&rig, &rig.alice, &run, &file).await;
-    assert_ne!(status, 200, "{again}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -4953,4 +4950,45 @@ async fn an_upload_session_for_a_prepared_run_takes_its_parts_and_starts() {
     assert_eq!(status, 200, "{started}");
     let finished = rig.ended(&run).await;
     assert_eq!(finished["state"], "succeeded", "{finished}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_prepared_run_that_started_cannot_start_again() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let (status, prepared) = prepare(&rig, &rig.alice).await;
+    assert_eq!(status, 200, "{prepared}");
+    let run = prepared["run"].as_str().unwrap().to_owned();
+    let (status, up) = upload_into(&rig, &rig.alice, &run, &vec![5u8; 4096]).await;
+    assert_eq!(status, 200, "{up}");
+    let file = up["id"].as_str().unwrap().to_owned();
+    let (status, started) = start_prepared(&rig, &rig.alice, &run, &file).await;
+    assert_eq!(status, 200, "{started}");
+    let (status, again) = start_prepared(&rig, &rig.alice, &run, &file).await;
+    assert_eq!(status, 410, "{again}");
+    assert_eq!(again["code"], "NOT_PREPARED", "{again}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_retry_of_a_prepared_start_with_its_idempotency_key_finds_its_run() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let (status, prepared) = prepare(&rig, &rig.alice).await;
+    assert_eq!(status, 200, "{prepared}");
+    let run = prepared["run"].as_str().unwrap().to_owned();
+    let (status, up) = upload_into(&rig, &rig.alice, &run, &vec![5u8; 4096]).await;
+    assert_eq!(status, 200, "{up}");
+    let file = up["id"].as_str().unwrap().to_owned();
+    let start = || {
+        Request::new(
+            Method::POST,
+            format!("apps/{}/pipelines/chain/runs", rig.app),
+        )
+        .json(json!({
+            "inputs": { "docs": [file] }, "params": {}, "run": run, "idempotencyKey": "once",
+        }))
+    };
+    let (status, first) = answer(&rig, &rig.alice, start()).await;
+    assert_eq!(status, 200, "{first}");
+    let (status, retried) = answer(&rig, &rig.alice, start()).await;
+    assert_eq!(status, 200, "a retry is answered, not refused: {retried}");
+    assert_eq!(retried["run"], json!(run));
 }
