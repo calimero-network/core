@@ -114,6 +114,16 @@ async fn ops_status(
         accounts: accounts as u64,
         // This node's rollback counter (`rollback::Status`); null: unprotected.
         rollback: node.checkpoints.as_ref().and_then(|c| c.status()),
+        outbound: Some(
+            node.config
+                .outbound
+                .as_deref()
+                .map_or_else(OutboundStatus::default, |o| OutboundStatus {
+                    enabled: true,
+                    any_host: o.any_host(),
+                    hosts: o.host_count() as u64,
+                }),
+        ),
     }))
 }
 
@@ -389,6 +399,15 @@ async fn ops_remove_node(
         ));
     }
     let in_membership = st.voters.iter().chain(&st.learners).any(|m| *m == id);
+    // With the control plane sharded, every tenant and session group follows
+    // the system voters a reconcile later: a node is removed only once they all
+    // have, or removing several in turn could leave one of them without a
+    // quorum, which no membership change can then repair.
+    if let Some(group) = node.system_family_lagging() {
+        return Err(ApiError::unavailable(&format!(
+            "group {group} has not yet followed the system voters: retry in a moment"
+        )));
+    }
     let _ok = node.sys_write(&SystemCmd::RemoveNode { id, proof }).await?;
     if !in_membership {
         return Ok(Json(json!(NodeRemoved {
@@ -553,7 +572,7 @@ async fn move_replicas(
     _moving: crate::node::MoveGuard,
 ) -> ApiResult {
     // The replica set as of now, not as of before the guard.
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let app = node.app(&app_id).await?;
     let g = node
         .hosted(&app_id)
@@ -748,7 +767,7 @@ async fn ops_org_quotas_set(
     given: Option<OperatorProofBody>,
 ) -> ApiResult {
     node.require_current_release("org quotas").await?;
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let mut merged = serde_json::to_value(
         node.sys(|s| s.org_quotas.get(payer).cloned())
             .unwrap_or_default(),
@@ -812,7 +831,7 @@ async fn ops_quotas_set(
             .to_owned();
         return ops_org_quotas_set(&node, &payer, changes, given).await;
     }
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let mut merged = serde_json::to_value(node.sys(|s| s.quotas.clone()))
         .map_err(|e| ApiError::internal(&e.to_string()))?;
     let limits = merged
@@ -935,7 +954,8 @@ pub(super) enum JobNodeVerdict {
 }
 
 /// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app
-/// groups it hosts, the registered nodes, counts, and its rollback counter (`null`: unprotected).
+/// groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected)
+/// and its outbound service (absent on a node of an earlier release).
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OpsStatus {
     node: u64,
@@ -946,6 +966,18 @@ pub(super) struct OpsStatus {
     apps: u64,
     accounts: u64,
     rollback: Option<crate::rollback::Status>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outbound: Option<OutboundStatus>,
+}
+
+/// This node's outbound HTTPS service (`[outbound]`): on or off and how many hosts it allows,
+/// never which hosts or any secret.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OutboundStatus {
+    enabled: bool,
+    any_host: bool,
+    hosts: u64,
 }
 
 /// An app group this node hosts, and its status here.

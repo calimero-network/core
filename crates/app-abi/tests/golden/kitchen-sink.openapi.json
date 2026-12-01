@@ -1447,6 +1447,29 @@
         "type": "object",
         "x-calimero-abi-type": "Item"
       },
+      "Json": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "items": {
+              "$ref": "#/components/schemas/Json"
+            },
+            "type": "array"
+          },
+          {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Json"
+            },
+            "type": "object"
+          }
+        ],
+        "x-calimero-abi-type": "Json"
+      },
       "LookupArgs": {
         "description": "The arguments of `lookup`, by name.",
         "properties": {
@@ -1789,6 +1812,9 @@
           "id": {
             "$ref": "#/components/schemas/Id"
           },
+          "json": {
+            "$ref": "#/components/schemas/Json"
+          },
           "marker": {
             "$ref": "#/components/schemas/Marker"
           },
@@ -1815,7 +1841,8 @@
           "marker",
           "tree",
           "expr",
-          "choice"
+          "choice",
+          "json"
         ],
         "type": "object"
       },

@@ -71,6 +71,8 @@ from .openapi.api.apps import app_origin_add as _app_origin_add
 from .openapi.api.apps import app_origin_remove as _app_origin_remove
 from .openapi.api.apps import app_origins as _app_origins
 from .openapi.api.apps import app_outbound_log as _app_outbound_log
+from .openapi.api.apps import app_pipeline_settings as _app_pipeline_settings
+from .openapi.api.apps import app_pipeline_settings_set as _app_pipeline_settings_set
 from .openapi.api.apps import app_policy as _app_policy
 from .openapi.api.apps import app_policy_set as _app_policy_set
 from .openapi.api.apps import app_run as _app_run
@@ -98,6 +100,7 @@ from .openapi.api.apps import blob_list as _blob_list
 from .openapi.api.apps import blob_revoke as _blob_revoke
 from .openapi.api.apps import blob_upload as _blob_upload
 from .openapi.api.apps import exports_export as _exports_export
+from .openapi.api.apps import exports_export_run as _exports_export_run
 from .openapi.api.apps import exports_segment as _exports_segment
 from .openapi.api.apps import file_info as _file_info
 from .openapi.api.apps import files_list as _files_list
@@ -122,6 +125,8 @@ from .openapi.api.apps import upload_complete as _upload_complete
 from .openapi.api.apps import upload_part as _upload_part
 from .openapi.api.apps import upload_status as _upload_status
 from .openapi.api.apps import views as _views
+from .openapi.api.apps import watch_add as _watch_add
+from .openapi.api.apps import watch_remove as _watch_remove
 from .openapi.api.consent import consent_page_create as _consent_page_create
 from .openapi.api.consent import consent_page_result as _consent_page_result
 from .openapi.api.ops import ops_apps as _ops_apps
@@ -298,6 +303,7 @@ from .openapi.models import AppMethodBody
 from .openapi.models import AppMoveBody
 from .openapi.models import AppOriginAddBody
 from .openapi.models import AppOriginRemoveBody
+from .openapi.models import AppPipelineSettingsSetBody
 from .openapi.models import AppSecretSetBody
 from .openapi.models import AppSetEgressBody
 from .openapi.models import AppTransferBody
@@ -338,6 +344,7 @@ from .openapi.models import DeploymentSecretBody
 from .openapi.models import DeploymentTransferAcceptBody
 from .openapi.models import DeploymentTransferOfferBody
 from .openapi.models import ExportsExportBody
+from .openapi.models import ExportsExportRunBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
 from .openapi.models import LoginBeginBody
@@ -402,6 +409,7 @@ from .openapi.models import TeamUpdateBody
 from .openapi.models import UpgradePolicyBody
 from .openapi.models import UploadBeginBody
 from .openapi.models import ViewsBody
+from .openapi.models import WatchAddBody
 from ._facade import UNSET, Group, Operation
 
 _APP_ABI = Operation(
@@ -504,6 +512,12 @@ _EXPORTS_EXPORT = Operation(
     _exports_export,
     "exports_export",
     body=ExportsExportBody,
+    answer="json",
+)
+_EXPORTS_EXPORT_RUN = Operation(
+    _exports_export_run,
+    "exports_export_run",
+    body=ExportsExportRunBody,
     answer="json",
 )
 _EXPORTS_SEGMENT = Operation(
@@ -625,6 +639,19 @@ _PIPELINE_RECEIPT_RECEIPT = Operation(
     "pipeline_receipt_receipt",
     body="none",
     answer="json",
+)
+_APP_PIPELINE_SETTINGS = Operation(
+    _app_pipeline_settings,
+    "app_pipeline_settings",
+    body="none",
+    answer="json",
+)
+_APP_PIPELINE_SETTINGS_SET = Operation(
+    _app_pipeline_settings_set,
+    "app_pipeline_settings_set",
+    body=AppPipelineSettingsSetBody,
+    answer="json",
+    confirm=True,
 )
 _PIPELINES_CANCEL = Operation(
     _pipelines_cancel,
@@ -836,6 +863,18 @@ _APP_USAGE = Operation(
     answer="json",
 )
 _VIEWS = Operation(_views, "views", body=ViewsBody, answer="json", repeatable=True)
+_WATCH_ADD = Operation(
+    _watch_add,
+    "watch_add",
+    body=WatchAddBody,
+    answer="json",
+)
+_WATCH_REMOVE = Operation(
+    _watch_remove,
+    "watch_remove",
+    body="none",
+    answer="json",
+)
 _APP_XCALLS = Operation(
     _app_xcalls,
     "app_xcalls",
@@ -1175,7 +1214,7 @@ class Apps(Group):
     def egress(self, *, app):
         """Where an app's unit may send data (`GET /apps/{app}/egress`, `app_egress`).
 
-        For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster.
+        For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster, naming the origins its page can still connect to (`frontend.connect`), which the switch does not cover.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1205,6 +1244,30 @@ class Apps(Group):
             (
                 app,
                 id,
+            ),
+            {},
+            {"recipient": recipient},
+        )
+
+    def exports_export_run(self, *, app, run, recipient):
+        """Export a pipeline run's outputs (`POST /apps/{app}/pipeline-runs/{run}/export`, `exports_export_run`).
+
+        The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+            run: path
+            recipient: body `recipient`
+
+        Returns: PipelineRunExport
+        """
+        return self._run(
+            _EXPORTS_EXPORT_RUN,
+            (
+                app,
+                run,
             ),
             {},
             {"recipient": recipient},
@@ -1608,6 +1671,42 @@ class Apps(Group):
             None,
         )
 
+    def pipeline_settings(self, *, app):
+        """An app's pipeline settings (`GET /apps/{app}/pipeline-settings`, `app_pipeline_settings`).
+
+        `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+
+        Returns: PipelineSettings
+        """
+        return self._run(_APP_PIPELINE_SETTINGS, (app,), {}, None)
+
+    def pipeline_settings_set(self, *, app, result_days, confirm=None):
+        """Set how long an app's pipeline results are kept (`PUT /apps/{app}/pipeline-settings`, `app_pipeline_settings_set`).
+
+        Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            app: path
+            result_days: body `resultDays`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: PipelineSettingsSet
+        """
+        return self._run(
+            _APP_PIPELINE_SETTINGS_SET,
+            (app,),
+            {},
+            {"resultDays": result_days},
+            confirm=confirm,
+        )
+
     def pipelines_cancel(self, *, app, run):
         """Cancel a pipeline run (`POST /apps/{app}/pipeline-runs/{run}/cancel`, `pipelines_cancel`).
 
@@ -1685,7 +1784,7 @@ class Apps(Group):
     def pipelines_list(self, *, app, limit=UNSET):
         """An app's pipeline runs (`GET /apps/{app}/pipeline-runs`, `pipelines_list`).
 
-        The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files.
+        The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1702,7 +1801,7 @@ class Apps(Group):
     ):
         """Retry a pipeline run (`POST /apps/{app}/pipeline-runs/{run}/retry`, `pipelines_retry`).
 
-        The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `idempotencyKey` as on a start.
+        The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
 
         **Who:** signed in (a session or an API key).
 
@@ -1737,7 +1836,7 @@ class Apps(Group):
     ):
         """Start a pipeline run (`POST /apps/{app}/pipelines/{name}/runs`, `pipelines_start`).
 
-        The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it. With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
+        The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
 
         **Who:** signed in (a session or an API key).
 
@@ -2388,6 +2487,52 @@ class Apps(Group):
             },
         )
 
+    def watch_add(self, *, app, stream, view, args=UNSET, interval_ms=UNSET):
+        """Watch a subscribable view (`POST /apps/{app}/watches`, `watch_add`).
+
+        Runs `view` (a view the app's ABI marks `subscribable`) as the caller, with `/views`' gate, records what it read and keeps it on `stream` (a watch stream of `/events?watch=true`): the stream then carries this watch's new answer, `sub`, when an entry that writes what it read (or, for a view that read the directory or the clock, a system change) changes it. `index` is the app's last entry in the state it read and `answer` its answer. The view runs again at most once per the interval its app sets (`watchIntervalMs` in the ABI, default 1000); `intervalMs` can only lengthen it, up to 10000. A stream holds at most 64 watches and a node 2,048; `args` is at most 4 KiB.
+
+        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+
+        Args:
+            app: path
+            stream: body `stream`
+            view: body `view`
+            args: body `args`
+            interval_ms: body `intervalMs`
+
+        Returns: WatchAdded
+        """
+        return self._run(
+            _WATCH_ADD,
+            (app,),
+            {},
+            {"stream": stream, "view": view, "args": args, "intervalMs": interval_ms},
+        )
+
+    def watch_remove(self, *, app, sub):
+        """Stop watching a view (`DELETE /apps/{app}/watches/{sub}`, `watch_remove`).
+
+        Forgets watch `sub`, which the caller holds.
+
+        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+
+        Args:
+            app: path
+            sub: path
+
+        Returns: WatchRemoveResponse200
+        """
+        return self._run(
+            _WATCH_REMOVE,
+            (
+                app,
+                sub,
+            ),
+            {},
+            None,
+        )
+
     def xcalls(self, *, app):
         """An app's cross-app calls (`GET /apps/{app}/xcalls`, `app_xcalls`).
 
@@ -2783,6 +2928,7 @@ class Auth(Group):
         label=UNSET,
         apps=UNSET,
         methods=UNSET,
+        pipelines=UNSET,
         read_only=UNSET,
         allow_confirm=UNSET,
         ttl_secs=UNSET,
@@ -2792,7 +2938,7 @@ class Auth(Group):
     ):
         """Make an API key (`POST /auth/apikeys`, `apikey_create`).
 
-        Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. A node before 1.0.0-rc.36 ignores `then` and makes a plain key: a client checks that the `412` lists `then` and that the answer's `then` is as long as its own. `412` first. The key is shown once.
+        Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `pipelines` (1 to 64 names, with `apps`: `400 BAD_PIPELINE_SCOPE`) makes a pipeline key, which runs those pipelines of those apps, calls no app method (`methods` may name only `__blob`, to upload the files a run takes in, at most 1000 files and 1 GiB per key, `429 KEY_UPLOAD_LIMIT`: it then reads only the files its pipelines' runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is `403 PIPELINE_KEY_ONLY` off the pipeline and method routes (cluster version 1.0.0-rc.40, else `409 FEATURE_NOT_ACTIVE`); `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. A node before 1.0.0-rc.36 ignores `then` and makes a plain key: a client checks that the `412` lists `then` and that the answer's `then` is as long as its own. `412` first. The key is shown once.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2800,6 +2946,7 @@ class Auth(Group):
             label: body `label`
             apps: body `apps`
             methods: body `methods`
+            pipelines: body `pipelines`
             read_only: body `readOnly`
             allow_confirm: body `allowConfirm`
             ttl_secs: body `ttlSecs`
@@ -2817,6 +2964,7 @@ class Auth(Group):
                 "label": label,
                 "apps": apps,
                 "methods": methods,
+                "pipelines": pipelines,
                 "readOnly": read_only,
                 "allowConfirm": allow_confirm,
                 "ttlSecs": ttl_secs,
@@ -2848,21 +2996,25 @@ class Auth(Group):
         """
         return self._run(_APIKEY_REVOKE, (key,), {}, {}, confirm=confirm)
 
-    def login_begin(self, *, origin=UNSET, holder_key=UNSET):
+    def login_begin(self, *, origin=UNSET, holder_key=UNSET, then=UNSET):
         """Start a sign-in (`POST /auth/passkey/login/begin`, `login_begin`).
 
-        A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+        A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
 
         **Who:** anyone.
 
         Args:
             origin: body `origin`
             holder_key: body `holderKey`
+            then: body `then`
 
         Returns: PasskeyChallenge
         """
         return self._run(
-            _LOGIN_BEGIN, (), {}, {"origin": origin, "holderKey": holder_key}
+            _LOGIN_BEGIN,
+            (),
+            {},
+            {"origin": origin, "holderKey": holder_key, "then": then},
         )
 
     def login_finish(self, *, challenge_id, assertion):
@@ -4526,7 +4678,7 @@ class Ops(Group):
     def remove_node(self, *, id, operator_proof=None):
         """Remove a node (`DELETE /ops/nodes/{id}`, `ops_remove_node`).
 
-        One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`.
+        One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group has not yet followed the system voters (a reconcile after the last membership change): nothing is removed, and the same request succeeds once they have, within a reconcile.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 

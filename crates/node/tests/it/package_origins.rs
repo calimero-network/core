@@ -80,6 +80,7 @@ fn release_with(package: &str, version: &str, frontend: &[(&str, &[u8])]) -> Vec
         frontend: (!frontend.is_empty()).then(|| calimero_bundle::BundleFrontend {
             entry: frontend[0].0.to_owned(),
             files: frontend.iter().map(|(p, b)| artifact(p, b)).collect(),
+            connect: Vec::new(),
         }),
         frontend_aliases: Vec::new(),
         upgrades: None,
@@ -206,7 +207,7 @@ async fn a_registered_origin_signs_people_in_to_its_package_only() {
     ] {
         let begin = carol
             .auth()
-            .login_begin(Some(&origin), None)
+            .login_begin(Some(&origin), None, None)
             .await
             .map(wire)
             .unwrap();
@@ -252,7 +253,7 @@ async fn a_registered_origin_signs_people_in_to_its_package_only() {
     let (_index, out) = leader
         .node
         .system
-        .write(serde_json::to_vec(&forged).unwrap())
+        .write(calimero_node::stored::entry(&forged).unwrap())
         .await
         .unwrap();
     let refused = calimero_node::system::output(&out).unwrap_err();
@@ -337,7 +338,7 @@ async fn a_registered_origin_signs_people_in_to_its_package_only() {
     // bound to NOTES that names the site.
     let begin = carol
         .auth()
-        .login_begin(Some(SITE), None)
+        .login_begin(Some(SITE), None, None)
         .await
         .map(wire)
         .unwrap();
@@ -736,7 +737,7 @@ async fn a_served_origin_serves_its_packages_frontend_and_binds_its_sessions() {
     let carol = c.client(2);
     let begin = carol
         .auth()
-        .login_begin(Some(&origin), None)
+        .login_begin(Some(&origin), None, None)
         .await
         .map(wire)
         .unwrap();

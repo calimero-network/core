@@ -10,7 +10,8 @@
 //! ## Egress
 //!
 //! A release's egress is the set of destinations its runs may send a request to: its
-//! `outbound` prefixes, and the host each secret it declares is bound to (`https://<host>/`)
+//! `outbound` prefixes, each origin its served page may connect to (`frontend.connect`,
+//! as `https://<origin>/`), and the host each secret it declares is bound to (`https://<host>/`)
 //! where no prefix already names that host (a manifest the node installs never has one:
 //! [`BundleManifest::check_secrets`] refuses a host no prefix covers). A unit's egress is
 //! the union over the app and its members. A destination is covered by another when it is
@@ -68,6 +69,9 @@ pub struct Release {
     /// The manifest's `outbound` prefixes.
     #[serde(default)]
     pub outbound: BTreeSet<String>,
+    /// The origins its served page may connect to (`frontend.connect`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub connect: BTreeSet<String>,
     /// Each declared secret's binding, by secret name.
     #[serde(default)]
     pub secrets: BTreeMap<String, BundleSecret>,
@@ -107,6 +111,11 @@ impl Release {
             version: manifest.app_version.clone(),
             signer: signer.to_owned(),
             outbound: manifest.outbound.iter().cloned().collect(),
+            connect: manifest
+                .frontend
+                .iter()
+                .flat_map(|f| f.connect.iter().cloned())
+                .collect(),
             secrets: manifest.secrets.clone().unwrap_or_default(),
             delegated,
             state_version: abi.and_then(|a| a["state"]["version"].as_u64()),
@@ -120,8 +129,9 @@ impl Release {
         }
     }
 
-    /// Where this release's runs may send requests: its `outbound` prefixes, and
-    /// `https://<host>/` for a secret's host no prefix names.
+    /// Where this release may send requests: its `outbound` prefixes, `<origin>/` for
+    /// each origin its page may connect to, and `https://<host>/` for a secret's host no
+    /// prefix names.
     #[must_use]
     pub fn egress(&self) -> BTreeSet<String> {
         let named: BTreeSet<String> = self
@@ -130,6 +140,9 @@ impl Release {
             .filter_map(|p| Destination::parse(p).map(|d| d.authority))
             .collect();
         let mut out = self.outbound.clone();
+        for origin in &self.connect {
+            let _new = out.insert(format!("{origin}/"));
+        }
         for secret in self.secrets.values() {
             let host = secret.host.to_ascii_lowercase();
             if !named.contains(&host) {
@@ -209,7 +222,15 @@ pub fn covers(prefix: &str, url: &str) -> bool {
     let (Some(p), Some(u)) = (Destination::parse(prefix), Destination::parse(url)) else {
         return false;
     };
-    if p.authority != u.authority {
+    // `*.example.net` (a page origin's wildcard, as CSP reads it) covers every host below
+    // `example.net`, and `*.example.net` itself, but not `example.net`.
+    let same_host = p.authority == u.authority
+        || p.authority.strip_prefix('*').is_some_and(|suffix| {
+            suffix.starts_with('.')
+                && u.authority.ends_with(suffix)
+                && u.authority.len() > suffix.len()
+        });
+    if !same_host {
         return false;
     }
     let (base, path) = (p.path.as_str(), u.path.as_str());
@@ -927,5 +948,70 @@ mod tests {
             "https only"
         );
         assert!(!covers("not a url", "not a url"));
+    }
+
+    #[test]
+    fn a_page_origin_added_is_egress_added() {
+        let base = Release {
+            package: "p".into(),
+            version: "1.0.0".into(),
+            signer: "did:key:a".into(),
+            ..Release::default()
+        };
+        let mut next = base.clone();
+        next.version = "1.0.1".into();
+        let _new = next.connect.insert("https://*.cdn.example.net".into());
+        assert_eq!(
+            next.egress().into_iter().collect::<Vec<_>>(),
+            ["https://*.cdn.example.net/"]
+        );
+        let c = classify(&Unit::of(base.clone()), &Unit::of(next.clone()));
+        assert_eq!(c.class, Class::Red);
+        assert!(
+            c.reasons
+                .iter()
+                .any(|r| matches!(r, Reason::EgressAdded { .. })),
+            "{c:?}"
+        );
+        // The same origins on both sides change nothing.
+        let mut same = next.clone();
+        same.version = "1.0.2".into();
+        assert_eq!(
+            classify(&Unit::of(next), &Unit::of(same)).class,
+            Class::Green
+        );
+    }
+
+    #[test]
+    fn a_wildcard_origin_covers_the_hosts_below_it() {
+        assert!(covers("https://*.example.net/", "https://api.example.net/"));
+        assert!(covers("https://*.example.net/", "https://a.b.example.net/"));
+        assert!(covers("https://*.example.net/", "https://*.example.net/"));
+        assert!(!covers("https://*.example.net/", "https://example.net/"));
+        assert!(!covers("https://*.example.net/", "https://badexample.net/"));
+        assert!(!covers(
+            "https://api.example.net/",
+            "https://*.example.net/"
+        ));
+    }
+
+    #[test]
+    fn narrowing_a_wildcard_origin_is_green() {
+        let base = Release {
+            package: "p".into(),
+            version: "1.0.0".into(),
+            signer: "did:key:a".into(),
+            connect: ["https://*.example.net".to_owned()].into(),
+            ..Release::default()
+        };
+        let next = Release {
+            version: "1.0.1".into(),
+            connect: ["https://api.example.net".to_owned()].into(),
+            ..base.clone()
+        };
+        assert_eq!(
+            classify(&Unit::of(base), &Unit::of(next)).class,
+            Class::Green
+        );
     }
 }

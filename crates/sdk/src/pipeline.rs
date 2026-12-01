@@ -20,7 +20,8 @@ pub struct Start {
     /// Per param of the pipeline, its value.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, Value>,
-    /// The most the run may cost, in micro-units.
+    /// The most the run may cost, in micro-units. A start without it is refused
+    /// `MAX_COST_REQUIRED`.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "decimal_string"

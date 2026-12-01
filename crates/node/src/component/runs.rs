@@ -17,7 +17,7 @@ use calimero_log::{Bytes, GroupState, StateTx};
 use serde::{Deserialize, Serialize};
 
 use super::blobs::{BlobRecord, Blobs};
-use super::{get_json, host_answer, parse_hex32, put_json, Applied, FileMark, Outcome};
+use super::{get_row, host_answer, parse_hex32, put_row, Applied, FileMark, Outcome};
 use crate::app::{rows, AppMachine};
 use crate::attest::AttestationDoc;
 use crate::job_wire::{
@@ -49,6 +49,7 @@ const OUTPUTS_MISMATCH: &str = "outputs differ from the report";
 const LOG_MISMATCH: &str = "the log differs from the report";
 const USAGE_MISMATCH: &str = "usage differs from the report";
 const OUTPUT_TAKEN: &str = "output is already a file";
+const BAD_OUTPUT_SCOPE: &str = "output is wrapped under another key than its step's";
 const BAD_OUTPUT_ID: &str = "output id is not a blob id";
 const LEADER_OUTPUTS: &str = "a leader outcome has no outputs";
 const NOT_CANCELLED: &str = "cancel was not requested";
@@ -402,7 +403,7 @@ impl host::Runs for NodeRuns {
                     .get_hidden(rows::CRUN, id.as_bytes())
                     .ok_or_else(|| format!("no record of run {id}"))?;
                 let record: RunRecord =
-                    serde_json::from_slice(&raw).map_err(|e| format!("run {id}: {e}"))?;
+                    crate::stored::read(&raw).map_err(|e| format!("run {id}: {e}"))?;
                 Ok(host::ActiveRun {
                     run: record.run,
                     method: record.method,
@@ -433,7 +434,7 @@ impl AppMachine {
             .kv
             .group()?
             .get_hidden(rows::CRUN, run.as_bytes())?;
-        serde_json::from_slice(&raw).ok()
+        crate::stored::read(&raw).ok()
     }
 
     /// The result methods the active runs will call when they end, by ABI name.
@@ -514,7 +515,7 @@ impl AppMachine {
         for start in &outcome.compute_starts {
             let head = &mut self.state.component.head;
             let known = head.active_runs.contains(&start.run)
-                || get_json::<RunRecord>(tx, rows::CRUN, &start.run).is_some();
+                || get_row::<RunRecord>(tx, rows::CRUN, &start.run).is_some();
             if known || head.active_runs.len() >= host::MAX_ACTIVE_RUNS {
                 continue;
             }
@@ -546,7 +547,7 @@ impl AppMachine {
                 pool: None,
                 log: None,
             };
-            put_json(tx, rows::CRUN, &record.run, &record);
+            put_row(tx, rows::CRUN, &record.run, &record);
             let _new = self
                 .state
                 .component
@@ -559,9 +560,9 @@ impl AppMachine {
             if !self.state.component.head.active_runs.contains(run) {
                 continue;
             }
-            if let Some(mut record) = get_json::<RunRecord>(tx, rows::CRUN, run) {
+            if let Some(mut record) = get_row::<RunRecord>(tx, rows::CRUN, run) {
                 record.cancel_requested = true;
-                put_json(tx, rows::CRUN, &record.run, &record);
+                put_row(tx, rows::CRUN, &record.run, &record);
             }
         }
     }
@@ -574,7 +575,7 @@ impl AppMachine {
         entry: &AttemptEntry,
     ) -> Applied {
         let no_op = |reason| host_answer(index, false, reason);
-        let Some(mut record) = get_json::<RunRecord>(tx, rows::CRUN, &entry.run) else {
+        let Some(mut record) = get_row::<RunRecord>(tx, rows::CRUN, &entry.run) else {
             return no_op(NOT_ACTIVE);
         };
         if !record.state.is_active() {
@@ -601,7 +602,7 @@ impl AppMachine {
             ts_ms: entry.ts_ms,
             job_attestation: entry.job_attestation.clone(),
         });
-        put_json(tx, rows::CRUN, &record.run, &record);
+        put_row(tx, rows::CRUN, &record.run, &record);
         host_answer(index, true, "")
     }
 
@@ -613,7 +614,7 @@ impl AppMachine {
         index: u64,
         entry: &FinalEntry,
     ) -> Applied {
-        let Some(mut record) = get_json::<RunRecord>(tx, rows::CRUN, &entry.run) else {
+        let Some(mut record) = get_row::<RunRecord>(tx, rows::CRUN, &entry.run) else {
             return host_answer(index, false, NOT_ACTIVE);
         };
         if let Err(reason) = self.check_final(&record, entry) {
@@ -643,7 +644,7 @@ impl AppMachine {
                 .map(|r| r.message.clone())
                 .unwrap_or_default(),
         });
-        put_json(tx, rows::CRUN, &record.run, &record);
+        put_row(tx, rows::CRUN, &record.run, &record);
         self.finish_run(tx, &entry.run, entry.ts_ms);
         self.pin_inputs(tx, &record.inputs, -1, entry.ts_ms);
         // Registered before the result method's diff, so a `BlobRef` it stores is counted.
@@ -680,13 +681,14 @@ impl AppMachine {
         Arc::new(records)
     }
 
-    /// Whether every input is a sealed file the app holds.
+    /// Whether every input is a sealed file the app holds and may let a run read, as the app's code
+    /// sees it ([`crate::component::blobs::FileSeal::leaves`]).
     fn holds_files(&self, inputs: &[RunInputRef]) -> bool {
         let blobs = &self.state.component.blobs.records;
         inputs.iter().all(|i| {
             parse_hex32(&i.id)
                 .and_then(|id| blobs.get(&id))
-                .is_some_and(|r| r.file.as_ref().is_some_and(|f| !f.log))
+                .is_some_and(|r| r.file.as_ref().is_some_and(|f| !f.log && f.leaves()))
         })
     }
 
@@ -717,7 +719,7 @@ impl AppMachine {
             }
         }
         for old in dropped {
-            if let Some(record) = get_json::<RunRecord>(tx, rows::CRUN, &old) {
+            if let Some(record) = get_row::<RunRecord>(tx, rows::CRUN, &old) {
                 let logs: Vec<RunInputRef> = record.log.into_iter().collect();
                 self.pin_inputs(tx, &logs, -1, ts_ms);
             }
@@ -743,6 +745,9 @@ impl AppMachine {
             };
             if blobs.contains_key(&id) || !seen.insert(id) {
                 return Err(OUTPUT_TAKEN);
+            }
+            if output.scope != self.output_scope(record) {
+                return Err(BAD_OUTPUT_SCOPE);
             }
         }
         if entry.outcome.is_cancel() && !record.cancel_requested {

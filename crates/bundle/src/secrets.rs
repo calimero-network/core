@@ -43,6 +43,8 @@ pub const MAX_SECRET_FORMAT_BYTES: usize = 64;
 pub const MAX_SECRET_PATHS: usize = 8;
 /// Most bytes of one of a secret's path prefixes.
 pub const MAX_SECRET_PATH_BYTES: usize = 256;
+/// Most bytes of a binding's `stream.text` pointer.
+pub const MAX_STREAM_TEXT_BYTES: usize = 256;
 
 /// What a header binding's `format` holds once: where the value goes.
 pub const SECRET_FORMAT_SLOT: &str = "{}";
@@ -106,6 +108,18 @@ pub struct BundleSecret {
     /// no value. Otherwise such a request goes out without it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub required: bool,
+    /// Where a streamed answer from where it goes carries its text, so the node redacts a
+    /// value split across events. A request carrying it may ask for a stream only with this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<BundleStream>,
+}
+
+/// Where a server-sent event carries a streamed answer's text ([`BundleSecret::stream`]).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BundleStream {
+    /// The JSON Pointer (RFC 6901) to the text in each event's `data` JSON (`/items/0/text`).
+    pub text: String,
 }
 
 /// Where a [`BundleSecret`] is attached.
@@ -249,6 +263,19 @@ pub fn is_secret_path(path: &str) -> bool {
         && !path.split('/').any(|seg| seg == "." || seg == "..")
 }
 
+/// Whether `text` may be a binding's `stream.text`: a JSON Pointer of printable ASCII with
+/// `~` only as `~0` or `~1`, at most [`MAX_STREAM_TEXT_BYTES`].
+#[must_use]
+pub fn is_stream_text(text: &str) -> bool {
+    text.starts_with('/')
+        && text.len() <= MAX_STREAM_TEXT_BYTES
+        && text.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        && text
+            .split('~')
+            .skip(1)
+            .all(|rest| rest.starts_with(['0', '1']))
+}
+
 /// Whether `name` may name a secret: `A-Z`, `0-9` and `_`, starting with a letter, at most
 /// [`MAX_SECRET_NAME_BYTES`]. What an operator's binding, an owner's value and the
 /// manifest call it.
@@ -316,6 +343,8 @@ pub enum SecretsError {
     BadBodyField { name: String, field: String },
     #[error("secret {0} must name 1 to {MAX_SECRET_PATHS} path prefixes (`paths`; [\"/\"] for every path), each `/` then printable ASCII with no space, ?, # or %, no . or .. segment, at most {MAX_SECRET_PATH_BYTES} bytes")]
     BadPaths(String),
+    #[error("secret {0}'s stream.text must be a JSON Pointer: `/` then printable ASCII with no space, `~` only as `~0` or `~1`, at most {MAX_STREAM_TEXT_BYTES} bytes")]
+    BadStream(String),
     #[error("secret {name}'s path {path} on {host} is under no outbound prefix of the release")]
     PathNotDeclared {
         name: String,
@@ -381,6 +410,13 @@ pub(crate) fn check(
                 host: secret.host.clone(),
                 path: path.clone(),
             });
+        }
+        if secret
+            .stream
+            .as_ref()
+            .is_some_and(|s| !is_stream_text(&s.text))
+        {
+            return Err(SecretsError::BadStream(name.clone()));
         }
         let place = match secret.placement() {
             None => return Err(SecretsError::NoPlacement(name.clone())),

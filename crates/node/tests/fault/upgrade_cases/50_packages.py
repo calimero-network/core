@@ -70,6 +70,7 @@ class Packages(DeepCase):
 class ReleaseVisibility(DeepCase):
     name = "release-visibility"
     area = "Packages"
+    until = "1.0.0-rc.38"
     seeds = ("kv-b 1.0.0 installed from the registry by an account whose organization holds a second member, "
              "who never installed it (a release recorded before it was public or private)")
     verifies = ("the release from before keeps exactly its rule: the member lists it on every node and, on the "
@@ -700,6 +701,11 @@ not_covered("Packages", "A release's frontend digests (`GET /packages/{package}/
             "the suite's packages carry no frontend, so the route answers 404 for every release they install; it reads the "
             "installed `.mpk` and stores nothing, and the cluster test "
             "`a_releases_frontend_digests_match_the_files_it_serves` checks each digest against the bytes served")
+
+not_covered("Packages", "Origins a release's page may connect to (`frontend.connect`, added to its `connect-src`)",
+            "the suite's packages carry no frontend, and the list is read from the installed `.mpk` at serve time and "
+            "stored nowhere else; `app_host`'s `a_page_connects_to_what_its_release_declares_and_nothing_else` covers the "
+            "header and `calimero-bundle`'s frontend tests the manifest rules")
 
 not_covered("Packages", "One compile running or waiting per account at install and raw bundle upload (`429 TOO_MANY_COMPILES`)",
             "a node-local admission limit that stores nothing and logs nothing, so a roll carries no data of it to read "

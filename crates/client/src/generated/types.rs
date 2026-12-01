@@ -757,7 +757,7 @@ pub struct BackupWritten {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, secrets, `uses` and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+/// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses` and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CapabilityCard {
     pub package: String,
@@ -771,6 +771,8 @@ pub struct CapabilityCard {
     pub name: Option<String>,
     pub author: Option<String>,
     pub outbound: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect: Option<Vec<String>>,
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     pub secrets: Value,
     #[serde(rename = "secretBindings")]
@@ -1176,7 +1178,18 @@ pub struct OpsStatusGroupsItem {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, and its rollback counter (`null`: unprotected).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpsStatusOutbound {
+    pub enabled: bool,
+    #[serde(rename = "anyHost")]
+    pub any_host: bool,
+    pub hosts: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpsStatus {
     pub node: u64,
@@ -1187,6 +1200,8 @@ pub struct OpsStatus {
     pub apps: u64,
     pub accounts: u64,
     pub rollback: Option<RollbackStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbound: Option<OpsStatusOutbound>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1196,6 +1211,17 @@ pub struct OpsStatus {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineCancelled {
     pub run: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files of the run's final steps, each as a file export answers it, and the ids of those the app no longer holds (`missing`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelineRunExport {
+    pub files: Vec<FileExport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing: Option<Vec<String>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1763,6 +1789,27 @@ pub struct RunLogs {
     pub extra: Map<String, Value>,
 }
 
+/// `GET /apps/{app}/pipeline-settings`: the days a pipeline run's final outputs are held after it ends.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelineSettings {
+    #[serde(rename = "resultDays")]
+    pub result_days: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `PUT /apps/{app}/pipeline-settings` answers: the days and the app log's entry.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelineSettingsSet {
+    #[serde(rename = "resultDays")]
+    pub result_days: u64,
+    pub index: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// What `DELETE /apps/{app}/secrets/{name}` answers: the app log's entry.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SecretCleared {
@@ -2245,6 +2292,18 @@ pub struct ViewResult {
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     pub result: Value,
     pub receipt: Receipt,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `POST /apps/{app}/watches`: the watch's id, which the stream's frames name, the app's last entry in the state the view read (a `last` to resume from) and the view's answer.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WatchAdded {
+    pub sub: String,
+    pub index: u64,
+    /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+    pub answer: Value,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4400,7 +4459,7 @@ pub struct SealedRefusal {
 
 pub use crate::attest::Receipt;
 
-/// One way into an instance; an instance's `grants` are a list of them, and none is its owner alone. `org`: every member of its organization (not beside a team grant); `team`: members of that team; `account`: one person, a member of the organization (a named member) or not (a guest, admitted only while the instance's release says `guests: allowed` and its organization's `allowGuests` is on), with an optional `scope` the app defines and reads for its caller (opaque JSON, at most 256 bytes; the platform admits, the app scopes); `anyone`: any signed-in account, a member or not; never a caller without an account, who comes in only through a public link; `link`: a public link, whose token's holders call the instance's public methods as anonymous visitors (its key, never a token; made and revoked on `/apps/{app}/public-links` only, shown to whoever may change the instance's access, and kept as they are by `POST /apps/{app}/access`). At most 16 teams and 1000 accounts.
+/// One way into an instance; an instance's `grants` are a list of them, and none is its owner alone. `org`: every member of its organization (not beside a team grant); `team`: members of that team; `account`: one person, a member of the organization (a named member) or not (a guest, admitted only while the instance's release says `guests: allowed` and its organization's `allowGuests` is on), with an optional `scope` the app defines and reads for its caller (opaque JSON, at most 256 bytes; the platform admits, the app scopes); `anyone`: any signed-in account, a member or not; never a caller without an account, who comes in only through a public link; `site`: the sessions opened on one of the instance's own registered origins (`/apps/{app}/origins`), while that registration holds, never a session of the cluster's own page or of another instance's origin (once per list; needs cluster version `siteGrants`); `link`: a public link, whose token's holders call the instance's public methods as anonymous visitors (its key, never a token; made and revoked on `/apps/{app}/public-links` only, shown to whoever may change the instance's access, and kept as they are by `POST /apps/{app}/access`). At most 16 teams and 1000 accounts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum Grant {
@@ -4421,6 +4480,8 @@ pub enum Grant {
     },
     #[serde(rename = "anyone")]
     Anyone,
+    #[serde(rename = "site")]
+    Site,
     #[serde(rename = "link")]
     Link {
         #[serde(rename = "createdAt")]
@@ -6256,6 +6317,8 @@ pub struct ApiKey {
     pub label: String,
     pub apps: Option<Vec<String>>,
     pub methods: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipelines: Option<Vec<String>>,
     #[serde(rename = "readOnly")]
     pub read_only: bool,
     #[serde(rename = "allowConfirm")]
@@ -7558,6 +7621,8 @@ pub struct ApikeyCreateRequest {
     pub apps: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub methods: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipelines: Option<Vec<String>>,
     #[serde(rename = "readOnly")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only: Option<bool>,
@@ -7571,6 +7636,25 @@ pub struct ApikeyCreateRequest {
     pub upgrades: Option<ApikeyCreateRequestUpgrades>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub then: Option<Vec<ApikeyCreateRequestThenItem>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LoginBeginRequestThenItemApproveOutbound {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
+    #[serde(rename = "newOrg")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_org: Option<String>,
+    pub package: String,
+    pub prefixes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LoginBeginRequestThenItem {
+    #[serde(rename = "approveOutbound")]
+    pub approve_outbound: LoginBeginRequestThenItemApproveOutbound,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

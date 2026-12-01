@@ -153,7 +153,8 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             hash,
             record,
             consent,
-        } => authorize_sign_in(proofs, hash, record, consent),
+            then,
+        } => authorize_sign_in(proofs, hash, record, consent, then),
         SystemCmd::UseRefresh {
             old_hash,
             new_hash,
@@ -170,6 +171,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             hash,
             now,
             holder_proof,
+            ..
         } => authorize_reuse(proofs, hash, *now, holder_proof.as_ref()),
         _ => Ok(None),
     }
@@ -227,12 +229,12 @@ fn check_sign_up_invite(
     account: &Account,
     redemption: &SignUpRedemption,
 ) -> Result<(), Rejection> {
+    // An organization invite on its tenant group is named by root's routing directory,
+    // and admits the account only once the tenant spent a use of it for this account.
     if !state.invites.contains_key(&redemption.invite_key)
         && !state.sign_up_invites.contains_key(&redemption.invite_key)
     {
-        return Err(Rejection::sign_up(
-            "this invite was used up, revoked or never existed",
-        ));
+        let _org = reserved_org(state, &redemption.invite_key, &account.account_id)?;
     }
     let redeemed = crate::proof::verify_invite_redeem(
         &redemption.invite_key,
@@ -253,6 +255,7 @@ fn authorize_sign_in(
     hash: &str,
     record: &RefreshRecord,
     consent: &Value,
+    then: &[crate::types::SignInFollowUp],
 ) -> Result<Option<String>, Rejection> {
     let passkey: Vec<Credential> = proofs
         .s
@@ -265,7 +268,7 @@ fn authorize_sign_in(
         .cloned()
         .collect();
     let (statement, used) = proofs.fresh(crate::proof::verify_sign_in(consent, &passkey)?)?;
-    let stated = sign_in_args(hash, record);
+    let stated = sign_in_args(hash, record, then);
     proofs.states(&statement, "session", "__sign_in", &|args| *args == stated)?;
     Ok(Some(used))
 }
@@ -385,6 +388,49 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             let revoked = state.revoke_account_sessions(&actor, now);
             Ok(json!(SessionsRevoked { revoked }))
         }
+        SystemCmd::NoteSignIn { record } => {
+            note_sign_in(state, &record);
+            Ok(Value::Null)
+        }
+        SystemCmd::PutSession {
+            hash,
+            record,
+            exchanged,
+        } => {
+            // A session this group revoked stays out.
+            if !state.refresh_known(&hash) && !state.revoked_sessions.contains(&record.session) {
+                if exchanged {
+                    let _prev = state.rotated_refresh.insert(hash, record);
+                } else {
+                    let _prev = state.refresh.insert(hash, record);
+                }
+            }
+            Ok(Value::Null)
+        }
+        SystemCmd::RevokeShardSessions {
+            actor,
+            now,
+            passkey: Some(passkey),
+            ..
+        } => {
+            // Only the sessions the removed passkey opened, as `RemovePasskey`
+            // revokes those root holds.
+            let sessions: BTreeSet<String> = state
+                .refresh
+                .values()
+                .filter(|t| t.account == actor && t.passkey.as_deref() == Some(passkey.as_str()))
+                .map(|t| t.session.clone())
+                .collect();
+            let revoked = sessions.len();
+            for session in sessions {
+                state.revoke_session(&session, now);
+            }
+            Ok(json!(SessionsRevoked { revoked }))
+        }
+        SystemCmd::RevokeShardSessions { actor, now, .. } => {
+            let revoked = state.revoke_account_sessions(&actor, now);
+            Ok(json!(SessionsRevoked { revoked }))
+        }
         SystemCmd::RefreshReused { hash, now, .. } => {
             let reused = state
                 .rotated_refresh
@@ -493,10 +539,9 @@ fn create_account(
             .insert(credential.id.clone(), account.account_id.clone());
     }
     stamp_sign_up_times(&mut account, refresh.as_mut(), at);
+    // The session lives in its session group, where the node puts it
+    // (`PutSession`); root records only the sign-in it made.
     let signed_in = refresh.as_ref().and_then(|grant| sign_in_of(&grant.record));
-    if let Some(RefreshGrant { hash, record }) = refresh {
-        let _prev = state.refresh.insert(hash, record);
-    }
     let id = account.account_id.clone();
     let _prev = state.accounts.insert(id.clone(), account);
     if let Some(seed) = personal_org {
@@ -507,7 +552,9 @@ fn create_account(
             seed.release,
             true,
         );
+        let org_id = seed.org_id.clone();
         let _prev = state.orgs.insert(seed.org_id, org);
+        super::orgs::bind_tenant_group(state, &org_id);
     }
     if let Some(entry) = signed_in {
         state.record_activity(&id, entry);
@@ -564,6 +611,35 @@ fn stamp_sign_up_times(account: &mut Account, refresh: Option<&mut RefreshGrant>
     }
 }
 
+/// The organization whose tenant-held invite `invite_key` admits sign-up `account_id`: the
+/// tenant spent a use of it for this account before the account was created (the
+/// redemption registers it a member, and root's mirror of the organization holds it so), so
+/// one use admits one account however many sign-ups present the token at once. Root's
+/// routing directory (`invite_org`) only names the organization; it admits no one.
+///
+/// # Errors
+/// The invite names no organization root knows, or no use of it was spent for this account.
+fn reserved_org(
+    state: &SystemState,
+    invite_key: &str,
+    account_id: &str,
+) -> Result<OrgId, Rejection> {
+    let org = state
+        .invite_org
+        .get(invite_key)
+        .ok_or_else(|| Rejection::sign_up("this invite was used up, revoked or never existed"))?;
+    if !state
+        .orgs
+        .get(org)
+        .is_some_and(|o| o.members.contains_key(account_id))
+    {
+        return Err(Rejection::sign_up(
+            "the invite was not redeemed for this account: it was used up, revoked or never existed",
+        ));
+    }
+    Ok(org.clone())
+}
+
 /// Spend the invite a sign-up presented: its proof, then an organization's
 /// invite (answering the organization) or a sign-up invite.
 fn redeem_sign_up_invite(
@@ -582,6 +658,17 @@ fn redeem_sign_up_invite(
     match (admission, invite) {
         // A new account is never a member yet: every use is spent, as before
         // the free redemption existed.
+        // An invite root holds only in its routing directory lives on its
+        // organization's tenant group, which redeems it for the new account.
+        (Admission::OrgInvite, Some(redemption))
+            if !state.invites.contains_key(&redemption.invite_key) =>
+        {
+            Ok(Some(reserved_org(
+                state,
+                &redemption.invite_key,
+                account_id,
+            )?))
+        }
         (Admission::OrgInvite, Some(redemption)) => Ok(Some(state.redeem_org_invite(
             &redemption.invite_key,
             account_id,
@@ -648,6 +735,7 @@ fn remove_passkey(
         .passkeys
         .retain(|credential| credential.id != credential_id);
     let _gone = record.passkey_times.remove(credential_id);
+    let _gone = record.passkey_sites.remove(credential_id);
     let _prev = state.credentials.remove(credential_id);
     let sessions: BTreeSet<String> = state
         .refresh
@@ -721,6 +809,15 @@ fn create_refresh(
     if state.refresh_known(&hash) {
         return Err(REFRESH_ISSUED);
     }
+    note_sign_in(state, &record);
+    let _prev = state.refresh.insert(hash, record);
+    Ok(Value::Null)
+}
+
+/// A sign-in's mark on its account: the passkey's last sign-in and the
+/// activity entry. Where sessions shard, `CreateRefresh` applies on the
+/// session's group and root takes this half from a node-written `NoteSignIn`.
+pub(super) fn note_sign_in(state: &mut SystemState, record: &RefreshRecord) {
     let mut signed_in = false;
     if let (Some(passkey), Some(account), true) = (
         &record.passkey,
@@ -740,11 +837,9 @@ fn create_refresh(
             signed_in = true;
         }
     }
-    if let Some(entry) = sign_in_of(&record).filter(|_| signed_in) {
+    if let Some(entry) = sign_in_of(record).filter(|_| signed_in) {
         state.record_activity(&record.account, entry);
     }
-    let _prev = state.refresh.insert(hash, record);
-    Ok(Value::Null)
 }
 
 /// Exchange a refresh token for a new one in the same session: an unexpired

@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::http::HeaderMap;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD;
@@ -29,6 +30,7 @@ use tracing::{info, warn};
 
 use crate::attest::{job_key_binding, AttestationDoc, Mode, Quoter, Release};
 use crate::error::ApiError;
+use crate::job_wire::LOAD_SIGNATURE_HEADER;
 use crate::node::attested_release;
 
 pub const RUNS_PER_JOB_NODE: usize = 2; // How many compute runs one job node takes at once
@@ -117,6 +119,9 @@ struct JobNode {
     /// The output segments answered, as (output, segment), and the longest answer (feature `testing`).
     #[cfg(feature = "testing")]
     output_log: Mutex<(Vec<(usize, usize)>, usize)>,
+    /// The load signature each load request carried, `None` for none (feature `testing`).
+    #[cfg(feature = "testing")]
+    load_signatures: Mutex<Vec<Option<String>>>,
 }
 
 impl JobNode {
@@ -210,6 +215,13 @@ impl RunningJob {
         locked(&self.job.output_log).0.clone()
     }
 
+    /// The load signature each load request carried so far. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn load_signatures_seen(&self) -> Vec<Option<String>> {
+        locked(&self.job.load_signatures).clone()
+    }
+
     /// The most bytes one output answer held. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -296,6 +308,8 @@ pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
         finish_input_fails: AtomicBool::new(false),
         #[cfg(feature = "testing")]
         output_log: Mutex::default(),
+        #[cfg(feature = "testing")]
+        load_signatures: Mutex::default(),
     });
     let router = Router::new()
         .route("/health", get(health))
@@ -440,16 +454,26 @@ async fn attestation(
     Ok(Json(to_value(doc).unwrap_or_default()))
 }
 
-/// `GET /job/load`: how many runs this node has and how many it takes.
-async fn load(State(job): State<Arc<JobNode>>) -> Json<Value> {
+/// `GET /job/load`: how many runs this node has and how many it takes, to a request the
+/// cluster identity signed for this node or one that carries no signature.
+async fn load(
+    State(job): State<Arc<JobNode>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let signature = headers
+        .get(LOAD_SIGNATURE_HEADER)
+        .map(|v| v.to_str().unwrap_or_default());
+    #[cfg(feature = "testing")]
+    locked(&job.load_signatures).push(signature.map(str::to_owned));
+    admission::admit_load(&job.config, signature)?;
     #[cfg(feature = "testing")]
     if job.frozen.load(Ordering::Relaxed) {
         std::future::pending::<()>().await;
     }
-    Json(json!({
+    Ok(Json(json!({
         "running": job.runs.active(),
         "capacity": job.config.slots,
-    }))
+    })))
 }
 
 #[cfg(test)]

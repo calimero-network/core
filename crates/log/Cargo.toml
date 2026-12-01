@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 base64.workspace = true
+calimero-cbor.workspace = true
 eyre.workspace = true
 openraft = { version = "0.9.25", features = ["serde", "storage-v2"] }
 ring.workspace = true
@@ -17,6 +18,7 @@ rocksdb.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 hex.workspace = true
+imbl.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "fs", "io-util"] }
 tracing.workspace = true

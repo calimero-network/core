@@ -14,7 +14,7 @@ and, for billing, each app's usage under its opaque id.
 | Source | Access | What |
 | --- | --- | --- |
 | `GET /health` | public, in the clear | `{ ok, node, systemLeader, release, clusterVersion, rollbackEpoch }`, and `waiting` on a node still waiting for the cluster key |
-| `GET /ops/status` | ops token, sealed | Raft status of the system group and of every app group this node hosts, governance, the fleet directory, counts, the rollback counter |
+| `GET /ops/status` | ops token, sealed | Raft status of the system group and of every app group this node hosts, governance, the fleet directory, counts, the rollback counter, and `outbound: { enabled, anyHost, hosts }` (hosts is a count); `outbound` is absent on a node of an earlier release |
 | `GET /ops/metrics` | ops token, sealed | Prometheus text (`text/plain; version=0.0.4`) |
 | `GET /metrics` on `--metrics-listen` | plain HTTP, no credential, off by default | The same Prometheus text |
 | stdout | the host | `tracing` log lines |
@@ -83,6 +83,7 @@ A few series keep conventional names (`http_requests_total`,
 | `http_request_duration_seconds` | `method`, `path`, `status`, `group` | Histogram: time to a response's head (buckets 1 ms doubling to 16 s); `group` is the route group (`calls`, `views`, `sign_in`, `account`, `apps`, `blobs`, `streams`, `orgs`, `packages`, `ops`, `raft`, `internal`, `attestation`, `health`, `other`). |
 | `calimero_wasm_run_duration_seconds` | `kind` | Histogram: wall time of each WASM run this node made, whatever became of its result (buckets 250 µs doubling to 16 s). `kind` is `call` (a call through `/intents`), `xcall` (a delivered cross-app call), `view`, `init`, `timer`, `action` or `migrate`. Runs happen where usage is counted: calls, `init`, timers, xcalls and actions on the app's leader, a view on the replica that answered it. |
 | `calimero_call_phase_duration_seconds` | `phase` | Histogram: a logged call's time on the app's leader (same buckets), each call observed once in each phase. `run`: the WASM run that built its entry. `commit`: from proposing the entry until the log committed it and this node applied it (the Raft round trip to a majority, plus the apply). A call answered without an entry (a replay, a timeout, a refusal) is in neither. |
+| `calimero_wasm_run_phase_seconds` | `phase` | Histogram (5 µs to 82 ms): one WASM run's time by part, on the node that ran it. `prepare`: a view's state view, search index and invocation; `dispatch`: a view's hand-off off the async workers (`block_in_place`) until its run begins (views only; a call runs inside its proposal). Then every run of an app's component, and of its compute component run on this node: `store` (the store, host state, memory limiter, epoch deadline and fuel), `instantiate` (from the component's pre-linked form), `call` (the guest's own work and its host calls) and `finish` (the host core's finish: diff, events, answer). |
 | `calimero_http_requests_in_flight` | `group` | Requests being handled now. |
 | `calimero_http_request_bytes_total` | `group` | Counter: request body bytes, as each body's length says, at most the sealed cap (64 MiB) per request. |
 | `calimero_http_response_bytes_total` | `group` | Counter: response body bytes, where the length was known up front (streams count 0). |
@@ -99,7 +100,12 @@ into the app's own work (`run`) and replication (`commit`); the rest of
 `http_request_duration_seconds{group="calls"}` is the sealed channel, routing
 to the leader and waiting for the app's proposal lock behind other calls.
 
+What a small request's run costs besides the guest's own work: the parts of
+`calimero_wasm_run_phase_seconds` other than `call` (the fixed cost of every run).
+
 ```text
+# median of each part of a run over 5 minutes
+histogram_quantile(0.5, sum by (phase, le) (rate(calimero_wasm_run_phase_seconds_bucket[5m])))
 # p99 of a call's run and commit over 5 minutes
 histogram_quantile(0.99, sum by (phase, le) (rate(calimero_call_phase_duration_seconds_bucket[5m])))
 # p99 WASM run time by kind
@@ -342,7 +348,9 @@ system membership, build release; per-group Raft term, lags and quorum age; stor
 route group and body bytes; WASM run time by kind, `calimero_wasm_run_duration_seconds{kind}` from
 `metrics::wasm_run` in `Node::metered` and the view and action runs; a logged call's `run` and
 `commit` time, `calimero_call_phase_duration_seconds{phase}`, observed in `call_local_component`
-once the entry is appended), never names or state: labels are templates, groups, codes, kinds,
+once the entry is appended; a run's parts, `calimero_wasm_run_phase_seconds{phase}`, `prepare` and
+`dispatch` in `view_local_component` and the rest through the observer
+`calimero_app_engine_wasmtime::WasmtimeEngine::observe_phases` the node sets), never names or state: labels are templates, groups, codes, kinds,
 phases and numbers, and ids only on the usage series (`usage.rs`).
 `--metrics-listen` (`Config::metrics_listen`) serves the same text at plain-HTTP `GET /metrics` for
 a scraper, nothing else (`api::plain_metrics`).

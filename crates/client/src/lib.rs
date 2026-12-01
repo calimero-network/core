@@ -23,13 +23,15 @@ pub mod recovery;
 mod route;
 pub mod transport;
 pub mod visitor;
+mod watch;
 
 pub use attest::{AttestationDoc, HttpAttestor, Measurements, Policy};
-pub use files::ExportedFile;
+pub use files::{ExportedFile, RunExport};
 pub use generated::{routes, types};
 pub use route::OperatorSigner;
 pub use transport::{Body, Credential, Request, Transport};
 use types::ReplicaAttestation;
+pub use watch::{Watch, WatchAdded, WatchNotice, WatchStream};
 
 /// An error from a node, or from getting to one.
 #[derive(Debug, thiserror::Error)]
@@ -275,6 +277,12 @@ impl Client {
         })
     }
 
+    /// Send each app's calls and strong views to its leader once a node named it, sparing a
+    /// follower's forward ([`Transport::follow_leaders`]). Off by default.
+    pub fn follow_leaders(&self, follow: bool) {
+        self.transport.follow_leaders(follow);
+    }
+
     /// Use an API key for every request.
     pub async fn use_api_key(&self, key: &str) {
         self.transport.use_api_key(key).await;
@@ -400,7 +408,7 @@ impl Client {
         passkey: &mut dyn Passkey,
         origin: Option<&str>,
     ) -> Result<Session> {
-        let begin = self.auth().login_begin(origin, None).await?;
+        let begin = self.auth().login_begin(origin, None, None).await?;
         let challenge =
             calimero_identity::from_b64url(begin.options["challenge"].as_str().unwrap_or_default())
                 .map_err(|e| eyre::eyre!("{e}"))?;

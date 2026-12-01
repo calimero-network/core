@@ -31,6 +31,20 @@ use crate::types::AppRecord;
 pub(crate) const NO_EGRESS: &str =
     "This app cannot send data outside the cluster: its egress is off.";
 
+/// [`NO_EGRESS`], and the origins its page may still connect to: the switch stops the app's
+/// own requests, while its served page reaches what its release declares under
+/// `frontend.connect` (a page is served per release, before anyone signs in).
+pub(crate) fn no_egress(page: &[String]) -> String {
+    if page.is_empty() {
+        return NO_EGRESS.to_owned();
+    }
+    format!(
+        "This app's own requests cannot leave the cluster: its egress is off. Its page can \
+         still connect to what its release declares: {}.",
+        page.join(", ")
+    )
+}
+
 /// A unit with the app each part is: `""` for the instance, a member by its path
 /// (`<name>`, a member's own `<name>/<name>`). Empty for [`release_unit`], which has no apps.
 pub(crate) struct Placed {
@@ -346,4 +360,19 @@ pub(crate) struct UnitMember {
     destinations: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     app: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{no_egress, NO_EGRESS};
+
+    /// With egress off, the summary names the origins the app's page can still reach;
+    /// a release whose page declares none keeps the plain sentence.
+    #[test]
+    fn egress_off_names_the_origins_a_page_still_reaches() {
+        assert_eq!(no_egress(&[]), NO_EGRESS);
+        let said = no_egress(&["https://models.example.com".to_owned()]);
+        assert!(said.contains("its egress is off"), "{said}");
+        assert!(said.ends_with("https://models.example.com."), "{said}");
+    }
 }
