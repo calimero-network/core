@@ -24,7 +24,10 @@ use super::{
     may_handle_files, pipeline_gate, read_only_in, signed_in, typed_id, ApiResult, Principal,
 };
 use crate::app::Status;
-use crate::component::run_keys::{PREPARED_RUN_TTL_MS, TOO_MANY_PREPARED};
+use crate::component::run_keys::{
+    valid_run_id, RunKeyGrant, SecretKey, NOT_PREPARED, NOT_YOUR_PREPARED_RUN, PREPARED_RUN_TTL_MS,
+    TOO_MANY_PREPARED,
+};
 use crate::component::{
     idem_key, parse_hex32, CostCap, FanOut, PipelineStartEntry, PipelineState, Retention,
     RunInputRef, StepStatus, INPUT_NOT_HELD, KEY_TAKEN, TOO_MANY_PIPELINE_RUNS,
@@ -40,6 +43,8 @@ const MAX_PARAM_STRING_BYTES: usize = 4096; // a string param's value
 /// The refusal for a pipeline the app's release does not register.
 pub const NO_SUCH_PIPELINE: &str = "NO_SUCH_PIPELINE";
 const BAD_INPUTS: &str = "BAD_INPUTS";
+const BAD_RUN: &str = "BAD_RUN";
+const NOT_PREPARED_CODE: &str = "NOT_PREPARED";
 const INPUT_EXPIRED: &str = "INPUT_EXPIRED";
 const BAD_PARAMS: &str = "BAD_PARAMS";
 const ONE_SERVICE: &str = "PIPELINES_NEED_ONE_SERVICE";
@@ -457,6 +462,73 @@ async fn key_takes_in(
     Ok(())
 }
 
+/// `400` for a run id no run has; `410 NOT_PREPARED` unless the caller prepared the run, and it
+/// still waits for its start (read from the app's leader).
+async fn check_prepared(
+    node: &Node,
+    app: &AppRecord,
+    p: &Principal,
+    run: &str,
+) -> Result<(), ApiError> {
+    if !valid_run_id(run) {
+        return Err(ApiError::bad_request(BAD_RUN, "not a run id"));
+    }
+    let held = node
+        .view(&crate::node::ViewRequest {
+            app_id: app.app_id.clone(),
+            method: crate::node::PREPARED_RUN_VIEW.to_owned(),
+            args: json!({ "run": run }),
+            caller: p.caller.clone(),
+            strong: true,
+            min_index: 0,
+            via: None,
+            action: None,
+        })
+        .await?
+        .result;
+    match (held["uploader"].as_str(), p.uploader()) {
+        (Some(held), Some(own)) if held == own => Ok(()),
+        _ => Err(not_prepared()),
+    }
+}
+
+fn not_prepared() -> ApiError {
+    ApiError::new(
+        410,
+        NOT_PREPARED_CODE,
+        "no such run is prepared by this caller: it may have started, expired or never been prepared",
+    )
+}
+
+/// Release a run prepared and not started, which frees its place and shreds its key.
+pub(super) async fn discard(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path((app_id, run)): Path<(String, String)>,
+) -> ApiResult {
+    let app_id = node.canonical_app_id(&app_id);
+    let (app, p) = runner(&node, &headers, &app_id, "start").await?;
+    node.require_features(&[Feature::PreparedRuns]).await?;
+    let Some(uploader) = p.uploader() else {
+        return Err(ApiError::forbidden(
+            "only an account releases a prepared run",
+        ));
+    };
+    if !valid_run_id(&run) {
+        return Err(ApiError::bad_request(BAD_RUN, "not a run id"));
+    }
+    let a = node
+        .discard_prepared_run(&app, &run, &uploader, p.caller.clone(), p.sys_index)
+        .await?;
+    match (a.status, a.error.as_str()) {
+        (Status::Ok, _) => Ok(Json(json!({}))),
+        (_, Some(NOT_YOUR_PREPARED_RUN)) => {
+            Err(ApiError::not_found("no such prepared run of yours"))
+        }
+        _ => Err(ApiError::internal("the run was not released")),
+    }
+}
+
 /// What `POST /apps/{app}/pipeline-runs/prepare` answers: the run reserved, and how long it waits.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -510,8 +582,9 @@ pub(super) async fn start(
     let (app, p) = runner(&node, &headers, &app_id, "start").await?;
     named(&p, &name)?;
     node.require_upgraded_nodes().await?;
-    if body.run.is_some() {
+    if let Some(run) = &body.run {
         node.require_features(&[Feature::PreparedRuns]).await?;
+        check_prepared(&node, &app, &p, run).await?;
     }
     let key = body.idempotency_key.clone();
     let launch = launch_of(&node, &app, name, body).await?;
@@ -677,7 +750,12 @@ async fn start_launch(
             .map(|(name, _)| name.clone())
             .collect(),
         final_steps: Some(launch.pipeline.final_steps()),
-        run_key: None,
+        run_key: launch.prepared.as_ref().map(|_| RunKeyGrant {
+            key: SecretKey::new(Vec::new()),
+            prepared: true,
+            uploader: uploader.clone(),
+            inputs: BTreeMap::new(),
+        }),
         ts_ms: 0,
     };
     let a = node
@@ -697,6 +775,7 @@ async fn start_launch(
             TOO_MANY_PIPELINE_RUNS,
             "this app has too many pipeline runs going; wait for one to end",
         )),
+        (_, Some(NOT_PREPARED)) => Err(not_prepared()),
         (_, Some(INPUT_NOT_HELD)) => Err(expired(&caller)),
         // Another start with this key was applied first: answer its run.
         (_, Some(KEY_TAKEN)) => {

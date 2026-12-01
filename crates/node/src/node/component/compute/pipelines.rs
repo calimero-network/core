@@ -18,7 +18,7 @@ use tracing::{debug, warn};
 
 use super::{locked, Driving};
 use crate::app::{AppMachine, Status};
-use crate::component::run_keys::{PrepareEntry, RunKeyGrant, SecretKey};
+use crate::component::run_keys::{DiscardEntry, PrepareEntry, RunKeyGrant, SecretKey};
 use crate::component::{
     cache_key, run_id, CachedRun, ComponentCmd, CostCap, FanOut, PipelineCancelEntry, PipelineRun,
     PipelineStartEntry, PipelineState, RunCaps, StepDecisionEntry, StepRun, StepStatus,
@@ -1222,7 +1222,11 @@ impl Node {
                 key.to_vec()
             }),
             prepared,
-            uploader: None,
+            uploader: entry
+                .run_key
+                .as_ref()
+                .filter(|_| prepared)
+                .and_then(|g| g.uploader.clone()),
             inputs,
         })
     }
@@ -1241,6 +1245,23 @@ impl Node {
         let req = crate::node::CallRequest {
             sys_index,
             ..crate::node::CallRequest::host(app.app_id.clone(), "__pipeline_prepare", args, caller)
+        };
+        self.call(&req).await
+    }
+
+    /// Logs the release of the prepared run `id` of `uploader` on the app's leader.
+    pub(crate) async fn discard_prepared_run(
+        &self,
+        app: &AppRecord,
+        id: &str,
+        uploader: &str,
+        caller: Caller,
+        sys_index: Option<u64>,
+    ) -> Result<crate::app::Applied, ApiError> {
+        let args = serde_json::json!({ "id": id, "uploader": uploader });
+        let req = crate::node::CallRequest {
+            sys_index,
+            ..crate::node::CallRequest::host(app.app_id.clone(), "__pipeline_discard", args, caller)
         };
         self.call(&req).await
     }
@@ -1308,6 +1329,20 @@ impl Node {
                             ComponentCmd::PipelinePrepare(Box::new(PrepareEntry {
                                 id: w.id,
                                 key: SecretKey::new(key.to_vec()),
+                                uploader: w.uploader,
+                                ts_ms,
+                            }))
+                        })
+                    }
+                    "__pipeline_discard" => {
+                        #[derive(serde::Deserialize)]
+                        struct Wanted {
+                            id: String,
+                            uploader: String,
+                        }
+                        serde_json::from_value::<Wanted>(req.args.clone()).map(|w| {
+                            ComponentCmd::PipelineDiscard(Box::new(DiscardEntry {
+                                id: w.id,
                                 uploader: w.uploader,
                                 ts_ms,
                             }))

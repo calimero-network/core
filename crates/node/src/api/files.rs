@@ -563,7 +563,6 @@ pub(super) struct BeginUpload {
 
 /// What `POST /apps/{app}/files` takes beside the bytes.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct UploadQuery {
     /// The prepared run the file is sealed for.
     #[serde(default)]

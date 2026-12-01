@@ -1765,7 +1765,7 @@ impl AppMachine {
                 let judged = mark
                     .scope
                     .as_deref()
-                    .is_none_or(|s| self.may_scope_upload(s, uploader.as_deref()));
+                    .is_none_or(|s| self.may_scope_upload(s, uploader.as_deref(), ts_ms));
                 let c = &mut self.state.component;
                 let a = if !judged {
                     host_answer(index, false, run_keys::NOT_YOUR_PREPARED_RUN)

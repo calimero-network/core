@@ -493,7 +493,7 @@ impl Node {
             match op {
                 UploadOp::Begin { size, run } => {
                     if let Some(run) = run {
-                        prepared_alive(g, run, account)?;
+                        prepared_alive(g, run, account, now)?;
                     }
                     let held = if is_key_uploader(account) {
                         g.read_local(|m, _| m.uploaded_by(account))
@@ -508,7 +508,7 @@ impl Node {
                 UploadOp::Part { upload, k, bytes } => {
                     let session = self.session(upload, app_id, account, now)?;
                     if let Some(run) = &session.run {
-                        prepared_alive(g, run, account)?;
+                        prepared_alive(g, run, account, now)?;
                     }
                     session.last_ms.store(now, Ordering::Relaxed);
                     self.take_part(&session, *k, bytes).await
@@ -984,8 +984,13 @@ fn mark_of(st: &State) -> Result<FileMark, ApiError> {
 }
 
 /// The prepared run `run` still waits for its start and `account` prepared it.
-fn prepared_alive(g: &Group<AppMachine>, run: &str, account: &str) -> Result<(), ApiError> {
-    match g.read_local(|m, _| m.prepared(run)) {
+fn prepared_alive(
+    g: &Group<AppMachine>,
+    run: &str,
+    account: &str,
+    now_ms: u64,
+) -> Result<(), ApiError> {
+    match g.read_local(|m, _| m.prepared_live(run, now_ms)) {
         Some(p) if p.uploader == account => Ok(()),
         Some(_) => Err(ApiError::not_found("no such prepared run")),
         None => Err(ApiError::new(

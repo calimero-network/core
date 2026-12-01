@@ -333,7 +333,10 @@ impl BlobTable {
         uploader: Option<String>,
         keep_scope: bool,
     ) {
-        self.add_sealed(tx, mark, ts_ms, keep_scope, |seal| seal.uploader = uploader);
+        self.add_sealed(tx, mark, ts_ms, keep_scope, |seal| {
+            seal.uploader = uploader;
+            seal.held = keep_scope;
+        });
     }
 
     /// [`Self::add_file`] for an output of a done compute run: the file may be published.

@@ -20,7 +20,6 @@ use zeroize::Zeroizing;
 use super::pipelines::PipelineRun;
 use super::{get_json, host_answer, parse_hex32, put_json, Applied};
 use crate::app::{rows, AppMachine};
-use crate::types::Caller;
 
 /// The length of a run key.
 pub const RUN_KEY_BYTES: usize = 32;
@@ -33,7 +32,7 @@ pub const NOT_PREPARED: &str = "the run is not prepared by this caller";
 /// How long a prepared run waits for its start: half the hour an upload nothing refers to is held,
 /// so a run that expires has its key shredded while its uploads still exist, as lost files.
 pub const PREPARED_RUN_TTL_MS: u64 = super::blobs::BLOB_IDLE_MS / 2;
-pub(super) const NOT_YOUR_PREPARED_RUN: &str = "no such prepared run is yours";
+pub const NOT_YOUR_PREPARED_RUN: &str = "no such prepared run is yours";
 pub const TOO_MANY_PREPARED: &str = "the app holds as many prepared runs as it may";
 pub(super) const REFERS_TO_KEYED: &str = "a value refers to a file that goes with its run";
 
@@ -112,18 +111,6 @@ pub struct PrepareEntry {
     pub ts_ms: u64,
 }
 
-/// The names a caller's uploads are recorded under: its pipeline key's, if it is one, and its account's.
-fn caller_names(caller: &Caller) -> Vec<String> {
-    let keyed = match caller {
-        Caller::ApiKey { key, account } => Some(crate::node::key_uploader(account, key)),
-        _ => None,
-    };
-    keyed
-        .into_iter()
-        .chain(caller.account().map(str::to_owned))
-        .collect()
-}
-
 /// The release of a prepared run before its start, by the account that prepared it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,6 +118,12 @@ pub struct DiscardEntry {
     pub id: String,
     pub uploader: String,
     pub ts_ms: u64,
+}
+
+/// Whether `id` can be a run's id.
+#[must_use]
+pub fn valid_run_id(id: &str) -> bool {
+    super::pipelines::name_fits(id)
 }
 
 /// What a pipeline run's start brings: its own key, and the inputs the leader wrapped under it.
@@ -222,24 +215,28 @@ impl AppMachine {
         &mut self,
         tx: &mut StateTx<'_>,
         run: &str,
-        caller: &Caller,
         grant: &RunKeyGrant,
         files: &BTreeSet<&String>,
+        now_ms: u64,
     ) -> Result<BTreeSet<String>, &'static str> {
         let reserved = self.state.component.head.prepared.get(run).cloned();
         let has_row = get_json::<RunKeyRow>(tx, rows::CRUNKEY, run).is_some();
         if grant.prepared {
-            let mine = reserved.is_some_and(|p| caller_names(caller).contains(&p.uploader));
+            let mine = reserved.is_some_and(|p| {
+                p.expires_ms > now_ms && grant.uploader.as_deref() == Some(p.uploader.as_str())
+            });
             if !mine || !has_row {
-                return Err(super::pipelines::INPUT_NOT_HELD);
+                return Err(NOT_PREPARED);
             }
         } else if grant.key.array().is_none() || has_row || reserved.is_some() {
             return Err(super::pipelines::BAD_START);
         }
         let mut held = self.scopes_of(files.iter().copied());
-        if held
-            .iter()
-            .any(|k| get_json::<RunKeyRow>(tx, rows::CRUNKEY, k).is_none())
+        let prepared = &self.state.component.head.prepared;
+        if held.iter().any(|k| k != run && prepared.contains_key(k))
+            || held
+                .iter()
+                .any(|k| get_json::<RunKeyRow>(tx, rows::CRUNKEY, k).is_none())
         {
             return Err(super::pipelines::INPUT_NOT_HELD);
         }
@@ -277,14 +274,22 @@ impl AppMachine {
         self.state.component.head.prepared.get(id).cloned()
     }
 
-    /// Whether `uploader` may upload into the prepared run `scope`: it prepared the run.
+    /// The reservation of `id` at `now_ms`: still waiting, not past its time, its key there.
     #[must_use]
-    pub(super) fn may_scope_upload(&self, scope: &str, uploader: Option<&str>) -> bool {
-        self.state
-            .component
-            .head
-            .prepared
-            .get(scope)
+    pub fn prepared_live(&self, id: &str, now_ms: u64) -> Option<Prepared> {
+        self.prepared(id)
+            .filter(|p| p.expires_ms > now_ms && self.run_key(id).is_some())
+    }
+
+    /// Whether `uploader` may upload into the prepared run `scope` at `now_ms`: it prepared the run.
+    #[must_use]
+    pub(super) fn may_scope_upload(
+        &self,
+        scope: &str,
+        uploader: Option<&str>,
+        now_ms: u64,
+    ) -> bool {
+        self.prepared_live(scope, now_ms)
             .is_some_and(|p| Some(p.uploader.as_str()) == uploader)
     }
 
@@ -303,7 +308,12 @@ impl AppMachine {
             return refuse(super::pipelines::BAD_START);
         }
         let head = &self.state.component.head;
-        if head.prepared.len() >= MAX_PREPARED_RUNS {
+        let by_uploader = head
+            .prepared
+            .values()
+            .filter(|p| p.uploader == entry.uploader)
+            .count();
+        if head.prepared.len() >= MAX_PREPARED_RUNS || by_uploader >= MAX_PREPARED_PER_UPLOADER {
             return refuse(TOO_MANY_PREPARED);
         }
         if head.prepared.contains_key(&entry.id)
@@ -332,25 +342,39 @@ impl AppMachine {
     /// `pipelineDiscard`: release the prepared run `entry.id` before its time.
     pub(super) fn apply_pipeline_discard(
         &mut self,
-        _tx: &mut StateTx<'_>,
+        tx: &mut StateTx<'_>,
         index: u64,
-        _entry: &DiscardEntry,
+        entry: &DiscardEntry,
     ) -> Applied {
-        host_answer(index, false, NOT_YOUR_PREPARED_RUN)
+        let head = &mut self.state.component.head;
+        head.last_ts_ms = head.last_ts_ms.max(entry.ts_ms);
+        let mine = head
+            .prepared
+            .get(&entry.id)
+            .is_some_and(|p| p.uploader == entry.uploader);
+        if !mine {
+            return host_answer(index, false, NOT_YOUR_PREPARED_RUN);
+        }
+        let _gone = head.prepared.remove(&entry.id);
+        shred_unheld(tx, &entry.id);
+        host_answer(index, true, "")
     }
 
     /// Shreds the key of every prepared run whose time came at `now_ms`.
+    /// A reservation whose key is gone (a restore does not carry keys) is dropped too.
     pub(super) fn expire_prepared(&mut self, tx: &mut StateTx<'_>, now_ms: u64) {
         let head = &mut self.state.component.head;
         let due: Vec<String> = head
             .prepared
             .iter()
-            .filter(|(_, p)| p.expires_ms <= now_ms)
+            .filter(|(id, p)| {
+                p.expires_ms <= now_ms || get_json::<RunKeyRow>(tx, rows::CRUNKEY, id).is_none()
+            })
             .map(|(id, _)| id.clone())
             .collect();
         for id in due {
             let _gone = head.prepared.remove(&id);
-            tx.delete_hidden(rows::CRUNKEY, id.as_bytes());
+            shred_unheld(tx, &id);
         }
     }
 
@@ -370,5 +394,12 @@ impl AppMachine {
                 put_json(tx, rows::CRUNKEY, key, &row);
             }
         }
+    }
+}
+
+/// Deletes the key of a prepared run, unless a run holds it: that one releases it.
+fn shred_unheld(tx: &mut StateTx<'_>, id: &str) {
+    if get_json::<RunKeyRow>(tx, rows::CRUNKEY, id).is_some_and(|row| row.holders.is_empty()) {
+        tx.delete_hidden(rows::CRUNKEY, id.as_bytes());
     }
 }

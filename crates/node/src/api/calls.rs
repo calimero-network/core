@@ -671,6 +671,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             "/apps/{app}/pipeline-runs/prepare",
             post(pipelines::prepare),
         )
+        .route(
+            "/apps/{app}/pipeline-runs/prepare/{run}",
+            delete(pipelines::discard),
+        )
         .route("/apps/{app}/pipeline-runs/{run}", get(pipelines::get))
         .route(
             "/apps/{app}/pipeline-runs/{run}/cancel",

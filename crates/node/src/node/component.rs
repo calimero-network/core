@@ -2487,6 +2487,21 @@ impl Node {
         if req.method == PIPELINE_VIEW {
             return self.pipeline_view(g, req);
         }
+        if req.method == crate::node::PREPARED_RUN_VIEW {
+            let run = req.args["run"].as_str().unwrap_or_default().to_owned();
+            let now = self.app_clock().now_ms();
+            let (held, applied) = g.read_local(|m, applied| (m.prepared_live(&run, now), applied));
+            return Ok(ViewAnswer {
+                index: applied,
+                status: Status::Ok,
+                result: held.map_or(
+                    Value::Null,
+                    |p| json!({ "uploader": p.uploader, "expiresMs": p.expires_ms }),
+                ),
+                error: Value::Null,
+                timeout: false,
+            });
+        }
         if req.method == crate::node::PIPELINE_SETTINGS_VIEW {
             let (days, applied) = g.read_local(|m, applied| (m.result_days(), applied));
             return Ok(ViewAnswer {

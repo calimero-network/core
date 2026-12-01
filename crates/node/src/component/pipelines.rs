@@ -841,7 +841,7 @@ impl AppMachine {
         if let (Some(grant), Some(_), Some(_)) =
             (&entry.run_key, &entry.retention, &entry.final_steps)
         {
-            match self.grant_run_key(tx, &entry.id, &entry.caller, grant, &files) {
+            match self.grant_run_key(tx, &entry.id, grant, &files, entry.ts_ms) {
                 Ok(held) => run_keys = held,
                 Err(why) => return no_op(why),
             }
@@ -1648,6 +1648,7 @@ impl AppMachine {
             .is_some_and(|e| e.ts_ms.saturating_add(super::step_cache::CACHE_TTL_MS) <= now_ms);
         cache_due
             || c.head.prepared.values().any(|p| p.expires_ms <= now_ms)
+            || c.head.prepared.keys().any(|id| self.run_key(id).is_none())
             || c.blobs.idle_due(now_ms)
             || c.head.finished_pipelines.iter().any(|id| {
                 let Some(run) = self.pipeline_head(id) else {

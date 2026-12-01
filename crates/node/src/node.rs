@@ -415,13 +415,14 @@ pub struct CallRequest {
 /// request: they change what the app is (its bundle, its blob marks), so
 /// authority over them is the API's (`run_upgrade`, the blob routes), never
 /// the app's or a caller's.
-pub const HOST_METHODS: [&str; 10] = [
+pub const HOST_METHODS: [&str; 11] = [
     "__upgrade",
     "__blob",
     "__blob_forget",
     "__blob_revoke",
     "__pipeline_start",
     "__pipeline_prepare",
+    "__pipeline_discard",
     "__pipeline_cancel",
     "__secret_set",
     "__secret_clear",
@@ -434,6 +435,10 @@ pub const SECRETS_VIEW: &str = "__secrets";
 
 /// The reserved view of an instance's pipeline settings (`{ resultDays }`), answered by its leader.
 pub const PIPELINE_SETTINGS_VIEW: &str = "__pipeline_settings";
+
+/// The reserved view of a prepared run (`{ run }`): its preparer's upload name and the time it
+/// expires, or null once it started, expired or never was; answered by the app's leader.
+pub const PREPARED_RUN_VIEW: &str = "__prepared_run";
 
 /// Whether a method name is reserved: the node's commands and the runtime's
 /// own exports (`__calimero_*`) are not methods a client, an xcall or a
@@ -5634,7 +5639,10 @@ impl Node {
             && req.host
             && matches!(
                 req.method.as_str(),
-                "__pipeline_start" | "__pipeline_cancel" | "__pipeline_prepare"
+                "__pipeline_start"
+                    | "__pipeline_cancel"
+                    | "__pipeline_prepare"
+                    | "__pipeline_discard"
             )
         {
             return self.component_pipeline_cmd(g, req).await;
@@ -5973,7 +5981,10 @@ impl Node {
         }
         if !matches!(
             req.method.as_str(),
-            component::RUN_VIEW | component::PIPELINE_VIEW | PIPELINE_SETTINGS_VIEW
+            component::RUN_VIEW
+                | component::PIPELINE_VIEW
+                | PIPELINE_SETTINGS_VIEW
+                | PREPARED_RUN_VIEW
         ) {
             app.require_app_component()?;
         }
@@ -5981,6 +5992,7 @@ impl Node {
             && req.method != component::PIPELINE_VIEW
             && req.method != SECRETS_VIEW
             && req.method != PIPELINE_SETTINGS_VIEW
+            && req.method != PREPARED_RUN_VIEW
         {
             self.abi_gate(
                 &app,

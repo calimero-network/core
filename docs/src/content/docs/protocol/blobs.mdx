@@ -338,9 +338,12 @@ A caller closes the gap of the upload-then-start path by reserving the run first
 `POST /apps/{app}/pipeline-runs/prepare` logs a `pipelinePrepare` entry: the leader draws the run's key, so the run exists, with its id and its key, before any input does.
 It answers `{ run, expiresInSecs }`.
 The caller then uploads each input with `?run=<id>` on `POST /apps/{app}/files`, or `run` in the body of an upload session's begin, and the file is sealed under the run's key from its first byte: the node never wraps such a file under the app's file key, so no backup or restore point holds it readable.
-Only the account that prepared the run (the pipeline key's `account#keyId` name for a pipeline key) uploads into it, and a file entry that names a prepared run it does not own is refused.
-`run` in the body of the start (`POST /apps/{app}/pipelines/{name}/runs`) starts the run under that id, taking the key it already has; only its preparer starts it, and a prepared run starts once.
-A run not started within `PREPARED_RUN_TTL_MS` (half the hour an unreferenced upload is held) is dropped by the sweep and its key shredded, so its uploads are lost files (`410 FILE_LOST` on export) until the blob sweep forgets them, and an app holds at most `MAX_PREPARED_RUNS` at once (`429 TOO_MANY_PREPARED_RUNS`).
+Only the account that prepared the run (the pipeline key's `account#keyId` name for a pipeline key) uploads into it, and a file entry that names a prepared run it does not own, or one past its time, is refused.
+Such an upload is held from the moment it is stored: no one lists, exports or names it but its uploader, and a start cannot take the input of a prepared run other than the one it starts.
+`run` in the body of the start (`POST /apps/{app}/pipelines/{name}/runs`) starts the run under that id, taking the key it already has; only its preparer, by the exact upload name it prepared under, starts it (`410 NOT_PREPARED` otherwise, and `400 BAD_RUN` for an id no run has), and a prepared run starts once.
+`DELETE /apps/{app}/pipeline-runs/prepare/{run}` releases one, by its preparer, before its time.
+A run not started within `PREPARED_RUN_TTL_MS` (half the hour an unreferenced upload is held) is dropped by the sweep and its key shredded, so its uploads, held and unreadable, wait for the blob sweep to forget them, and an app holds at most `MAX_PREPARED_RUNS` prepared runs at once and an uploader `MAX_PREPARED_PER_UPLOADER` (`429 TOO_MANY_PREPARED_RUNS`).
+A restore does not carry run keys, so a reservation whose key is gone is dropped by the next sweep.
 The feature is `preparedRuns`; below it the routes answer `409 FEATURE_NOT_ACTIVE`.
 
 #### Exporting a file
