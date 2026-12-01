@@ -13,6 +13,10 @@ use crate::harness;
 
 use harness::{signed_up, Cluster};
 
+/// How long a group may take to be founded and settle on its voters: a reconcile or two on
+/// five nodes, with other clusters sharing the machine.
+const FOUNDED: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Organizations made in each test: enough that, placed by load, their groups reach every node.
 const ORGS: usize = 6;
 
@@ -22,29 +26,28 @@ async fn placement_on(c: &Cluster) {
         harness::poll::EVENTUALLY,
         "the cluster version brings placed system groups",
         || {
-            c.nodes
-                .iter()
-                .flatten()
-                .all(|r| r.node.sys(|s| s.cluster_brings(Feature::PlacedSystemGroups)))
+            c.nodes.iter().flatten().all(|r| {
+                r.node
+                    .sys(|s| s.cluster_brings(Feature::PlacedSystemGroups))
+            })
         },
     )
     .await;
 }
 
-/// The voters of `org`'s tenant group once its group has three, as the first running node sees
-/// them.
-async fn voters_of(c: &Cluster, org: &str) -> Vec<u64> {
-    harness::poll::found(
-        harness::poll::EVENTUALLY,
-        "the organization's group has its three voters",
-        || {
-            c.nodes
-                .iter()
-                .flatten()
-                .find_map(|r| r.node.tenant_voters(org))
-                .filter(|v| v.len() == 3)
-        },
-    )
+/// The voters of `org`'s tenant group once it has `count`, as the first running node that hosts
+/// it sees them.
+async fn voters_of(c: &Cluster, org: &str, count: usize) -> Vec<u64> {
+    harness::poll::eventually(FOUNDED, "the organization's group has its voters", || {
+        let seen: Vec<Option<Vec<u64>>> = c
+            .nodes
+            .iter()
+            .flatten()
+            .map(|r| r.node.tenant_voters(org))
+            .collect();
+        let found = seen.iter().flatten().find(|v| v.len() == count).cloned();
+        std::future::ready(found.ok_or_else(|| format!("{org}: each node sees {seen:?}")))
+    })
     .await
 }
 
@@ -77,30 +80,37 @@ fn system_voters(c: &Cluster) -> BTreeSet<u64> {
         .collect()
 }
 
-/// On a 5-node cluster, new organizations' groups vote on three nodes each, chosen across the
-/// fleet rather than the three system voters, and the session groups do too. An organization's
-/// write made through a node that votes in none of its group commits, and every node reads it.
-/// Before, every tenant and session group voted on the system voters.
+/// On a 5-node cluster whose five nodes all vote in the system group, new organizations' groups
+/// vote on three nodes each, spread so that every node votes in some, and the session groups
+/// have three voters too. An organization's write made through a node that votes in none of its
+/// group commits, and every node reads it. Before, every tenant and session group voted on all
+/// the system voters (here five).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn new_groups_vote_on_nodes_across_the_fleet() {
     let c = Cluster::start(5).await;
     placement_on(&c).await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let made = orgs(&alice).await;
-    let system = system_voters(&c);
+    assert_eq!(
+        system_voters(&c).len(),
+        5,
+        "the harness founds five system voters"
+    );
     let mut voting: BTreeSet<u64> = BTreeSet::new();
     for org in &made {
-        voting.extend(voters_of(&c, org).await);
+        voting.extend(voters_of(&c, org, 3).await);
     }
-    assert!(
-        !voting.is_subset(&system),
-        "every organization's group votes on the system voters {system:?} only ({voting:?})"
-    );
     assert_eq!(voting.len(), 5, "some node votes in no group: {voting:?}");
+    // The session groups, founded with the cluster on its five system voters, keep three.
+    harness::poll::until(FOUNDED, "the session groups keep three voters", || {
+        let sessions = c.nodes[0].as_ref().unwrap().node.session_voters();
+        sessions.len() == 4 && sessions.iter().all(|(_, v)| v.len() == 3)
+    })
+    .await;
 
     // A write through a node outside the group's voters, read back through every node.
     let org = &made[0];
-    let voters = voters_of(&c, org).await;
+    let voters = voters_of(&c, org, 3).await;
     let outside = (0..5).find(|i| !voters.contains(&(*i as u64 + 1))).unwrap();
     let at = c.client(outside);
     let _s = at.sign_in(&mut pk).await.unwrap();
@@ -113,7 +123,12 @@ async fn new_groups_vote_on_nodes_across_the_fleet() {
         let reader = c.client(i);
         let _s = reader.sign_in(&mut pk).await.unwrap();
         let got = harness::wire(reader.orgs().get(org, None, None, None).await.unwrap());
-        assert_eq!(got["metadata"], json!({ "placed": true }), "node {}: {got}", i + 1);
+        assert_eq!(
+            got["metadata"],
+            json!({ "placed": true }),
+            "node {}: {got}",
+            i + 1
+        );
     }
 }
 
@@ -128,20 +143,6 @@ async fn a_node_is_drained_of_its_votes_before_it_is_removed() {
     placement_on(&c).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let made = orgs(&alice).await;
-    let system = system_voters(&c);
-    // A node that is no system voter (so only placed groups hold it), voting in some group.
-    let mut gone = None;
-    for org in &made {
-        if let Some(v) = voters_of(&c, org)
-            .await
-            .into_iter()
-            .find(|v| !system.contains(v))
-        {
-            gone = Some(v);
-            break;
-        }
-    }
-    let gone = gone.expect("some group votes on a node beyond the system voters");
     let sys_leader = (0..5)
         .find(|i| {
             c.nodes[*i]
@@ -149,6 +150,19 @@ async fn a_node_is_drained_of_its_votes_before_it_is_removed() {
                 .is_some_and(|r| r.node.system.status().is_leader)
         })
         .unwrap();
+    // A node other than the system leader that votes in some organization's group.
+    let mut gone = None;
+    for org in &made {
+        if let Some(v) = voters_of(&c, org, 3)
+            .await
+            .into_iter()
+            .find(|v| *v != sys_leader as u64 + 1)
+        {
+            gone = Some(v);
+            break;
+        }
+    }
+    let gone = gone.expect("some group votes on a node other than the system leader");
     let ops = c.client(sys_leader);
     ops.use_api_key("ops-secret").await;
 
@@ -174,18 +188,42 @@ async fn a_node_is_drained_of_its_votes_before_it_is_removed() {
     )
     .await;
     for org in &made {
-        let voters = voters_of(&c, org).await;
-        assert!(!voters.contains(&gone), "{org} still votes on {gone}: {voters:?}");
-        let _ok = alice
-            .orgs()
-            .metadata(org, json!({ "after": gone }))
-            .await
-            .unwrap();
+        let voters = voters_of(&c, org, 3).await;
+        assert!(
+            !voters.contains(&gone),
+            "{org} still votes on {gone}: {voters:?}"
+        );
+        if let Err(e) = alice.orgs().metadata(org, json!({ "after": gone })).await {
+            let seen: Vec<String> = c
+                .nodes
+                .iter()
+                .flatten()
+                .map(|r| {
+                    let st = r.node.tenant_status(org);
+                    format!(
+                        "node {}: {:?}",
+                        r.node.config.node_id,
+                        st.map(|s| (
+                            s.leader,
+                            s.is_leader,
+                            s.term,
+                            s.voters,
+                            s.learners,
+                            s.applied
+                        ))
+                    )
+                })
+                .collect();
+            panic!(
+                "{org} (gone {gone}) refused a write: {e}\n{}",
+                seen.join("\n")
+            );
+        }
     }
 }
 
 /// Below the cluster version that brings placement (a node advertises rc.39), new
-/// organizations' groups are founded on, and keep, the system voters, as before.
+/// organizations' groups are founded on, and keep, all the system voters, as before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn below_the_feature_groups_stay_on_the_system_voters() {
     let c = Cluster::start_with(5, |cfg| {
@@ -196,13 +234,11 @@ async fn below_the_feature_groups_stay_on_the_system_voters() {
     .await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let made = orgs(&alice).await;
-    assert!(c
-        .nodes
-        .iter()
-        .flatten()
-        .all(|r| !r.node.sys(|s| s.cluster_brings(Feature::PlacedSystemGroups))));
+    assert!(c.nodes.iter().flatten().all(|r| !r
+        .node
+        .sys(|s| s.cluster_brings(Feature::PlacedSystemGroups))));
     let system: Vec<u64> = system_voters(&c).into_iter().collect();
     for org in &made {
-        assert_eq!(voters_of(&c, org).await, system, "{org}");
+        assert_eq!(voters_of(&c, org, system.len()).await, system, "{org}");
     }
 }

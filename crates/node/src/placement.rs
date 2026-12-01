@@ -102,14 +102,9 @@ pub fn family_voters(
     count: usize,
     group: u64,
 ) -> Vec<NodeId> {
-    let eligible = |id: &NodeId| {
-        state.replica_node(id).is_some() && !state.draining_nodes.contains(id)
-    };
-    let zone = |id: &NodeId| {
-        state
-            .replica_node(id)
-            .map_or("", |n| n.zone.as_str())
-    };
+    let eligible =
+        |id: &NodeId| state.replica_node(id).is_some() && !state.draining_nodes.contains(id);
+    let zone = |id: &NodeId| state.replica_node(id).map_or("", |n| n.zone.as_str());
     let covered: BTreeSet<&str> = keeping.iter().map(zone).collect();
     let candidates: Vec<Candidate<'_>> = members
         .iter()
@@ -226,7 +221,13 @@ mod family_tests {
 
     #[test]
     fn a_new_group_spreads_over_zones_then_the_least_loaded() {
-        let s = state(&[(1, "a", R), (2, "a", R), (3, "b", R), (4, "c", R), (5, "c", R)]);
+        let s = state(&[
+            (1, "a", R),
+            (2, "a", R),
+            (3, "b", R),
+            (4, "c", R),
+            (5, "c", R),
+        ]);
         let load = BTreeMap::from([(1, 0), (2, 0), (3, 5), (4, 1), (5, 0)]);
         let mut picked = family_voters(&s, &[1, 2, 3, 4, 5], &[], &load, 3, 0);
         picked.sort_unstable();
@@ -236,7 +237,13 @@ mod family_tests {
 
     #[test]
     fn job_draining_and_non_member_nodes_are_never_picked() {
-        let mut s = state(&[(1, "", R), (2, "", NodeRole::Job), (3, "", R), (4, "", R), (5, "", R)]);
+        let mut s = state(&[
+            (1, "", R),
+            (2, "", NodeRole::Job),
+            (3, "", R),
+            (4, "", R),
+            (5, "", R),
+        ]);
         let _new = s.draining_nodes.insert(3);
         let mut picked = family_voters(&s, &[1, 2, 3, 4], &[], &BTreeMap::new(), 3, 0);
         picked.sort_unstable();
@@ -253,7 +260,13 @@ mod family_tests {
 
     #[test]
     fn a_replacement_goes_to_a_zone_the_kept_voters_do_not_cover() {
-        let s = state(&[(1, "a", R), (2, "b", R), (3, "a", R), (4, "c", R), (5, "b", R)]);
+        let s = state(&[
+            (1, "a", R),
+            (2, "b", R),
+            (3, "a", R),
+            (4, "c", R),
+            (5, "b", R),
+        ]);
         // Keeping 1 (a) and 2 (b): the third voter is 4, the only node of zone c, although
         // 3 and 5 carry less load.
         let load = BTreeMap::from([(3, 0), (4, 9), (5, 0)]);
