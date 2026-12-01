@@ -38,10 +38,8 @@ export function fakeClient(overrides: Record<string, unknown> = {}, groups: Fake
     delete: vi.fn(async (..._args: unknown[]) => ({})),
     metadata: vi.fn(async (..._args: unknown[]) => ({})),
     upgrade: vi.fn(async (..._args: unknown[]) => ({ index: 1, status: 'ok', error: null })),
-    blobUpload: vi.fn(async (..._args: unknown[]) => ({ blobId: 'b58', id: 'hex', size: 3 })),
-    blobInfo: vi.fn(async (..._args: unknown[]) => ({ blobId: 'b58', id: 'hex', size: 3 })),
-    blobList: vi.fn(async (..._args: unknown[]) => ({ blobs: [] as unknown[] })),
-    blobDelete: vi.fn(async (..._args: unknown[]) => ({})),
+    fileInfo: vi.fn(async (..._args: unknown[]) => ({ blobId: 'b58', id: 'hex', size: 3, sha256: 'ab' })),
+    filesList: vi.fn(async (..._args: unknown[]) => ({ files: [] as unknown[] })),
     presencePublish: vi.fn(async (..._args: unknown[]) => ({})),
     ...groups.apps,
   };

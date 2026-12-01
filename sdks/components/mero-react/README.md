@@ -228,14 +228,13 @@ await consent.wait(started.requestId);
 
 `<UpdateBanner app? labels? className? onReviewed? />` renders nothing without an update; with one it shows the class and the node's line, and "Review" for an owner or admin of the instance's organization, or "An owner or admin approves updates" for anyone else. The app never approves: the node's page does, with the person's passkey. Guide: core's [Show updates in your app](https://calimero-network.github.io/core/build/guides/updates/).
 
-### Blobs, presence, account
+### Files, presence, account
 
 | Hook | Notes |
 | --- | --- |
-| `useUploadBlob({ appId? }).upload(bytes \| Blob \| File)` | Resolves `{ blobId, id, size }`. Blobs now belong to an app instance. |
-| `useBlobInfo(blobId, { appId? })`, `useBlobs(appId?)` | |
-| `useBlobUrl(blobId, { appId?, mimeType? })` | `{ url }` is an object URL. The bytes come over the sealed channel, and the URL is revoked on unmount. |
-| `useDeleteBlob({ appId? }).deleteBlob(blobId)` | |
+| `useUploadFile({ appId? }).upload(bytes \| Blob \| File)` | Resolves the file's `{ id, size, sha256, ... }`: one request up to 16 MiB, a session of parts past it. A file has no delete. |
+| `useFileInfo(fileId, { appId? })`, `useFiles(appId?)` | |
+| `useFileUrl(fileId, { appId?, mimeType? })` | `{ url }` is an object URL. The bytes are exported over the sealed channel and checked against the file's id, and the URL is revoked on unmount. |
 | `useEphemeral<T>(appId, { codec?, initial?, throttleMs?, includeSelf? })` | Presence. Returns `{ peers: Map<account, T>, entries, setPresence, leave, error }`. It sends a heartbeat every 5 s and retracts on unmount. |
 | `useAccount()` | `GET /auth/me`. Was `useNodeIdentity`. |
 | `usePasskeys()` | `{ add, remove, label }` for the account's passkeys. Adding and removing are approved with a passkey the account already has; `add({ passkey?, approver? })` takes other providers for the new passkey and the approving one. |
@@ -422,7 +421,7 @@ core 1.0 is a different node, and mero-js 28 is a different client, so 11.0 is a
 | `useInviteRedemption`, `useJoinInvitation` | `useInviteRedemption` (no relay or sync step) |
 | `useUpgradeGroup`, `useInstallFromRegistry` | `useUpgradeApp`, or `useConsent` + `upgradeConsent` from an app frontend |
 | `useGroupUpgradeStatus`, `useRetryGroupUpgrade` | mero-js `client.orgs.upgradeStatus({ org, run })` / `client.orgs.upgradeRetry({ org, run }, { confirm })` (org upgrade runs) |
-| `useUploadBlob`, `useBlobInfo`, `useBlobUrl` | Same names, now per app (`{ appId }`) |
+| `useUploadBlob`, `useBlobInfo`, `useBlobUrl` | `useUploadFile`, `useFileInfo`, `useFileUrl`, per app (`{ appId }`) |
 | `useEphemeral(contextId, opts)` | `useEphemeral(appId, opts)`: peers keyed by account |
 | `useNodeIdentity` | `useAccount` |
 | `classifyError(err)` / `ClassifiedError` | `describeError(err)` / `Failure` |

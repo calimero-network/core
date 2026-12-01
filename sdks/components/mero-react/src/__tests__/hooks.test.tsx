@@ -6,11 +6,10 @@ import {
   useApiKeys,
   useApp,
   useAppAbi,
-  useBlobInfo,
-  useBlobs,
+  useFileInfo,
+  useFiles,
   useCreateOrg,
   useDeleteApp,
-  useDeleteBlob,
   useDeleteOrg,
   useDeleteTeam,
   usePackages,
@@ -36,7 +35,7 @@ import {
   useSetMember,
   useSetTeamMember,
   useSubscription,
-  useUploadBlob,
+  useUploadFile,
   useView,
 } from '../hooks';
 import { useMero } from '../context';
@@ -395,17 +394,15 @@ describe('consent, blobs, presence', () => {
     expect(result.current.code).toBe('ABC-123');
   });
 
-  it('uploads a Blob as bytes to the app', async () => {
-    const client = fakeClient();
-    const { result } = renderHook(() => useUploadBlob(), { wrapper: wrapper(client) });
+  it('uploads bytes as a file of the app', async () => {
+    const client = fakeClient({ uploadFile: vi.fn(async () => ({ id: 'hex', size: 3, sha256: 'ab' })) });
+    const { result } = renderHook(() => useUploadFile(), { wrapper: wrapper(client) });
+    let stored: unknown = null;
     await act(async () => {
-      await result.current.upload(new Uint8Array([1, 2, 3]));
+      stored = await result.current.upload(new Uint8Array([1, 2, 3]));
     });
-    expect(client.apps.blobUpload).toHaveBeenCalledWith({
-      app: 'app-1',
-      body: new Uint8Array([1, 2, 3]),
-      contentType: 'application/octet-stream',
-    });
+    expect(stored).toEqual({ id: 'hex', size: 3, sha256: 'ab' });
+    expect(client.uploadFile).toHaveBeenCalledWith('app-1', new Uint8Array([1, 2, 3]));
   });
 
   it('presence: follows the snapshot and changes, publishes and retracts', async () => {
@@ -452,13 +449,13 @@ describe('consent, blobs, presence', () => {
 });
 
 describe('the generated method groups', () => {
-  it('reads through them: account, ABI, team, blobs, packages', async () => {
+  it('reads through them: account, ABI, team, files, packages', async () => {
     const client = fakeClient(
       {},
       {
         apps: {
           abi: vi.fn(async () => ({ bundle: 'b', abi: {} })),
-          blobList: vi.fn(async () => ({ blobs: [{ blobId: 'b1', id: 'h1', size: 1 }] })),
+          filesList: vi.fn(async () => ({ files: [{ blobId: 'b1', id: 'h1', size: 1 }] })),
         },
         orgs: { teamGet: vi.fn(async () => ({ teamId: 'team-1' })) },
         packages: { list: vi.fn(async () => ({ packages: [{ package: 'com.x' }] })) },
@@ -469,8 +466,8 @@ describe('the generated method groups', () => {
         account: useAccount(),
         abi: useAppAbi(),
         team: useTeam('org-1', 'team-1'),
-        blobs: useBlobs(),
-        blob: useBlobInfo('b58'),
+        files: useFiles(),
+        file: useFileInfo('hex'),
         packages: usePackages(),
       }),
       { wrapper: wrapper(client) },
@@ -479,14 +476,14 @@ describe('the generated method groups', () => {
       expect(result.current.account.data).toEqual({ accountId: SESSION.accountId });
       expect(result.current.abi.data).toEqual({ bundle: 'b', abi: {} });
       expect(result.current.team.data).toEqual({ teamId: 'team-1' });
-      expect(result.current.blobs.data).toEqual([{ blobId: 'b1', id: 'h1', size: 1 }]);
-      expect(result.current.blob.data).toEqual({ blobId: 'b58', id: 'hex', size: 3 });
+      expect(result.current.files.data).toEqual([{ blobId: 'b1', id: 'h1', size: 1 }]);
+      expect(result.current.file.data).toEqual({ blobId: 'b58', id: 'hex', size: 3, sha256: 'ab' });
       expect(result.current.packages.data).toEqual([{ package: 'com.x' }]);
     });
     expect(client.apps.abi).toHaveBeenCalledWith({ app: 'app-1' });
     expect(client.orgs.teamGet).toHaveBeenCalledWith({ org: 'org-1', team: 'team-1' });
-    expect(client.apps.blobList).toHaveBeenCalledWith({ app: 'app-1' });
-    expect(client.apps.blobInfo).toHaveBeenCalledWith({ app: 'app-1', id: 'b58' });
+    expect(client.apps.filesList).toHaveBeenCalledWith({ app: 'app-1' });
+    expect(client.apps.fileInfo).toHaveBeenCalledWith({ app: 'app-1', id: 'hex' });
   });
 
   it('writes through them, with the passkey where the node asks for it', async () => {
@@ -502,7 +499,6 @@ describe('the generated method groups', () => {
         appMeta: useSetAppMetadata(),
         deleteApp: useDeleteApp(),
         upgrade: useUpgradeApp(),
-        deleteBlob: useDeleteBlob(),
         passkeys: usePasskeys(),
       }),
       { wrapper: wrapper(client) },
@@ -519,7 +515,6 @@ describe('the generated method groups', () => {
       await result.current.appMeta.setMetadata('app-1', { title: 'x' });
       await result.current.deleteApp.deleteApp('app-1');
       upgraded = await result.current.upgrade.upgrade({ version: '1.2.0' });
-      await result.current.deleteBlob.deleteBlob('b58');
       await result.current.passkeys.label('cred-1', 'laptop');
     });
     expect(orgId).toBe('org-1');
@@ -536,7 +531,6 @@ describe('the generated method groups', () => {
     expect(client.apps.delete).toHaveBeenCalledWith({ app: 'app-1' });
     expect(client.apps.upgrade.mock.calls[0][0]).toEqual({ app: 'app-1', version: '1.2.0' });
     await expectConfirmedBy(client.apps.upgrade.mock.calls[0][1], passkey);
-    expect(client.apps.blobDelete).toHaveBeenCalledWith({ app: 'app-1', id: 'b58' });
     expect(client.auth.passkeyLabel).toHaveBeenCalledWith({ cred: 'cred-1', label: 'laptop' });
   });
 
