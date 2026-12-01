@@ -83,8 +83,8 @@ private let appOps: [SDKOperation] = [
         let app = try await c.apps.create(name: name, package: package, version: version, org: org)
         return "Created app \(app.appId)"
     },
-    SDKOperation("blobs", "Apps", "listBlobs", "An app's blobs", fields: [.line("app", "App id")]) { c, i in
-        Fmt.json(try await c.listBlobs(try field(i, "app")))
+    SDKOperation("files", "Apps", "listFiles", "An app's files", fields: [.line("app", "App id")]) { c, i in
+        Fmt.json(try await c.listFiles(try field(i, "app")))
     },
     SDKOperation(
         "presence", "Apps", "apps.presenceGet", "Who is present in an app", fields: [.line("app", "App id")]

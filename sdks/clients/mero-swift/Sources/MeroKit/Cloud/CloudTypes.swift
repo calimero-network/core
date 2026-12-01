@@ -176,30 +176,28 @@ public struct UpgradeRun: Codable, Sendable, Equatable {
     public var finished: Bool
 }
 
-/// One of an app's blobs: `blobId` base58 (what apps print), `id` hex. (== mero-js `BlobInfo`.)
-///
-/// A component app's sealed file (``CalimeroClient/uploadFile(_:_:)``)
-/// lists with `sealed` true and the plaintext's `sha256` (hex), for the app's
-/// owner and its organization's members only; `size` is the plaintext's.
-public struct BlobInfo: Codable, Sendable, Equatable {
+/// One of an app's files: `id` and `sha256` hex, `blobId` base58 (what apps
+/// print). (== mero-js `FileInfo`.) What ``CalimeroClient/uploadFile(_:_:)``
+/// answers, with `index`, the upload's index in the app's log.
+public struct FileInfo: Codable, Sendable, Equatable {
     public var blobId: String
     public var id: String
     public var size: Int
-    /// The plaintext's SHA-256 (hex): a sealed file's only.
-    public var sha256: String?
-    /// `true` for a component app's sealed file; absent for a blob.
-    public var sealed: Bool?
+    /// The file's SHA-256 (hex).
+    public var sha256: String
+    /// The type the uploader named, if any.
+    public var contentType: String?
     /// The upload's index in the app's log: what ``CalimeroClient/uploadFile(_:_:)`` answers.
     public var index: Int?
 
     public init(
-        blobId: String, id: String, size: Int, sha256: String? = nil, sealed: Bool? = nil, index: Int? = nil
+        blobId: String, id: String, size: Int, sha256: String, contentType: String? = nil, index: Int? = nil
     ) {
         self.blobId = blobId
         self.id = id
         self.size = size
         self.sha256 = sha256
-        self.sealed = sealed
+        self.contentType = contentType
         self.index = index
     }
 }

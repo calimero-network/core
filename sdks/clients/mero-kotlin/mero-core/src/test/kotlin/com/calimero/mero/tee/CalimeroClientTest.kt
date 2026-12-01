@@ -1292,29 +1292,6 @@ class CalimeroClientTest {
         }
 
     @Test
-    fun `sends a blob's content type and reads it back, with a grant when given`() =
-        runBlocking {
-            val cluster =
-                Cluster({ head, _ ->
-                    if (head["method"]!!.jsonPrimitive.content == "POST") {
-                        json(200, """{"blobId":"B58","id":"ab","size":3}""")
-                    } else {
-                        Answer(200, listOf("content-type" to "image/png"), listOf("png"))
-                    }
-                })
-            val client = cluster.client()
-            client.uploadBlob("app-1", byteArrayOf(1, 2, 3), "image/png")
-            client.uploadBlob("app-1", byteArrayOf(1))
-            assertEquals("image/png", header(cluster.nodes[0].requests[0].first, "content-type"))
-            assertEquals("application/octet-stream", header(cluster.nodes[0].requests[1].first, "content-type"))
-            val content = client.blobContent("app-1", "B58", grant = "g+1/2")
-            assertEquals("image/png", content.contentType)
-            assertEquals("png", content.data.decodeToString())
-            assertEquals("/apps/app-1/blobs/B58?grant=g%2B1%2F2", path(cluster.nodes[0].requests[2].first))
-            assertEquals("png", client.apps.blobDownload(app = "app-1", id = "B58", grant = "g").decodeToString())
-        }
-
-    @Test
     fun `speaks the deployments, deployers and xcalls routes`() =
         runBlocking {
             val passkey = softPasskey()
@@ -1709,13 +1686,13 @@ class CalimeroClientTest {
         }
 
     @Test
-    fun `uploads a blob's bytes as they are`() =
+    fun `uploads a file's bytes as they are`() =
         runBlocking {
-            val cluster = Cluster({ _, _ -> json(200, """{"blobId":"B58","id":"ab","size":3,"index":4}""") })
-            val blob = cluster.client().apps.blobUpload(app = "app-1", body = byteArrayOf(1, 2, 3))
-            assertEquals("B58", blob.blobId)
-            assertEquals(3L, blob.propertySize)
-            assertEquals("/apps/app-1/blobs", path(cluster.nodes[0].requests[0].first))
+            val cluster = Cluster({ _, _ -> json(200, """{"blobId":"B58","id":"ab","size":3,"sha256":"cd","index":4}""") })
+            val file = cluster.client().apps.filesUpload(app = "app-1", body = byteArrayOf(1, 2, 3))
+            assertEquals("ab", file.id)
+            assertEquals(3L, file.propertySize)
+            assertEquals("/apps/app-1/files", path(cluster.nodes[0].requests[0].first))
             assertEquals("application/octet-stream", header(cluster.nodes[0].requests[0].first, "content-type"))
         }
 
@@ -1863,9 +1840,9 @@ class CalimeroClientTest {
     @Test
     fun `the facade sends a binary body with the spec's media type`() =
         runBlocking {
-            val cluster = Cluster({ _, _ -> json(200, """{"blobId":"B58","id":"ab","size":3,"index":4,"hash":"h"}""") })
+            val cluster = Cluster({ _, _ -> json(200, """{"blobId":"B58","id":"ab","size":3,"sha256":"cd","index":4,"hash":"h"}""") })
             val client = cluster.client()
-            assertEquals("B58", client.apps.blobUpload(app = "app-1", body = byteArrayOf(1, 2, 3)).blobId)
+            assertEquals("ab", client.apps.filesUpload(app = "app-1", body = byteArrayOf(1, 2, 3)).id)
             assertEquals("application/octet-stream", header(cluster.nodes[0].requests[0].first, "content-type"))
             assertEquals("h", client.packages.bundlePut(body = byteArrayOf(0, 0x61, 0x73, 0x6d)).hash)
             assertEquals("application/wasm", header(cluster.nodes[0].requests[1].first, "content-type"))

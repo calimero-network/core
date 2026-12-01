@@ -90,12 +90,12 @@ public protocol MeroAppBackend: Sendable {
     /// Rename an app instance (its metadata's `name`), keeping its metadata's other fields.
     func setContextName(groupId: String, contextId: String, name: String) async throws
 
-    // MARK: Blobs
+    // MARK: Files
 
-    /// Store `data` as a blob of app instance `contextId` (`POST /apps/{app}/blobs`).
-    func uploadBlob(contextId: String, data: Data) async throws -> AppBlob
-    /// A blob's bytes, read through the app instance it belongs to.
-    func getBlob(blobId: String, contextId: String) async throws -> Data
+    /// Store `data` as a file of app instance `contextId` (`POST /apps/{app}/files`, or a session of parts).
+    func uploadFile(contextId: String, data: Data) async throws -> AppFile
+    /// A file's bytes, exported through the app instance it belongs to and checked against its id.
+    func getFile(fileId: String, contextId: String) async throws -> Data
 
     // MARK: Leaving and deleting
 
@@ -163,12 +163,12 @@ extension MeroAppBackend {
         throw MeroAppBackendUnsupported(method: "setContextName")
     }
 
-    public func uploadBlob(contextId: String, data: Data) async throws -> AppBlob {
-        throw MeroAppBackendUnsupported(method: "uploadBlob")
+    public func uploadFile(contextId: String, data: Data) async throws -> AppFile {
+        throw MeroAppBackendUnsupported(method: "uploadFile")
     }
 
-    public func getBlob(blobId: String, contextId: String) async throws -> Data {
-        throw MeroAppBackendUnsupported(method: "getBlob")
+    public func getFile(fileId: String, contextId: String) async throws -> Data {
+        throw MeroAppBackendUnsupported(method: "getFile")
     }
 
     public func leaveNamespace(namespaceId: String) async throws {
@@ -248,13 +248,13 @@ public struct AppMember: Identifiable, Hashable, Sendable {
     }
 }
 
-/// A blob of an app instance. (== Kotlin `AppBlob`.)
-public struct AppBlob: Hashable, Sendable {
-    public let blobId: String
+/// A file of an app instance: `id` is 64 hex. (== Kotlin `AppFile`.)
+public struct AppFile: Hashable, Sendable {
+    public let id: String
     public let size: Int
 
-    public init(blobId: String, size: Int) {
-        self.blobId = blobId
+    public init(id: String, size: Int) {
+        self.id = id
         self.size = size
     }
 }

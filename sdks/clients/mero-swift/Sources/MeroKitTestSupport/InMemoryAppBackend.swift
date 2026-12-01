@@ -132,9 +132,9 @@ public final class RecordingContextContract: ContextContract, @unchecked Sendabl
 /// namespace, creating a subgroup or a context adds it (the creator is a
 /// member of a context it creates), joining a context makes the account a
 /// member, and redeeming an invitation adds the namespace and gives a
-/// relayless account its relay. Names, members and blobs behave the same way:
+/// relayless account its relay. Names, members and files behave the same way:
 /// the founder or creator of a group is its `Admin`, a joiner a `Member`;
-/// leaving or deleting takes the contexts with it; a blob reads back only
+/// leaving or deleting takes the contexts with it; a file reads back only
 /// through the context it was stored in. Seed state with the `namespaces`,
 /// `subgroups`, `members`, `contextNames` and `groupMembers` properties; make every admin-side call fail with ``failure``;
 /// push live events with ``emit(_:)``. ``log`` lists what was asked, in order.
@@ -161,7 +161,7 @@ public final class InMemoryAppBackend: MeroAppBackend, @unchecked Sendable {
         var contextNames: [String: String] = [:]
         var groupData: [String: [String: String]] = [:]
         var groupMembers: [String: [AppMember]] = [:]
-        var blobs: [String: (contextId: String, data: Data)] = [:]
+        var files: [String: (contextId: String, data: Data)] = [:]
         var log: [String] = []
         var next = 0
         var streams:
@@ -242,8 +242,8 @@ public final class InMemoryAppBackend: MeroAppBackend, @unchecked Sendable {
         get { read { $0.groupMembers } }
         set { write { $0.groupMembers = newValue } }
     }
-    /// The stored blobs' bytes, by blob id.
-    public var blobs: [String: Data] { read { $0.blobs.mapValues(\.data) } }
+    /// The stored files' bytes, by file id.
+    public var files: [String: Data] { read { $0.files.mapValues(\.data) } }
     /// What was asked, in order: `"foundNamespace Team"`, `"joinContext <id>"`, ...
     public var log: [String] { read { $0.log } }
 
@@ -379,24 +379,24 @@ public final class InMemoryAppBackend: MeroAppBackend, @unchecked Sendable {
         try step("setContextName \(groupId) \(contextId) \(name)") { $0.contextNames[contextId] = name }
     }
 
-    // MARK: Blobs
+    // MARK: Files
 
-    public func uploadBlob(contextId: String, data: Data) async throws -> AppBlob {
-        try step("uploadBlob \(contextId) \(data.count)") { state in
-            guard state.hasRelay else { throw SignedOutError(method: "uploadBlob") }
+    public func uploadFile(contextId: String, data: Data) async throws -> AppFile {
+        try step("uploadFile \(contextId) \(data.count)") { state in
+            guard state.hasRelay else { throw SignedOutError(method: "uploadFile") }
             let id = Self.mint("dd", &state.next)
-            state.blobs[id] = (contextId, data)
-            return AppBlob(blobId: id, size: data.count)
+            state.files[id] = (contextId, data)
+            return AppFile(id: id, size: data.count)
         }
     }
 
-    /// Throws unless the blob was stored through `contextId`, as the relay refuses it.
-    public func getBlob(blobId: String, contextId: String) async throws -> Data {
-        try step("getBlob \(blobId) \(contextId)") { state in
-            guard let blob = state.blobs[blobId], blob.contextId == contextId else {
-                throw AccountError.invalidInput("no blob \(blobId) in context \(contextId)")
+    /// Throws unless the file was stored through `contextId`, as the node refuses it.
+    public func getFile(fileId: String, contextId: String) async throws -> Data {
+        try step("getFile \(fileId) \(contextId)") { state in
+            guard let file = state.files[fileId], file.contextId == contextId else {
+                throw AccountError.invalidInput("no file \(fileId) in context \(contextId)")
             }
-            return blob.data
+            return file.data
         }
     }
 

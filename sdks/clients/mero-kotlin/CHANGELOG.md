@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Breaking: files are an app's only bytes (mero-core, mero-testkit)
+
+Core removed plain blobs. `CalimeroClient.uploadBlob`, `blobContent` and `BlobContent` are gone: use
+`uploadFile` and `exportFile`. On `MeroAppBackend`, `uploadBlob`/`getBlob` and `AppBlob` are now
+`uploadFile`/`getFile` and `AppFile` (`id` hex, `size`); `InMemoryAppBackend.blobs` is `files`.
+
 ### Breaking: sealed requests go to `/sealed`, and the `/sealed/v2` fallback is gone (mero-core)
 
 - `SealedTransport` posts sealed requests to `POST /sealed` (`SEALED_PATH`, was `/sealed/v2`) and

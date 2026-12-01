@@ -325,13 +325,13 @@ final class CoreRc10ParityTests: XCTestCase {
         XCTAssertThrowsError(try RecoverySeed(bytes: Data(count: 31)))
     }
 
-    func testUploadsASealedFileForAComponentApp() async throws {
+    func testUploadsAFileForAComponentApp() async throws {
         let node = FakeCloudNode { _ in
             .json(["blobId": "2Ab", "id": "ab", "size": 5, "sha256": "e3b0", "index": 7])
         }
         node.install()
         let file = try await client().uploadFile("app1", Data("hello".utf8))
-        XCTAssertEqual(file, BlobInfo(blobId: "2Ab", id: "ab", size: 5, sha256: "e3b0", index: 7))
+        XCTAssertEqual(file, FileInfo(blobId: "2Ab", id: "ab", size: 5, sha256: "e3b0", index: 7))
         XCTAssertEqual(node.requests[0].method, "POST")
         XCTAssertEqual(node.requests[0].path, "/apps/app1/files")
         XCTAssertEqual(node.requests[0].body, Data("hello".utf8))

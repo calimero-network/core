@@ -19,7 +19,7 @@ import OpenAPIRuntime
 /// | ``createInvitation(namespaceId:)`` / ``joinNamespace(namespaceId:invitation:)`` | `POST /orgs/{org}/invites {teams: the app team}`, `POST /invites/{token}/redeem` |
 /// | ``events(contextId:)`` | `GET /apps/{app}/events` (sealed SSE) |
 /// | contract `query` / `execute` | `POST /apps/{app}/views` / `POST /apps/{app}/intents` |
-/// | blobs | `POST /apps/{app}/blobs`, `GET /apps/{app}/blobs/{id}` |
+/// | files | `POST /apps/{app}/files` (or a session of parts), an export to read one back |
 /// | names | org: metadata `name`; team: its name; app: metadata `name` (else its name) |
 /// | members | `GET /orgs/{org}` / team; `POST …/members`, `DELETE …/members/{account}` |
 ///
@@ -401,15 +401,15 @@ public final class CalimeroAppBackend: MeroAppBackend, Sendable {
         return AppMetadata(name: name, data: data)
     }
 
-    // MARK: Blobs
+    // MARK: Files
 
-    public func uploadBlob(contextId: String, data: Data) async throws -> AppBlob {
-        let blob = try await client.apps.blobUpload(app: contextId, body: data)
-        return AppBlob(blobId: blob.blobId, size: Int(blob.size))
+    public func uploadFile(contextId: String, data: Data) async throws -> AppFile {
+        let file = try await client.uploadFile(contextId, data)
+        return AppFile(id: file.id, size: file.size)
     }
 
-    public func getBlob(blobId: String, contextId: String) async throws -> Data {
-        try await client.apps.blobDownload(app: contextId, id: blobId)
+    public func getFile(fileId: String, contextId: String) async throws -> Data {
+        try await client.exportFile(contextId, fileId)
     }
 
     // MARK: Leaving and deleting

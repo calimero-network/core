@@ -62,7 +62,7 @@ enum StepUp {
     /// (a `T??` argument given `.some(nil)`), which the generated encoder
     /// would leave out.
     @TaskLocal static var nulls: Set<String> = []
-    /// The `Content-Type` of a `*/*` body (a blob upload), for which the
+    /// The `Content-Type` of a `*/*` body (a raw upload), for which the
     /// generated client would send `*/*` itself.
     @TaskLocal static var contentType: String?
 
@@ -215,9 +215,7 @@ struct StepUpMiddleware: ClientMiddleware {
 }
 
 /// Holds the bytes of the answer to the request a deprecated method makes,
-/// for its own decoding: `uploadFile`, `listBlobs`, `blobInfo` (a sealed
-/// file's `sha256` and `sealed`, which the document's blob shapes leave out)
-/// and `blobContent` (the type a blob is served as).
+/// for its own decoding: `uploadFile`, `listFiles` and `fileInfo`.
 final class AnswerTap: @unchecked Sendable {
     @TaskLocal static var current: AnswerTap?
 

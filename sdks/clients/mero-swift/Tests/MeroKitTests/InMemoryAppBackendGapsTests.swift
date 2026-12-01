@@ -3,7 +3,7 @@ import MeroKit
 import MeroKitTestSupport
 import XCTest
 
-/// Names, blobs, leaving and members on the in-memory backend.
+/// Names, files, leaving and members on the in-memory backend.
 final class InMemoryAppBackendGapsTests: XCTestCase {
     private struct Seeded {
         let backend: InMemoryAppBackend
@@ -49,22 +49,22 @@ final class InMemoryAppBackendGapsTests: XCTestCase {
         } catch AccountError.invalidInput {}
     }
 
-    func testABlobReadsBackOnlyThroughItsContext() async throws {
+    func testAFileReadsBackOnlyThroughItsContext() async throws {
         let seed = try await seeded()
         let (backend, context) = (seed.backend, seed.context)
-        let blob = try await backend.uploadBlob(contextId: context, data: Data("hello".utf8))
-        XCTAssertEqual(blob.size, 5)
-        let bytes = try await backend.getBlob(blobId: blob.blobId, contextId: context)
+        let file = try await backend.uploadFile(contextId: context, data: Data("hello".utf8))
+        XCTAssertEqual(file.size, 5)
+        let bytes = try await backend.getFile(fileId: file.id, contextId: context)
         XCTAssertEqual(bytes, Data("hello".utf8))
-        XCTAssertEqual(backend.blobs[blob.blobId], Data("hello".utf8))
+        XCTAssertEqual(backend.files[file.id], Data("hello".utf8))
         do {
-            _ = try await backend.getBlob(blobId: blob.blobId, contextId: "other")
+            _ = try await backend.getFile(fileId: file.id, contextId: "other")
             XCTFail("another context cannot read it")
         } catch AccountError.invalidInput {}
 
         backend.hasRelay = false
         do {
-            _ = try await backend.uploadBlob(contextId: context, data: Data())
+            _ = try await backend.uploadFile(contextId: context, data: Data())
             XCTFail("no relay, no upload")
         } catch is SignedOutError {}
     }
@@ -151,7 +151,7 @@ final class InMemoryAppBackendGapsTests: XCTestCase {
     }
 }
 
-/// A backend written before the names, blobs and members calls: the defaults keep it conforming.
+/// A backend written before the names, files and members calls: the defaults keep it conforming.
 private struct MinimalBackend: MeroAppBackend {
     let account = ""
     var contract: any ContextContract { SignedOutContextContract() }

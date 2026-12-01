@@ -59,7 +59,7 @@ fun interface FileSink {
 /** The largest file sent as one request, and the part size a session is asked for (mero-js `FILE_PART_BYTES`). */
 const val FILE_PART_BYTES: Int = 16 * 1024 * 1024
 
-/** A sealed file: [id] and [sha256] hex, [blobId] base58 (what apps print), [index] the log index that recorded it. */
+/** A file: [id] and [sha256] hex, [blobId] base58 (what apps print), [index] the log index that recorded it. */
 @kotlinx.serialization.Serializable
 data class FileInfo(
     val id: String,

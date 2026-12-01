@@ -2,6 +2,15 @@
 
 Notable changes to MeroKit. Versions are git tags (see [RELEASING.md](RELEASING.md)).
 
+## Unreleased: files are an app's only bytes
+
+**Breaking.** Core removed plain blobs. `blobContent`, `listBlobs`, `blobInfo`
+and `BlobContent` are gone: use `uploadFile`, `listFiles`, `fileInfo` and
+`exportFile`. `BlobInfo` is now `FileInfo` (`sha256` required, `contentType`
+added, `sealed` gone). On `MeroAppBackend`, `uploadBlob`/`getBlob` and
+`AppBlob` are now `uploadFile`/`getFile` and `AppFile` (`id` hex, `size`);
+`InMemoryAppBackend.blobs` is `files`.
+
 ## Unreleased: sealed requests go to `/sealed`, and the `/sealed/v2` fallback is gone
 
 **Breaking.** `SealedTransport` posts sealed requests to `POST /sealed`

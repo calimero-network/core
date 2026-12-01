@@ -15,7 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/** Names, blobs, leaving and members on the in-memory backend. (Swift `InMemoryAppBackendGapsTests`.) */
+/** Names, files, leaving and members on the in-memory backend. (Swift `InMemoryAppBackendGapsTests`.) */
 class InMemoryAppBackendGapsTest {
     private class Seeded(
         val backend: InMemoryAppBackend,
@@ -61,18 +61,18 @@ class InMemoryAppBackendGapsTest {
         }
 
     @Test
-    fun `a blob reads back only through its context`() =
+    fun `a file reads back only through its context`() =
         runBlocking {
             val s = seeded()
             val backend = s.backend
-            val blob = backend.uploadBlob(s.context, "hello".toByteArray())
-            assertEquals(5L, blob.size)
-            assertArrayEquals("hello".toByteArray(), backend.getBlob(blob.blobId, s.context))
-            assertArrayEquals("hello".toByteArray(), backend.blobs[blob.blobId])
-            assertThrows<IllegalArgumentException> { runBlocking { backend.getBlob(blob.blobId, "other") } }
+            val file = backend.uploadFile(s.context, "hello".toByteArray())
+            assertEquals(5L, file.size)
+            assertArrayEquals("hello".toByteArray(), backend.getFile(file.id, s.context))
+            assertArrayEquals("hello".toByteArray(), backend.files[file.id])
+            assertThrows<IllegalArgumentException> { runBlocking { backend.getFile(file.id, "other") } }
 
             backend.hasRelay = false
-            assertThrows<SignedOutException> { runBlocking { backend.uploadBlob(s.context, ByteArray(0)) } }
+            assertThrows<SignedOutException> { runBlocking { backend.uploadFile(s.context, ByteArray(0)) } }
         }
 
     @Test
@@ -150,7 +150,7 @@ class InMemoryAppBackendGapsTest {
     }
 }
 
-/** A backend written before the names, blobs and members calls: the defaults keep it compiling. */
+/** A backend written before the names, files and members calls: the defaults keep it compiling. */
 private class MinimalBackend : MeroAppBackend {
     override val account = ""
     override val contract: ContextContract = SignedOutContextContract

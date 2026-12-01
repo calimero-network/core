@@ -6,7 +6,7 @@ import XCTest
 /// The app layer the sample app and the mobile apps use (``CalimeroAppBackend``)
 /// against a `merod local` cluster: an organization founded for a package, a
 /// team, an app instance from the package, an invitation another account
-/// redeems, calls and views through the contract, events, names and blobs.
+/// redeems, calls and views through the contract, events, names and files.
 ///
 /// Skipped unless `MERO_E2E_NODE_URL` and `MERO_E2E_MPK` (a signed kv-store
 /// `.mpk`) are set; `MERO_E2E_NODES` as for ``ClusterE2ETests``.
@@ -77,8 +77,8 @@ final class MeroAppBackendE2ETests: XCTestCase {
         let entries = try await alice.listContextEntries(groupId: group)
         XCTAssertEqual(entries.first { $0.id == app }?.name, "Notes")
 
-        let blob = try await alice.uploadBlob(contextId: app, data: Data("hello".utf8))
-        let fetched = try await alice.getBlob(blobId: blob.blobId, contextId: app)
+        let file = try await alice.uploadFile(contextId: app, data: Data("hello".utf8))
+        let fetched = try await alice.getFile(fileId: file.id, contextId: app)
         XCTAssertEqual(fetched, Data("hello".utf8))
 
         // Bob joins with an invitation and reaches the team's app.

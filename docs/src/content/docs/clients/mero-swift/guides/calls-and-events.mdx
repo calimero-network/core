@@ -1,6 +1,6 @@
 ---
 title: Calls, events and orgs
-description: Calling an app instance, reading it, following its events; orgs, teams and invites; updates and public links; blobs and presence.
+description: Calling an app instance, reading it, following its events; orgs, teams and invites; updates and public links; presence and files.
 sidebar:
   order: 1
 ---
@@ -138,23 +138,11 @@ and only the app's `#[app::public]` methods answer it; `useApiKey` or
 `forget()` drops it without a request; `signOut()` does too, but first tries the revoke, which the node
 refuses with `403 VISITOR_ONLY` (a visitor has no session), and throws that after the credential is gone.
 
-## Blobs and presence
+## Presence
 
-`apps.blobUpload(app:body:contentType:)` (the node stores the blob with the
-`contentType` you name and answers downloads with it; leave it out and it is
-sent as `application/octet-stream`), `apps.blobDownload(app:id:grant:)`
-(`grant`: no session, a grant one of the app's runs handed out),
-`blobContent(app, id, grant:)` (bytes and content type), `listBlobs`,
-`blobInfo`, `apps.blobDelete(app:id:)` on
-`/apps/{app}/blobs`; `appXcalls(app)` for a component app's outbox and dead
-letters; `publishPresence`, `presence`,
-`presenceStream` on `/apps/{app}/presence`.
-
-```swift
-let png = try Data(contentsOf: imageURL)
-let blob = try await client.apps.blobUpload(app: app, body: png, contentType: "image/png")
-let content = try await client.blobContent(app, blob.blobId)   // content.contentType == "image/png"
-```
+`appXcalls(app)` for a component app's outbox and dead letters;
+`publishPresence`, `presence`, `presenceStream` on `/apps/{app}/presence`.
+An app's bytes are its files (below): `listFiles` and `fileInfo` read them.
 
 ## Files
 

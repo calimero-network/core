@@ -5,7 +5,7 @@ import XCTest
 
 /// The node API end to end against a `merod local` cluster (mock
 /// attestation): sessions and passkeys, step-ups, organizations, teams, apps,
-/// events, presence, blobs and packages. The Swift side of mero-js's
+/// events, presence, files and packages. The Swift side of mero-js's
 /// `tests/cluster/client.test.ts`.
 ///
 /// Skipped unless `MERO_E2E_NODE_URL` names the cluster's first node.
@@ -288,7 +288,7 @@ final class ClusterE2ETests: XCTestCase {
         XCTAssertEqual(resumed.first?.id, seen[2].id)
     }
 
-    func testPresenceAndBlobs() async throws {
+    func testPresenceAndFiles() async throws {
         let (alice, _) = try await person(0, "alice-presence")
         let app = try await kvApp(alice, "presence-kv")
         _ = try await alice.apps.presencePublish(app: app, seq: 1, state: presenceState(Data([1, 2, 3])))
@@ -300,16 +300,16 @@ final class ClusterE2ETests: XCTestCase {
         }
         _ = try await alice.apps.presencePublish(app: app, seq: 2, state: .some(presenceState(nil)))
 
-        let data = Data("hello blob".utf8)
-        let up = try JSONValue(encoding: try await alice.apps.blobUpload(app: app, body: data))
-        let blobId = try XCTUnwrap(up["blobId"]?.stringValue ?? up["id"]?.stringValue)
-        let content = try await alice.blobContent(app, blobId)
-        XCTAssertEqual(content.data, data)
-        let blobs = try await alice.listBlobs(app)
-        XCTAssertTrue(blobs.contains { $0.id == up["id"]?.stringValue })
-        _ = try await alice.apps.blobDelete(app: app, id: blobId)
-        let gone = await refusal { _ = try await alice.blobInfo(app, blobId) }
-        XCTAssertEqual((gone as? CalimeroError)?.status, 404, "\(String(describing: gone))")
+        let data = Data("hello file".utf8)
+        let up = try await alice.uploadFile(app, data)
+        let back = try await alice.exportFile(app, up.id)
+        XCTAssertEqual(back, data)
+        let files = try await alice.listFiles(app)
+        XCTAssertTrue(files.contains { $0.id == up.id })
+        let info = try await alice.fileInfo(app, up.id)
+        XCTAssertEqual(info.size, data.count)
+        let none = await refusal { _ = try await alice.fileInfo(app, String(repeating: "11", count: 32)) }
+        XCTAssertEqual((none as? CalimeroError)?.status, 404, "\(String(describing: none))")
     }
 
     func testAliasesAccessAndTransfer() async throws {

@@ -231,7 +231,7 @@ class CalimeroClient(
     /** Core's account operations (`auth`): passkeys, sessions, API keys, aliases, recovery, usage. */
     val auth: AuthFacade by lazy { AuthFacade(::facadeApi) }
 
-    /** Core's app operations: instances, calls and views, blobs, files, presence. */
+    /** Core's app operations: instances, calls and views, files, presence. */
     val apps: AppsFacade by lazy { AppsFacade(::facadeApi) }
 
     /** The node's consent page. */
@@ -961,33 +961,6 @@ class CalimeroClient(
 
     // ---------------------------------------------------------------- apps
 
-    /**
-     * Upload a blob for [app]: `blobId` is base58 (what apps print), `id` hex. [contentType]
-     * (printable ASCII; the node refuses another with `400`) is sent as the upload's
-     * `Content-Type`: a component app records it and serves downloads with it. A component app
-     * holding as many blobs as it may answers `429 QUOTA_EXCEEDED`.
-     */
-    suspend fun uploadBlob(
-        app: String,
-        data: ByteArray,
-        contentType: String = OCTET_STREAM,
-    ): BlobInfo = wire.decodeFromJsonElement(BlobInfo.serializer(), binary("POST", defaultApi.apps.blobUploadRequestConfig(app, NO_BYTES, null), Body(data, contentType)))
-
-    /**
-     * A blob of [app] (with [grant], one a run handed out: no session needed) with the content type the node
-     * serves it as: the uploader's, for a component app; `application/octet-stream` otherwise.
-     */
-    suspend fun blobContent(
-        app: String,
-        id: String,
-        grant: String? = null,
-    ): BlobContent {
-        val response = dispatch("GET", configPath(defaultApi.apps.blobDownloadRequestConfig(app, id, grant)), null, StepUp())
-        return withContext(Dispatchers.IO) {
-            response.use { BlobContent(it.body?.bytes() ?: ByteArray(0), it.header("content-type") ?: OCTET_STREAM) }
-        }
-    }
-
     // ---------------------------------------------------------------- sealed files
 
     /** The export routes through this client's transport: the export answer, and each segment streamed. */
@@ -1027,7 +1000,7 @@ class CalimeroClient(
     ): ByteArray = exportFile(exportTransport, app, id)
 
     /**
-     * Upload a sealed file for component app [app]; answers its [FileInfo]. Up to [FILE_PART_BYTES]
+     * Upload a file for component app [app]; answers its [FileInfo]. Up to [FILE_PART_BYTES]
      * it is one request, sent once (the node mints a new file for each, so one that may have
      * reached it is never repeated); a larger file is a session of parts, each sent again after a
      * dropped connection or a `503`. A session the node lost is begun again once; any other failure

@@ -173,8 +173,8 @@ class ClusterAppTest {
             assertEquals(2, seen.size)
             val resumed = withTimeout(10_000) { bob.events(channel, after = seen[0].id!!).first() }
             assertEquals(seen[1].id, resumed.id)
-            val blob = asBob.uploadBlob(channel, "hi".toByteArray())
-            assertTrue("hi".toByteArray().contentEquals(asAlice.getBlob(blob.blobId, channel)))
+            val file = asBob.uploadFile(channel, "hi".toByteArray())
+            assertTrue("hi".toByteArray().contentEquals(asAlice.getFile(file.id, channel)))
 
             // Roles and removal are passkey step-ups; without one the backend sends nothing.
             refused<PasskeyRequired> { CalimeroAppBackend(alice, PKG, aliceId).setMemberRole(org, bobId, GovernanceMemberRole.ReadOnly) }

@@ -26,7 +26,7 @@ import kotlinx.serialization.json.JsonNull
  * [com.calimero.mero.CalimeroClient]. View models take this interface, so a test hands them
  * mero-testkit's `InMemoryAppBackend` instead.
  *
- * The names, blobs, leaving and members calls have defaults that throw
+ * The names, files, leaving and members calls have defaults that throw
  * [UnsupportedOperationException] naming the call, so a backend of an app's own still compiles.
  */
 @Suppress("TooManyFunctions")
@@ -139,19 +139,19 @@ interface MeroAppBackend {
         name: String,
     ): Unit = unsupported("setContextName")
 
-    // ---- blobs ---------------------------------------------------------------------------
+    // ---- files ---------------------------------------------------------------------------
 
-    /** Store [data] as one of [contextId]'s blobs (`POST /apps/{app}/blobs`). */
-    suspend fun uploadBlob(
+    /** Store [data] as one of [contextId]'s files (`POST /apps/{app}/files`, or a session of parts). */
+    suspend fun uploadFile(
         contextId: String,
         data: ByteArray,
-    ): AppBlob = unsupported("uploadBlob")
+    ): AppFile = unsupported("uploadFile")
 
-    /** A blob's bytes, one of [contextId]'s (`GET /apps/{app}/blobs/{id}`). */
-    suspend fun getBlob(
-        blobId: String,
+    /** A file's bytes, one of [contextId]'s, exported and checked against its id. */
+    suspend fun getFile(
+        fileId: String,
         contextId: String,
-    ): ByteArray = unsupported("getBlob")
+    ): ByteArray = unsupported("getFile")
 
     // ---- leaving and deleting ------------------------------------------------------------
 
@@ -234,9 +234,9 @@ enum class GovernanceMemberRole {
     ReadOnly,
 }
 
-/** One of an app instance's blobs. (Swift `AppBlob`.) */
-data class AppBlob(
-    val blobId: String,
+/** One of an app instance's files: [id] is 64 hex. (Swift `AppFile`.) */
+data class AppFile(
+    val id: String,
     val size: Long,
 )
 

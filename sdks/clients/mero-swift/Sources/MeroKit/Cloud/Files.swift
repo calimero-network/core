@@ -71,10 +71,10 @@ extension CalimeroClient {
     /// again from where the node says the session is after a part out of
     /// order. A session the node lost (`UPLOAD_UNKNOWN`) is begun again once;
     /// any other failure aborts it. (== mero-js `uploadFile`.)
-    public func uploadFile(_ app: String, _ data: Data) async throws -> BlobInfo {
+    public func uploadFile(_ app: String, _ data: Data) async throws -> FileInfo {
         if data.count <= Self.filePartBytes {
             return try decode(
-                BlobInfo.self, try await answerBytes { try await self.apps.filesUpload(app: app, body: data) })
+                FileInfo.self, try await answerBytes { try await self.apps.filesUpload(app: app, body: data) })
         }
         do {
             return try await uploadSession(app, data)
@@ -84,7 +84,7 @@ extension CalimeroClient {
     }
 
     /// Begin a session, send its parts and complete it, aborting it if that fails.
-    private func uploadSession(_ app: String, _ data: Data) async throws -> BlobInfo {
+    private func uploadSession(_ app: String, _ data: Data) async throws -> FileInfo {
         let begin = try await apps.uploadBegin(app: app, size: Int64(data.count))
         let upload = begin.uploadId
         guard !upload.isEmpty, begin.partBytes > 0, begin.partBytes <= Int64(Int.max),
@@ -110,7 +110,7 @@ extension CalimeroClient {
                 }
             }
             return try decode(
-                BlobInfo.self, try await answerBytes { try await self.apps.uploadComplete(app: app, upload: upload) })
+                FileInfo.self, try await answerBytes { try await self.apps.uploadComplete(app: app, upload: upload) })
         } catch {
             if (error as? CalimeroError)?.code != "UPLOAD_UNKNOWN" {
                 _ = try? await apps.uploadAbort(app: app, upload: upload)

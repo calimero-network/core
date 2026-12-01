@@ -143,17 +143,16 @@ class ClusterTest {
         }
 
     @Test
-    fun storesAnAppsBlobsAndServesThemOnlyToThatApp() =
+    fun storesAnAppsFilesAndServesThemOnlyToThatApp() =
         runBlocking<Unit> {
             val (alice) = person(0, "alice-blobs")
             val app = deployKv(alice, "files")
             val other = deployKv(alice, "other")
             val data = "%PDF-1.7 ".repeat(500).toByteArray()
-            val up = alice.apps.blobUpload(app = app, body = data)
-            assertEquals(data.size.toLong(), up.propertySize)
-            assertTrue(data.contentEquals(alice.blobContent(app, up.blobId).data))
-            assertTrue(data.contentEquals(alice.blobContent(app, up.id).data))
-            refused<NotFound> { alice.blobContent(other, up.blobId) }
+            val up = alice.uploadFile(app, data)
+            assertEquals(data.size.toLong(), up.size)
+            assertTrue(data.contentEquals(alice.exportFile(app, up.id)))
+            refused<NotFound> { alice.exportFile(other, up.id) }
         }
 
     @Test
@@ -307,7 +306,7 @@ class ClusterTest {
         }
 
     @Test
-    fun coversPresenceTransferAndBlobs() =
+    fun coversPresenceTransferAndFiles() =
         runBlocking<Unit> {
             val (alice, pk) = person(0, "alice-rest")
             val (bob) = person(1, "bob-rest")
@@ -318,15 +317,15 @@ class ClusterTest {
             val app = deployKv(alice, "rest-kv", org = org)
             alice.apps.intents(app = app, method = "set", args = kv("a", "1"))
 
-            val up = alice.apps.blobUpload(app = app, body = "hello blob".toByteArray())
+            val up = alice.uploadFile(app, "hello file".toByteArray())
             assertTrue(
                 alice.apps
-                    .blobList(app = app)
-                    .blobs
+                    .filesList(app = app)
+                    .files
                     .any { it.id == up.id },
             )
-            alice.apps.blobDelete(app = app, id = up.blobId)
-            assertEquals(404, refused<CalimeroError> { alice.apps.blobInfo(app = app, id = up.blobId) }.status)
+            assertEquals(10L, alice.apps.fileInfo(app = app, id = up.id).propertySize)
+            assertEquals(404, refused<CalimeroError> { alice.apps.fileInfo(app = app, id = "11".repeat(32)) }.status)
 
             alice.apps.presencePublish(app = app, seq = 1, state = Explicit("010203"))
             assertTrue(
