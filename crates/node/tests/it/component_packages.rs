@@ -1331,6 +1331,179 @@ async fn a_package_of_only_pipelines_is_refused_for_a_module_that_is_not_install
     );
 }
 
+async fn get_status(owner: &Client, path: String) -> (u16, Value) {
+    let resp = owner
+        .transport()
+        .send(calimero_client::Request::new(reqwest::Method::GET, path))
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    (status, resp.json().await.unwrap_or(Value::Null))
+}
+
+async fn create_recipes_app(owner: &Client, version: &str) -> String {
+    owner
+        .apps()
+        .create(typed(
+            json!({ "name": "recipes", "package": "com.test.recipes", "version": version }),
+        ))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipelines_only_release_is_recorded_with_no_component_and_its_app_has_none() {
+    let (c, owner, _pk) = compute_cluster().await;
+    install_module(&owner, "1.0.0", 1).await;
+    let reference = format!("{MODULE_PACKAGE}@1.0.0");
+    install_pipelines_only(&owner, &all_in_module(&reference))
+        .await
+        .unwrap();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    node.sys(|s| {
+        let release = &s.packages["com.test.recipes"].versions["1.0.0"];
+        assert!(release.pipelines_only());
+        assert_eq!(release.components, Components::ComputeOnly);
+        assert_eq!(release.own_compute(), None);
+        assert!(release.app_compute().is_empty());
+    });
+
+    let app = create_recipes_app(&owner, "1.0.0").await;
+    let record = node.app(&app).await.unwrap();
+    assert_eq!(record.components, Components::ComputeOnly);
+    assert_eq!(
+        record.compute_bundle, None,
+        "no compute to run its own methods"
+    );
+
+    // No ABI and no OpenAPI document to read, answered, never a 500.
+    let (status, abi) = get_status(&owner, format!("apps/{app}/abi")).await;
+    assert_eq!(status, 200, "{abi}");
+    assert_eq!(abi["abi"], Value::Null);
+    let (status, _) = get_status(&owner, format!("apps/{app}/openapi.json")).await;
+    assert_eq!(status, 404);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipelines_only_package_cannot_be_named_as_a_module() {
+    let (_c, owner, _pk) = compute_cluster().await;
+    install_module(&owner, "1.0.0", 1).await;
+    let reference = format!("{MODULE_PACKAGE}@1.0.0");
+    install_pipelines_only(&owner, &all_in_module(&reference))
+        .await
+        .unwrap();
+    let e = install_user(
+        &owner,
+        "1.0.0",
+        &module_pipeline("com.test.recipes@1.0.0", ""),
+    )
+    .await
+    .unwrap_err();
+    let details = bad_pipeline(&e);
+    assert_eq!(details[0]["path"], "steps.first.module");
+    assert_eq!(details[0]["code"], "UNKNOWN_MODULE");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipelines_only_app_moves_between_replica_sets_and_releases() {
+    let (c, owner, mut pk) = compute_cluster().await;
+    install_module(&owner, "1.0.0", 1).await;
+    let reference = format!("{MODULE_PACKAGE}@1.0.0");
+    install_pipelines_only(&owner, &all_in_module(&reference))
+        .await
+        .unwrap();
+    let app = create_recipes_app(&owner, "1.0.0").await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+
+    // A node that never held it takes it as a replica: there are no bytes to hand over.
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    for replicas in [json!([1]), json!([1, 2, 3])] {
+        common::ops_signed(
+            &ops,
+            &format!("ops/apps/{app}/replicas"),
+            json!({ "replicas": replicas }),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        sorted(node.app(&app).await.unwrap().replicas),
+        vec![1, 2, 3]
+    );
+
+    // To a newer pipelines-only release, then to a release with a real compute component, and back.
+    let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+    let job = common::components("fixture-compute")
+        .compute
+        .clone()
+        .unwrap();
+    let home = home_org(&owner).await;
+    let publish = |version: &str, compute: Option<Vec<u8>>| {
+        let mpk = mpk_with_pipelines(
+            "com.test.recipes",
+            version,
+            None,
+            compute.as_deref(),
+            &[("pipelines/p1.yaml", all_in_module(&reference).as_str())],
+            &key,
+        );
+        (mpk, home.clone())
+    };
+    for (version, compute) in [("1.1.0", None), ("2.0.0", Some(job)), ("3.0.0", None)] {
+        let (mpk, org) = publish(version, compute);
+        let _ = owner.packages().upload(mpk, Some(&org)).await.unwrap();
+        let up = owner
+            .apps()
+            .upgrade(&app, typed(json!({ "version": version })), Some(&mut pk))
+            .await
+            .map(wire)
+            .unwrap();
+        assert_eq!(up["status"], "ok", "{version}: {up}");
+        let record = node.app(&app).await.unwrap();
+        let ships_compute = version == "2.0.0";
+        assert_eq!(record.compute_bundle.is_some(), ships_compute, "{version}");
+    }
+
+    // An older release no app runs uninstalls; the one the app runs is refused by name.
+    let _gone = owner
+        .packages()
+        .version_uninstall("com.test.recipes", "1.0.0")
+        .await
+        .unwrap();
+    let e = owner
+        .packages()
+        .version_uninstall("com.test.recipes", "3.0.0")
+        .await
+        .unwrap_err();
+    assert_ne!(e.code(), Some("INTERNAL"), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn restoring_a_pipelines_only_app_is_answered_not_crashed() {
+    let (c, owner, _pk) = compute_cluster().await;
+    install_module(&owner, "1.0.0", 1).await;
+    let reference = format!("{MODULE_PACKAGE}@1.0.0");
+    install_pipelines_only(&owner, &all_in_module(&reference))
+        .await
+        .unwrap();
+    let app = create_recipes_app(&owner, "1.0.0").await;
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let e = common::ops_signed(
+        &ops,
+        &format!("ops/apps/{app}/restore"),
+        json!({ "backup": "none" }),
+    )
+    .await
+    .unwrap_err();
+    assert_ne!(e.code(), Some("INTERNAL"), "{e}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_module_the_installer_cannot_see_is_unknown() {
     let (c, owner, _pk) = compute_cluster().await;

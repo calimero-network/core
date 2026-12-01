@@ -2290,6 +2290,26 @@ steps:
 ";
 
     #[test]
+    fn a_run_with_no_component_of_its_own_runs_only_steps_that_name_a_module() {
+        let p = calimero_pipeline::compile(MODULE_SOURCE).unwrap();
+        let mut run = run_of(&p);
+        run.compute_bundle = NO_OWN_COMPUTE.to_owned();
+        run.modules = BTreeMap::from([("pdf@1".to_owned(), "module-v1".to_owned())]);
+        assert_eq!(super::bundle_of(&p, &run, &p.steps["a"]), Ok("module-v1"));
+        assert_eq!(
+            super::bundle_of(&p, &run, &p.steps["b"]),
+            Err("UNKNOWN_MODULE"),
+            "`self` is no component here"
+        );
+        let own = p.steps["a"].clone();
+        let own = Step {
+            module: Some(SELF_MODULE.to_owned()),
+            ..own
+        };
+        assert_eq!(super::bundle_of(&p, &run, &own), Err("UNKNOWN_MODULE"));
+    }
+
+    #[test]
     fn a_module_step_runs_in_the_pinned_component_with_its_caps() {
         let p = calimero_pipeline::compile(MODULE_SOURCE).unwrap();
         let mut run = run_of(&p);
