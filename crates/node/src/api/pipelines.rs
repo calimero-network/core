@@ -25,8 +25,8 @@ use super::{
 };
 use crate::app::Status;
 use crate::component::{
-    idem_key, parse_hex32, CostCap, FanOut, PipelineStartEntry, PipelineState, RunInputRef,
-    StepStatus, INPUT_NOT_HELD, KEY_TAKEN, TOO_MANY_PIPELINE_RUNS,
+    idem_key, parse_hex32, CostCap, FanOut, PipelineStartEntry, PipelineState, Retention,
+    RunInputRef, StepStatus, INPUT_NOT_HELD, KEY_TAKEN, TOO_MANY_PIPELINE_RUNS,
 };
 use crate::error::ApiError;
 use crate::node::{Node, PIPELINE_VIEW};
@@ -616,6 +616,7 @@ async fn start_launch(
         retry_of: launch.retry_of,
         limits: launch.limits,
         key: key.clone(),
+        retention: Some(Retention::default()),
         secret_params: launch
             .pipeline
             .params
@@ -624,6 +625,7 @@ async fn start_launch(
             .map(|(name, _)| name.clone())
             .collect(),
         final_steps: Some(launch.pipeline.final_steps()),
+        run_key: None,
         ts_ms: 0,
     };
     let a = node

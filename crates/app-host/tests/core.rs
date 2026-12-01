@@ -11,17 +11,17 @@ use std::time::Duration;
 use std::time::Instant;
 
 use calimero_app_host::{
-    stored_key, Abi, Audience, Caller, Directory, Event, HostCore, HostDenied, InvalidInvocation,
-    Invocation, InvocationKind, KeyValue, MethodKind, OrgRole, PrepareError, RunLimit,
-    RunLimitKind, Status, TimerCtx, Usage, EMIT_BAD_AUDIENCE, EMIT_DATA_TOO_LARGE,
+    stored_key, Abi, Audience, Budget, Caller, Directory, Event, HostCore, HostDenied,
+    InvalidInvocation, Invocation, InvocationKind, KeyValue, MethodKind, OrgRole, PrepareError,
+    RunLimit, RunLimitKind, Status, TimerCtx, Usage, EMIT_BAD_AUDIENCE, EMIT_DATA_TOO_LARGE,
     EMIT_FOREIGN_ORG, EMIT_NAME_TOO_LONG, EMIT_TOO_MANY, EMIT_TOO_MANY_ACCOUNTS, EMIT_UNKNOWN_TEAM,
     GENERATION, MAX_AUDIENCE_ACCOUNTS, MAX_EVENTS, MAX_EVENT_DATA_BYTES, MAX_EVENT_NAME_BYTES,
     MAX_KEY_BYTES, MAX_RANGE_BATCH, MAX_RANGE_BATCH_BYTES, MAX_RUN_BYTES, MAX_WRITES,
     SUPPORTED_ABI_VERSIONS,
 };
 use calimero_app_host::{
-    subcall_key, ActionHost, HttpHost, HttpRequest, HttpResponse, TrapKind, ACTION_WALL_CLOCK,
-    WALL_CLOCK_EXCEEDED,
+    subcall_key, ActionHost, HttpHost, HttpRequest, HttpResponse, TrapKind,
+    DEFAULT_ACTION_WALL_SECS, MAX_ACTION_WALL_SECS, WALL_CLOCK_EXCEEDED,
 };
 use calimero_app_host::{BlobHost, BlobInfo, BLOB_REF_TAG, MAX_GRANT_TTL_SECS};
 use calimero_app_host::{SearchHost, SearchMode, SearchPage, SearchQuery, MAX_SEARCH_LIMIT};
@@ -85,9 +85,7 @@ fn base(entries: &[(&[u8], &[u8])]) -> BTreeMap<Vec<u8>, Vec<u8>> {
 }
 
 fn cbor(n: i64) -> Vec<u8> {
-    let mut out = Vec::new();
-    ciborium::into_writer(&n, &mut out).unwrap();
-    out
+    calimero_cbor::to_vec(&n).unwrap()
 }
 
 fn event() -> Event {
@@ -488,6 +486,44 @@ fn same_seed_same_randomness() {
     assert_ne!(a, b, "views draw from the node's CSPRNG, not the seed");
 }
 
+/// A logged run starts actions: a call, a timer tick or a delivered xcall, each with its own
+/// unique ids. A view, an action, init or a migration does not.
+#[test]
+fn logged_runs_start_actions_and_others_do_not() {
+    let state = base(&[]);
+    for kind in [
+        InvocationKind::Call,
+        InvocationKind::Timer,
+        InvocationKind::XcallDeliver,
+    ] {
+        let run = Invocation {
+            timer: (kind == InvocationKind::Timer).then_some(TimerCtx {
+                scheduled_ms: 1_000,
+                previous_ms: None,
+            }),
+            ..inv(kind)
+        };
+        let mut host = core_for(&state, &run);
+        assert_eq!(
+            host.start_action("enrich", b"{}"),
+            Ok(Ok("a.3.42.0".to_owned())),
+            "{kind:?}"
+        );
+    }
+    for kind in [
+        InvocationKind::View,
+        InvocationKind::Action,
+        InvocationKind::Init,
+        InvocationKind::Migrate,
+    ] {
+        let mut host = core_for(&state, &inv(kind));
+        assert!(
+            matches!(host.start_action("enrich", b"{}"), Err(HostDenied(_))),
+            "{kind:?}"
+        );
+    }
+}
+
 #[test]
 fn clocks_are_the_entry_timestamp() {
     let state = base(&[]);
@@ -588,6 +624,52 @@ fn abi_reads_method_attributes() {
     )
     .is_err());
     assert!(Abi::from_json(&json!({ "abiVersion": 1 })).is_err());
+}
+
+#[test]
+fn an_action_declares_its_wall_clock_and_defaults_to_ten_seconds() {
+    let abi = Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "plain": { "kind": "action" },
+            "long": { "kind": "action", "action": { "wallSecs": 120 } },
+            "most": { "kind": "action", "action": { "wallSecs": MAX_ACTION_WALL_SECS } }
+        }
+    }))
+    .unwrap();
+    let wall = |name: &str| match abi.methods[name].kind {
+        MethodKind::Action { wall_secs } => wall_secs,
+        ref other => panic!("{name} is {other:?}"),
+    };
+    assert_eq!(wall("plain"), DEFAULT_ACTION_WALL_SECS);
+    assert_eq!(wall("long"), 120);
+    assert_eq!(wall("most"), 300);
+    assert_eq!(
+        Budget::action(120).wall_clock,
+        Duration::from_secs(120),
+        "fuel and memory stay a call's"
+    );
+    assert_eq!(Budget::action(120).fuel, Budget::call().fuel);
+
+    for action in [
+        json!({ "wallSecs": 0 }),
+        json!({ "wallSecs": MAX_ACTION_WALL_SECS + 1 }),
+        json!({ "wallSecs": "60" }),
+        json!({}),
+        json!(60),
+    ] {
+        let bad =
+            json!({ "abiVersion": 1, "methods": { "x": { "kind": "action", "action": action } } });
+        assert!(
+            matches!(Abi::from_json(&bad), Err(PrepareError::BadAbi(_))),
+            "{bad}"
+        );
+    }
+    let on_a_call = json!({ "abiVersion": 1, "methods": { "x": { "kind": "call", "action": { "wallSecs": 60 } } } });
+    assert!(matches!(
+        Abi::from_json(&on_a_call),
+        Err(PrepareError::BadAbi(_))
+    ));
 }
 
 #[test]
@@ -1216,13 +1298,11 @@ impl BlobHost for OneBlob {
 }
 
 fn blob_ref(id: [u8; 32]) -> Vec<u8> {
-    let mut out = Vec::new();
-    ciborium::into_writer(
-        &ciborium::Value::Tag(BLOB_REF_TAG, Box::new(ciborium::Value::Bytes(id.to_vec()))),
-        &mut out,
-    )
-    .unwrap();
-    out
+    calimero_cbor::to_vec(&calimero_cbor::Value::Tag(
+        BLOB_REF_TAG,
+        Box::new(calimero_cbor::Value::Bytes(id.to_vec())),
+    ))
+    .unwrap()
 }
 
 #[test]
@@ -1684,7 +1764,7 @@ fn actions_send_http_and_calls_record_what_they_send() {
     }
     let mut view = core_for(&state, &inv(InvocationKind::View)).with_http(Arc::new(Echo));
     assert!(view.start_action("enrich", b"{}").is_err());
-    assert_eq!(ACTION_WALL_CLOCK, Duration::from_secs(10));
+    assert_eq!(DEFAULT_ACTION_WALL_SECS, 10);
 }
 
 /// An outbound host that answers after `delay`, counting what it was sent.

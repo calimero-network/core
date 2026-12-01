@@ -208,6 +208,7 @@ async fn org_create(
     let account = holder(&node, &headers).await?.account()?;
     create_org(
         &node,
+        None,
         account,
         body.name,
         body.recovery_key,
@@ -217,10 +218,11 @@ async fn org_create(
     .await
 }
 
-/// Create an organization `account` owns: `POST /orgs`, and the consent
-/// page's `createOrg` once the person approved it there.
+/// Create an organization `account` owns: `POST /orgs`, the consent page's `createOrg` once
+/// the person approved it there, and a sign-in's `newOrg` under the id its passkey signed.
 pub(crate) async fn create_org(
     node: &Node,
+    org_id: Option<String>,
     account: String,
     name: String,
     recovery_key: Option<String>,
@@ -234,7 +236,7 @@ pub(crate) async fn create_org(
         }
         node.require_features(&[Feature::OrgCapabilities]).await?;
     }
-    let org_id = typed_id::<16>();
+    let org_id = org_id.unwrap_or_else(typed_id::<16>);
     let v = node
         .sys_write(&SystemCmd::CreateOrg {
             org_id,

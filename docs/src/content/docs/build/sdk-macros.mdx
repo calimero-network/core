@@ -29,7 +29,7 @@ use calimero_sdk::prelude::*;
 | `#[app::every("1m")]` | method | A timer the node runs on that interval (`<n>s`, `<n>m` or `<n>h`). |
 | `#[app::allow(system)]` | method | The node itself may call it (implied by `every`). |
 | `#[app::allow(app = "<id>")]` / `allow(app = "*")` | method | Another app may call it with a cross-app call. |
-| `#[app::action]` | method | An action: may fetch over HTTP and read and call the app, outside the log. |
+| `#[app::action]` | method | An action: may fetch over HTTP and read and call the app, outside the log. `#[app::action(wall_secs = N)]` gives it N seconds (1 to 300) instead of 10. |
 | `#[app::allow(action)]` | method | Only the app's own actions may call it. |
 | `#[app::compute(fuel = .., result = "..")]` | method | A compute method: runs on a job node over sealed files, outside the log. |
 | `#[app::compute_result]` | method | The logged call the node runs with a compute run's outcome. |
@@ -212,7 +212,10 @@ The generated `handle`:
   or access attribute. See [Compute actions](/build/guides/compute-actions/).
 - `#[app::action]` takes no `self`; its first parameter is
   `ctx: &mut ActionCtx`, with `ctx.view`, `ctx.call` and `ctx.fetch` (see
-  [Outbound](/build/guides/outbound/)). `#[app::allow(action)]` on a method
+  [Outbound](/build/guides/outbound/)). `#[app::action(wall_secs = N)]` declares
+  its wall clock, 1 to 300 s (10 s when left out), which its HTTP requests get too;
+  the ABI carries it as `"action": { "wallSecs": N }`, and a timed-out action that
+  declared more than 10 s is not retried. `#[app::allow(action)]` on a method
   lets only the app's own actions call it.
 
 ## `#[app::error]` and `#[app::event]`

@@ -71,6 +71,8 @@ from .openapi.api.apps import app_origin_add as _app_origin_add
 from .openapi.api.apps import app_origin_remove as _app_origin_remove
 from .openapi.api.apps import app_origins as _app_origins
 from .openapi.api.apps import app_outbound_log as _app_outbound_log
+from .openapi.api.apps import app_pipeline_settings as _app_pipeline_settings
+from .openapi.api.apps import app_pipeline_settings_set as _app_pipeline_settings_set
 from .openapi.api.apps import app_policy as _app_policy
 from .openapi.api.apps import app_policy_set as _app_policy_set
 from .openapi.api.apps import app_run as _app_run
@@ -98,6 +100,7 @@ from .openapi.api.apps import blob_list as _blob_list
 from .openapi.api.apps import blob_revoke as _blob_revoke
 from .openapi.api.apps import blob_upload as _blob_upload
 from .openapi.api.apps import exports_export as _exports_export
+from .openapi.api.apps import exports_export_run as _exports_export_run
 from .openapi.api.apps import exports_segment as _exports_segment
 from .openapi.api.apps import file_info as _file_info
 from .openapi.api.apps import files_list as _files_list
@@ -298,6 +301,7 @@ from .openapi.models import AppMethodBody
 from .openapi.models import AppMoveBody
 from .openapi.models import AppOriginAddBody
 from .openapi.models import AppOriginRemoveBody
+from .openapi.models import AppPipelineSettingsSetBody
 from .openapi.models import AppSecretSetBody
 from .openapi.models import AppSetEgressBody
 from .openapi.models import AppTransferBody
@@ -338,6 +342,7 @@ from .openapi.models import DeploymentSecretBody
 from .openapi.models import DeploymentTransferAcceptBody
 from .openapi.models import DeploymentTransferOfferBody
 from .openapi.models import ExportsExportBody
+from .openapi.models import ExportsExportRunBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
 from .openapi.models import LoginBeginBody
@@ -506,6 +511,12 @@ _EXPORTS_EXPORT = Operation(
     body=ExportsExportBody,
     answer="json",
 )
+_EXPORTS_EXPORT_RUN = Operation(
+    _exports_export_run,
+    "exports_export_run",
+    body=ExportsExportRunBody,
+    answer="json",
+)
 _EXPORTS_SEGMENT = Operation(
     _exports_segment,
     "exports_segment",
@@ -625,6 +636,19 @@ _PIPELINE_RECEIPT_RECEIPT = Operation(
     "pipeline_receipt_receipt",
     body="none",
     answer="json",
+)
+_APP_PIPELINE_SETTINGS = Operation(
+    _app_pipeline_settings,
+    "app_pipeline_settings",
+    body="none",
+    answer="json",
+)
+_APP_PIPELINE_SETTINGS_SET = Operation(
+    _app_pipeline_settings_set,
+    "app_pipeline_settings_set",
+    body=AppPipelineSettingsSetBody,
+    answer="json",
+    confirm=True,
 )
 _PIPELINES_CANCEL = Operation(
     _pipelines_cancel,
@@ -1210,6 +1234,30 @@ class Apps(Group):
             {"recipient": recipient},
         )
 
+    def exports_export_run(self, *, app, run, recipient):
+        """Export a pipeline run's outputs (`POST /apps/{app}/pipeline-runs/{run}/export`, `exports_export_run`).
+
+        The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+            run: path
+            recipient: body `recipient`
+
+        Returns: PipelineRunExport
+        """
+        return self._run(
+            _EXPORTS_EXPORT_RUN,
+            (
+                app,
+                run,
+            ),
+            {},
+            {"recipient": recipient},
+        )
+
     def exports_segment(self, *, app, id, k):
         """One segment of a sealed file (`GET /apps/{app}/files/{id}/segments/{k}`, `exports_segment`).
 
@@ -1606,6 +1654,42 @@ class Apps(Group):
             ),
             {"version": version},
             None,
+        )
+
+    def pipeline_settings(self, *, app):
+        """An app's pipeline settings (`GET /apps/{app}/pipeline-settings`, `app_pipeline_settings`).
+
+        `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+
+        Returns: PipelineSettings
+        """
+        return self._run(_APP_PIPELINE_SETTINGS, (app,), {}, None)
+
+    def pipeline_settings_set(self, *, app, result_days, confirm=None):
+        """Set how long an app's pipeline results are kept (`PUT /apps/{app}/pipeline-settings`, `app_pipeline_settings_set`).
+
+        Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            app: path
+            result_days: body `resultDays`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: PipelineSettingsSet
+        """
+        return self._run(
+            _APP_PIPELINE_SETTINGS_SET,
+            (app,),
+            {},
+            {"resultDays": result_days},
+            confirm=confirm,
         )
 
     def pipelines_cancel(self, *, app, run):
@@ -2851,21 +2935,25 @@ class Auth(Group):
         """
         return self._run(_APIKEY_REVOKE, (key,), {}, {}, confirm=confirm)
 
-    def login_begin(self, *, origin=UNSET, holder_key=UNSET):
+    def login_begin(self, *, origin=UNSET, holder_key=UNSET, then=UNSET):
         """Start a sign-in (`POST /auth/passkey/login/begin`, `login_begin`).
 
-        A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+        A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
 
         **Who:** anyone.
 
         Args:
             origin: body `origin`
             holder_key: body `holderKey`
+            then: body `then`
 
         Returns: PasskeyChallenge
         """
         return self._run(
-            _LOGIN_BEGIN, (), {}, {"origin": origin, "holderKey": holder_key}
+            _LOGIN_BEGIN,
+            (),
+            {},
+            {"origin": origin, "holderKey": holder_key, "then": then},
         )
 
     def login_finish(self, *, challenge_id, assertion):

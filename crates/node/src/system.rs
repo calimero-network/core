@@ -1250,6 +1250,10 @@ pub struct SliceAccount {
     pub name: String,
     pub created_at: u64,
     pub passkeys: Vec<Credential>,
+    /// The account's [`Account::passkey_sites`] (`Feature::PasskeyScopes`). Absent: a slice
+    /// written before they were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkey_sites: Option<BTreeMap<String, String>>,
 }
 
 /// One app an `ImportHolder` brings back: the replicas its new group gets
@@ -4459,6 +4463,7 @@ impl SystemState {
                 name: a.name.clone(),
                 created_at: a.created_at,
                 passkeys: a.passkeys.clone(),
+                passkey_sites: Some(a.passkey_sites.clone()),
             })
             .collect();
         let hashes: BTreeSet<&String> = apps
@@ -6183,11 +6188,12 @@ impl SystemState {
             .ok_or("no such organization")?;
         let mut named: BTreeSet<&str> = BTreeSet::new();
         let mut teams: BTreeSet<&str> = BTreeSet::new();
-        let (mut whole, mut anyone) = (false, false);
+        let (mut whole, mut anyone, mut site) = (false, false, false);
         for g in grants {
             let fresh = match g {
                 Grant::Org => !std::mem::replace(&mut whole, true),
                 Grant::Anyone => !std::mem::replace(&mut anyone, true),
+                Grant::Site => !std::mem::replace(&mut site, true),
                 Grant::Link(_) => {
                     return Err("a public link is made with its own consent, not as a grant".into());
                 }
@@ -6261,8 +6267,8 @@ impl SystemState {
             Grant::Team { team } => o.in_team(a, team),
             Grant::Account { account, .. } => account == a && in_app_team(),
             Grant::Anyone => true,
-            // A link admits its visitors, never an account.
-            Grant::Link(_) => false,
+            // A site admits its sessions, and a link its visitors: never an account.
+            Grant::Site | Grant::Link(_) => false,
         })
     }
 
@@ -6287,9 +6293,20 @@ impl SystemState {
         account: Option<&str>,
         org: Option<&Org>,
     ) -> bool {
-        if !self.may_reach(app, account, org) {
-            return false;
-        }
+        self.may_reach(app, account, org) && self.hears(app, audience, emitter, account, org)
+    }
+
+    /// [`Self::receives`] for an `account` already judged to reach `app` (a site's session,
+    /// which no grant to its account admits): whether it is in `audience`.
+    #[must_use]
+    pub fn hears(
+        &self,
+        app: &AppRecord,
+        audience: &Audience,
+        emitter: Option<&str>,
+        account: Option<&str>,
+        org: Option<&Org>,
+    ) -> bool {
         // Every audience below names the app's own organization, which comes
         // from its shard; an event cannot address another organization's roster.
         let org = |id: &str| (app.org == id).then_some(org).flatten();
@@ -7058,7 +7075,11 @@ pub struct RefreshGrant {
 /// the passkey is asked, so it names no account: the passkey that signs it
 /// names the account, and must be the one the record names.
 #[must_use]
-pub fn sign_in_args(hash: &str, record: &RefreshRecord) -> Value {
+pub fn sign_in_args(
+    hash: &str,
+    record: &RefreshRecord,
+    then: &[crate::types::SignInFollowUp],
+) -> Value {
     let mut args = json!({
         "refresh": hash,
         "key": record.key,
@@ -7069,6 +7090,10 @@ pub fn sign_in_args(hash: &str, record: &RefreshRecord) -> Value {
     // signed in the bytes it was before.
     if let Some(holder) = &record.holder {
         args["holder"] = json!(holder);
+    }
+    // Likewise the step-ups the same passkey approves with it.
+    if !then.is_empty() {
+        args["then"] = json!(then);
     }
     args
 }
@@ -8054,6 +8079,10 @@ pub enum SystemCmd {
         record: RefreshRecord,
         #[serde(default)]
         consent: Value,
+        /// The step-ups the sign-in's passkey approved with it, each logged on its own with
+        /// this consent ([`cluster_version::Feature::SignInApprovals`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        then: Vec<crate::types::SignInFollowUp>,
     },
     /// A refresh token exchanged for the next: signed with the old token's
     /// key ([`crate::proof::refresh_use_message`]), which only its holder has.
@@ -8663,6 +8692,10 @@ pub enum SystemCmd {
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reads_version: Option<String>,
+        /// Its place in the `then` of the sign-in whose consent it carries, instead of a
+        /// consent of its own ([`cluster_version::Feature::SignInApprovals`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_sign_in: Option<usize>,
     },
     /// Turn egress off (`egress: false`) or back on for every app of an organization, or
     /// with `app` for that instance alone ([`crate::types::Org::egress_off`],

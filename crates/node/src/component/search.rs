@@ -731,19 +731,15 @@ mod tests {
 
     #[test]
     fn a_record_indexes_its_declared_text_fields() {
-        let mut v = Vec::new();
-        ciborium::into_writer(
-            &ciborium::Value::Map(vec![
-                ("title".into(), "Hello world".into()),
-                (
-                    "tags".into(),
-                    ciborium::Value::Array(vec!["a".into(), "b".into()]),
-                ),
-                ("secret".into(), "not indexed".into()),
-                ("n".into(), 3.into()),
-            ]),
-            &mut v,
-        )
+        let v = calimero_cbor::to_vec(&calimero_cbor::Value::Map(vec![
+            ("title".into(), "Hello world".into()),
+            (
+                "tags".into(),
+                calimero_cbor::Value::Array(vec!["a".into(), "b".into()]),
+            ),
+            ("secret".into(), "not indexed".into()),
+            ("n".into(), calimero_cbor::Value::Integer(3)),
+        ]))
         .unwrap();
         let key = stored(&["notes", "r", "1"]);
         let doc = document(&key, &v, &["title".into(), "tags".into(), "n".into()]).unwrap();
@@ -751,13 +747,11 @@ mod tests {
     }
 
     fn note(title: &str) -> Vec<u8> {
-        let mut v = Vec::new();
-        ciborium::into_writer(
-            &ciborium::Value::Map(vec![("title".into(), title.into())]),
-            &mut v,
-        )
-        .unwrap();
-        v
+        calimero_cbor::to_vec(&calimero_cbor::Value::Map(vec![(
+            "title".into(),
+            title.into(),
+        )]))
+        .unwrap()
     }
 
     fn fields() -> BTreeMap<String, Vec<String>> {

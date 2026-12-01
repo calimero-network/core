@@ -137,7 +137,10 @@ impl Node {
                 .and_then(|id| blobs.get(&id))
                 .and_then(|record| record.file.as_ref())
                 .ok_or_else(|| eyre::eyre!("input {} is no longer a file", input.id))?;
-            let data_key = unwrap_key(&file_key, &app.app_id, &seal.wrapped_key.0)?;
+            let opening = self
+                .wrap_key_of(&app.app_id, seal)
+                .ok_or_else(|| eyre::eyre!("input {} is lost: its run key is gone", input.id))?;
+            let data_key = unwrap_key(&opening, &app.app_id, &seal.wrapped_key.0)?;
             let index = u32::try_from(i)?;
             inputs.push(RunInput {
                 id: input.id.clone(),

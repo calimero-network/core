@@ -430,6 +430,8 @@ pub struct Prepared {
     pub host: String,
     pub headers: Vec<(String, Zeroizing<String>)>,
     pub body: Zeroizing<Vec<u8>>,
+    /// How long the transport waits for the whole exchange: the run's, else `TIMEOUT_MS`.
+    pub timeout: Duration,
     /// The values of the credentials the node attached, once each.
     secrets: Vec<Zeroizing<String>>,
     /// The names of the credential bindings the node attached, in the order it
@@ -450,6 +452,7 @@ impl fmt::Debug for Prepared {
                 &self.headers.iter().map(|(n, _)| n).collect::<Vec<_>>(),
             )
             .field("body_len", &self.body.len())
+            .field("timeout", &self.timeout)
             .field("secrets", &self.secrets.len())
             .finish()
     }
@@ -561,6 +564,18 @@ impl OutboundService {
         })
     }
 
+    /// Whether `hosts` holds `"*"`.
+    #[must_use]
+    pub const fn any_host(&self) -> bool {
+        self.any_host
+    }
+
+    /// How many hosts `hosts` names, `"*"` aside.
+    #[must_use]
+    pub fn host_count(&self) -> usize {
+        self.hosts.len()
+    }
+
     /// The client for one run of `app`, which declared the URL prefixes
     /// `declared`, whose approver approved `approval` for its publisher
     /// (`None`: nothing yet); `None` when it declared none this node can use.
@@ -582,6 +597,7 @@ impl OutboundService {
             context,
             Arc::default(),
             Arc::default(),
+            Duration::from_millis(TIMEOUT_MS),
         )
     }
 
@@ -589,8 +605,12 @@ impl OutboundService {
     /// transport: a refused or malformed request left nothing and counts
     /// nothing. The node meters an app's outbound requests with it. Every
     /// request the run hands it, sent or refused, is recorded in `audit` under
-    /// `context` (the node's per-instance outbound audit).
+    /// `context` (the node's per-instance outbound audit). Each waits at most `timeout`.
     #[must_use]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one run's identity, policy and meters"
+    )]
     pub fn for_run_counted(
         self: &Arc<Self>,
         app: AppIdentity,
@@ -599,6 +619,7 @@ impl OutboundService {
         context: String,
         sent: Arc<AtomicU64>,
         audit: Arc<OutboundAudit>,
+        timeout: Duration,
     ) -> Option<Arc<dyn OutboundHost>> {
         let declared: BTreeSet<String> = declared
             .into_iter()
@@ -615,6 +636,7 @@ impl OutboundService {
             context,
             sent,
             audit,
+            timeout,
         }))
     }
 
@@ -802,6 +824,7 @@ impl OutboundService {
             host,
             headers,
             body,
+            timeout: Duration::from_millis(TIMEOUT_MS),
             secrets: used,
             attached,
             redactor,
@@ -931,6 +954,7 @@ struct RunOutbound {
     sent: Arc<AtomicU64>,
     /// The node's outbound audit, recorded under `context`.
     audit: Arc<OutboundAudit>,
+    timeout: Duration,
 }
 
 impl OutboundHost for RunOutbound {
@@ -955,7 +979,10 @@ impl OutboundHost for RunOutbound {
                 .service
                 .prepare(&self.app, &self.declared, self.approval.as_ref(), request)
             {
-                Ok(prepared) => prepared,
+                Ok(prepared) => Prepared {
+                    timeout: self.timeout,
+                    ..prepared
+                },
                 Err(reason) => {
                     entry.failure = Some(audit::refusal_kind(&reason));
                     entry.secrets = audit::refused_binding(&reason);
@@ -1062,26 +1089,22 @@ struct HttpsTransport {
     resolver: Arc<dyn reqwest::dns::Resolve>,
     /// Roots trusted instead of the built-in ones; only tests set any.
     roots: Vec<reqwest::Certificate>,
-    timeout: Duration,
 }
 
 impl fmt::Debug for HttpsTransport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpsTransport")
             .field("roots", &self.roots.len())
-            .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
 }
 
 impl HttpsTransport {
-    /// What a node uses: public addresses only, the built-in roots,
-    /// `TIMEOUT_MS`.
+    /// What a node uses: public addresses only, the built-in roots.
     fn public() -> Self {
         Self {
             resolver: Arc::new(PublicOnly),
             roots: Vec::new(),
-            timeout: Duration::from_millis(TIMEOUT_MS),
         }
     }
 }
@@ -1094,8 +1117,8 @@ impl Transport for HttpsTransport {
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .dns_resolver2(Arc::clone(&self.resolver))
-                .connect_timeout(self.timeout)
-                .timeout(self.timeout);
+                .connect_timeout(request.timeout)
+                .timeout(request.timeout);
             if !self.roots.is_empty() {
                 client = client.tls_built_in_root_certs(false);
                 for root in &self.roots {

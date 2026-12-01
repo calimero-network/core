@@ -934,7 +934,8 @@ async fn internal_blob_pin(
     Ok(Json(json!({ "token": token })))
 }
 
-/// The system leader's applied index, once it confirmed it leads.
+/// The system leader's applied index, once it confirmed it leads (`Node::system_read_index`:
+/// peers asking at the same moment share one confirmation).
 async fn internal_system_index(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -942,8 +943,7 @@ async fn internal_system_index(
 ) -> ApiResult {
     let _caller = peer(&node, &headers, key).await?;
     let index = node
-        .system
-        .read_strong(|_, applied| applied)
+        .system_read_index()
         .await
         .map_err(|e| ApiError::unavailable(&e.to_string()))?;
     Ok(Json(json!({ "index": index })))
@@ -963,11 +963,11 @@ async fn internal_session_index(
     Json(body): Json<SessionIndexBody>,
 ) -> ApiResult {
     let _caller = peer(&node, &headers, key).await?;
-    let g = node
-        .hosted_session(body.shard)
-        .ok_or_else(|| ApiError::not_found("no such session group here"))?;
-    let index = g
-        .read_strong(|_, applied| applied)
+    if node.hosted_session(body.shard).is_none() {
+        return Err(ApiError::not_found("no such session group here"));
+    }
+    let index = node
+        .session_read_index(body.shard)
         .await
         .map_err(|e| ApiError::unavailable(&e.to_string()))?;
     Ok(Json(json!({ "index": index })))
@@ -992,6 +992,37 @@ async fn internal_tenant_index(
         .await
         .map_err(|e| ApiError::unavailable(&e.to_string()))?;
     Ok(Json(json!({ "index": index })))
+}
+
+/// Several system-family groups' read indexes in one request, from a follower that asks this
+/// node about all of them at once (`Node::leader_index`): each from a round begun after the
+/// request arrived, `null` for a group this node does not lead. At most
+/// `read_index::MAX_READ_INDEXES` groups.
+async fn internal_read_index(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(body): Json<crate::node::read_index::ReadIndexRequest>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    if node.read_index_route_gone() {
+        return Err(ApiError::new(404, "NOT_FOUND", "no such route"));
+    }
+    if body.groups.len() > crate::node::read_index::MAX_READ_INDEXES {
+        return Err(ApiError::new(
+            413,
+            "TOO_MANY_GROUPS",
+            &format!(
+                "{} groups in one request; at most {}",
+                body.groups.len(),
+                crate::node::read_index::MAX_READ_INDEXES
+            ),
+        ));
+    }
+    let indexes = node.read_indexes_here(&body.groups).await;
+    Ok(Json(json!(crate::node::read_index::ReadIndexAnswer {
+        indexes
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1119,6 +1150,10 @@ struct InternalEvents {
     /// The account a component's events are filtered for; empty: anonymous.
     #[serde(default)]
     subscriber: String,
+    /// The asking node judges the subscriber's reach on all it passes on
+    /// (`still_admitted`), as for a site's session: only the audience is judged here.
+    #[serde(default)]
+    reached: bool,
 }
 
 async fn internal_events(
@@ -1130,7 +1165,7 @@ async fn internal_events(
     let caller = peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &q.app).await?;
     let subscriber = Some(q.subscriber).filter(|s| !s.is_empty());
-    let stream = local_events(&node, &q.app, q.from, subscriber, None)
+    let stream = local_events(&node, &q.app, q.from, subscriber, None, q.reached)
         .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
     Ok(Sse::new(stream)
         .keep_alive(KeepAlive::default())
@@ -1147,6 +1182,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/system/index", post(internal_system_index))
         .route("/internal/session/index", post(internal_session_index))
         .route("/internal/tenant/index", post(internal_tenant_index))
+        .route("/internal/read-index", post(internal_read_index))
         .route("/internal/app/index", post(internal_app_index))
         .route("/internal/clock", post(internal_clock))
         .route("/internal/runtime", post(internal_runtime))

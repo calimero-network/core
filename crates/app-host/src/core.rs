@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ciborium::value::Integer;
-use ciborium::Value;
+use calimero_cbor::Value;
 use rand::Rng;
 use rand_chacha::ChaCha20Rng;
 use sha2::{Digest, Sha256};
@@ -537,10 +536,10 @@ impl HostCore {
             Some(bytes) => cbor_integer(&bytes)?,
         };
         let sum = current + i128::from(delta);
-        let sum = Integer::try_from(sum)
-            .map_err(|_| HostDenied::new("storage.add overflows a CBOR integer"))?;
-        let mut value = Vec::new();
-        ciborium::into_writer(&Value::Integer(sum), &mut value)
+        if !calimero_cbor::fits_integer(sum) {
+            return Err(HostDenied::new("storage.add overflows a CBOR integer"));
+        }
+        let value = calimero_cbor::to_vec(&sum)
             .map_err(|e| HostDenied::new(format!("storage.add encode: {e}")))?;
         if let Err(limit) = self.charge((key.len() - GENERATION_PREFIX).saturating_add(value.len()))
         {
@@ -799,7 +798,7 @@ impl HostCore {
         Ok(id)
     }
 
-    /// Starts a durable action: calls and timers only. The action is queued on the
+    /// Starts a durable action: logged runs only (calls, timers, deliveries). The action is queued on the
     /// outcome, logged as started with the entry only if the run ends `Ok`, and run by the
     /// leader's runner after. Its key (`a.<term>.<seq>.<n>`, from the run's unique ids) is
     /// returned. More than [`MAX_STARTED_ACTIONS`] is the WIT result's error.
@@ -809,7 +808,10 @@ impl HostCore {
         args: &[u8],
     ) -> Result<Result<String, String>, HostDenied> {
         self.burn_bytes(method.len().saturating_add(args.len()));
-        if !matches!(self.inv.kind, InvocationKind::Call | InvocationKind::Timer) {
+        if !matches!(
+            self.inv.kind,
+            InvocationKind::Call | InvocationKind::Timer | InvocationKind::XcallDeliver
+        ) {
             return Err(self.denied("start_action"));
         }
         if self.started.len() >= MAX_STARTED_ACTIONS {
@@ -1698,16 +1700,18 @@ const GENERATION_PREFIX: usize = 8;
 /// The value of a deterministic (shortest-form, single-item) CBOR integer.
 fn cbor_integer(bytes: &[u8]) -> Result<i128, HostDenied> {
     let not_integer = || HostDenied::new("storage.add on a value that is not a CBOR integer");
-    let value: Value = ciborium::from_reader(bytes).map_err(|_| not_integer())?;
+    let value: Value = calimero_cbor::from_slice(bytes).map_err(|_| not_integer())?;
     let Value::Integer(int) = value else {
         return Err(not_integer());
     };
-    let mut canonical = Vec::new();
-    ciborium::into_writer(&Value::Integer(int), &mut canonical).map_err(|_| not_integer())?;
+    if !calimero_cbor::fits_integer(int) {
+        return Err(not_integer());
+    }
+    let canonical = calimero_cbor::to_vec(&int).map_err(|_| not_integer())?;
     if canonical != bytes {
         return Err(not_integer());
     }
-    Ok(i128::from(int))
+    Ok(int)
 }
 
 /// The bytes an event hands the host: name, data and audience strings.

@@ -22,6 +22,8 @@ pub const MAX_ACCOUNT_NAME_CHARS: usize = 64;
 /// takes: a name, an origin, an invite and a registration or assertion fit in
 /// a few KiB.
 pub const MAX_PASSKEY_CEREMONY_BYTES: usize = 64 * 1024;
+/// The most step-ups one sign-in's passkey approves with it (`login/begin { then }`).
+const MAX_SIGN_IN_FOLLOW_UPS: usize = 4;
 /// The bytes of each follow-up's salt.
 const FOLLOW_UP_SALT_BYTES: usize = 16;
 /// How often a follow-up whose outcome is unknown (a 5xx) is sent again under its key.
@@ -38,6 +40,7 @@ async fn new_session(
     from: Option<AppOrigin>,
     new: NewSession,
     consent: Value,
+    then: Vec<crate::types::SignInFollowUp>,
 ) -> ApiResult<Json<SessionAnswer>> {
     let origin = from.as_ref().and_then(AppOrigin::registered);
     let registration = from
@@ -66,6 +69,7 @@ async fn new_session(
             hash: new.hash(),
             record,
             consent,
+            then,
         })
         .await?;
     Ok(session_answer(account, &token, &new))
@@ -112,6 +116,9 @@ pub(super) struct LoginBegin {
     /// it, so the passkey signs the binding.
     #[serde(default, rename = "holderKey")]
     holder_key: Option<String>,
+    /// Step-ups the sign-in's passkey approves with it, run once the session opens.
+    #[serde(default)]
+    then: Vec<crate::types::SignInFollowUp>,
 }
 
 /// The rp-id a ceremony begun on `origin` uses: the cluster's for its own
@@ -266,6 +273,17 @@ pub(super) struct RegisterFinish {
     holder_key: Option<String>,
 }
 
+/// The site a passkey made on `app`, a package's frontend, is held to (none: the cluster's own).
+/// Recorded only once the cluster brings it, so every replica keeps it; until then, `409`.
+async fn site_of(node: &Node, app: Option<&AppOrigin>) -> Result<Option<String>, ApiError> {
+    let Some(app) = app else {
+        return Ok(None);
+    };
+    node.require_features(&[crate::system::cluster_version::Feature::PasskeyScopes])
+        .await?;
+    Ok(Some(app.site.clone()))
+}
+
 async fn register_finish(
     State(node): State<Arc<Node>>,
     sealed: Option<Extension<SealedSession>>,
@@ -304,6 +322,11 @@ async fn register_finish(
         &body.registration,
     )
     .map_err(|e| ApiError::bad_request("BAD_REGISTRATION", &e.to_string()))?;
+    let passkey_sites = site_of(&node, app.as_ref())
+        .await?
+        .map(|site| (cred.id.clone(), site))
+        .into_iter()
+        .collect();
     let account = Account {
         account_id: typed_id::<32>(),
         name,
@@ -313,6 +336,7 @@ async fn register_finish(
         aliases: std::collections::BTreeMap::new(),
         // Set at apply, from the sign-up's time (`CreateAccount::at`).
         passkey_times: std::collections::BTreeMap::new(),
+        passkey_sites,
     };
     // A registration carries no signature by the new key (attestation
     // `none`): the new passkey signs the account it creates, and the session
@@ -535,11 +559,18 @@ async fn login_begin(
     let body = body.map(|Json(b)| b).unwrap_or_default();
     let rp_id = begin_rp_id(&node, body.origin.as_deref()).await?;
     let holder = holder_for(&node, body.holder_key).await?;
+    let then = sign_in_follow_ups(&node, body.then).await?;
     // The challenge states the session the sign-in opens, so the log takes
     // its refresh token only with this assertion (`CreateRefresh`).
     let session = NewSession::new(holder);
-    let statement = session.sign_in_statement();
+    let statement = session.sign_in_statement(&then);
     let challenge = statement.challenge().map_err(ApiError::internal)?;
+    // A step-up needs the user verified, and so does a sign-in that approves one.
+    let verification = if then.is_empty() {
+        "preferred"
+    } else {
+        "required"
+    };
     let id = put_pending(
         &node,
         Pending::Login {
@@ -547,13 +578,68 @@ async fn login_begin(
             expires: now_secs() + CHALLENGE_TTL,
             statement,
             session,
+            then,
         },
         sealed.map(|Extension(s)| s),
     )?;
     Ok(Json(PasskeyChallenge {
         challenge_id: id,
-        options: json!({ "challenge": b64url(&challenge), "rpId": rp_id, "userVerification": "preferred", "timeout": 60000 }),
+        options: json!({ "challenge": b64url(&challenge), "rpId": rp_id, "userVerification": verification, "timeout": 60000 }),
     }))
+}
+
+/// The step-ups a sign-in asks to approve, as its statement names them: `409
+/// FEATURE_NOT_ACTIVE` below the cluster version, an explicit prefix list, and for `newOrg` the
+/// id of the organization the sign-in will make. The package is judged once the caller is known.
+async fn sign_in_follow_ups(
+    node: &Node,
+    then: Vec<crate::types::SignInFollowUp>,
+) -> Result<Vec<crate::types::SignInFollowUp>, ApiError> {
+    if then.is_empty() {
+        return Ok(then);
+    }
+    if then.len() > MAX_SIGN_IN_FOLLOW_UPS {
+        return Err(bad_follow_up(&format!(
+            "a sign-in approves at most {MAX_SIGN_IN_FOLLOW_UPS} follow-ups"
+        )));
+    }
+    node.require_features(&[crate::system::cluster_version::Feature::SignInApprovals])
+        .await?;
+    then.into_iter()
+        .map(|f| {
+            let crate::types::SignInFollowUp::ApproveOutbound {
+                org,
+                new_org,
+                package,
+                prefixes,
+                replace,
+            } = f;
+            let org = match (&new_org, org.is_empty()) {
+                (Some(name), true) => {
+                    crate::system::org_name_fits(name).map_err(bad_follow_up)?;
+                    typed_id::<16>()
+                }
+                (None, false) => org,
+                _ => {
+                    return Err(bad_follow_up(
+                        "name an organization (`org`) or a new one (`newOrg`)",
+                    ))
+                }
+            };
+            if prefixes.is_empty() {
+                return Err(bad_follow_up(
+                    "an outbound approval at sign-in names its prefixes",
+                ));
+            }
+            Ok(crate::types::SignInFollowUp::ApproveOutbound {
+                org,
+                new_org,
+                package,
+                prefixes,
+                replace,
+            })
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -599,6 +685,7 @@ async fn login_finish(
         challenge,
         statement,
         session,
+        then,
         ..
     } = take_pending(&node, &body.challenge_id).await?
     else {
@@ -607,23 +694,51 @@ async fn login_finish(
             "not a login challenge",
         ));
     };
-    let (account, app) =
-        check_assertion(&node, &challenge, &body.assertion, None, false, None, true).await?;
-    let consent = crate::proof::Consent {
+    let step_up = !then.is_empty();
+    let (account, app) = check_assertion(
+        &node,
+        &challenge,
+        &body.assertion,
+        None,
+        step_up,
+        None,
+        true,
+    )
+    .await?;
+    // A session bound to an app's frontend never steps up for an organization; nor its sign-in.
+    if step_up && app.is_some() {
+        return Err(ApiError::forbidden(
+            "a sign-in on an app's frontend approves nothing with it",
+        ));
+    }
+    let consent = super::consent_value(&crate::proof::Consent {
         statement,
         assertion: body.assertion.clone(),
         // A sign-in: its activity entry comes from its session's opening.
         at: 0,
-    };
-    new_session(
+    })?;
+    let Json(mut answer) = new_session(
         &node,
         &account,
         &body.assertion.credential_id,
         app,
         session,
-        super::consent_value(&consent)?,
+        consent.clone(),
+        then.clone(),
     )
-    .await
+    .await?;
+    // The session stands whatever a follow-up answers: each answer says what applied.
+    for (index, f) in then.into_iter().enumerate() {
+        let crate::types::SignInFollowUp::ApproveOutbound { org, .. } = &f;
+        let org = org.clone();
+        answer.then.push(
+            match super::approvals::approve_at_sign_in(&node, &account, f, &consent, index).await {
+                Ok(Json(result)) => json!({ "index": index, "org": org, "result": result }),
+                Err(e) => json!({ "index": index, "org": org, "error": e }),
+            },
+        );
+    }
+    Ok(Json(answer))
 }
 
 async fn passkey_add_begin(
@@ -998,6 +1113,7 @@ async fn refresh(
         session_token: token,
         expires_at,
         refresh_token: new_refresh,
+        then: Vec::new(),
     }))
 }
 
@@ -1128,6 +1244,7 @@ fn kept_refresh(
         session_token: session,
         expires_at,
         refresh_token: token.to_owned(),
+        then: Vec::new(),
     })))
 }
 
@@ -2277,7 +2394,10 @@ mod tests {
     fn a_follow_up_is_a_confirm_call_a_client_makes() {
         assert!(takes_follow_up(&method(MethodKind::Call, true)));
         assert!(!takes_follow_up(&method(MethodKind::Call, false)));
-        assert!(!takes_follow_up(&method(MethodKind::Action, true)));
+        assert!(!takes_follow_up(&method(
+            MethodKind::Action { wall_secs: 10 },
+            true
+        )));
         assert!(!takes_follow_up(&method(MethodKind::View, true)));
         let action_only = MethodAbi {
             action_only: true,

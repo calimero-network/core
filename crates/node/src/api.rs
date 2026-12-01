@@ -196,6 +196,9 @@ pub enum Pending {
         expires: u64,
         statement: crate::proof::Statement,
         session: NewSession,
+        /// The step-ups the statement also approves (`login/begin { then }`).
+        #[serde(default)]
+        then: Vec<crate::types::SignInFollowUp>,
     },
     /// A sign-up whose passkey is registered and must now sign the account
     /// it creates (`account:<id> / __create_account`).
@@ -626,6 +629,8 @@ pub(crate) struct AppOrigin {
     pub(crate) rp_id: Option<String>,
     /// A registered origin's registration (`SessionClaims::registration`).
     pub(crate) registration: String,
+    /// The site a passkey made here is held to ([`crate::types::Account::passkey_sites`]).
+    pub(crate) site: String,
 }
 
 impl AppOrigin {
@@ -639,8 +644,14 @@ impl AppOrigin {
 /// The package frontend `origin` is, if any: a served one first, else a
 /// registered one whose rp-id cannot answer for the cluster's passkeys.
 pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
-    if let Some(package) = node.app_origin_package(origin) {
+    // One snapshot: the host's unit and the name of its site read together.
+    let served = node.sys(|s| {
+        let site = node.app_origin_site_in(s, origin)?;
+        Some((s.served_site(&site), site.package))
+    });
+    if let Some((site, package)) = served {
         return Some(AppOrigin {
+            site: site?,
             package,
             origin: origin.to_owned(),
             rp_id: None,
@@ -652,6 +663,7 @@ pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
         return None;
     }
     Some(AppOrigin {
+        site: crate::origins::origin_site(origin, &held.registration),
         package: held.package,
         origin: origin.to_owned(),
         rp_id: Some(held.rp_id),
@@ -682,6 +694,15 @@ async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
     // As `begin_rp_id` does for the begin.
     let _fresh = node.sys_fresh().await;
     app_origin(node, &origin)
+}
+
+/// Whether a passkey registered on `site` (none: the cluster's) answers a ceremony on `app`: a
+/// site's on its own site alone, whose code may hold its key; the cluster's off registered origins.
+fn site_admits(site: Option<&str>, app: Option<&AppOrigin>) -> bool {
+    match site {
+        Some(site) => app.is_some_and(|a| a.site == site),
+        None => app.is_none_or(|a| a.rp_id.is_none()),
+    }
 }
 
 /// The relying party for a ceremony that may come from `app`'s frontend
@@ -788,7 +809,29 @@ impl Principal {
             }
             (None, None) => !matches!(self.caller, Caller::Visitor { .. }),
         };
-        credential && s.may_reach(app, self.caller.account(), org)
+        credential && self.reaches(s, app, org)
+    }
+
+    /// Whether this principal reaches `app` on `s`: through a grant to its account, or, a
+    /// session opened under one of `app`'s own origin registrations, through its site grant.
+    pub(crate) fn reaches(
+        &self,
+        s: &SystemState,
+        app: &crate::types::AppRecord,
+        org: Option<&crate::types::Org>,
+    ) -> bool {
+        s.may_reach(app, self.caller.account(), org)
+            || self.site().is_some_and(|site| s.site_reaches(app, &site))
+    }
+
+    /// The origin registration this session was opened under, if a registered origin opened it.
+    pub(crate) fn site(&self) -> Option<crate::origins::SiteSession> {
+        let c = self.session.as_ref()?;
+        Some(crate::origins::SiteSession {
+            origin: c.origin.clone()?,
+            package: c.app.clone(),
+            registration: c.registration.clone(),
+        })
     }
 
     /// Whether the caller is an upgrade key ([`ApiKeyRecord::upgrades`]).
@@ -1020,7 +1063,7 @@ pub(crate) enum OwnTeam {
 /// the team its arguments name (`team`), as [`Principal::within_team`]
 /// judges it. The routes judge it first; [`step_up`] judges it again, so no
 /// other organization consent is ever asked of such a session.
-const BOUND_TEAM_STEP_UPS: [(&str, OwnTeam); 3] = [
+const BOUND_TEAM_STEP_UPS: &[(&str, OwnTeam)] = &[
     ("__set_team_member", OwnTeam::AppTeamOrBelow),
     ("__remove_team_member", OwnTeam::AppTeamOrBelow),
     ("__delete_team", OwnTeam::BelowHoldingOwnApps),
@@ -1101,11 +1144,12 @@ async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal
         return api_key(node, token).await.map(Some);
     }
     let (claims, issuer) = signed_session(node, token).await?;
-    let (sys_index, _caught_up) = node.sys_fresh_index().await;
-    let issuer_release = session_issuer_serves(node, &claims, issuer)?;
     // A session's revocation is its session group's, judged at that group's
-    // read index.
-    let _caught_up = node.session_fresh(&claims.session).await;
+    // read index; root's round and the group's run together, as a refresh's do.
+    let ((sys_index, _sys_caught_up), _session_caught_up) =
+        futures_util::future::join(node.sys_fresh_index(), node.session_fresh(&claims.session))
+            .await;
+    let issuer_release = session_issuer_serves(node, &claims, issuer)?;
     // Root's too: a cluster founded again from its backups holds the sessions
     // revoked before it on root (`system::fold_sessions`).
     let revoked = |s: &SystemState| s.revoked_sessions.contains(&claims.session);
@@ -1442,10 +1486,11 @@ impl NewSession {
     /// What a sign-in's challenge states (`session / __sign_in`): the
     /// record's account, passkey and package are not known yet and not
     /// stated; the passkey that signs names them.
-    fn sign_in_statement(&self) -> crate::proof::Statement {
+    fn sign_in_statement(&self, then: &[crate::types::SignInFollowUp]) -> crate::proof::Statement {
         let args = crate::system::sign_in_args(
             &self.hash(),
             &self.record("", "", None, None, String::new()),
+            then,
         );
         crate::proof::Statement::new("session", "__sign_in", &args)
     }
@@ -1488,6 +1533,9 @@ pub(super) struct SessionAnswer {
     session_token: String,
     expires_at: u64,
     refresh_token: String,
+    /// A sign-in's follow-ups, each `{ index, result }` or `{ index, error }`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    then: Vec<Value>,
 }
 
 fn session_answer(
@@ -1500,6 +1548,7 @@ fn session_answer(
         session_token: token.clone(),
         expires_at: *expires_at,
         refresh_token: new.refresh.clone(),
+        then: Vec::new(),
     })
 }
 
@@ -1712,16 +1761,24 @@ async fn check_assertion_for(
     let app = claimed_app(node, &assertion.client_data_json)
         .await
         .filter(|a| any_app || bound == Some(a.package.as_str()));
-    let (owner, cred) = node
+    let (owner, cred, site) = node
         .sys_until(|s| {
             s.account_of_credential(&assertion.credential_id)
-                .map(|(a, c)| (a.account_id.clone(), c.clone()))
+                .map(|(a, c)| {
+                    let site = a.passkey_sites.get(&c.id).cloned();
+                    (a.account_id.clone(), c.clone(), site)
+                })
         })
         .await
         .ok_or_else(passkeys::unknown_here)?;
     if account.is_some_and(|a| a != owner) {
         return Err(ApiError::forbidden(
             "this passkey belongs to another account",
+        ));
+    }
+    if !site_admits(site.as_deref(), app.as_ref()) {
+        return Err(ApiError::unauthenticated(
+            "this passkey was registered for another site",
         ));
     }
     let rp = rp_with(base, app.as_ref());
@@ -1939,6 +1996,17 @@ fn reaches(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) ->
     node.sys(|s| fresh_record(s, app).is_some_and(|now| s.may_reach(now, account, org.as_ref())))
 }
 
+/// As [`reaches`], for whoever `p` is: a site session reaches its instance through its site grant.
+fn principal_reaches(node: &Node, app: &crate::types::AppRecord, p: Option<&Principal>) -> bool {
+    let org = node.org_of(&app.org);
+    node.sys(|s| {
+        fresh_record(s, app).is_some_and(|now| match p {
+            Some(p) => p.reaches(s, now, org.as_ref()),
+            None => s.may_reach(now, None, org.as_ref()),
+        })
+    })
+}
+
 async fn gate(
     node: &Node,
     headers: &HeaderMap,
@@ -1997,7 +2065,8 @@ async fn gate_for(
         Some(p) => p.sys_index,
         None => node.sys_fresh_index().await.0,
     };
-    if !reaches(node, app, account) {
+    let reached = p.is_some() && principal_reaches(node, app, p.as_ref());
+    if !reached {
         return Err(if p.is_none() {
             ApiError::unauthenticated("sign in to use this app")
         } else {
@@ -2291,6 +2360,7 @@ fn local_events(
     from: u64,
     subscriber: Option<String>,
     principal: Option<Principal>,
+    peer_judged: bool,
 ) -> Option<impl Stream<Item = Result<Event, Infallible>>> {
     let g = node.hosted(app_id)?;
     let (backlog, rx) = g.read_local(|m, _| {
@@ -2339,14 +2409,14 @@ fn local_events(
                         .into_iter()
                         .filter(|e| match &e.audience {
                             None => true,
+                            // Reach is judged already: above, or by the peer that asked.
                             Some(audience) => s.apps.get(&app).is_some_and(|a| {
-                                s.receives(
-                                    a,
-                                    audience,
-                                    e.caller.as_deref(),
-                                    subscriber.as_deref(),
-                                    org.as_ref(),
-                                )
+                                let (from, to) = (e.caller.as_deref(), subscriber.as_deref());
+                                if principal.is_some() || peer_judged {
+                                    s.hears(a, audience, from, to, org.as_ref())
+                                } else {
+                                    s.receives(a, audience, from, to, org.as_ref())
+                                }
                             }),
                         })
                         .collect::<Vec<_>>(),
@@ -3162,10 +3232,81 @@ mod tests {
     use calimero_sealed::SealedSession;
 
     use super::{
-        admit_pending, api_key_shaped, typed_id, Ceremonies, Pending, UnknownApiKeys,
-        MAX_ACCOUNT_CHALLENGES, MAX_CEREMONIES_PER_SESSION, MAX_CHALLENGES_PER_ACCOUNT,
-        MAX_PENDING_CHALLENGES, MAX_UNKNOWN_API_KEYS,
+        admit_pending, api_key_shaped, site_admits, typed_id, AppOrigin, Ceremonies, Pending,
+        SystemState, UnknownApiKeys, MAX_ACCOUNT_CHALLENGES, MAX_CEREMONIES_PER_SESSION,
+        MAX_CHALLENGES_PER_ACCOUNT, MAX_PENDING_CHALLENGES, MAX_UNKNOWN_API_KEYS,
     };
+
+    /// A site's passkey answers on its own frontend alone; one made elsewhere (the cluster's, or
+    /// A site's passkey answers on its own site alone; the cluster's anywhere but a registered
+    /// origin, whose rp-id is its own.
+    #[test]
+    fn a_sites_passkey_answers_on_its_own_site_alone() {
+        let at = |site: &str, rp_id: Option<&str>| AppOrigin {
+            package: "p".into(),
+            origin: "https://a.example.com".into(),
+            rp_id: rp_id.map(Into::into),
+            registration: "r".into(),
+            site: site.into(),
+        };
+        let mine = at("deployment:d:1:p:s", None);
+        assert!(site_admits(Some("deployment:d:1:p:s"), Some(&mine)));
+        for elsewhere in [None, Some(at("deployment:d:2:p:s", None))] {
+            assert!(!site_admits(Some("deployment:d:1:p:s"), elsewhere.as_ref()));
+        }
+        assert!(site_admits(None, None));
+        assert!(site_admits(None, Some(&mine)));
+        assert!(!site_admits(
+            None,
+            Some(&at("origin:r:https://a.example.com", Some("a.example.com")))
+        ));
+    }
+
+    /// A served site is named by what a unit reusing its name cannot reproduce: the package's
+    /// publisher, and a deployment's creation and the package it serves.
+    #[test]
+    fn a_served_site_is_not_the_site_of_a_unit_reusing_its_name() {
+        let mut s = SystemState::default();
+        let package = |s: &mut SystemState, name: &str, signer: &str| {
+            let record = serde_json::from_value(serde_json::json!({
+                "name": name, "signerId": signer, "owner": "a", "versions": {} }))
+            .unwrap();
+            let _prev = s.packages.insert(name.into(), record);
+        };
+        package(&mut s, "p", "did:key:one");
+        package(&mut s, "q", "did:key:one");
+        let deployment = |created: u64| {
+            serde_json::from_value(serde_json::json!({ "id": "d", "name": "d",
+                "owner": { "account": "a" }, "apps": {}, "createdBy": "a",
+                "createdAt": created }))
+            .unwrap()
+        };
+        let _prev = s.deployments.insert("d".into(), deployment(1));
+        let site = |s: &SystemState, package: &str, deployment: Option<&str>| {
+            s.served_site(&crate::app_host::Site {
+                package: package.into(),
+                deployment: deployment.map(Into::into),
+            })
+            .unwrap()
+        };
+        let own = site(&s, "p", None);
+        let deployed = site(&s, "p", Some("d"));
+        assert_ne!(own, deployed);
+        assert_ne!(deployed, site(&s, "q", Some("d")), "another package");
+        package(&mut s, "p", "did:key:two");
+        assert_ne!(
+            own,
+            site(&s, "p", None),
+            "the name freed and taken by another publisher"
+        );
+        package(&mut s, "p", "did:key:one");
+        let _prev = s.deployments.insert("d".into(), deployment(2));
+        assert_ne!(
+            deployed,
+            site(&s, "p", Some("d")),
+            "the deployment made anew"
+        );
+    }
 
     /// Every key the node makes passes the shape check that refuses a token
     /// before its system read; nothing else of the `cal_` prefix does.

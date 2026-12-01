@@ -299,6 +299,30 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Export a pipeline run's outputs.
+    ///
+    /// `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`). Who: signed in (a session or an API key).
+    pub async fn exports_export_run(
+        self,
+        app: &str,
+        run: &str,
+        recipient: &str,
+    ) -> Result<PipelineRunExport> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "recipient", &recipient)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/pipeline-runs/{}/export",
+                route::segment(app),
+                route::segment(run)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// One segment of a sealed file.
     ///
     /// `GET /apps/{app}/files/{id}/segments/{k}` (`exports_segment`). Who: signed in (a session or an API key).
@@ -599,6 +623,39 @@ impl Apps<'_> {
             req = req.query("version", v.to_string());
         }
         route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// An app's pipeline settings.
+    ///
+    /// `GET /apps/{app}/pipeline-settings` (`app_pipeline_settings`). Who: signed in (a session or an API key).
+    pub async fn pipeline_settings(self, app: &str) -> Result<PipelineSettings> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/pipeline-settings", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Set how long an app's pipeline results are kept.
+    ///
+    /// `PUT /apps/{app}/pipeline-settings` (`app_pipeline_settings_set`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn pipeline_settings_set(
+        self,
+        app: &str,
+        result_days: u64,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<PipelineSettingsSet> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "resultDays", &result_days)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::PUT,
+            format!("apps/{}/pipeline-settings", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
     }
 
     /// Cancel a pipeline run.
@@ -1498,10 +1555,12 @@ impl Auth<'_> {
         self,
         origin: Option<&str>,
         holder_key: Option<&str>,
+        then: Option<Vec<LoginBeginRequestThenItem>>,
     ) -> Result<PasskeyChallenge> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "origin", origin)?;
         route::put_some(&mut fields, "holderKey", holder_key)?;
+        route::put_some(&mut fields, "then", then)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/passkey/login/begin").json(body);
         route::json(self.client.transport(), req, None, None, false).await

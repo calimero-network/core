@@ -23,7 +23,7 @@ use tracing::warn;
 use zeroize::Zeroizing;
 
 use crate::app::AppMachine;
-use crate::component::blobs::{BlobRecord, Blobs, FileSeal};
+use crate::component::blobs::{BlobRecord, Blobs, FileSeal, LOST_IN_RESTORE};
 use crate::component::{parse_hex32, ComponentCmd, FileMark};
 use crate::error::ApiError;
 use crate::files::{
@@ -193,6 +193,8 @@ pub(crate) struct Probes {
     pub run_kicks: std::sync::atomic::AtomicU64,
     pub blob_puts_seen: std::sync::atomic::AtomicU64,
     pub conflict_next_call: std::sync::atomic::AtomicBool,
+    /// How many times a leader asked an app whether a sweep is due.
+    pub sweep_scans: std::sync::atomic::AtomicU64,
     /// While set, every run final this node logs conflicts.
     pub conflict_finals: std::sync::atomic::AtomicBool,
     /// Names a bogus source in the next call's publish marks, as a faulty leader would.
@@ -207,6 +209,8 @@ pub(crate) struct Probes {
     pub replica_behind: std::sync::atomic::AtomicBool,
     /// While set, this node's system reads fail.
     pub system_outage: std::sync::atomic::AtomicBool,
+    /// While set, this node answers `internal/read-index` `404`, as a release before the route.
+    pub read_index_route_gone: std::sync::atomic::AtomicBool,
     /// While set, this node refuses the system group's Raft messages, so it stops applying
     /// system entries while its app groups go on.
     pub system_log_held: std::sync::atomic::AtomicBool,
@@ -266,6 +270,7 @@ impl Default for Probes {
             run_kicks: std::sync::atomic::AtomicU64::new(0),
             blob_puts_seen: std::sync::atomic::AtomicU64::new(0),
             conflict_next_call: std::sync::atomic::AtomicBool::new(false),
+            sweep_scans: std::sync::atomic::AtomicU64::new(0),
             conflict_finals: std::sync::atomic::AtomicBool::new(false),
             forge_next_publish: std::sync::atomic::AtomicBool::new(false),
             run_open_cap: std::sync::atomic::AtomicUsize::new(MAX_RUN_OPEN_BYTES),
@@ -273,6 +278,7 @@ impl Default for Probes {
             limits: std::sync::Mutex::new(crate::node::ComputeLimits::default()),
             replica_behind: std::sync::atomic::AtomicBool::new(false),
             system_outage: std::sync::atomic::AtomicBool::new(false),
+            read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
             system_log_held: std::sync::atomic::AtomicBool::new(false),
             pending_low: Arc::new(std::sync::atomic::AtomicUsize::new(MAX_PENDING_FILE_BYTES)),
             push_low: std::sync::atomic::AtomicUsize::new(MAX_PUSH_BYTES),
@@ -486,7 +492,10 @@ impl Files for NodeFiles {
         let held = u32::try_from(sealed_len(raw.size).min(OPEN_READER_BYTES))
             .map_err(|_| FileError::Unavailable)?;
         let permits = self.reserve(held).ok_or(FileError::Unavailable)?;
-        let file_key = self.file_key().ok_or(FileError::Unavailable)?;
+        let node = self.node.upgrade().ok_or(FileError::Unavailable)?;
+        let file_key = node
+            .wrap_key_of(&self.app_id, seal)
+            .ok_or_else(|| FileError::Failed(LOST_IN_RESTORE.to_owned()))?;
         let source = self.source();
         Ok(Box::new(SealedReader::new(
             Box::new(move |hash| source.get(hash)),
@@ -1570,6 +1579,7 @@ mod tests {
             sha256: calimero_log::Bytes(done.sha256.to_vec()),
             wrapped_key: calimero_log::Bytes(wrap_key(&file_key, "app", &data_key).unwrap()),
             segments: done.segments.iter().map(hex::encode).collect(),
+            scope: None,
         };
         (segments, mark, file_key)
     }
@@ -1589,6 +1599,7 @@ mod tests {
             held: false,
             final_refs: 0,
             uploader: None,
+            scope: None,
         };
         let held: HashMap<String, Vec<u8>> = mark.segments.iter().cloned().zip(segments).collect();
         let mut reader = SealedReader::new(

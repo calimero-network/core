@@ -23,6 +23,7 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.LoginBeginRequestThenInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -33,6 +34,7 @@ import kotlinx.serialization.Contextual
  *
  * @param origin 
  * @param holderKey 
+ * @param then 
  */
 @Serializable
 
@@ -42,7 +44,10 @@ data class LoginBeginRequest (
     val origin: kotlin.String? = null,
 
     @SerialName(value = "holderKey")
-    val holderKey: kotlin.String? = null
+    val holderKey: kotlin.String? = null,
+
+    @SerialName(value = "then")
+    val then: kotlin.collections.List<LoginBeginRequestThenInner>? = null
 
 ) {
 

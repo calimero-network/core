@@ -1117,7 +1117,12 @@ async fn sessions_signed_by_an_unapproved_node_reach_nothing() {
     let fresh = alice.refresh().await.unwrap();
     // A sign-in node 3 may not serve is refused before its challenge is spent:
     // the same ceremony then finishes on an approved node.
-    let begin = on3.auth().login_begin(None, None).await.map(wire).unwrap();
+    let begin = on3
+        .auth()
+        .login_begin(None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     let challenge =
         calimero_identity::from_b64url(begin["options"]["challenge"].as_str().unwrap()).unwrap();
     let finish = json!({

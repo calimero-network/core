@@ -1026,7 +1026,10 @@ async fn app_list(
                     .is_none_or(|k| super::key_scoped_to(k, &a.app_id))
             })
             .filter(|a| !a.access.anyone() || account.as_deref() == Some(a.owner.as_str()))
-            .filter(|a| s.may_reach(a, account.as_deref(), org_recs.get(&a.org)))
+            .filter(|a| match &p {
+                Some(p) => p.reaches(s, a, org_recs.get(&a.org)),
+                None => s.may_reach(a, None, org_recs.get(&a.org)),
+            })
             .filter(|a| p.as_ref().is_none_or(|p| p.origin_admits(s, Some(&a.app_id))))
             .filter(|a| q.bundle.as_ref().is_none_or(|b| *b == a.bundle))
             .map(|a| (a, crate::report::release_of_app(s, a, reader)))
@@ -1126,7 +1129,7 @@ async fn app_get(
         p.within(&node, &app)?;
     }
     let account = p.as_ref().and_then(|p| p.caller.account());
-    if !reaches(&node, &app, account) {
+    if !principal_reaches(&node, &app, p.as_ref()) {
         return Err(ApiError::not_found("no such app"));
     }
     // Its public links are its managers' to see.
@@ -1137,12 +1140,18 @@ async fn app_get(
         app.access = app.access.without_links();
     }
     let mut v = serde_json::to_value(&app).unwrap_or_default();
-    // A guest sees none of the organization's people: only their own grant.
-    if let Some(a) = account {
-        let org = node.org_of(&app.org);
-        if node.sys(|s| s.is_guest(&app, a, org.as_ref())) {
-            v["grants"] = json!(app.access.only(a));
+    // A guest sees none of the organization's people: only their own grant; a site's session,
+    // reaching it through the site grant alone, only that grant.
+    let org = node.org_of(&app.org);
+    let shown = node.sys(|s| match account {
+        Some(a) if s.is_guest(&app, a, org.as_ref()) => Some(app.access.only(a)),
+        _ if !s.may_reach(&app, account, org.as_ref()) => {
+            Some(Access::new(vec![crate::types::Grant::Site]))
         }
+        _ => None,
+    });
+    if let Some(grants) = shown {
+        v["grants"] = json!(grants);
     }
     Ok(Json(v))
 }
@@ -2251,6 +2260,104 @@ async fn app_secret_clear(
     })))
 }
 
+/// `GET /apps/{app}/pipeline-settings`: the app's owner or whoever manages its organization's
+/// apps; from the app's leader.
+async fn app_pipeline_settings(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(app_id): Path<String>,
+) -> ApiResult {
+    let (p, app) = pipeline_settings_gate(&node, &headers, &app_id, false).await?;
+    let held = node
+        .view(&ViewRequest {
+            app_id: app.app_id.clone(),
+            method: crate::node::PIPELINE_SETTINGS_VIEW.to_owned(),
+            args: Value::Null,
+            caller: p.caller,
+            strong: true,
+            min_index: 0,
+            via: None,
+            action: None,
+        })
+        .await?
+        .result;
+    Ok(Json(json!(PipelineSettings {
+        result_days: held["resultDays"].as_u64().unwrap_or_default(),
+    })))
+}
+
+/// `PUT /apps/{app}/pipeline-settings`: same rules as reading it, with a step-up over
+/// `{ resultDays }`.
+async fn app_pipeline_settings_set(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(app_id): Path<String>,
+    Json(mut body): Json<PipelineSettingsBody>,
+) -> ApiResult {
+    let (p, app) = pipeline_settings_gate(&node, &headers, &app_id, true).await?;
+    if !u32::try_from(body.result_days)
+        .is_ok_and(|d| crate::component::RESULT_DAYS_RANGE.contains(&d))
+    {
+        return Err(ApiError::bad_request(
+            "BAD_RESULT_DAYS",
+            "resultDays is a whole number of days from 1 to 90",
+        ));
+    }
+    node.require_features(&[crate::system::cluster_version::Feature::FileRetention])
+        .await?;
+    let _consent = consent(
+        &node,
+        &p,
+        &app.app_id,
+        "__set_pipeline_settings",
+        &json!({ "resultDays": body.result_days }),
+        body.confirm.take(),
+    )
+    .await?;
+    let a = node
+        .call(&CallRequest {
+            sys_index: p.sys_index,
+            ..CallRequest::host(
+                app.app_id.clone(),
+                "__pipeline_settings",
+                json!({ "resultDays": body.result_days }),
+                p.caller,
+            )
+        })
+        .await?;
+    if a.status != Status::Ok {
+        return Err(ApiError::conflict(a.error.as_str().unwrap_or("refused")));
+    }
+    Ok(Json(json!(PipelineSettingsSet {
+        result_days: body.result_days,
+        index: a.index,
+    })))
+}
+
+/// The caller of the pipeline settings routes, who must manage `app_id`; `holder_only` for a write.
+async fn pipeline_settings_gate(
+    node: &Node,
+    headers: &HeaderMap,
+    app_id: &str,
+    holder_only: bool,
+) -> Result<(Principal, crate::types::AppRecord), ApiError> {
+    let app_id = node.canonical_app_id(app_id);
+    let p = if holder_only {
+        holder(node, headers).await?
+    } else {
+        signed_in(node, headers).await?
+    };
+    let app = node.app(&app_id).await?;
+    p.within(node, &app)?;
+    if !manages_app(node, &app, p.caller.account()) {
+        let refused = ApiError::forbidden(
+            "only the app's owner, or whoever manages its organization's apps, handles its pipeline settings",
+        );
+        return Err(hidden_from(node, &app, p.caller.account(), refused));
+    }
+    Ok((p, app))
+}
+
 /// The references of the release `app` runs (`uses` in its signed manifest), by name; none
 /// for an app without a release.
 pub(crate) async fn release_uses(
@@ -2698,6 +2805,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/apps/{app}/links", get(app_links))
         .route("/apps/{app}/links/{name}", put(app_link).delete(app_unlink))
         .route("/apps/{app}/xcalls", get(app_xcalls))
+        .route(
+            "/apps/{app}/pipeline-settings",
+            get(app_pipeline_settings).put(app_pipeline_settings_set),
+        )
         .route("/apps/{app}/secrets", get(app_secrets))
         .route(
             "/apps/{app}/secrets/{name}",
@@ -2882,6 +2993,30 @@ pub(super) struct SecretView {
     set_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     set_at: Option<u64>,
+}
+
+/// `PUT /apps/{app}/pipeline-settings`: how many days a pipeline run's final outputs are held.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PipelineSettingsBody {
+    result_days: u64,
+    #[serde(default)]
+    confirm: Option<ConfirmBody>,
+}
+
+/// What `GET /apps/{app}/pipeline-settings` answers.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PipelineSettings {
+    result_days: u64,
+}
+
+/// What `PUT /apps/{app}/pipeline-settings` answers: the days and the app log's entry.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PipelineSettingsSet {
+    result_days: u64,
+    index: u64,
 }
 
 /// What `PUT /apps/{app}/secrets/{name}` answers: the value's fingerprint and the app log's entry.
