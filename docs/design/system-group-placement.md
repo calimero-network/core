@@ -1,6 +1,6 @@
 # Design: placing tenant and session groups beyond the system voters
 
-Status: **accepted, being built**, for
+Status: **built** (1.0.0-rc.40, behind `Feature::PlacedSystemGroups`), for
 [calimero-network/core#5639](https://github.com/calimero-network/core/issues/5639). Read it
 with the [sharding design note](system-group-sharding.md) (whose "Membership and placement"
 section this fills in), the [system group chapter](../src/content/docs/protocol/system-group.mdx)
@@ -79,6 +79,19 @@ it as a learner, as today.
   nodes join, so a group founded on one node does not die with it.
 - **Leave alone** a voter that is down but registered, as an app group does: a three-voter
   group keeps its quorum through one failure, and only a removal moves it.
+- **Trim** a group founded on more than three voters (the session groups, founded with the
+  cluster on its system voters) to three: this leader, then the least loaded.
+- **Leave members alone** once this leader is no longer among the voters (it voted itself out and
+  leads only until the group elects another): openraft takes a membership change only from a
+  voting leader.
+
+Every system member that does not vote in a group is its learner (`add_system_learners`). Below
+the feature those are the system group's learners; with placement, a system voter a group was not
+placed on is one too, or a write entering through it would find no leader.
+
+A node places one group at a time (`Node::placing`) and counts, besides the groups it hosts, the
+voters root recorded (`FoundGroup`) for groups not yet formed: founders that placed several groups
+in one reconcile otherwise all picked the same voters.
 
 The group's own Raft membership is the record of its voters. Root keeps none after founding
 (`MarkGroupsFormed` drops the `FoundGroup`), and no node needs one: every system member hosts
@@ -110,6 +123,11 @@ until no tenant or session group votes on the node:
 - **Each group's leader** sees the node draining on its next reconcile and replaces it
   (section 2). Placement never picks a draining node, for system-family groups or for app
   replicas.
+- **A group the node still leads** counts too: a leader that voted itself out leads until the group
+  elects another, and removed before then its messages would be refused while the group waits an
+  election timeout for a leader.
+- **`DrainNode` is refused**, as `RemoveNode` is, while an app keeps a replica on the node: a node is
+  drained only on its way out.
 - **The same `DELETE`, sent again,** succeeds once no group votes on the node, as it does
   today once the groups have followed. `meroctl ops remove-node` already retries a `503`.
 - **A drain is undone** by `POST /ops/nodes` registering the node again (clears `draining`).
