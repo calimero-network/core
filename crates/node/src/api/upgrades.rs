@@ -1701,7 +1701,7 @@ pub(crate) async fn unit_plan(
     owner_holds(node, |g| g.app_upgrades, "app upgrades")?;
     let app = node.app(app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     if app.links.is_empty() {
         return Err(ApiError::bad_request(
             "NOT_A_UNIT",

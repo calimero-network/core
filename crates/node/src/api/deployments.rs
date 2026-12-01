@@ -161,7 +161,7 @@ async fn ops_deployments_granted(
 ) -> ApiResult {
     operator(&node, &headers)?;
     let body = ops_proof_body(&body)?;
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     if node.sys(|s| s.governance().deployments == Deployments::Granted) {
         return Err(ApiError::conflict(
             "this cluster's deployments are granted already",

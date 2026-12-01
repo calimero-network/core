@@ -1128,8 +1128,9 @@ async fn app_get(
     }
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    let org_fresh = node.org_fresh(&app.org).await;
     if let Some(p) = &p {
+        crate::node::require_caught_up(org_fresh)?;
         p.within(&node, &app)?;
     }
     let account = p.as_ref().and_then(|p| p.caller.account());
