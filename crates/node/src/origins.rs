@@ -36,6 +36,16 @@ use crate::system::cluster_version::Feature;
 use crate::system::{Rejection, SystemState, OPERATOR};
 use crate::types::{AccountId, AppId};
 
+/// The origin registration a session was opened under, as its claims name it: what a
+/// [`crate::types::Grant::Site`] is judged on, here and on the app's leader.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteSession {
+    pub origin: String,
+    pub package: Option<String>,
+    pub registration: String,
+}
+
 /// How many origins one package registers.
 pub const MAX_ORIGINS_PER_PACKAGE: usize = 8;
 
@@ -587,6 +597,16 @@ impl SystemState {
         self.package_origins
             .get(origin)
             .filter(|o| Some(o.package.as_str()) == package && o.registration == registration)
+    }
+
+    /// Whether `site` reaches `app` through its [`crate::types::Grant::Site`]: opened under a
+    /// registration of `app`'s own that still holds.
+    #[must_use]
+    pub fn site_reaches(&self, app: &crate::types::AppRecord, site: &SiteSession) -> bool {
+        app.access.site()
+            && self
+                .origin_registration(&site.origin, site.package.as_deref(), &site.registration)
+                .is_some_and(|o| o.app.as_deref() == Some(app.app_id.as_str()))
     }
 
     /// Forget the origins of a package no longer installed, so whoever

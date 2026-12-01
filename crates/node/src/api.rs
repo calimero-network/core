@@ -809,7 +809,29 @@ impl Principal {
             }
             (None, None) => !matches!(self.caller, Caller::Visitor { .. }),
         };
-        credential && s.may_reach(app, self.caller.account(), org)
+        credential && self.reaches(s, app, org)
+    }
+
+    /// Whether this principal reaches `app` on `s`: through a grant to its account, or, a
+    /// session opened under one of `app`'s own origin registrations, through its site grant.
+    pub(crate) fn reaches(
+        &self,
+        s: &SystemState,
+        app: &crate::types::AppRecord,
+        org: Option<&crate::types::Org>,
+    ) -> bool {
+        s.may_reach(app, self.caller.account(), org)
+            || self.site().is_some_and(|site| s.site_reaches(app, &site))
+    }
+
+    /// The origin registration this session was opened under, if a registered origin opened it.
+    pub(crate) fn site(&self) -> Option<crate::origins::SiteSession> {
+        let c = self.session.as_ref()?;
+        Some(crate::origins::SiteSession {
+            origin: c.origin.clone()?,
+            package: c.app.clone(),
+            registration: c.registration.clone(),
+        })
     }
 
     /// Whether the caller is an upgrade key ([`ApiKeyRecord::upgrades`]).
@@ -1974,6 +1996,17 @@ fn reaches(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) ->
     node.sys(|s| fresh_record(s, app).is_some_and(|now| s.may_reach(now, account, org.as_ref())))
 }
 
+/// As [`reaches`], for whoever `p` is: a site session reaches its instance through its site grant.
+fn principal_reaches(node: &Node, app: &crate::types::AppRecord, p: Option<&Principal>) -> bool {
+    let org = node.org_of(&app.org);
+    node.sys(|s| {
+        fresh_record(s, app).is_some_and(|now| match p {
+            Some(p) => p.reaches(s, now, org.as_ref()),
+            None => s.may_reach(now, None, org.as_ref()),
+        })
+    })
+}
+
 async fn gate(
     node: &Node,
     headers: &HeaderMap,
@@ -2032,7 +2065,8 @@ async fn gate_for(
         Some(p) => p.sys_index,
         None => node.sys_fresh_index().await.0,
     };
-    if !reaches(node, app, account) {
+    let reached = p.is_some() && principal_reaches(node, app, p.as_ref());
+    if !reached {
         return Err(if p.is_none() {
             ApiError::unauthenticated("sign in to use this app")
         } else {
@@ -2326,6 +2360,7 @@ fn local_events(
     from: u64,
     subscriber: Option<String>,
     principal: Option<Principal>,
+    peer_judged: bool,
 ) -> Option<impl Stream<Item = Result<Event, Infallible>>> {
     let g = node.hosted(app_id)?;
     let (backlog, rx) = g.read_local(|m, _| {
@@ -2374,14 +2409,14 @@ fn local_events(
                         .into_iter()
                         .filter(|e| match &e.audience {
                             None => true,
+                            // Reach is judged already: above, or by the peer that asked.
                             Some(audience) => s.apps.get(&app).is_some_and(|a| {
-                                s.receives(
-                                    a,
-                                    audience,
-                                    e.caller.as_deref(),
-                                    subscriber.as_deref(),
-                                    org.as_ref(),
-                                )
+                                let (from, to) = (e.caller.as_deref(), subscriber.as_deref());
+                                if principal.is_some() || peer_judged {
+                                    s.hears(a, audience, from, to, org.as_ref())
+                                } else {
+                                    s.receives(a, audience, from, to, org.as_ref())
+                                }
                             }),
                         })
                         .collect::<Vec<_>>(),

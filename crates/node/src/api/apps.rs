@@ -1026,7 +1026,10 @@ async fn app_list(
                     .is_none_or(|k| super::key_scoped_to(k, &a.app_id))
             })
             .filter(|a| !a.access.anyone() || account.as_deref() == Some(a.owner.as_str()))
-            .filter(|a| s.may_reach(a, account.as_deref(), org_recs.get(&a.org)))
+            .filter(|a| match &p {
+                Some(p) => p.reaches(s, a, org_recs.get(&a.org)),
+                None => s.may_reach(a, None, org_recs.get(&a.org)),
+            })
             .filter(|a| p.as_ref().is_none_or(|p| p.origin_admits(s, Some(&a.app_id))))
             .filter(|a| q.bundle.as_ref().is_none_or(|b| *b == a.bundle))
             .map(|a| (a, crate::report::release_of_app(s, a, reader)))
@@ -1126,7 +1129,7 @@ async fn app_get(
         p.within(&node, &app)?;
     }
     let account = p.as_ref().and_then(|p| p.caller.account());
-    if !reaches(&node, &app, account) {
+    if !principal_reaches(&node, &app, p.as_ref()) {
         return Err(ApiError::not_found("no such app"));
     }
     // Its public links are its managers' to see.
@@ -1137,12 +1140,18 @@ async fn app_get(
         app.access = app.access.without_links();
     }
     let mut v = serde_json::to_value(&app).unwrap_or_default();
-    // A guest sees none of the organization's people: only their own grant.
-    if let Some(a) = account {
-        let org = node.org_of(&app.org);
-        if node.sys(|s| s.is_guest(&app, a, org.as_ref())) {
-            v["grants"] = json!(app.access.only(a));
+    // A guest sees none of the organization's people: only their own grant; a site's session,
+    // reaching it through the site grant alone, only that grant.
+    let org = node.org_of(&app.org);
+    let shown = node.sys(|s| match account {
+        Some(a) if s.is_guest(&app, a, org.as_ref()) => Some(app.access.only(a)),
+        _ if !s.may_reach(&app, account, org.as_ref()) => {
+            Some(Access::new(vec![crate::types::Grant::Site]))
         }
+        _ => None,
+    });
+    if let Some(grants) = shown {
+        v["grants"] = json!(grants);
     }
     Ok(Json(v))
 }
