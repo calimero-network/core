@@ -343,8 +343,9 @@ replays as an earlier release applied it.
 
 Files in xcalls: `HostCore::xcall_send_with_files` (`calimero-app-host`) checks the files and asks
 the provider (`NodeFiles::may_send_to`, `xcall_files_refusal`); `XcallOut::files` carries their ids,
-and `XcallHead::send` turns them into `Outgoing::files` marks from the source's `BlobTable` and holds
-them (`BlobTable::hold`). `Node::deliver_one` judges `xcall_files_refusal` again, places the segments
+and `XcallHead::send` turns them into `Outgoing::files` marks from the source's `BlobTable` and keeps
+them (`BlobTable::keep_from`). Only a file that may leave the source is queued: never a run's log, a
+file a pipeline run holds, or a run-scoped file. `Node::deliver_one` judges `xcall_files_refusal` again, places the segments
 on the target's replicas (`Node::push_marks_to`) and passes the marks on `XcallFrom::files`; the
 target's leader hands them to the run as `RunExtras::delivered`, which `HostCore::with_delivered_files`
 adds to the run's new files, so `persist_files` pushes them and the entry's `files` record them.

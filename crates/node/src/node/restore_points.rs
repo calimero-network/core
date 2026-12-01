@@ -91,7 +91,11 @@ impl Node {
         };
         let dir = self.restore_points_dir();
         let key = *self.cluster_key();
-        let name = crate::backup::file_name(index, g.id(), &snapshot_id);
+        let name = crate::backup::file_name(
+            index,
+            g.id(),
+            &crate::backup::stored_id(app_id, &snapshot_id),
+        );
         let found = off_workers(|| {
             std::fs::create_dir_all(&dir)?;
             let _new = crate::backup::write(&dir, &key, &file, &manifest)?;

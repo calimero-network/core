@@ -210,11 +210,17 @@ impl XcallHead {
                 let Some(raw) = crate::component::parse_hex32(id) else {
                     continue;
                 };
-                let Some(record) = blobs.records.get(&raw) else {
+                // Only a file that may leave the app goes: never a run's log, nor a file a
+                // pipeline run holds or a run scope owns.
+                let Some(record) = blobs
+                    .records
+                    .get(&raw)
+                    .filter(|r| !r.file.log && r.file.leaves() && r.file.scope.is_none())
+                else {
                     continue;
                 };
                 files.push(record.mark(&raw));
-                blobs.hold(tx, &raw, ts_ms);
+                blobs.keep_from(tx, &raw, ts_ms);
             }
             let out = Outgoing {
                 seq,

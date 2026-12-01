@@ -5960,6 +5960,40 @@ fn mpk_bound(
     secrets: Option<std::collections::BTreeMap<String, calimero_bundle::BundleSecret>>,
     uses: Value,
 ) -> Vec<u8> {
+    mpk_signed(package, version, wasm, key, outbound, secrets, uses, None)
+}
+
+/// [`mpk_using`], also declaring `files.grants` (the ways its files may leave) in the signed
+/// manifest.
+pub(crate) fn mpk_using_files(
+    package: &str,
+    version: &str,
+    wasm: &[u8],
+    key: &ed25519_dalek::SigningKey,
+    uses: Value,
+    grants: &[calimero_bundle::FileGrants],
+) -> Vec<u8> {
+    // No grant is no `files` section: an empty list does not parse.
+    let files = (!grants.is_empty()).then(|| calimero_bundle::BundleFiles {
+        grants: grants.to_vec(),
+    });
+    mpk_signed(package, version, wasm, key, &[], None, uses, files)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every part of a test manifest, once"
+)]
+fn mpk_signed(
+    package: &str,
+    version: &str,
+    wasm: &[u8],
+    key: &ed25519_dalek::SigningKey,
+    outbound: &[&str],
+    secrets: Option<std::collections::BTreeMap<String, calimero_bundle::BundleSecret>>,
+    uses: Value,
+    files: Option<calimero_bundle::BundleFiles>,
+) -> Vec<u8> {
     use sha2::Digest;
     let manifest = calimero_bundle::BundleManifest {
         version: "1.0".to_owned(),
@@ -5992,7 +6026,7 @@ fn mpk_bound(
         uses: serde_json::from_value(uses).unwrap(),
         services: None,
         pipelines: Vec::new(),
-        files: None,
+        files,
         signature: None,
     };
     let mut manifest = serde_json::to_value(&manifest).unwrap();

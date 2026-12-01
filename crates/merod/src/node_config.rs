@@ -130,6 +130,12 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_SYS_READ_LEASE_MS")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sys_read_lease_ms: Option<u64>,
+    /// Whether an app's leader serves strong reads from a read lease instead of a majority
+    /// round per read: `on`, `off`, or `auto` (on only where the clock source is `tsc`)
+    /// [default: auto].
+    #[arg(long, env = "MEROD_APP_READ_LEASE", value_parser = ["auto", "on", "off"])]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_read_lease: Option<String>,
     /// Make each app's snapshot cadence size-aware: the reference state size in
     /// bytes a snapshot interval covers [default: off]. Off (unset), a group
     /// snapshots every 1000 applied entries whatever its size; set, it snapshots
@@ -350,7 +356,6 @@ impl NodeArgs {
             ("--storage-key-file", self.storage_key_file.is_some()),
             ("--kms-url", self.kms_url.is_some()),
             ("--kms-identity", self.kms_identity.is_some()),
-            ("--kms-disk-evidence", self.kms_disk_evidence.is_some()),
             ("--ops-token", self.ops_token.is_some()),
             ("--ops-token-sha256", self.ops_token_sha256.is_some()),
             ("--metrics-listen", self.metrics_listen.is_some()),
@@ -440,6 +445,7 @@ impl NodeArgs {
             cluster_identity: self.cluster_identity.or(base.cluster_identity),
             job_slots: self.job_slots.or(base.job_slots),
             sys_read_lease_ms: self.sys_read_lease_ms.or(base.sys_read_lease_ms),
+            app_read_lease: self.app_read_lease.or(base.app_read_lease),
             snapshot_scale_bytes: self.snapshot_scale_bytes.or(base.snapshot_scale_bytes),
             sign_ups_per_minute: self.sign_ups_per_minute.or(base.sign_ups_per_minute),
             sealed_handshakes_per_second: self

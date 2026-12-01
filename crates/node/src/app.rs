@@ -113,6 +113,9 @@ pub(crate) mod rows {
     /// A component's own secret values (`crate::component::InstanceSecrets`), one row:
     /// `s ‖ all`. Never in the app's storage: no run reads it, only the node's outbound gate.
     pub const CSECRET: u8 = b's';
+    /// A pipeline run's scope, the runs that hold it (`crate::component::run_scope`), keyed by
+    /// the run id. Never in a backup or a recovery file.
+    pub const CRUNSCOPE: u8 = b'r';
 
     pub fn cjob(pipeline_run: &str, job_key: &str) -> String {
         format!("{pipeline_run}/{job_key}")
@@ -455,7 +458,7 @@ impl AppMachine {
             files: blobs
                 .iter()
                 .filter_map(|(id, r)| {
-                    let seal = Some(&r.file).filter(|f| !f.log)?;
+                    let seal = Some(&r.file).filter(|f| !f.log && f.leaves())?;
                     let sha256 = <[u8; 32]>::try_from(seal.sha256.0.as_slice());
                     Some((*id, r.size, sha256.ok()?))
                 })
@@ -483,6 +486,10 @@ impl AppMachine {
                     Some((hex::encode(id), t))
                 })
                 .collect(),
+            hidden_files: blobs
+                .values()
+                .filter(|r| !r.file.log && !r.file.leaves())
+                .count() as u64,
             blob_bytes: blobs.values().map(|r| r.size).sum(),
         }
     }
@@ -640,7 +647,8 @@ pub struct StorageStats {
     pub keys: u64,
     /// Their keys' and values' bytes, as the app sees them (before sealing).
     pub bytes: u64,
-    /// A component's sealed files: id, plaintext size and plaintext SHA-256.
+    /// A component's sealed files that may leave: id, plaintext size and plaintext SHA-256. A run's
+    /// log and a pipeline run's held files are not among them.
     #[serde(skip)]
     pub files: Vec<([u8; 32], u64, [u8; 32])>,
     /// The files a run asked to make public, pending or approved.
@@ -649,6 +657,9 @@ pub struct StorageStats {
     /// The content type of each file that has one, by hex id.
     #[serde(skip)]
     pub content_types: BTreeMap<String, String>,
+    /// Sealed files held inside pipeline runs: in no list, but part of the app's file count.
+    #[serde(skip)]
+    pub hidden_files: u64,
     pub blob_bytes: u64,
 }
 

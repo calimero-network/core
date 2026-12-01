@@ -206,6 +206,12 @@ async fn internal_raft(
             }
         }
     }
+    #[cfg(feature = "testing")]
+    if crate::testing::raft_held(&node.config.public_url, body.group) {
+        return Err(ApiError::unavailable(
+            "a test holds this group's Raft messages",
+        ));
+    }
     admit_raft(&node, &caller, body.group, &body.rpc)?;
     let r = node.engine.handle_rpc(body.group, body.rpc).await;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
@@ -683,6 +689,7 @@ async fn internal_storage(
         "keys": stats.keys,
         "bytes": stats.bytes,
         "blobBytes": stats.blob_bytes,
+        "hiddenFiles": stats.hidden_files,
         "files": stats.files.iter().map(|(id, s, h)| (hex::encode(id), *s, hex::encode(h))).collect::<Vec<_>>(),
         "public": stats.public,
         "contentTypes": stats.content_types,
@@ -919,6 +926,17 @@ async fn internal_app_index(
     Ok(Json(json!({ "index": index })))
 }
 
+/// Whether this node's clock source is the CPU's own counter (`tsc`), whose rate its host
+/// cannot change: what a peer's `auto` read lease needs of every node (`Node::clocks_trusted`).
+async fn internal_clock(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    Ok(Json(json!({ "tsc": crate::node::trusted_clock() })))
+}
+
 /// This node's state digests of the app groups a peer leads
 /// (`Node::compare_digests`): only of a group the caller is a member of, at most
 /// [`crate::node::digests::DIGEST_GROUPS_PER_ASK`] groups an ask.
@@ -1040,6 +1058,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/session/index", post(internal_session_index))
         .route("/internal/tenant/index", post(internal_tenant_index))
         .route("/internal/app/index", post(internal_app_index))
+        .route("/internal/clock", post(internal_clock))
         .route("/internal/runtime", post(internal_runtime))
         .route("/internal/digests", post(internal_digests))
         .route("/internal/call", post(internal_call))

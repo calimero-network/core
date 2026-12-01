@@ -49,6 +49,7 @@ const OUTPUTS_MISMATCH: &str = "outputs differ from the report";
 const LOG_MISMATCH: &str = "the log differs from the report";
 const USAGE_MISMATCH: &str = "usage differs from the report";
 const OUTPUT_TAKEN: &str = "output is already a file";
+const BAD_OUTPUT_SCOPE: &str = "output goes with another scope than its step's";
 const BAD_OUTPUT_ID: &str = "output id is not a blob id";
 const LEADER_OUTPUTS: &str = "a leader outcome has no outputs";
 const NOT_CANCELLED: &str = "cancel was not requested";
@@ -680,13 +681,14 @@ impl AppMachine {
         Arc::new(records)
     }
 
-    /// Whether every input is a sealed file the app holds.
+    /// Whether every input is a sealed file the app holds and may let a run read, as the app's code
+    /// sees it ([`crate::component::blobs::FileSeal::leaves`]).
     fn holds_files(&self, inputs: &[RunInputRef]) -> bool {
         let blobs = &self.state.component.blobs.records;
         inputs.iter().all(|i| {
             parse_hex32(&i.id)
                 .and_then(|id| blobs.get(&id))
-                .is_some_and(|r| !r.file.log)
+                .is_some_and(|r| !r.file.log && r.file.leaves())
         })
     }
 
@@ -744,6 +746,9 @@ impl AppMachine {
             // twice refuses the final.
             if !seen.insert(id) {
                 return Err(OUTPUT_TAKEN);
+            }
+            if output.scope != self.output_scope(record) {
+                return Err(BAD_OUTPUT_SCOPE);
             }
         }
         if entry.outcome.is_cancel() && !record.cancel_requested {

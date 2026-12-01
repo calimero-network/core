@@ -177,7 +177,9 @@ def test_a_refusal_raises_cloud_error():
 
 
 def test_a_raw_body_is_body():
-    native = Native(answer(200, {"blobId": "b", "id": "i", "size": 3, "sha256": "s", "index": 1}))
+    native = Native(
+        answer(200, {"blobId": "b", "id": "i", "size": 3, "sha256": "s", "index": 1})
+    )
     client_on(native).apps.files_upload(app="a", body=b"xyz")
     sent = native.sent[0]
     assert sent["raw"] == b"xyz"

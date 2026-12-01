@@ -62,7 +62,7 @@ use crate::component::xcall::{
 };
 use crate::component::{
     utc_day, Applied, CallEntry, ComponentCmd, DayUsage, Outcome, SysDirectory, TickEntry,
-    UsageBook,
+    UsageBook, SWEEP_EVERY_MS,
 };
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
@@ -346,7 +346,9 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::PipelineCancel(_)
         | ComponentCmd::SecretSet { .. }
         | ComponentCmd::SecretClear { .. }
+        | ComponentCmd::ResultDays { .. }
         | ComponentCmd::BlobsCollected { .. }
+        | ComponentCmd::Sweep { .. }
         | ComponentCmd::File { .. }
         | ComponentCmd::FilePublic { .. }
         | ComponentCmd::FileGrants { .. }
@@ -517,6 +519,27 @@ impl Node {
         self.probes.barrier_fault.store(true, Ordering::Relaxed);
     }
 
+    /// Holds development (mock) job nodes to the rule a TDX one is held to: no work to one that
+    /// keeps its runs' files on a disk no mero-kms key encrypts. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn require_protected_job_scratch(&self) {
+        self.probes
+            .strict_job_scratch
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`Self::require_protected_job_scratch`] was asked for: never outside tests.
+    pub(crate) fn strict_job_scratch(&self) -> bool {
+        #[cfg(feature = "testing")]
+        {
+            self.probes.strict_job_scratch.load(Ordering::Relaxed)
+        }
+        #[cfg(not(feature = "testing"))]
+        {
+            false
+        }
+    }
+
     /// Fails the next segment an upload session stores here. Tests only.
     #[cfg(feature = "testing")]
     pub fn fail_next_segment_store(&self) {
@@ -562,6 +585,13 @@ impl Node {
     #[must_use]
     pub fn blob_puts_seen(&self) -> u64 {
         self.probes.blob_puts_seen.load(Ordering::Relaxed)
+    }
+
+    /// How many times this node asked an app it leads whether a sweep is due. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn sweep_scans(&self) -> u64 {
+        self.probes.sweep_scans.load(Ordering::Relaxed)
     }
 
     /// Makes the next call or run final this node logs conflict with the state it was built on. Tests only.
@@ -1434,11 +1464,8 @@ impl Node {
     /// (one catch-up tick for a gap). Nothing runs before the app is initialized; forgotten blobs are
     /// collected for every app, a compute-only one included.
     async fn tick_app(&self, g: &Arc<Group<AppMachine>>) {
+        self.sweep_files(g).await;
         let id = g.read_local(|m, _| m.app_id.clone());
-        let collect = g.read_local(|m, _| m.state.component.head.collect.clone());
-        if !collect.is_empty() {
-            self.collect_component_blobs(g, collect).await;
-        }
         if self.sys(|s| s.apps.get(&id).is_none_or(|a| !a.components.is_app())) {
             return;
         }
@@ -1473,6 +1500,47 @@ impl Node {
             if let Err(e) = self.tick(g, &app_id, &prepared, timer, slot).await {
                 debug!(app = %app_id, timer, slot, error = %e, "tick not proposed");
             }
+        }
+    }
+
+    /// Whether `group` was last checked at least [`SWEEP_EVERY_MS`] ago, and notes this check.
+    fn sweep_check_due(&self, group: GroupId) -> bool {
+        let now = self.clock.now_ms();
+        let Ok(mut checked) = self.swept.lock() else {
+            return false;
+        };
+        let due = checked
+            .get(&group)
+            .is_none_or(|last| last.saturating_add(SWEEP_EVERY_MS) <= now);
+        if due {
+            let _prev = checked.insert(group, now);
+        }
+        due
+    }
+
+    /// Collects the bytes of the files the app forgot, which gives their quota back, and logs a
+    /// sweep when files are due for release: for every component app, a compute-only one too.
+    async fn sweep_files(&self, g: &Group<AppMachine>) {
+        let collect = g.read_local(|m, _| m.state.component.head.collect.clone());
+        if !collect.is_empty() {
+            self.collect_component_blobs(g, collect).await;
+        }
+        if !self.retains_files() || !self.sweep_check_due(g.id()) {
+            return;
+        }
+        let logged = g
+            .propose_led(|m, _, _| {
+                let ts_ms = self.stamp(m);
+                #[cfg(feature = "testing")]
+                let _scan = self.probes.sweep_scans.fetch_add(1, Ordering::Relaxed);
+                if !m.state.initialized || !m.sweep_due(ts_ms) {
+                    return Proposal::Reply(Vec::new());
+                }
+                Proposal::Append(crate::component::entry_json(&ComponentCmd::Sweep { ts_ms }))
+            })
+            .await;
+        if let Err(e) = logged {
+            debug!(error = %e, "sweep not logged; tried again next round");
         }
     }
 
@@ -2384,6 +2452,16 @@ impl Node {
         if req.method == PIPELINE_VIEW {
             return self.pipeline_view(g, req);
         }
+        if req.method == crate::node::PIPELINE_SETTINGS_VIEW {
+            let (days, applied) = g.read_local(|m, applied| (m.result_days(), applied));
+            return Ok(ViewAnswer {
+                index: applied,
+                status: Status::Ok,
+                result: json!({ "resultDays": days }),
+                error: Value::Null,
+                timeout: false,
+            });
+        }
         if req.method == crate::node::SECRETS_VIEW {
             let (all, applied) = g.read_local(|m, applied| (m.instance_secrets(), applied));
             let result: serde_json::Map<String, Value> = all
@@ -2578,6 +2656,26 @@ impl Node {
         } else {
             ComponentCmd::SecretClear { name }
         };
+        let p = g
+            .propose_led(|_, _, _| Proposal::Append(serde_json::to_vec(&cmd).unwrap_or_default()))
+            .await?;
+        let a: Applied = serde_json::from_slice(&p.output)
+            .map_err(|e| WriteError::Unavailable(e.to_string()))?;
+        Ok(to_host_applied(a))
+    }
+
+    /// `__pipeline_settings { resultDays }`: how long the app's pipeline final outputs are held,
+    /// built by the API after judging who may and that the days are in range.
+    pub(super) async fn component_pipeline_settings_cmd(
+        &self,
+        g: &Group<AppMachine>,
+        req: &CallRequest,
+    ) -> Result<crate::app::Applied, WriteError> {
+        let days = req.args["resultDays"]
+            .as_u64()
+            .and_then(|d| u32::try_from(d).ok())
+            .unwrap_or_default();
+        let cmd = ComponentCmd::ResultDays { days };
         let p = g
             .propose_led(|_, _, _| Proposal::Append(serde_json::to_vec(&cmd).unwrap_or_default()))
             .await?;
@@ -2837,6 +2935,10 @@ impl Node {
     /// blocks the ones after it; past [`XCALL_WINDOW_MS`] it is dead-lettered. See
     /// [Retries and dead letters](https://calimero-network.github.io/core/protocol/xcall/#retries-and-dead-letters).
     async fn deliver_xcalls(&self, g: &Group<AppMachine>, source: &str, prepared: &Prepared) {
+        #[cfg(feature = "testing")]
+        if crate::testing::xcalls_held(source) {
+            return;
+        }
         for _ in 0..DELIVER_BATCH {
             let Some(msg) = g.read_local(|m, _| {
                 let h = &m.state.component.head.xcall;
@@ -3315,6 +3417,30 @@ impl Node {
         })
     }
 
+    /// Whether a pipeline run starting now gets a scope of its own: from the logged cluster
+    /// version that brings `Feature::RunScopedFiles` on.
+    pub(super) fn holds_run_scopes(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::RunScopedFiles],
+            )
+            .is_ok()
+        })
+    }
+
+    /// Whether the leader logs `componentSweep` and a pipeline run follows the file retention
+    /// rules: from the logged cluster version that brings `Feature::FileRetention` on.
+    pub(super) fn retains_files(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::FileRetention],
+            )
+            .is_ok()
+        })
+    }
+
     /// Whether a call is built before the calls ahead of it commit
     /// (`calimero_log::Group::propose_pipelined`): from the logged cluster version that
     /// brings `Feature::PipelinedCalls` on, so every replica refuses such a call on a state it
@@ -3341,6 +3467,19 @@ impl Node {
                 )
                 .is_ok()
             })
+    }
+
+    /// Whether a pipeline run starting now holds its inputs and intermediate files
+    /// (`PipelineStartEntry::final_steps`): from the logged cluster version that brings
+    /// `Feature::FinalOutputsOnly` on, so every replica applies the start alike.
+    pub(crate) fn holds_run_files(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::FinalOutputsOnly],
+            )
+            .is_ok()
+        })
     }
 
     /// Whom `source`'s call of `method` on `target` runs as: `person` (and `via` = `source`)
@@ -3953,6 +4092,7 @@ mod tests {
             size,
             sha256: calimero_log::Bytes(vec![1; 32]),
             segments: vec!["cd".repeat(32)],
+            scope: None,
         };
         let entry = FinalEntry {
             run: "r".into(),
@@ -3990,6 +4130,7 @@ mod tests {
             size: 10,
             sha256: calimero_log::Bytes(vec![1; 32]),
             segments: vec!["cd".repeat(32)],
+            scope: None,
         };
         ComponentCmd::ComputeFinal(Box::new(FinalEntry {
             run: "r".into(),

@@ -554,6 +554,30 @@ fn a_tdx_job_node_needs_the_release_and_profile_to_attest_itself() {
     assert!(err.contains("MERO_TEE_VERSION"), "{err}");
 }
 
+/// A TDX job node keeps its runs' files as they are, so it starts only on a data disk the TD
+/// encrypts with a key from mero-kms (`--kms-disk-evidence`) or with its data directory in
+/// memory: on a plain disk it stops before it starts.
+#[test]
+fn a_tdx_job_node_without_its_encrypted_disk_does_not_start() {
+    // Not under /tmp, which may be tmpfs: the data directory is on a plain disk.
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let port = free_port();
+    let out = merod(home.path())
+        .args(["run", "--job-node", "--node-id", "9"])
+        .args(["--cluster-identity", CLUSTER_IDENTITY])
+        .args(["--listen", &format!("127.0.0.1:{port}")])
+        .env("MERO_TEE_VERSION", "2.3.164")
+        .env("MERO_TEE_PROFILE", "locked-read-only")
+        .arg("--data-dir")
+        .arg(home.path().join("data"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--kms-disk-evidence"), "{err}");
+    assert!(health(port).is_none(), "nothing started");
+}
+
 /// A TDX node holds its peers to at least the built-in release floor: a lower
 /// `--peer-min-release` stops it before it starts.
 #[test]
