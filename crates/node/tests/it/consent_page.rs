@@ -2278,7 +2278,7 @@ async fn an_approval_on_a_node_that_cannot_catch_up_is_refused() {
             .system
             .raft()
             .trigger()
-            .elect()
+            .elect(false)
             .await;
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
