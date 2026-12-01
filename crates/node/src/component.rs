@@ -1316,6 +1316,9 @@ impl AppMachine {
         if outcome.status == Status::Ok && !self.publishes_only_outputs(&outcome.published) {
             return host_answer(index, false, host::NOT_A_RUN_OUTPUT);
         }
+        if outcome.status == Status::Ok && self.refers_to_keyed(&outcome.diff) {
+            return host_answer(index, false, run_keys::REFERS_TO_KEYED);
+        }
         let mut touched = Vec::new();
         let c = &mut self.state.component;
         c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
@@ -1353,8 +1356,7 @@ impl AppMachine {
                         }
                     }
                 }
-                // A file under a run key goes with the run: an app's reference to it is not one.
-                deltas.retain(|id, d| *d != 0 && !c.blobs.is_scoped(id));
+                deltas.retain(|_, d| *d != 0);
                 c.blobs.count(tx, &deltas, ts_ms);
             }
             self.apply_run_changes(tx, ts_ms, starter, outcome);

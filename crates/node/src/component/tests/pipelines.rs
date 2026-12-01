@@ -2841,7 +2841,7 @@ fn an_app_call_that_stores_a_reference_to_a_file_under_a_run_key_is_refused() {
     );
     assert_eq!(refs(&w, INPUT), pinned, "the count is as it was");
     assert!(
-        w.r.machine.view().get(&b"late".to_vec()).is_none(),
+        w.r.machine.view().get(b"late".as_ref()).is_none(),
         "the call changed nothing"
     );
 }

@@ -1683,9 +1683,10 @@ impl AppMachine {
                 let inputs: BTreeSet<&String> = run.inputs.values().flatten().collect();
                 self.pin_files(tx, inputs, -1, now_ms);
                 Self::release_run_keys(tx, &run);
-                run.retention
-                    .iter_mut()
-                    .for_each(|r| r.inputs_released = true);
+                run.retention.iter_mut().for_each(|r| {
+                    r.inputs_released = true;
+                    r.run_keys.clear();
+                });
             }
             if !r.finals_released && due(final_ms) {
                 let files = Self::step_files(tx, &run, |s| run.is_final(s));

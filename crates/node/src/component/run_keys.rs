@@ -23,6 +23,7 @@ use crate::app::{rows, AppMachine};
 
 /// The length of a run key.
 pub const RUN_KEY_BYTES: usize = 32;
+pub(super) const REFERS_TO_KEYED: &str = "a value refers to a file that goes with its run";
 
 /// A run key's bytes, wiped when dropped and never printed; on the wire and in the row it is
 /// base64, as [`Bytes`] is.
@@ -129,6 +130,16 @@ impl AppMachine {
         self.scopes_of(rec.inputs.iter().map(|i| &i.id))
             .iter()
             .any(|k| self.run_key(k).is_none())
+    }
+
+    /// Whether `diff` stores a reference to a file under a run key: that file is shredded with its
+    /// run's key, so no value may point at it.
+    pub(super) fn refers_to_keyed(&self, diff: &[crate::app::Write]) -> bool {
+        let blobs = &self.state.component.blobs;
+        diff.iter()
+            .filter_map(|w| w.value.as_ref())
+            .flat_map(|v| calimero_app_host::blob_refs(&v.0))
+            .any(|id| blobs.is_scoped(&id))
     }
 
     /// Whether any of the sealed files `files` is wrapped under a run key.
