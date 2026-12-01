@@ -199,9 +199,12 @@ class Account(suite.Account):
         h = {"authorization": f"Bearer {key or self.key}"}
         return self._send(node, lambda n: _get_bytes(self.c.url(n) + path, h, timeout))
 
-    def upload_file(self, app, data, node=None, key=None):
-        """A sealed file (`/apps/{app}/files`): one request up to a part, else an upload session; as `key` when given."""
+    def upload_file(self, app, data, node=None, key=None, run=None):
+        """A sealed file (`/apps/{app}/files`): one request up to a part, else an upload session; as `key` when given,
+        sealed for the prepared run `run` when given."""
         base = f"apps/{app}/files"
+        once = base + (f"?run={run}" if run else "")
+        begun = {"size": len(data), **({"run": run} if run else {})}
         try:
             self.http("GET", base, node=node, key=key)
         except HttpError as e:
@@ -214,8 +217,8 @@ class Account(suite.Account):
             return self._check_upload(data, self.raw_bytes("POST", f"apps/{app}/blobs?sealed=true", data,
                                                            node=node, key=key))
         if len(data) <= rollout_part_bytes():
-            return self._check_upload(data, _retry_unavailable(lambda: self.raw_bytes("POST", base, data, node=node, key=key)))
-        u = self.http("POST", base + "/uploads", {"size": len(data)}, node=node, key=key)
+            return self._check_upload(data, _retry_unavailable(lambda: self.raw_bytes("POST", once, data, node=node, key=key)))
+        u = self.http("POST", base + "/uploads", begun, node=node, key=key)
         parts, step = f"{base}/uploads/{u['uploadId']}", u["partBytes"]
         for k in range(u["parts"]):
             _retry_unavailable(lambda k=k: self.raw_bytes("PUT", f"{parts}/parts/{k}",

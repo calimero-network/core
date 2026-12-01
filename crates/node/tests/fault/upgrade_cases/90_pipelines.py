@@ -70,7 +70,8 @@ class Pipelines(DeepCase):
                 "24 hours, both succeed; the app's result retention reads 7 days, is set to 30 by its owner, refused for "
                 "91 days and for a stranger; the run made on the new release wraps its inputs and intermediates under its own "
                 "key, so its retry reads them through that key, and the run seeded on the old release, whose files "
-                "carry the app's file key, still downloads after the roll")
+                "carry the app's file key, still downloads after the roll; on the new release a run prepared ahead takes "
+                "an input uploaded into it and starts under its prepared id")
 
     def _retry(self, p, s, run):
         started = p.cli("cloud", "compute", "pipeline", "retry", s["app"], run["id"])["run"]
@@ -204,6 +205,18 @@ class Pipelines(DeepCase):
         check(s["files"][6]["id"] not in listed, "the input of a run started on the new release is listed")
         self._retry(pax, s, s["runs"][0])
         self._retry(pax, s, s["runs"][3])
+        self._prepared(pax, s)
+
+    def _prepared(self, p, s):
+        """A run reserved, an input uploaded into it and the run started under its id."""
+        app = s["app"]
+        run = p.raw("post", f"apps/{app}/pipeline-runs/prepare", {})["run"]
+        up = p.a.upload_file(app, _data(50, 60_000), run=run)
+        started = p.raw("post", f"apps/{app}/pipelines/{PIPELINE}/runs",
+                        {"inputs": {"docs": [up["id"]]}, "params": {}, "run": run})
+        eq(started["run"], run, "a prepared run starts under its id")
+        view = until("the prepared run ends", lambda: _ended(p.cli("cloud", "compute", "pipeline", "get", app, run)), 180)
+        eq(view["state"], "succeeded", f"prepared run {run}")
         self._result_days(w, pax, s)
 
     def _result_days(self, w, pax, s):
