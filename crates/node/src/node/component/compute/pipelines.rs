@@ -1273,6 +1273,7 @@ impl Node {
     ) -> Result<crate::app::Applied, WriteError> {
         let retains = self.retains_files();
         let keyed = retains && self.holds_run_keys();
+        let restricts = self.restricts_run_files();
         let p = g
             .propose_led(|m, _, _| {
                 let ts_ms = self.stamp(m);
@@ -1290,6 +1291,7 @@ impl Node {
                                 final_steps,
                                 retention,
                                 run_key,
+                                restrict_outputs: restricts,
                                 ..e
                             }))
                         })
@@ -1404,6 +1406,7 @@ steps:
             final_files: BTreeMap::new(),
             retention: None,
             readers: BTreeSet::new(),
+            restricted: false,
         }
     }
 

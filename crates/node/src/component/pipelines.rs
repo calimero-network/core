@@ -477,6 +477,9 @@ pub struct PipelineRun {
     /// (`Feature::PipelineRunReaders`), at most [`MAX_RUN_READERS`].
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub readers: BTreeSet<String>,
+    /// Set when the run's final outputs are kept to its readers (`FileSeal::private`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restricted: bool,
 }
 
 /// Whether `who` started a run that `starter` started, as its starter or as the person whose
@@ -574,6 +577,10 @@ pub struct PipelineStartEntry {
     /// brings `Feature::RunScopedFiles`; only with `retention`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_key: Option<RunKeyGrant>,
+    /// Set by the leader once the cluster brings `Feature::PipelineRunReaders`; read only for a
+    /// run that has `final_steps`. Apply then keeps the run's final outputs to the run's readers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restrict_outputs: bool,
     pub ts_ms: u64,
 }
 
@@ -954,6 +961,7 @@ impl AppMachine {
                     ..Retention::default()
                 }),
             readers: BTreeSet::new(),
+            restricted: entry.restrict_outputs && entry.final_steps.is_some(),
         };
         if record.final_steps.is_some() {
             self.hold_files(tx, record.input_files.keys());
@@ -1435,7 +1443,9 @@ impl AppMachine {
             if self.count_final(tx, id, 1) {
                 *pipeline.final_files.entry(id.clone()).or_default() += 1;
             }
-            self.restrict_file(tx, id);
+            if pipeline.restricted {
+                self.restrict_file(tx, id);
+            }
         }
     }
 

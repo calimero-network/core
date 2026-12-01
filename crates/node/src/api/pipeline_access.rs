@@ -1,14 +1,15 @@
 //! Who reads a pipeline run's files, results and text: its starter, its organization's owners
 //! and the accounts an owner granted that run to (`Feature::PipelineRunReaders`). Everyone else
-//! who may see the run at all gets [`status_only`]. The rule is applied to the leader's answer
-//! on the node that serves the request, so a leader on an earlier release changes nothing
+//! who may see the run at all gets [`status_only`]. The run view, list, events and receipt apply
+//! it to the leader's answer on the node that serves the request; a step's compute run and the
+//! run-private files are judged by the app's leader
 //! ([Pipeline run access](https://calimero-network.github.io/core/protocol/compute-actions/#pipeline-run-access)).
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
 
-use super::fresh_record;
+use super::{fresh_record, Principal};
 use crate::component::started_or_granted;
 use crate::error::ApiError;
 use crate::node::{Node, ViewRequest, PIPELINE_VIEW};
@@ -49,6 +50,17 @@ const STEP_SHOWN: [&str; 8] = [
     "cached",
 ];
 
+/// The caller as a run read judges it: a plain key reads as its account does, a pipeline key only
+/// as itself, so it is the starter of what it started and no more.
+pub(super) fn reader(p: &Principal) -> Caller {
+    match &p.caller {
+        Caller::ApiKey { account, .. } if !p.pipeline_key() => Caller::Account {
+            account: account.clone(),
+        },
+        caller => caller.clone(),
+    }
+}
+
 /// Whether `who` reads the run `starter` started, which `readers` were granted, in full.
 pub(super) fn reads(
     node: &Node,
@@ -71,6 +83,15 @@ pub(super) fn owns(node: &Node, app: &AppRecord, account: &str) -> bool {
                 .is_some_and(|o| o.role(account) == Some(OrgRole::Owner))
         })
     })
+}
+
+/// Whether `who` may act on a run as its starter or an owner does, as a retry: a reader the owner
+/// granted reads the run and does not act on it.
+pub(super) fn acts_view(node: &Node, app: &AppRecord, who: &Caller, run: &Value) -> bool {
+    let Ok(starter) = serde_json::from_value::<Caller>(run["caller"].clone()) else {
+        return false;
+    };
+    reads(node, app, who, &starter, &BTreeSet::new())
 }
 
 /// The run-private files (`FileSeal::private`) `who` may list, describe and export: all of them
@@ -126,7 +147,7 @@ pub(super) fn reads_view(node: &Node, app: &AppRecord, who: &Caller, run: &Value
 
 /// A step's error text as a reader sees it: no control characters, at most
 /// [`MAX_STEP_TEXT_BYTES`] bytes.
-fn clean(text: &str) -> String {
+pub(super) fn clean(text: &str) -> String {
     let mut out: String = text.chars().filter(|c| !c.is_control()).collect();
     if out.len() > MAX_STEP_TEXT_BYTES {
         let mut cut = MAX_STEP_TEXT_BYTES;

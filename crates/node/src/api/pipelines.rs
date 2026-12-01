@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::files::key_files;
-use super::pipeline_access::{owns, reads_view, shown};
+use super::pipeline_access::{acts_view, owns, reader, shown};
 use super::{
     may_handle_files, pipeline_gate, read_only_in, signed_in, typed_id, ApiResult, Principal,
 };
@@ -620,6 +620,7 @@ async fn start_launch(
         limits: launch.limits,
         key: key.clone(),
         retention: Some(Retention::default()),
+        restrict_outputs: false,
         secret_params: launch
             .pipeline
             .params
@@ -969,9 +970,9 @@ pub(super) async fn retry(
     if original.is_null() || !shows(&p, &original) {
         return Err(ApiError::not_found("no such pipeline run"));
     }
-    if !reads_view(&node, &app, &p.caller, &original) {
+    if !acts_view(&node, &app, &reader(&p), &original) {
         return Err(ApiError::forbidden(
-            "only a run's starter, its organization's owners and those granted it retry it",
+            "only a run's starter and its organization's owners retry it",
         ));
     }
     if original["state"] == "running" {
@@ -1032,11 +1033,12 @@ pub(super) async fn get(
     let app_id = node.canonical_app_id(&app_id);
     let app = component_app(&node, &app_id).await?;
     let p = pipeline_gate(&node, &headers, &app, false).await?;
+    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
     let answer = node
         .view(&crate::node::ViewRequest {
             app_id,
             method: PIPELINE_VIEW.to_owned(),
-            args: json!({ "run": run, "files": true }),
+            args: json!({ "run": run, "files": files }),
             caller: p.caller.clone(),
             strong: true,
             min_index: 0,
@@ -1046,7 +1048,7 @@ pub(super) async fn get(
         .await?;
     match answer.result {
         view if view.is_object() && shows(&p, &view) => {
-            Ok(Json(shown(&node, &app, &p.caller, view)))
+            Ok(Json(shown(&node, &app, &reader(&p), view)))
         }
         _ => Err(ApiError::not_found("no such pipeline run")),
     }
@@ -1069,6 +1071,7 @@ pub(super) async fn list(
     let app_id = node.canonical_app_id(&app_id);
     let app = component_app(&node, &app_id).await?;
     let p = pipeline_gate(&node, &headers, &app, false).await?;
+    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
     let pipelines = p.api_key.as_ref().and_then(|k| k.pipelines.clone());
     let limit = match q.limit {
         None => Value::Null,
@@ -1080,7 +1083,7 @@ pub(super) async fn list(
         .view(&crate::node::ViewRequest {
             app_id,
             method: PIPELINE_VIEW.to_owned(),
-            args: json!({ "limit": limit, "files": true, "pipelines": pipelines }),
+            args: json!({ "limit": limit, "files": files, "pipelines": pipelines }),
             caller: p.caller.clone(),
             strong: true,
             min_index: 0,
@@ -1092,7 +1095,7 @@ pub(super) async fn list(
     keep_shown(&p, &mut result);
     if let Some(runs) = result["runs"].as_array_mut() {
         for run in runs {
-            *run = shown(&node, &app, &p.caller, run.take());
+            *run = shown(&node, &app, &reader(&p), run.take());
         }
     }
     Ok(Json(result))
@@ -1286,6 +1289,11 @@ async fn set_reader(
     let app_id = node.canonical_app_id(&app_id);
     let app = component_app(node, &app_id).await?;
     let p = pipeline_gate(node, headers, &app, true).await?;
+    if p.pipeline_key() {
+        return Err(ApiError::forbidden(
+            "a pipeline key does not share a pipeline run",
+        ));
+    }
     let Some(owner) = p.caller.account() else {
         return Err(ApiError::unauthenticated("sign in to share a pipeline run"));
     };
