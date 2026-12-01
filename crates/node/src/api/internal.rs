@@ -1055,7 +1055,9 @@ async fn internal_clock(
     key: Option<Extension<calimero_sealed::PeerKey>>,
 ) -> ApiResult {
     let _caller = peer(&node, &headers, key).await?;
-    Ok(Json(json!({ "tsc": crate::node::trusted_clock() })))
+    Ok(Json(
+        json!({ "tsc": crate::node::trusted_clock(&node.config.public_url) }),
+    ))
 }
 
 /// This node's state digests of the app groups a peer leads

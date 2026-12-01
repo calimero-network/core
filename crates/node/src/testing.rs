@@ -32,6 +32,55 @@ pub(crate) fn attestation_delay(public_url: &str) -> Option<Duration> {
         .map(|(_, d)| *d)
 }
 
+/// Clock sources nodes report in place of their host's, by public URL.
+static CLOCK_SOURCES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` report `source` (`"tsc"`, `"kvm-clock"`) as its clock
+/// source, in its answer to `internal/clock` and in its own check for the `auto` read
+/// lease, in place of the host's `current_clocksource`, which every node of an in-process
+/// cluster shares. `None` lifts it.
+pub fn report_clock_source(public_url: &str, source: Option<&str>) {
+    if let Ok(mut c) = CLOCK_SOURCES.lock() {
+        c.retain(|(u, _)| u != public_url);
+        if let Some(s) = source {
+            c.push((public_url.to_owned(), s.to_owned()));
+        }
+    }
+}
+
+/// The clock source [`report_clock_source`] set for the node at `public_url`.
+pub(crate) fn reported_clock_source(public_url: &str) -> Option<String> {
+    CLOCK_SOURCES
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, s)| s.clone())
+}
+
+/// How often nodes ask the others for their clock source, by public URL, in place of
+/// `CLOCK_ASK_EVERY`.
+static CLOCK_ASKS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` ask each other node for its clock source every `every`
+/// instead of `node::CLOCK_ASK_EVERY` (a minute), so a test sees a change within seconds.
+pub fn ask_clock_sources_every(public_url: &str, every: Duration) {
+    if let Ok(mut c) = CLOCK_ASKS.lock() {
+        c.retain(|(u, _)| u != public_url);
+        c.push((public_url.to_owned(), every));
+    }
+}
+
+/// The interval [`ask_clock_sources_every`] set for the node at `public_url`.
+pub(crate) fn clock_ask_every(public_url: &str) -> Option<Duration> {
+    CLOCK_ASKS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, d)| *d)
+}
+
 /// Nodes that advertise an older cluster version than this build's, by public URL.
 static ADVERTISED_VERSION: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 

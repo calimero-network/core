@@ -1351,7 +1351,7 @@ impl Node {
         let compiler = compiler.for_node(&config.public_url);
         let sign_up_limit = crate::api::SignUpLimit::new(config.sign_ups_per_minute);
         let app_read_lease = config.app_read_lease;
-        info!(lease = ?app_read_lease, own_clock_tsc = trusted_clock(), "app groups' read lease (None: auto)");
+        info!(lease = ?app_read_lease, own_clock_tsc = trusted_clock(&config.public_url), "app groups' read lease (None: auto)");
         let node = Arc::new(Self {
             cluster_secret: cluster_secret(&cluster_key, &config.cluster),
             cluster_key,
@@ -3971,7 +3971,7 @@ impl Node {
     /// voter's clock: the leader's, which times the lease, and each follower's, which times its
     /// refusal to vote; one node on a host-set clock (`kvm-clock`) keeps leases off.
     fn clocks_trusted(&self) -> bool {
-        if !trusted_clock() {
+        if !trusted_clock(&self.config.public_url) {
             return false;
         }
         let me = self.config.node_id;
@@ -3990,6 +3990,11 @@ impl Node {
     /// source (`internal/clock`), all at once; one that does not answer counts as untrusted.
     async fn ask_clock_sources(&self) {
         let me = self.config.node_id;
+        #[cfg(feature = "testing")]
+        let every =
+            crate::testing::clock_ask_every(&self.config.public_url).unwrap_or(CLOCK_ASK_EVERY);
+        #[cfg(not(feature = "testing"))]
+        let every = CLOCK_ASK_EVERY;
         let now = tokio::time::Instant::now();
         let due: Vec<(NodeId, String)> = {
             let known = self
@@ -4003,7 +4008,7 @@ impl Node {
                     .filter(|(id, _)| {
                         known
                             .get(id)
-                            .is_none_or(|(_, at)| now.duration_since(*at) >= CLOCK_ASK_EVERY)
+                            .is_none_or(|(_, at)| now.duration_since(*at) >= every)
                     })
                     .map(|(id, n)| (*id, n.addr.clone()))
                     .collect()
@@ -6649,7 +6654,14 @@ pub struct OutboundLog {
 /// Whether this node's clock source is the CPU's own time-stamp counter (`tsc`): under TDX the
 /// host cannot change its rate, while a paravirtual clock (`kvm-clock`) is the host's to set.
 /// The read lease (`Config::app_read_lease`) is on by default only then.
-pub(crate) fn trusted_clock() -> bool {
+pub(crate) fn trusted_clock(public_url: &str) -> bool {
+    // A test gives each node of an in-process cluster its own (`testing::report_clock_source`).
+    #[cfg(feature = "testing")]
+    if let Some(source) = crate::testing::reported_clock_source(public_url) {
+        return source == "tsc";
+    }
+    #[cfg(not(feature = "testing"))]
+    let _ = public_url;
     std::fs::read_to_string("/sys/devices/system/clocksource/clocksource0/current_clocksource")
         .is_ok_and(|s| s.trim() == "tsc")
 }
