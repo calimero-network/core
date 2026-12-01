@@ -317,6 +317,9 @@ An instance's files.
 | `file public list APP` | `GET /apps/{app}/files/public` | The files the app's runs asked to make public, pending (no `approvedBy`) or approved, with size, content type and uploader (the owner or an org admin). |
 | `file public approve APP ID [--dev-passkey FILE]` | `POST /apps/{app}/files/{id}/public` | Make a requested file readable by anyone at `GET /apps/{app}/files/{id}/public`, with a passkey over its id, size and content type; without `--dev-passkey`, approve in the console. See [Public files](/protocol/blobs/#public-files). |
 | `file public revoke APP ID` | `DELETE /apps/{app}/files/{id}/public` | Make the file private again, or drop its pending request; no passkey. |
+| `file grants off APP [--dev-passkey FILE]` | `POST /apps/{app}/files/grants` | Turn the app's export grants and public files off, with a passkey: no grant a run made is honoured and no public file is served; the members' own exports go on. See [Turning grants off](/protocol/blobs/#turning-grants-off). |
+| `file grants on APP [--dev-passkey FILE]` | `POST /apps/{app}/files/grants` | Turn them on again, with a passkey. |
+| `file exports APP` | `GET /apps/{app}/files/exports` | The grants switch and the app's export log: every export with a grant, and the public reads each node served, per file and minute. See [The export log](/protocol/blobs/#the-export-log). |
 
 ## org
 

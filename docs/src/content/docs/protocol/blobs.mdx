@@ -284,6 +284,32 @@ A run names it with `files.create-typed`.
 A file is named by its bytes, so the first record of them keeps its type.
 The owner and the organization's members always export a file, public or not.
 
+## Turning grants off
+
+Export grants and public files are the ways code lets a file leave the organization; the organization keeps the last word on both.
+The instance's owner or an admin of its organization turns them off at once with `POST /apps/{app}/files/grants { off: true }` (`meroctl file grants off`), and on again with `{ off: false }`.
+
+- **A person decides, both ways.** Either change is a passkey step-up over `{ off }` (`412 CONFIRM_REQUIRED` first), and it is logged on the app as a command of the node's own (`componentFileGrants`), naming the account and the time.
+  Turning grants back on widens who reads, so it needs the passkey as much as turning them off.
+- **Off means nothing leaves by code.** While off, every export with a grant (`?grant=`) and every public read answers `404`, as for a file the app does not hold; the leader answers the switch with the file's record, so a switch committed on any node holds at once.
+  A run may still mint a grant or ask for a public file, but nothing honours the grant while grants are off, and a grant lasts at most ten minutes, so few outlive the switch.
+  Approvals and pending requests are kept: turning grants on again serves the files a person approved before.
+- **Members go on.** The owner's and the organization's members' own exports never depend on the switch: the organization holds the data.
+- **Rollout.** The switch and [the export log](#the-export-log) answer only from the cluster version that brings the `fileExportControl` feature (1.0.0-rc.40); below it they answer `409 FEATURE_NOT_ACTIVE`.
+
+## The export log
+
+The organization sees every file that left by code: `GET /apps/{app}/files/exports` (`meroctl file exports`) answers the switch as last set and the app's export log, oldest first, to the owner and the organization's admins.
+Each row is `{ seq, id, by, count, firstMs, atMs }`, logged on the app (`componentFileExported`), so every replica holds the same log and it survives a restore.
+
+- **Every export with a grant.** The node logs the export, naming the grant's holder (`account:<id>` or `key:<id>`), before it answers the file's record; an export the log cannot take is refused (`503`), so no file leaves by a grant unrecorded.
+  The record is the export: a client then fetches the segments it lists, which are not logged one by one.
+- **Public reads, counted.** A public file is read by anyone, perhaps thousands of times a minute, and logging each read through the app's log would cost an entry each.
+  Each node instead counts the public reads it serves per file (at most 4,096 files between flushes) and logs one row per file once a minute, `by` `public`, with the count and the time of the first read.
+  A node that stops before its flush loses at most that minute's counts; a read of a file past the bound is served and not counted.
+- **Bounded.** The log keeps the last 1,000 rows; each new row past that drops the oldest.
+- **Not the members' own exports.** The owner and the organization's members export as the organization; their exports are not rows of this log.
+
 ## Limits
 
 | Limit | Value |
@@ -300,6 +326,8 @@ The owner and the organization's members always export a file, public or not.
 | A grant | 1 s to 24 h |
 | An export grant (`MAX_EXPORT_GRANT_SECS`) | 1 s to 10 min |
 | Exports with grants, per app per node (`MAX_GRANT_EXPORTS_PER_MINUTE`) | 300 a minute (`429 TOO_MANY_EXPORTS`) |
+| Rows of an app's export log (`MAX_EXPORT_LOG`) | 1,000, the oldest dropped |
+| Files whose public reads a node counts between flushes (`MAX_COUNTED_FILES`) | 4,096 |
 
 ## In `calimero-node`
 
@@ -427,6 +455,13 @@ Blocking on the runtime from a run needs a multi-thread runtime, else the run is
 
 `hand_over_bytes` hands the files over segment by segment with the bundle, and again after the voters change for files made during the move.
 The second hand-over is retried for 10 s and never abandons the move.
+
+### The grants switch and the export log
+
+- `BlobTable::grants` (`GrantsSwitch`) and `BlobTable::exports` (`ExportRow`) are hidden rows of `rows::CBLOB` under the keys `grants` and `export` plus an 8-byte sequence number, never 32 bytes, so a blob record never collides with them and `recovery_disk` skips them.
+- `ComponentCmd::FileGrants` and `ComponentCmd::FileExported` are the node's own commands (`__file_grants`, `__file_exported`, `HOST_METHODS`), built by `api::file_grants` and `api::exports`; the API judges who may (`public_files::manager`) before it asks for the passkey.
+- `Node::file_standing_strong` answers a file's record and the switch from the leader (`internal/blob/held` with `record`, `grantsOff`); `exports::sealed_file` and `public_files::serve` refuse by it.
+- `PublicReads` counts public reads per node; `lib.rs` flushes them every `PUBLIC_READS_FLUSH` with `Node::flush_public_reads`, which keeps a row the leader did not take for the next flush.
 
 ### Publishing
 

@@ -33,6 +33,35 @@ pub enum FileCmd {
     /// passkey, or make one private again.
     #[command(subcommand)]
     Public(PublicCmd),
+    /// Turn every export grant and public file of an app off, or on again, with a passkey: while
+    /// off, no grant a run made is honoured and no public file is served; members still export.
+    #[command(subcommand)]
+    Grants(GrantsCmd),
+    /// The app's export log: every export with a grant, and the public reads each node served,
+    /// counted per file and minute; with the grants switch as last set.
+    Exports {
+        /// The app instance (alias or id).
+        app: String,
+    },
+}
+
+/// `meroctl file grants`: only the app's owner or an admin of its organization.
+#[derive(Debug, Subcommand)]
+pub enum GrantsCmd {
+    /// Turn the app's export grants and public files on again.
+    On {
+        /// The app instance (alias or id).
+        app: String,
+        #[arg(long)]
+        dev_passkey: Option<PathBuf>,
+    },
+    /// Turn the app's export grants and public files off.
+    Off {
+        /// The app instance (alias or id).
+        app: String,
+        #[arg(long)]
+        dev_passkey: Option<PathBuf>,
+    },
 }
 
 /// `meroctl file public`: only the app's owner or an admin of its organization.
@@ -125,6 +154,23 @@ pub async fn run(cmd: FileCmd, env: &Env) -> eyre::Result<Value> {
             download(env, &env.app(&app).await?, &id, &out).await?
         }
         FileCmd::Public(cmd) => public(cmd, env).await?,
+        FileCmd::Grants(cmd) => {
+            let (app, off, dev_passkey) = match cmd {
+                GrantsCmd::On { app, dev_passkey } => (app, false, dev_passkey),
+                GrantsCmd::Off { app, dev_passkey } => (app, true, dev_passkey),
+            };
+            let app = env.app(&app).await?;
+            let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
+            let out = env.client.apps().file_grants_set(&app, off, pk.get()).await;
+            pk.save()?;
+            to_json(&out?)?
+        }
+        FileCmd::Exports { app } => to_json(
+            &env.client
+                .apps()
+                .file_grants_exports(&env.app(&app).await?)
+                .await?,
+        )?,
     })
 }
 
