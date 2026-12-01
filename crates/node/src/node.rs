@@ -5154,7 +5154,8 @@ impl Node {
         let bundle = g
             .read_local(|m, _| m.state.bundle.clone())
             .unwrap_or_else(|| app.bundle.clone());
-        if now.insert(bundle.clone()) {
+        let no_wasm = self.sys(|s| s.pipelines_only_release(app.release.as_ref()));
+        if !no_wasm && now.insert(bundle.clone()) {
             let wasm = self.bundle_wasm(&bundle).await?;
             self.hand_to(&bundle, wasm, to).await?;
         }

@@ -27,7 +27,7 @@ use crate::component::{
 use crate::error::ApiError;
 use crate::node::component::entry_bytes;
 use crate::node::{off_workers, Node, ViewAnswer, ViewRequest};
-use crate::packages::pipelines::SELF_MODULE;
+use crate::packages::pipelines::{NO_OWN_COMPUTE, SELF_MODULE};
 use crate::system::QueueRoom;
 use crate::types::{AppRecord, Caller};
 
@@ -382,6 +382,7 @@ fn bundle_of<'a>(
     step: &Step,
 ) -> Result<&'a str, &'static str> {
     match step.module.as_deref().or(pipeline.module.as_deref()) {
+        None | Some(SELF_MODULE) if run.compute_bundle == NO_OWN_COMPUTE => Err("UNKNOWN_MODULE"),
         None | Some(SELF_MODULE) => Ok(&run.compute_bundle),
         Some(name) => run
             .modules
@@ -984,7 +985,8 @@ impl Node {
             }
         };
         let mut caps = BundleCaps::new();
-        for bundle in std::iter::once(&run.compute_bundle).chain(run.modules.values()) {
+        let own = Some(&run.compute_bundle).filter(|b| **b != NO_OWN_COMPUTE);
+        for bundle in own.into_iter().chain(run.modules.values()) {
             match self.caps_of_component(bundle).await {
                 Ok(c) => {
                     let _prev = caps.insert(bundle.clone(), c);

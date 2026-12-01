@@ -30,7 +30,7 @@ use crate::component::{
 };
 use crate::error::ApiError;
 use crate::node::{Node, PIPELINE_VIEW};
-use crate::packages::pipelines::SELF_MODULE;
+use crate::packages::pipelines::{NO_OWN_COMPUTE, SELF_MODULE};
 use crate::system::cluster_version::Feature;
 use crate::types::{AppRecord, Caller, Executor};
 
@@ -82,16 +82,18 @@ pub(super) struct StartBody {
 /// The compute methods of each module a pipeline names, by the name as written.
 type Methods = BTreeMap<String, BTreeMap<String, Caps>>;
 
-/// `self` (the run's own compute component) and every pinned module with their methods.
+/// `self` (the run's own compute component, unless [`NO_OWN_COMPUTE`]) and every pinned module
+/// with their methods.
 async fn module_methods(
     node: &Node,
     compute_bundle: &str,
     modules: &BTreeMap<String, String>,
 ) -> Result<Methods, ApiError> {
     let mut out = Methods::new();
-    let own = (SELF_MODULE, compute_bundle);
-    for (name, hash) in
-        std::iter::once(own).chain(modules.iter().map(|(n, h)| (n.as_str(), h.as_str())))
+    let own = (compute_bundle != NO_OWN_COMPUTE).then_some((SELF_MODULE, compute_bundle));
+    for (name, hash) in own
+        .into_iter()
+        .chain(modules.iter().map(|(n, h)| (n.as_str(), h.as_str())))
     {
         let methods = node.caps_of_component(hash).await?;
         let _prev = out.insert(name.to_owned(), (*methods).clone());
@@ -120,7 +122,9 @@ async fn cost_cap(
         ));
     };
     let env = Env {
-        default_module: Some(SELF_MODULE.to_owned()),
+        default_module: modules
+            .contains_key(SELF_MODULE)
+            .then(|| SELF_MODULE.to_owned()),
         modules: modules.clone(),
         pools: BTreeMap::new(),
     };
@@ -386,9 +390,11 @@ pub(super) async fn estimate_run(
         .pipelines
         .get(&name)
         .ok_or_else(no_pipeline)?;
-    let Some(compute_bundle) = release.version.compute.get("").cloned() else {
-        return Err(no_pipeline());
-    };
+    let compute_bundle = release
+        .version
+        .own_compute()
+        .cloned()
+        .unwrap_or_else(|| NO_OWN_COMPUTE.to_owned());
     let modules = registered
         .modules
         .iter()
@@ -397,9 +403,12 @@ pub(super) async fn estimate_run(
     let pipeline = node.pipeline_by_hash(&registered.hash).await?;
     let _params = check_params(&pipeline, &body.params)?;
     let counts = input_counts(&pipeline, &body)?;
+    let methods = module_methods(&node, &compute_bundle, &modules).await?;
     let env = Env {
-        default_module: Some(SELF_MODULE.to_owned()),
-        modules: module_methods(&node, &compute_bundle, &modules).await?,
+        default_module: methods
+            .contains_key(SELF_MODULE)
+            .then(|| SELF_MODULE.to_owned()),
+        modules: methods,
         pools: BTreeMap::new(),
     };
     let _caught_up = node.sys_fresh().await;
@@ -499,19 +508,18 @@ async fn launch_of(
         .pipelines
         .get(&name)
         .ok_or_else(no_pipeline)?;
-    let compute_bundle = match (
-        release.version.compute.len(),
-        release.version.compute.get(""),
-    ) {
-        (1, Some(hash)) => hash.clone(),
-        _ => {
-            return Err(ApiError::new(
-                422,
-                ONE_SERVICE,
-                "pipelines run on a package with one service",
-            ))
-        }
-    };
+    if release.version.compute.len() > 1 {
+        return Err(ApiError::new(
+            422,
+            ONE_SERVICE,
+            "pipelines run on a package with one service",
+        ));
+    }
+    let compute_bundle = release
+        .version
+        .own_compute()
+        .cloned()
+        .unwrap_or_else(|| NO_OWN_COMPUTE.to_owned());
     let modules = registered
         .modules
         .iter()

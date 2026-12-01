@@ -683,6 +683,22 @@ impl PackageVersion {
         }
     }
 
+    /// Whether the release ships pipelines and no WASM at all. It is recorded as a compute-only
+    /// release whose one part is its own `.mpk` (never a hash of a component), so an app of it
+    /// has a bundle to name and nothing to load.
+    #[must_use]
+    pub fn pipelines_only(&self) -> bool {
+        self.components == Components::ComputeOnly
+            && self.compute.get("").is_some_and(|h| *h == self.mpk)
+    }
+
+    /// The compute component a pipeline's `self` module is: the single-service release's, none
+    /// for a release that ships only pipelines.
+    #[must_use]
+    pub fn own_compute(&self) -> Option<&String> {
+        self.compute.get("").filter(|_| !self.pipelines_only())
+    }
+
     /// Every WASM the release records under `package`, with the part of the release it is:
     /// each service, then each service's compute component.
     fn parts<'a>(&'a self, package: &'a str) -> impl Iterator<Item = (&'a str, PackageRef)> {
@@ -2955,6 +2971,13 @@ impl SystemState {
     pub fn components_of(&self, r: Option<&PackageRef>) -> Components {
         r.and_then(|r| self.packages.get(&r.package)?.versions.get(&r.version))
             .map_or(Components::App, |v| v.components)
+    }
+
+    /// Whether `r` names an installed release that ships only pipelines.
+    #[must_use]
+    pub fn pipelines_only_release(&self, r: Option<&PackageRef>) -> bool {
+        r.and_then(|r| self.packages.get(&r.package)?.versions.get(&r.version))
+            .is_some_and(PackageVersion::pipelines_only)
     }
 
     /// Whether `r` names an installed release whose service `r.service` is
