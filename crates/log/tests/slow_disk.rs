@@ -387,6 +387,15 @@ async fn a_state_read_waiting_for_an_apply_behind_the_disk_leaves_the_worker_fre
         assert!(at.elapsed() < HOLD, "the write never appended");
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
+    // Its apply waits at the hold, so the commit and its saved index are behind it:
+    // the append returns before its own fsync (openraft 0.10), and an entry that had
+    // only appended could still commit, and save its commit index, behind the held
+    // write below, before the apply took the state's lock.
+    let at = Instant::now();
+    while !testing::apply_waiting(dir.path(), GROUP) {
+        assert!(at.elapsed() < HOLD, "the apply never reached the hold");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
 
     // The disk is held; the apply then takes the state's lock and its commit
     // queues behind the held write.

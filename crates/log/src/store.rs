@@ -358,6 +358,12 @@ impl Drop for Closed {
 pub(crate) static HELD: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Groups whose apply is waiting at a hold now, by the directory their node opened
+/// (feature `testing`; see [`crate::testing::apply_waiting`]).
+#[cfg(feature = "testing")]
+pub(crate) static APPLY_WAITING: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Applied batches that fail to commit, as a disk error would: `(dir, group,
 /// how many more)` (feature `testing`; see [`crate::testing::fail_applies`]).
 #[cfg(feature = "testing")]
@@ -468,6 +474,26 @@ impl Db {
         HELD.lock()
             .map(|h| h.iter().any(|(d, g)| *g == group && *d == self.dir))
             .unwrap_or(false)
+    }
+
+    /// Wait while `group`'s applies are held back on this node (feature `testing`),
+    /// showing in [`crate::testing::apply_waiting`] meanwhile.
+    #[cfg(feature = "testing")]
+    pub(crate) async fn wait_while_apply_held(&self, group: GroupId) {
+        if !self.apply_held(group) {
+            return;
+        }
+        if let Ok(mut w) = APPLY_WAITING.lock() {
+            w.push((self.dir.clone(), group));
+        }
+        while self.apply_held(group) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        if let Ok(mut w) = APPLY_WAITING.lock() {
+            if let Some(i) = w.iter().position(|(d, g)| *g == group && *d == self.dir) {
+                let _left = w.swap_remove(i);
+            }
+        }
     }
 
     /// Whether `group`'s next applied batch on this node fails to commit
