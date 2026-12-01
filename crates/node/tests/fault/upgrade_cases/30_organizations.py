@@ -551,24 +551,24 @@ class PlacedGroups(DeepCase):
                 "its metadata written and read; the first organization's metadata written again")
 
     def populate(self, w):
-        pia, max_ = people(w, "pia", "max")
-        org = new_org(pia, "Placed Org")
-        join(pia, org, max_)
-        pia.raw("post", f"orgs/{org}/metadata", {"metadata": {"placed": 1}})
+        plax, mavro = people(w, "plax", "mavro")
+        org = new_org(plax, "Placed Org")
+        join(plax, org, mavro)
+        plax.raw("post", f"orgs/{org}/metadata", {"metadata": {"placed": 1}})
         return {"org": org, "meta": {"placed": 1}, "more": []}
 
     def check(self, w, s):
-        for who in ("pia", "max"):
+        for who in ("plax", "mavro"):
             o = person(w, who).get(f"orgs/{s['org']}")
             eq(o.get("metadata"), s["meta"], f"the organization's metadata as {who} reads it")
         for org, meta in s["more"]:
-            eq(person(w, "pia").get(f"orgs/{org}").get("metadata"), meta, "a later organization's metadata")
+            eq(person(w, "plax").get(f"orgs/{org}").get("metadata"), meta, "a later organization's metadata")
 
     def exercise(self, w, s):
-        pia = person(w, "pia")
+        plax = person(w, "plax")
         s["meta"] = {"placed": s["meta"]["placed"] + 1}
-        pia.raw("post", f"orgs/{s['org']}/metadata", {"metadata": s["meta"]})
-        org = new_org(pia, f"Placed Org {len(s['more']) + 2}")
+        plax.raw("post", f"orgs/{s['org']}/metadata", {"metadata": s["meta"]})
+        org = new_org(plax, f"Placed Org {len(s['more']) + 2}")
         meta = {"later": len(s["more"]) + 1}
-        pia.raw("post", f"orgs/{org}/metadata", {"metadata": meta})
+        plax.raw("post", f"orgs/{org}/metadata", {"metadata": meta})
         s["more"].append([org, meta])
