@@ -8379,7 +8379,7 @@ public enum Components {
                 case worstCase
             }
         }
-        /// A file a pipeline step made: its size and hash only to those who handle the app's files.
+        /// A file a pipeline step made or a run took in: its size and hash only to those who handle the app's files.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineRunOutput`.
         public struct PipelineRunOutput: Codable, Hashable, Sendable {
@@ -8650,42 +8650,13 @@ public enum Components {
             public var inputs: Components.Schemas.PipelineRunView.InputsPayload
             /// - Remark: Generated from `#/components/schemas/PipelineRunView/inputFiles`.
             public struct InputFilesPayload: Codable, Hashable, Sendable {
-                /// - Remark: Generated from `#/components/schemas/PipelineRunView/inputFiles/additionalProperties`.
-                public struct AdditionalPropertiesPayload: Codable, Hashable, Sendable {
-                    /// - Remark: Generated from `#/components/schemas/PipelineRunView/inputFiles/additionalProperties/id`.
-                    public var id: Swift.String
-                    /// - Remark: Generated from `#/components/schemas/PipelineRunView/inputFiles/additionalProperties/size`.
-                    public var size: Swift.Int64
-                    /// - Remark: Generated from `#/components/schemas/PipelineRunView/inputFiles/additionalProperties/sha256`.
-                    public var sha256: Swift.String
-                    /// Creates a new `AdditionalPropertiesPayload`.
-                    ///
-                    /// - Parameters:
-                    ///   - id:
-                    ///   - size:
-                    ///   - sha256:
-                    public init(
-                        id: Swift.String,
-                        size: Swift.Int64,
-                        sha256: Swift.String
-                    ) {
-                        self.id = id
-                        self.size = size
-                        self.sha256 = sha256
-                    }
-                    public enum CodingKeys: String, CodingKey {
-                        case id
-                        case size
-                        case sha256
-                    }
-                }
                 /// A container of undocumented properties.
-                public var additionalProperties: [String: Components.Schemas.PipelineRunView.InputFilesPayload.AdditionalPropertiesPayload]
+                public var additionalProperties: [String: Components.Schemas.PipelineRunOutput]
                 /// Creates a new `InputFilesPayload`.
                 ///
                 /// - Parameters:
                 ///   - additionalProperties: A container of undocumented properties.
-                public init(additionalProperties: [String: Components.Schemas.PipelineRunView.InputFilesPayload.AdditionalPropertiesPayload] = .init()) {
+                public init(additionalProperties: [String: Components.Schemas.PipelineRunOutput] = .init()) {
                     self.additionalProperties = additionalProperties
                 }
                 public init(from decoder: any Decoder) throws {

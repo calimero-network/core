@@ -1291,7 +1291,7 @@ pub struct PipelineRunCost {
     pub extra: Map<String, Value>,
 }
 
-/// A file a pipeline step made: its size and hash only to those who handle the app's files.
+/// A file a pipeline step made or a run took in: its size and hash only to those who handle the app's files.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineRunOutput {
     pub id: String,
@@ -1423,16 +1423,6 @@ pub struct PipelineRunStep {
     pub extra: Map<String, Value>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelineRunViewInputFilesValue {
-    pub id: String,
-    pub size: u64,
-    pub sha256: String,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PipelineRunViewState {
     /// `running`.
@@ -1510,7 +1500,7 @@ pub struct PipelineRunView {
     pub inputs: BTreeMap<String, Vec<String>>,
     #[serde(rename = "inputFiles")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_files: Option<BTreeMap<String, PipelineRunViewInputFilesValue>>,
+    pub input_files: Option<BTreeMap<String, PipelineRunOutput>>,
     pub params: Map<String, Value>,
     pub caller: PipelineCaller,
     pub payer: String,

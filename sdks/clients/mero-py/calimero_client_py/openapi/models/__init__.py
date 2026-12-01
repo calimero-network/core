@@ -532,9 +532,6 @@ from .pipeline_run_step_fan import PipelineRunStepFan
 from .pipeline_run_step_status import PipelineRunStepStatus
 from .pipeline_run_view import PipelineRunView
 from .pipeline_run_view_input_files import PipelineRunViewInputFiles
-from .pipeline_run_view_input_files_additional_property import (
-    PipelineRunViewInputFilesAdditionalProperty,
-)
 from .pipeline_run_view_inputs import PipelineRunViewInputs
 from .pipeline_run_view_limits import PipelineRunViewLimits
 from .pipeline_run_view_limits_additional_property import (
@@ -1290,7 +1287,6 @@ __all__ = (
     "PipelineRunStepStatus",
     "PipelineRunView",
     "PipelineRunViewInputFiles",
-    "PipelineRunViewInputFilesAdditionalProperty",
     "PipelineRunViewInputs",
     "PipelineRunViewLimits",
     "PipelineRunViewLimitsAdditionalProperty",

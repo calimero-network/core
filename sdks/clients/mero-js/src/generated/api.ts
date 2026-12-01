@@ -5182,7 +5182,7 @@ export interface components {
             /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             worstCase: string;
         };
-        /** @description A file a pipeline step made: its size and hash only to those who handle the app's files. */
+        /** @description A file a pipeline step made or a run took in: its size and hash only to those who handle the app's files. */
         PipelineRunOutput: {
             id: string;
             /** Format: int64 */
@@ -5243,12 +5243,7 @@ export interface components {
                 [key: string]: string[];
             };
             inputFiles?: {
-                [key: string]: {
-                    id: string;
-                    /** Format: int64 */
-                    size: number;
-                    sha256: string;
-                };
+                [key: string]: components["schemas"]["PipelineRunOutput"];
             };
             params: {
                 [key: string]: unknown;

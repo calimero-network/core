@@ -755,6 +755,14 @@ fn run_json(run: &PipelineRun, files: bool, items: bool, hide: Option<(&str, &[u
         v["cost"]["worstCase"] = json!(cap.worst_case.to_string());
         v["costSoFar"] = json!(run.cost_so_far.to_string());
     }
+    if let (false, Some(held)) = (
+        files,
+        v.get_mut("inputFiles").and_then(Value::as_object_mut),
+    ) {
+        for f in held.values_mut().filter_map(Value::as_object_mut) {
+            let _gone = (f.remove("size"), f.remove("sha256"));
+        }
+    }
     for (name, step) in &run.steps {
         let Some(shown) = v["steps"][name].as_object_mut() else {
             continue;

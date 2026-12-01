@@ -31873,7 +31873,7 @@
         "required": [
           "id"
         ],
-        "description": "A file a pipeline step made: its size and hash only to those who handle the app's files."
+        "description": "A file a pipeline step made or a run took in: its size and hash only to those who handle the app's files."
       },
       "PipelineRunStep": {
         "type": "object",
@@ -32048,25 +32048,7 @@
           "inputFiles": {
             "type": "object",
             "additionalProperties": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string"
-                },
-                "size": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "sha256": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "id",
-                "size",
-                "sha256"
-              ]
+              "$ref": "#/components/schemas/PipelineRunOutput"
             }
           },
           "params": {

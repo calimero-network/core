@@ -2185,6 +2185,52 @@ async fn only_those_who_handle_the_apps_files_start_cancel_or_retry_a_pipeline()
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
 }
 
+/// An account that may not handle the app's files reads a run without its input files' sizes and
+/// hashes, as it reads a compute run; the app's own handler still sees them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_hides_its_input_sizes_and_hashes_from_those_who_cannot_handle_files() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let public = rig
+        .alice
+        .apps().create(typed(json!({ "name": "open", "package": "com.test.job", "version": "1.0.0", "grants": [{ "kind": "anyone" }] })))
+        .await.map(|a| a.app_id)
+        .unwrap();
+    let doc = rig
+        .alice
+        .upload_bytes(&public, b"private".to_vec())
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (bob, _pk) = signed_up(&rig.c, 1, "bob").await;
+    let run = rig
+        .alice
+        .start_pipeline_run(&public, "chain", json!({ "docs": [doc] }), json!({}))
+        .await
+        .unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let own = rig.alice.pipeline_run(&public, &run).await.unwrap();
+    let held = own["inputFiles"][&doc].clone();
+    assert_eq!(held["size"], json!(7), "{own}");
+    assert_eq!(held["sha256"], json!(sha256_hex(b"private")), "{own}");
+
+    let listed = bob.pipeline_runs(&public).await.unwrap();
+    let seen = [
+        bob.pipeline_run(&public, &run).await.unwrap(),
+        listed["runs"][0].clone(),
+    ];
+    for seen in seen {
+        assert_eq!(seen["id"], json!(run), "{seen}");
+        let shown = &seen["inputFiles"][&doc];
+        assert!(shown["size"].is_null(), "{seen}");
+        assert!(shown["sha256"].is_null(), "{seen}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn cancel_stops_a_running_pipeline() {
     let rig = Rig::start(&[JOB_A]).await;
