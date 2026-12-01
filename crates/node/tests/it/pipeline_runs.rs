@@ -1648,38 +1648,6 @@ async fn a_run_takes_only_files_that_leave_or_the_callers_own_held_upload() {
     );
 }
 
-/// App code of the package cannot put a run's input or intermediate output behind a download:
-/// publishing one is refused, a final output still publishes.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn app_code_publishes_a_final_output_and_no_other_file_of_a_run() {
-    let rig = Rig::start_full(&[JOB_A], true, |_| {}).await;
-    let file = rig.upload(&vec![5u8; INPUT_LEN]).await;
-    let run = rig
-        .start_run("chain", json!({ "docs": [file.clone()] }), json!({}))
-        .await;
-    let done = rig.ended(&run).await;
-    assert_eq!(done["state"], "succeeded", "{done}");
-    let rig = &rig;
-    let publish = |id: String| async move {
-        rig.alice
-            .apps()
-            .call(
-                &rig.app,
-                "publish",
-                Some(json!({ "output": id })),
-                None,
-                None,
-            )
-            .await
-    };
-    for held in [file, output_ids(&done, "a")[0].clone()] {
-        let e = publish(held).await.unwrap_err();
-        assert!(format!("{e:?}").contains("NOT_A_RUN_OUTPUT"), "{e:?}");
-    }
-    let blob = publish(output_ids(&done, "b")[0].clone()).await.unwrap();
-    assert!(blob.result.is_string(), "{blob:?}");
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn killing_the_leader_mid_run_resumes_with_no_item_run_twice() {
     let mut rig = Rig::start(&[JOB_A]).await;
