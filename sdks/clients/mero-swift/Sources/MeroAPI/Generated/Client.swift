@@ -1461,72 +1461,6 @@ public struct Client: APIProtocol {
             }
         )
     }
-    /// An app's public files
-    ///
-    /// Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/public/get(public_files_list)`.
-    public func publicFilesList(_ input: Operations.PublicFilesList.Input) async throws -> Operations.PublicFilesList.Output {
-        try await client.send(
-            input: input,
-            forOperation: Operations.PublicFilesList.id,
-            serializer: { input in
-                let path = try converter.renderedPath(
-                    template: "/apps/{}/files/public",
-                    parameters: [
-                        input.path.app
-                    ]
-                )
-                var request: HTTPTypes.HTTPRequest = .init(
-                    soar_path: path,
-                    method: .get
-                )
-                suppressMutabilityWarning(&request)
-                converter.setAcceptHeader(
-                    in: &request.headerFields,
-                    contentTypes: input.headers.accept
-                )
-                return (request, nil)
-            },
-            deserializer: { response, responseBody in
-                switch response.status.code {
-                case 200:
-                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
-                    let body: Operations.PublicFilesList.Output.Ok.Body
-                    let chosenContentType = try converter.bestContentType(
-                        received: contentType,
-                        options: [
-                            "application/json"
-                        ]
-                    )
-                    switch chosenContentType {
-                    case "application/json":
-                        body = try await converter.getResponseBodyAsJSON(
-                            Components.Schemas.PublicFiles.self,
-                            from: responseBody,
-                            transforming: { value in
-                                .json(value)
-                            }
-                        )
-                    default:
-                        preconditionFailure("bestContentType chose an invalid content type.")
-                    }
-                    return .ok(.init(body: body))
-                default:
-                    return .undocumented(
-                        statusCode: response.status.code,
-                        .init(
-                            headerFields: response.headerFields,
-                            body: responseBody
-                        )
-                    )
-                }
-            }
-        )
-    }
     /// Upload a file
     ///
     /// Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).
@@ -1581,6 +1515,213 @@ public struct Client: APIProtocol {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
                             Components.Schemas.FileStored.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// An app's export log
+    ///
+    /// The owner's switch of the app's file grants and its export log, the last 1000 rows: every export with a grant, logged before the file's record is answered, and the public reads each node served, counted per file and logged once a minute. The app's owner or an admin of its organization. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/files/exports`.
+    /// - Remark: Generated from `#/paths//apps/{app}/files/exports/get(file_grants_exports)`.
+    public func fileGrantsExports(_ input: Operations.FileGrantsExports.Input) async throws -> Operations.FileGrantsExports.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.FileGrantsExports.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/apps/{}/files/exports",
+                    parameters: [
+                        input.path.app
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.FileGrantsExports.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.FileExports.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Turn an app's file grants off or on
+    ///
+    /// `{ off: true }` turns the app's file grants off: no export grant one of its runs made is honoured (`404`, as a grant that does not hold) and no approved public file is served (`404`) until `{ off: false }` turns them on again; the owner's and the organization's members' own exports go on. The app's owner or an admin of its organization, with a passkey over `{ off }` either way (`412` first; the retry carries `confirm`). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    ///
+    /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/files/grants`.
+    /// - Remark: Generated from `#/paths//apps/{app}/files/grants/post(file_grants_set)`.
+    public func fileGrantsSet(_ input: Operations.FileGrantsSet.Input) async throws -> Operations.FileGrantsSet.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.FileGrantsSet.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/apps/{}/files/grants",
+                    parameters: [
+                        input.path.app
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.FileGrantsSet.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.Logged.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// An app's public files
+    ///
+    /// Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/files/public`.
+    /// - Remark: Generated from `#/paths//apps/{app}/files/public/get(public_files_list)`.
+    public func publicFilesList(_ input: Operations.PublicFilesList.Input) async throws -> Operations.PublicFilesList.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.PublicFilesList.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/apps/{}/files/public",
+                    parameters: [
+                        input.path.app
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.PublicFilesList.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.PublicFiles.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
@@ -2020,7 +2161,7 @@ public struct Client: APIProtocol {
     }
     /// A file's record, to export it
     ///
-    /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
+    /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold, or any grant while the app's owner turned its file grants off (`POST .../files/grants`), is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. Each export with a grant is logged in the app's export log before the record is answered (`GET .../files/exports`); one the log cannot take is `503`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2094,7 +2235,7 @@ public struct Client: APIProtocol {
     }
     /// Read a public file
     ///
-    /// The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    /// The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, a file made private again, or any file while the app's owner turned its file grants off is `404`. Each node counts the reads it serves per file and logs them in the app's export log once a minute. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
     ///
     /// **Who:** anyone.
     ///

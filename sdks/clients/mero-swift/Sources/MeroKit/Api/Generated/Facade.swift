@@ -678,7 +678,7 @@ extension CalimeroClient {
 
         /// A file's record, to export it: `POST /apps/{app}/files/{id}/export` (`exports_export`).
         ///
-        /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
+        /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold, or any grant while the app's owner turned its file grants off (`POST .../files/grants`), is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. Each export with a grant is logged in the app's export log before the record is answered (`GET .../files/exports`); one the log cannot take is `503`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
@@ -699,6 +699,32 @@ extension CalimeroClient {
             let input = Operations.ExportsSegment.Input(path: .init(app: app, id: id, k: k), query: .init(grant: grant))
             return try await client.perform { api in
                 try await Data(collecting: api.exportsSegment(input).ok.body.any, upTo: .max)
+            }
+        }
+
+        /// An app's export log: `GET /apps/{app}/files/exports` (`file_grants_exports`).
+        ///
+        /// The owner's switch of the app's file grants and its export log, the last 1000 rows: every export with a grant, logged before the file's record is answered, and the public reads each node served, counted per file and logged once a minute. The app's owner or an admin of its organization. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func fileGrantsExports(app: Swift.String) async throws -> Components.Schemas.FileExports {
+            let input = Operations.FileGrantsExports.Input(path: .init(app: app))
+            return try await client.perform { api in
+                try await api.fileGrantsExports(input).ok.body.json
+            }
+        }
+
+        /// Turn an app's file grants off or on: `POST /apps/{app}/files/grants` (`file_grants_set`).
+        ///
+        /// `{ off: true }` turns the app's file grants off: no export grant one of its runs made is honoured (`404`, as a grant that does not hold) and no approved public file is served (`404`) until `{ off: false }` turns them on again; the owner's and the organization's members' own exports go on. The app's owner or an admin of its organization, with a passkey over `{ off }` either way (`412` first; the retry carries `confirm`). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+        ///
+        /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func fileGrantsSet(app: Swift.String, off: Swift.Bool, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.Logged {
+            let input = Operations.FileGrantsSet.Input(path: .init(app: app), body: .json(.init(off: off)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.fileGrantsSet(input).ok.body.json
             }
         }
 
@@ -949,7 +975,7 @@ extension CalimeroClient {
 
         /// Read a public file: `GET /apps/{app}/files/{id}/public` (`public_files_read`).
         ///
-        /// The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+        /// The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, a file made private again, or any file while the app's owner turned its file grants off is `404`. Each node counts the reads it serves per file and logs them in the app's export log once a minute. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
         ///
         /// **Who:** anyone.
         @discardableResult
