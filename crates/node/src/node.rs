@@ -3838,6 +3838,24 @@ impl Node {
         found.ok_or_else(|| ApiError::not_found("no such app"))
     }
 
+    /// App `app_id`'s record as of a read-index round of its organization's tenant group
+    /// ([`Node::org_fresh`]), and whether that round was applied here. The record is read
+    /// again once the round is in, so a change committed before the request (a transfer, a
+    /// grant) is in the record a route judges and answers, not only in the organization
+    /// it reads beside it ([reads](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/reads.mdx)).
+    pub(crate) async fn fresh_app(&self, app_id: &str) -> Result<(AppRecord, bool), ApiError> {
+        let org = self.app(app_id).await?.org;
+        let caught_up = self.org_fresh(&org).await;
+        Ok((self.app(app_id).await?, caught_up))
+    }
+
+    /// [`Node::fresh_app`], or `503` when this node could not apply the round in time.
+    pub(crate) async fn app_caught_up(&self, app_id: &str) -> Result<AppRecord, ApiError> {
+        let (app, caught_up) = self.fresh_app(app_id).await?;
+        require_caught_up(caught_up)?;
+        Ok(app)
+    }
+
     async fn start_app_group_if_replica(&self, group: GroupId) -> bool {
         let app = self.sys(|s| s.apps.values().find(|a| a.group == group).cloned());
         match app {
