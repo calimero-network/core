@@ -38,8 +38,10 @@ name = "calimero-connector-nearai"
 version = "0.0.0"
 dependencies = [
  "calimero-sdk",
+ "hex",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
 ]
 

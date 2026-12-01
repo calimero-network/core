@@ -688,7 +688,7 @@ async fn new_node_catches_up_and_becomes_voter() {
     c.dirs.push(dir);
 }
 
-/// The store keeps rows as they are, on the TD's encrypted data disk (store format 2); what
+/// The store keeps rows as they are, on the TD's encrypted data disk (store formats 2 and 3); what
 /// leaves that disk, a snapshot file, is sealed: no row's key or value is in it in the clear.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn snapshot_files_hold_no_plaintext() {

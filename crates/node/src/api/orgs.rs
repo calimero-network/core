@@ -42,20 +42,20 @@ async fn org_members(
             "the member listing is `?detail=security`",
         ));
     }
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let now = now_secs();
+    let org_rec = node.org_of(&org);
+    let used = session_use(&node, now);
     node.sys(|s| {
-        let o = s
-            .orgs
-            .get(&org)
+        let o = org_rec
+            .as_ref()
             .filter(|o| o.role(&account).is_some())
             .ok_or_else(|| ApiError::not_found("no such organization"))?;
-        if !s.is_org_admin(&org, &account) {
+        if !s.is_org_admin(org_rec.as_ref(), &account) {
             return Err(ApiError::forbidden(
                 "only the organization's owner and admins see its members' security",
             ));
         }
-        let used = session_use(s, now);
         let members = o
             .members
             .iter()
@@ -208,6 +208,7 @@ async fn org_create(
     let account = holder(&node, &headers).await?.account()?;
     create_org(
         &node,
+        None,
         account,
         body.name,
         body.recovery_key,
@@ -217,10 +218,11 @@ async fn org_create(
     .await
 }
 
-/// Create an organization `account` owns: `POST /orgs`, and the consent
-/// page's `createOrg` once the person approved it there.
+/// Create an organization `account` owns: `POST /orgs`, the consent page's `createOrg` once
+/// the person approved it there, and a sign-in's `newOrg` under the id its passkey signed.
 pub(crate) async fn create_org(
     node: &Node,
+    org_id: Option<String>,
     account: String,
     name: String,
     recovery_key: Option<String>,
@@ -234,7 +236,7 @@ pub(crate) async fn create_org(
         }
         node.require_features(&[Feature::OrgCapabilities]).await?;
     }
-    let org_id = typed_id::<16>();
+    let org_id = org_id.unwrap_or_else(typed_id::<16>);
     let v = node
         .sys_write(&SystemCmd::CreateOrg {
             org_id,
@@ -283,9 +285,9 @@ async fn org_get(
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let o = node
-        .sys(|s| s.orgs.get(&org).cloned())
+        .org_of(&org)
         .ok_or_else(|| ApiError::not_found("no such organization"))?;
     if o.role(&account).is_none() {
         return Err(ApiError::not_found("no such organization"));
@@ -314,6 +316,11 @@ async fn org_get(
     }
     let teams_next = page_teams(&mut v, q.teams_after.as_deref(), limit);
     let members_next = page_members(&mut v, &o, &account, q.members_after.as_deref(), limit);
+    // Root's mirror holds a placeholder of the organization's metadata, never its value:
+    // read from there (its tenant not hosted here in time), the metadata is left out.
+    if !node.tenant_holds(&org) && node.sys(|s| s.tenant_groups.contains_key(&org)) {
+        v["metadata"] = Value::Null;
+    }
     // Its settings, whatever they are: the state leaves a default out.
     v["allowGuests"] = json!(o.allow_guests);
     v["allowPublicLinks"] = json!(o.allow_public_links);
@@ -326,9 +333,9 @@ async fn org_get(
     // Who may approve its releases, the keys it publishes, and whether a
     // passed deadline has stopped new work on its own set (`null`: it has
     // not).
-    let (approvers, publishes, stall) = node.sys(|s| {
+    let (approvers, publishes, stall) = node.sys_with_org(&org, |s, o| {
         (
-            s.release_approvers(&org),
+            s.release_approvers_at(o),
             s.publishers
                 .iter()
                 .filter(|(_, b)| b.org == org)
@@ -417,8 +424,9 @@ pub(crate) async fn delete_org(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
-    let is_owner =
-        node.sys(|s| s.orgs.get(&org).and_then(|o| o.role(&actor)) == Some(OrgRole::Owner));
+    let is_owner = node.sys_org(&org, |s| {
+        s.orgs.get(&org).and_then(|o| o.role(&actor)) == Some(OrgRole::Owner)
+    });
     if !is_owner {
         return Err(ApiError::forbidden(
             "only the organization's owner deletes it",
@@ -474,8 +482,8 @@ pub(crate) async fn rename_org(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
-    let role = node.sys(|s| s.orgs.get(&org).and_then(|o| o.role(&actor)));
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
+    let role = node.sys_org(&org, |s| s.orgs.get(&org).and_then(|o| o.role(&actor)));
     let Some(role) = role else {
         return Err(ApiError::not_found("no such organization"));
     };
@@ -539,8 +547,8 @@ pub(crate) async fn set_all_apps(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
-    let role = node.sys(|s| s.orgs.get(&org).and_then(|o| o.role(&actor)));
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
+    let role = node.sys_org(&org, |s| s.orgs.get(&org).and_then(|o| o.role(&actor)));
     let Some(role) = role else {
         return Err(ApiError::not_found("no such organization"));
     };
@@ -643,6 +651,8 @@ pub(crate) async fn set_member_role(
     let actor = p.account()?;
     let args = json!({ "account": account, "role": role });
     let consent = org_consent(node, p, &org, "__set_org_role", &args, confirm).await?;
+    // The member's account, from the root directory, for the tenant to register.
+    let member = node.sys(|s| s.accounts.get(&account).cloned().map(Box::new));
     let _ok = node
         .sys_write(&SystemCmd::SetOrgRole {
             org,
@@ -650,6 +660,7 @@ pub(crate) async fn set_member_role(
             role,
             actor,
             consent,
+            member,
         })
         .await?;
     Ok(Json(json!({})))
@@ -976,10 +987,10 @@ async fn team_get(
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let v = node
-        .sys(|s| {
-            let o = s.orgs.get(&org)?;
+        .sys_with_org(&org, |s, o| {
+            let o = o?;
             o.role(&account)?;
             team_view(s, o, &team, &account)
         })
@@ -1024,7 +1035,7 @@ async fn team_update(
         && body.parent.is_none()
         && body.metadata.is_none()
     {
-        node.sys_fresh_from(p.sys_index).await;
+        crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
         let sees = node.sys(|s| {
             s.orgs
                 .get(&org)
@@ -1086,10 +1097,8 @@ async fn team_delete(
     let actor = p.account()?;
     // Only someone who may delete it learns which apps go (as `DeleteTeam`
     // judges it again where it applies).
-    let (sees, may_delete) = node.sys(|s| {
-        s.orgs
-            .get(&org)
-            .filter(|o| o.teams.contains_key(&team))
+    let (sees, may_delete) = node.sys_with_org(&org, |_, o| {
+        o.filter(|o| o.teams.contains_key(&team))
             .map_or((false, false), |o| {
                 let may = o.manages_team(&actor, &team)
                     || o.may(&actor, None, crate::types::caps::DELETE_TEAM);
@@ -1102,7 +1111,7 @@ async fn team_delete(
     if !may_delete {
         return Err(ApiError::forbidden("not allowed to delete this team"));
     }
-    let apps = node.sys(|s| s.team_apps(&org, &team));
+    let apps = node.sys_with_org(&org, |s, o| s.team_apps_at(o, &team));
     let keep_apps = body.keep_apps;
     let consent = if apps.is_empty() {
         Value::Null
@@ -1284,14 +1293,17 @@ pub(crate) async fn create_invite(
     body: InviteBody,
 ) -> ApiResult {
     let actor = p.account()?;
-    if body.all_apps && !node.sys(|s| s.is_org_admin(&org, &actor)) {
+    let org_rec = node.org_of(&org);
+    if body.all_apps && !node.sys(|s| s.is_org_admin(org_rec.as_ref(), &actor)) {
         return Err(ApiError::forbidden(crate::system::ONLY_ADMINS_ALL_APPS));
     }
     if let Some(bits) = body.capabilities {
         if !crate::types::Org::defined_caps(bits) {
             return Err(crate::node::unknown_capabilities());
         }
-        let may = node.sys(|s| s.orgs.get(&org).is_none_or(|o| o.may_grant(&actor, bits)));
+        let may = node.sys_org(&org, |s| {
+            s.orgs.get(&org).is_none_or(|o| o.may_grant(&actor, bits))
+        });
         if !may {
             return Err(crate::node::cannot_grant_unheld());
         }
@@ -1357,6 +1369,17 @@ pub(crate) async fn create_invite(
             "the approval was for a different call",
         ));
     }
+    // Under the cutover the invite lives in its organization's tenant group
+    // (`CreateInvite` routes there by scope). Record the invite_key -> org entry
+    // in the root routing directory first, so the redeem path can find the
+    // invite's tenant from the token alone; the directory carries no authority
+    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    let _ok = node
+        .sys_write(&SystemCmd::BindInvite {
+            invite_key: invite_key.clone(),
+            org: org.clone(),
+        })
+        .await?;
     let _ok = node
         .sys_write(&SystemCmd::CreateInvite {
             invite_key,
@@ -1389,11 +1412,12 @@ async fn org_settings(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
+    let org_rec = node.org_of(&org);
     let (member, admin) = node.sys(|s| {
         (
-            s.orgs.get(&org).and_then(|o| o.role(&actor)).is_some(),
-            s.is_org_admin(&org, &actor),
+            org_rec.as_ref().and_then(|o| o.role(&actor)).is_some(),
+            s.is_org_admin(org_rec.as_ref(), &actor),
         )
     });
     if !member {
@@ -1467,16 +1491,40 @@ pub(crate) async fn redeem_invite(node: &Node, account: String, token: &str) -> 
         .require_features(&[Feature::InviteCapabilities])
         .await
         .is_ok();
+    let invite_key = crate::proof::invite_key(token);
+    // Under the cutover the invite and the membership both live in the
+    // organization's tenant group. Resolve the org from the root routing
+    // directory so the command routes there, and carry the redeemer's account
+    // identity from the root account directory so the tenant can register the
+    // new member from the entry alone (they are not yet a seeded member). The
+    // redemption stays authorized by the bearer token, re-checked on the tenant
+    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    // The invite's `BindInvite` may have committed through another node: read
+    // the directory at a read index, or the redemption finds no org and routes
+    // to root, where the invite is not.
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let (org, redeemer) = node.sys(|s| {
+        (
+            s.invite_org.get(&invite_key).cloned(),
+            s.accounts.get(&account).cloned().map(Box::new),
+        )
+    });
+    let bound = org.clone().map(|o| (invite_key.clone(), o));
     let v = node
         .sys_write(&SystemCmd::RedeemInvite {
-            invite_key: crate::proof::invite_key(token),
+            invite_key,
             signature: crate::proof::sign_invite_redeem(token, &account, now),
             account,
             now,
             free_when_unchanged: true,
             clamp_grants,
+            org,
+            redeemer,
         })
         .await?;
+    if let Some((key, org)) = bound {
+        node.unbind_if_spent(&key, &org).await;
+    }
     Ok(Json(v))
 }
 
@@ -1508,15 +1556,20 @@ async fn invite_list(
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let now = now_secs();
+    let org_rec = node.org_of(&org);
+    // The invite records live in the organization's tenant group (written there
+    // by `CreateInvite`), so list them from that shard; the membership check uses
+    // the org record read from the same shard
+    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     let v = node
-        .sys(|s| {
-            s.orgs.get(&org)?.role(&account)?;
+        .sys_org(&org, |s| {
+            org_rec.as_ref()?.role(&account)?;
             let invites = s
                 .invites
                 .iter()
-                .filter(|(_, i)| i.org == org && s.sees_invite(i, &account))
+                .filter(|(_, i)| i.org == org && s.sees_invite(i, &account, org_rec.as_ref()))
                 .map(|(k, i)| invite_json(k, i, now))
                 .collect();
             Some(InviteList { invites })
@@ -1547,11 +1600,12 @@ pub(crate) async fn revoke_invite(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
-    let visible = node.sys(|s| {
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
+    let org_rec = node.org_of(&org);
+    let visible = node.sys_org(&org, |s| {
         s.invites
             .get(&key)
-            .is_some_and(|i| i.org == org && s.sees_invite(i, &actor))
+            .is_some_and(|i| i.org == org && s.sees_invite(i, &actor, org_rec.as_ref()))
     });
     if !visible {
         return Err(ApiError::not_found(crate::system::INVITE_GONE));
@@ -1560,12 +1614,13 @@ pub(crate) async fn revoke_invite(
     let consent = org_consent(node, p, &org, "__revoke_invite", &args, confirm).await?;
     let _ok = node
         .sys_write(&SystemCmd::RevokeInvite {
-            org,
-            invite_key: key,
+            org: org.clone(),
+            invite_key: key.clone(),
             actor,
             consent,
         })
         .await?;
+    node.unbind_if_spent(&key, &org).await;
     Ok(Json(json!({})))
 }
 
@@ -1582,7 +1637,7 @@ async fn app_team_list(
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let v = node
         .sys(|s| {
             let o = s.orgs.get(&org)?;
@@ -1661,7 +1716,7 @@ async fn app_teams_scope(
     features.push(Feature::ScopeByRelease);
     node.require_features(&features).await?;
     // Before the passkey, as apply answers it: a package the actor may not use is missing.
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let unusable = node.sys(|s| {
         body.apps
             .iter()
@@ -1703,10 +1758,10 @@ async fn org_usage(
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh().await;
-    let (role, apps, quotas) = node.sys(|s| {
+    crate::node::require_caught_up(node.org_fresh_from(None, &org).await)?;
+    let (role, apps, quotas) = node.sys_with_org(&org, |s, o| {
         (
-            s.orgs.get(&org).and_then(|o| o.role(&account)),
+            o.and_then(|o| o.role(&account)),
             s.apps
                 .values()
                 .filter(|a| crate::usage::Billed::of(s, a).developer == org)
@@ -1744,7 +1799,9 @@ async fn org_apps(
     let p = signed_in(&node, &headers).await?;
     let account = p.account()?;
     let limit = q.limit()?;
-    let member = node.sys(|s| s.orgs.get(&org).is_some_and(|o| o.role(&account).is_some()));
+    let member = node.sys_org(&org, |s| {
+        s.orgs.get(&org).is_some_and(|o| o.role(&account).is_some())
+    });
     if !member {
         return Err(ApiError::not_found("no such organization"));
     }

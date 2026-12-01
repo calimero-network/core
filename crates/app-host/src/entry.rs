@@ -1,17 +1,18 @@
 //! The size of the log entry a node writes for a run, for an embedder that runs apps without a
 //! log (the SDK's test harness): the node refuses an entry over `calimero_log::MAX_ENTRY_BYTES`
 //! and logs the run as a `HostDenied` trap with detail [`crate::ENTRY_TOO_LARGE`] instead,
-//! whatever [`crate::MAX_RUN_BYTES`] let through, because the entry is JSON with keys and
-//! values in base64.
+//! whatever [`crate::MAX_RUN_BYTES`] let through, because the entry carries its keys, field
+//! names and JSON values on top of what the run wrote.
 //!
-//! [`entry_bytes`] is the length of `calimero-node`'s `entry_json` for the same run, field by
-//! field (pinned there by `the_host_cores_entry_size_is_the_logs`). It leaves out what only a
-//! node knows: an xcall delivery's source fields, and the marks of files, published outputs
-//! and started compute runs (their keys and segment hashes are the node's).
+//! [`entry_bytes`] is the length of `calimero-node`'s `encode_entry` for the same run (its
+//! format byte, then the command as CBOR), field by field (pinned there by
+//! `the_host_cores_entry_size_is_the_logs`). A CBOR map's length does not depend on the order
+//! of its entries, so the fields are built in any order. It leaves out what only a node knows:
+//! an xcall delivery's source fields, and the marks of files, published outputs and started
+//! compute runs (their keys and segment hashes are the node's).
 
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
-use serde_json::{json, Map, Value};
+use calimero_cbor::Value as Cbor;
+use serde_json::{json, Value};
 
 use crate::action::HttpExchange;
 use crate::types::{Audience, Caller, Outcome, Status, TrapKind};
@@ -47,55 +48,94 @@ pub struct EntryIds {
     pub id_seq: u64,
 }
 
-/// Bytes of the JSON log entry a node writes for a run of `of` that ended in `out`.
+/// Bytes of the log entry a node writes for a run of `of` that ended in `out`.
 #[must_use]
 pub fn entry_bytes(of: EntryOf<'_>, ids: EntryIds, out: &Outcome) -> usize {
-    let mut entry = Map::new();
+    let mut entry: Vec<(Cbor, Cbor)> = Vec::new();
+    let mut put = |k: &str, v: Cbor| entry.push((Cbor::Text(k.to_owned()), v));
     match of {
         EntryOf::Call {
             method,
             args,
             caller,
         } => {
-            let _ = entry.insert("op".into(), json!("componentCall"));
-            let _ = entry.insert("method".into(), json!(method));
-            let _ = entry.insert(
-                "args".into(),
-                serde_json::from_slice(args).unwrap_or(Value::Null),
+            put("op", text("componentCall"));
+            put("method", text(method));
+            put(
+                "args",
+                cbor(&serde_json::from_slice(args).unwrap_or(Value::Null)),
             );
-            let _ = entry.insert("caller".into(), caller_json(caller));
-            let _ = entry.insert("idempotencyKey".into(), Value::Null);
-            let _ = entry.insert("consent".into(), Value::Null);
+            put("caller", cbor(&caller_json(caller)));
+            put("idempotencyKey", Cbor::Null);
+            put("consent", Cbor::Null);
         }
         EntryOf::Tick {
             timer,
             scheduled_ms,
             previous_ms,
         } => {
-            let _ = entry.insert("op".into(), json!("componentTick"));
-            let _ = entry.insert("timer".into(), json!(timer));
-            let _ = entry.insert("scheduledMs".into(), json!(scheduled_ms));
-            let _ = entry.insert("previousMs".into(), json!(previous_ms));
+            put("op", text("componentTick"));
+            put("timer", text(timer));
+            put("scheduledMs", int(scheduled_ms));
+            put("previousMs", previous_ms.map_or(Cbor::Null, int));
         }
         EntryOf::Init { bundle } => {
             // `componentInit`'s fields are not renamed: snake case.
-            let _ = entry.insert("op".into(), json!("componentInit"));
-            let _ = entry.insert("bundle".into(), json!(bundle));
-            let _ = entry.insert("compute_bundle".into(), Value::Null);
-            let _ = entry.insert("ts_ms".into(), json!(ids.ts_ms));
-            let _ = entry.insert("base_index".into(), json!(ids.base_index));
-            let _ = entry.insert("id_term".into(), json!(ids.id_term));
-            let _ = entry.insert("id_seq".into(), json!(ids.id_seq));
-            let _ = entry.insert("outcome".into(), outcome_json(out));
-            return serde_json::to_vec(&Value::Object(entry)).map_or(usize::MAX, |v| v.len());
+            put("op", text("componentInit"));
+            put("bundle", text(bundle));
+            put("compute_bundle", Cbor::Null);
+            put("ts_ms", int(ids.ts_ms));
+            put("base_index", int(ids.base_index));
+            put("id_term", int(ids.id_term));
+            put("id_seq", int(ids.id_seq));
+            put("outcome", outcome_cbor(out));
+            return encoded_len(entry);
         }
     }
-    let _ = entry.insert("tsMs".into(), json!(ids.ts_ms));
-    let _ = entry.insert("baseIndex".into(), json!(ids.base_index));
-    let _ = entry.insert("idTerm".into(), json!(ids.id_term));
-    let _ = entry.insert("idSeq".into(), json!(ids.id_seq));
-    let _ = entry.insert("outcome".into(), outcome_json(out));
-    serde_json::to_vec(&Value::Object(entry)).map_or(usize::MAX, |v| v.len())
+    put("tsMs", int(ids.ts_ms));
+    put("baseIndex", int(ids.base_index));
+    put("idTerm", int(ids.id_term));
+    put("idSeq", int(ids.id_seq));
+    put("outcome", outcome_cbor(out));
+    encoded_len(entry)
+}
+
+/// The length of an entry: its format byte, then the map.
+fn encoded_len(entry: Vec<(Cbor, Cbor)>) -> usize {
+    calimero_cbor::to_vec_in_order(&Cbor::Map(entry)).map_or(usize::MAX, |v| 1 + v.len())
+}
+
+fn text(s: &str) -> Cbor {
+    Cbor::Text(s.to_owned())
+}
+
+fn int(n: impl Into<i128>) -> Cbor {
+    Cbor::Integer(n.into())
+}
+
+/// A JSON value as CBOR writes it: numbers as integers where they are, objects as maps.
+fn cbor(v: &Value) -> Cbor {
+    match v {
+        Value::Null => Cbor::Null,
+        Value::Bool(b) => Cbor::Bool(*b),
+        Value::Number(n) => match (n.as_u64(), n.as_i64()) {
+            (Some(u), _) => int(u),
+            (_, Some(i)) => int(i),
+            _ => Cbor::Float(n.as_f64().unwrap_or_default()),
+        },
+        Value::String(s) => Cbor::Text(s.clone()),
+        Value::Array(items) => Cbor::Array(items.iter().map(cbor).collect()),
+        Value::Object(o) => Cbor::Map(o.iter().map(|(k, v)| (text(k), cbor(v))).collect()),
+    }
+}
+
+/// A list of `(name, value)` pairs, as `Vec<(String, String)>` encodes: arrays of two.
+fn pairs(p: &[(String, String)]) -> Cbor {
+    Cbor::Array(
+        p.iter()
+            .map(|(a, b)| Cbor::Array(vec![text(a), text(b)]))
+            .collect(),
+    )
 }
 
 fn caller_json(caller: &Caller) -> Value {
@@ -143,31 +183,31 @@ fn json_or_null(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).unwrap_or(Value::Null)
 }
 
-fn http_json(x: &HttpExchange) -> Value {
-    let mut record = Map::new();
-    let _ = record.insert("method".into(), json!(x.request.method));
-    let _ = record.insert("url".into(), json!(x.request.url));
-    let _ = record.insert("headers".into(), json!(x.request.headers));
-    let _ = record.insert("body".into(), json!(STANDARD.encode(&x.request.body)));
-    let _ = record.insert("bodyLen".into(), json!(x.request_body_len));
+fn http_cbor(x: &HttpExchange) -> Cbor {
+    let mut record = vec![
+        (text("method"), text(&x.request.method)),
+        (text("url"), text(&x.request.url)),
+        (text("headers"), pairs(&x.request.headers)),
+        (text("body"), Cbor::Bytes(x.request.body.clone())),
+        (text("bodyLen"), int(x.request_body_len as u64)),
+    ];
     let (headers, body) = match &x.response {
         Ok(r) => {
-            let _ = record.insert("status".into(), json!(r.status));
-            (json!(r.headers), STANDARD.encode(&r.body))
+            record.push((text("status"), int(r.status)));
+            (pairs(&r.headers), r.body.clone())
         }
         Err(e) => {
-            let _ = record.insert("error".into(), json!(e));
-            (json!([]), String::new())
+            record.push((text("error"), text(e)));
+            (Cbor::Array(Vec::new()), Vec::new())
         }
     };
-    let _ = record.insert("responseHeaders".into(), headers);
-    let _ = record.insert("responseBody".into(), json!(body));
-    let _ = record.insert("responseBodyLen".into(), json!(x.response_body_len));
-    Value::Object(record)
+    record.push((text("responseHeaders"), headers));
+    record.push((text("responseBody"), Cbor::Bytes(body)));
+    record.push((text("responseBodyLen"), int(x.response_body_len as u64)));
+    Cbor::Map(record)
 }
 
-fn outcome_json(out: &Outcome) -> Value {
-    let mut o = Map::new();
+fn outcome_cbor(out: &Outcome) -> Cbor {
     let (status, error) = match &out.status {
         Status::Ok => ("ok", Value::Null),
         Status::AppError { code, message } => (
@@ -184,24 +224,29 @@ fn outcome_json(out: &Outcome) -> Value {
         ),
     };
     let ok = out.status == Status::Ok;
-    let _ = o.insert("status".into(), json!(status));
-    let _ = o.insert(
-        "result".into(),
-        if ok {
-            json_or_null(&out.result)
-        } else {
-            Value::Null
-        },
-    );
-    let _ = o.insert("error".into(), error);
-    let diff: Vec<Value> = if ok {
+    let mut o = vec![
+        (text("status"), text(status)),
+        (
+            text("result"),
+            if ok {
+                cbor(&json_or_null(&out.result))
+            } else {
+                Cbor::Null
+            },
+        ),
+        (text("error"), cbor(&error)),
+    ];
+    let diff: Vec<Cbor> = if ok {
         out.diff
             .iter()
             .map(|w| {
-                json!({
-                    "key": STANDARD.encode(&w.key),
-                    "value": w.value.as_ref().map(|v| STANDARD.encode(v)),
-                })
+                Cbor::Map(vec![
+                    (text("key"), Cbor::Bytes(w.key.clone())),
+                    (
+                        text("value"),
+                        w.value.clone().map_or(Cbor::Null, Cbor::Bytes),
+                    ),
+                ])
             })
             .collect()
     } else {
@@ -215,52 +260,58 @@ fn outcome_json(out: &Outcome) -> Value {
     } else {
         0
     };
-    let _ = o.insert("diff".into(), json!(diff));
-    let events: Vec<Value> = if ok {
+    o.push((text("diff"), Cbor::Array(diff)));
+    let events: Vec<Cbor> = if ok {
         out.events
             .iter()
             .map(|e| {
-                json!({
-                    "kind": e.name,
-                    "data": json_or_null(&e.data),
-                    "audience": audience_json(&e.audience),
-                })
+                Cbor::Map(vec![
+                    (text("kind"), text(&e.name)),
+                    (text("data"), cbor(&json_or_null(&e.data))),
+                    (text("audience"), cbor(&audience_json(&e.audience))),
+                ])
             })
             .collect()
     } else {
         Vec::new()
     };
     let n_events = events.len();
-    let _ = o.insert("events".into(), json!(events));
+    o.push((text("events"), Cbor::Array(events)));
     if ok && !out.xcalls.is_empty() {
-        let xcalls: Vec<Value> = out
+        let xcalls = out
             .xcalls
             .iter()
-            .map(|x| json!({ "app": x.app, "method": x.method, "args": json_or_null(&x.args) }))
+            .map(|x| {
+                cbor(&json!({ "app": x.app, "method": x.method, "args": json_or_null(&x.args) }))
+            })
             .collect();
-        let _ = o.insert("xcalls".into(), json!(xcalls));
+        o.push((text("xcalls"), Cbor::Array(xcalls)));
     }
     if ok && !out.actions.is_empty() {
-        let actions: Vec<Value> = out
+        let actions = out
             .actions
             .iter()
-            .map(|a| json!({ "id": a.id, "method": a.method, "args": json_or_null(&a.args) }))
+            .map(|a| {
+                cbor(&json!({ "id": a.id, "method": a.method, "args": json_or_null(&a.args) }))
+            })
             .collect();
-        let _ = o.insert("actions".into(), json!(actions));
+        o.push((text("actions"), Cbor::Array(actions)));
     }
     if !out.http.is_empty() {
-        let http: Vec<Value> = out.http.iter().map(http_json).collect();
-        let _ = o.insert("http".into(), json!(http));
+        o.push((
+            text("http"),
+            Cbor::Array(out.http.iter().map(http_cbor).collect()),
+        ));
     }
-    let _ = o.insert(
-        "usage".into(),
-        json!({
+    o.push((
+        text("usage"),
+        cbor(&json!({
             "fuel": out.usage.fuel,
             "wallMs": u64::try_from(out.usage.cpu.as_millis()).unwrap_or(u64::MAX),
             "writes": out.usage.writes,
             "bytesWritten": bytes_written,
             "events": n_events,
-        }),
-    );
-    Value::Object(o)
+        })),
+    ));
+    Cbor::Map(o)
 }

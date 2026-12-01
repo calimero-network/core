@@ -77,6 +77,27 @@ is a bug, and the CI checks below fail it.
 
 `crates/node/api-deprecations.toml` deprecates nothing now.
 
+**1.0.0-rc.40: the system group is sharded.** The control plane is a root group
+(the fleet, packages, accounts and their passkeys, the organization directory),
+one tenant group per organization (its members, teams, invites, apps and
+org-scoped governance) and four session groups (sessions, by session id), all
+on the system voters ([design note](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md)).
+The single-group path is gone: an earlier release's system log and snapshots hold
+every organization's state on one group, which this release does not split, and
+its nodes cannot apply the new groups' commands. A cluster on an earlier release
+is recreated on 1.0.0-rc.40, not rolled (`.github/upgrade-from`, mdma's
+`CUTOVERS`). Clients change nothing: routes and answers are as before, and a
+refresh token's new shape (`rt_s<shard>.…`) is opaque to them.
+
+**What is lost.** Nothing an earlier release stored is carried over: its system state
+(accounts and passkeys, organizations, their members, teams, invites and apps,
+sessions, approvals) and its apps' data stay on the old cluster. The store format is 3
+([Format versions](/protocol/storage/#format-versions)): a node does not start on an
+earlier release's data directory, and a cluster founded again from backups refuses a
+system backup an earlier release wrote (one that holds an organization no tenant group
+holds), rather than serve organizations whose every write would fail. People sign up
+again on the new cluster and apps are created there anew.
+
 **1.0.0-rc.37: a release's secrets are credential bindings (#5352).** A release's
 manifest binds each secret to one host, path prefixes there and one header or
 body field, and the node attaches it there ([Secrets](/protocol/secrets/)); an app no longer writes
@@ -160,7 +181,13 @@ one, in the same PR:
   `SNAPSHOT_FORMAT` too;
 - an app's log entry: raise `ENTRY_FORMAT`, keep decoding format 1 (no
   marker), and write the new format only once every replica of the group
-  reads it;
+  reads it. A field added to an entry is the exception when a `Feature`
+  gates it (`system::cluster_version::FEATURES`): no leader writes it below
+  the cluster version that brings it, which the system leader raises only once
+  every node reads it, so no replica meets it unread, and an entry without it
+  applies as before. That gate does what the format raise would (`keepQueue`,
+  `XcallKeepsQueue`; `baseDigest`, `PipelinedCalls`); a field no gate covers
+  raises the format;
 - a test opens data in the old shape: a data directory, a row or an entry
   written as the previous release wrote it (`crates/node/tests/it/upgrade_replay.rs`).
 

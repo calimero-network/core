@@ -145,13 +145,17 @@ on staging also `CALIMERO_ENVIRONMENT=staging`, which uses staging's directory,
 mirrors and image profiles):
 
 ```ts
+import { kv } from '@calimero-network/confidential-kv';
 import { Calimero } from '@calimero-network/mero-js';
 
-const kv = (await Calimero.fromEnv()).kv();
-await kv.set({ bucket: 'default', key: 'flags/beta', value: JSON.stringify({ enabled: true }) });
+const store = kv(await Calimero.fromEnv());
+await store.set({ bucket: 'default', key: 'flags/beta', value: JSON.stringify({ enabled: true }) });
 ```
 
-`kv()` is a `KvClient` generated from the store's ABI. Every variable is in the
+The KV client now ships as `@calimero-network/confidential-kv`.
+`Calimero.fromEnv().kv()` still works but is deprecated: it warns once per process and will be removed in a later release.
+
+The client is generated from the store's ABI. Every variable is in the
 [Confidential KV guide](https://calimero-network.github.io/core/clients/mero-js/guides/confidential-kv/).
 
 ## What the client checks

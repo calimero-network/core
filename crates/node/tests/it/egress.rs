@@ -8,7 +8,7 @@
 //! Builds the `apps/fixture-kv` component (see `harness/cluster.rs`).
 
 use calimero_client::types::OrgRole;
-use calimero_client::{Client, Request};
+use calimero_client::{Client, Passkey, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -17,12 +17,11 @@ use crate::component_cluster::{eventually, mpk_declaring};
 use crate::consent_page::{origin, Page};
 use crate::harness::{home_org, kv_wasm, signed_up, typed, wire, Cluster, ORIGIN};
 
-const PREFIX: &str = "https://echo.outbound.test/v1/";
-const PACKAGE: &str = "com.calimero.v2-kv";
+pub(crate) const PREFIX: &str = "https://echo.outbound.test/v1/";
+pub(crate) const PACKAGE: &str = "com.calimero.v2-kv";
 
-/// A cluster whose operator allows the echo host, and Alice's instance of a release that
-/// declares it, its key set, with the prefix approved by her organization.
-async fn approved_app() -> (Cluster, Client, SoftAuthenticator, String, String) {
+/// The operator's outbound service: the echo host allowed, and the fixture's secret bound to it.
+fn echo_service() -> Option<std::sync::Arc<calimero_outbound::OutboundService>> {
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
     let signer = calimero_bundle::derive_signer_id_did_key(publisher.verifying_key().as_bytes());
     let settings = calimero_outbound::OutboundSettings {
@@ -45,17 +44,32 @@ async fn approved_app() -> (Cluster, Client, SoftAuthenticator, String, String) 
         }),
         ..calimero_outbound::OutboundSettings::default()
     };
-    let service = calimero_outbound::OutboundService::from_settings(&settings).unwrap();
+    calimero_outbound::OutboundService::from_settings(&settings).unwrap()
+}
+
+/// A cluster whose operator allows the echo host, and Alice with a release of [`PACKAGE`]
+/// that declares it, installed for her organization.
+async fn outbound_cluster() -> (Cluster, Client, SoftAuthenticator) {
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let service = echo_service();
     let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
-    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let (alice, pk) = signed_up(&c, 0, "alice").await;
+    let org = home_org(&alice).await;
     let _ = alice
         .packages()
         .upload(
             mpk_declaring(PACKAGE, "0.1.0", &kv_wasm(), &publisher, &[PREFIX]),
-            None,
+            Some(&org),
         )
         .await
         .unwrap();
+    (c, alice, pk)
+}
+
+/// [`outbound_cluster`] with Alice's instance of the release, its key set, with the prefix
+/// approved by her organization.
+pub(crate) async fn approved_app() -> (Cluster, Client, SoftAuthenticator, String, String) {
+    let (c, alice, mut pk) = outbound_cluster().await;
     let org = home_org(&alice).await;
     let app = alice
         .apps()
@@ -80,6 +94,77 @@ async fn approved_app() -> (Cluster, Client, SoftAuthenticator, String, String) 
         .await
         .unwrap();
     (c, alice, pk, org, app)
+}
+
+/// Alice's instance of the fixture on `c`: from a release declaring `prefixes`, or from a
+/// bare bundle no release signed when that is `None`. Nothing is approved.
+async fn unapproved_app(c: &Cluster, prefixes: Option<&[&str]>) -> (Client, String) {
+    let (alice, _pk) = signed_up(c, 0, "alice").await;
+    let created = match prefixes {
+        Some(prefixes) => {
+            let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+            let org = home_org(&alice).await;
+            let _ = alice
+                .packages()
+                .upload(
+                    mpk_declaring(PACKAGE, "0.1.0", &kv_wasm(), &publisher, prefixes),
+                    Some(&org),
+                )
+                .await
+                .unwrap();
+            json!({ "name": "kv", "package": PACKAGE, "org": org })
+        }
+        None => {
+            let bundle = alice
+                .packages()
+                .bundle_put(kv_wasm())
+                .await
+                .map(|b| b.hash)
+                .unwrap();
+            json!({ "name": "kv", "bundle": bundle })
+        }
+    };
+    let app = alice.apps().create(typed(created)).await.map(wire).unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (alice, app)
+}
+
+/// What the app's action reads when its request is refused for want of a gate: the plain
+/// reason, not the host's error type around it.
+fn assert_plain_reason(refused: &str, reason: &str) {
+    assert!(refused.contains(reason), "{refused}");
+    assert!(!refused.contains("InternalError"), "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_is_told_when_the_operator_has_not_turned_outbound_on() {
+    let c = Cluster::start(3).await;
+    let (alice, app) = unapproved_app(&c, Some(&[PREFIX])).await;
+    let refused = enrich(&alice, &app, "acme").await.unwrap_err();
+    assert_plain_reason(
+        &refused,
+        "this node's operator has not turned on outbound requests",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_is_told_when_it_runs_no_signed_release() {
+    let service = echo_service();
+    let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
+    let (alice, app) = unapproved_app(&c, None).await;
+    let refused = enrich(&alice, &app, "acme").await.unwrap_err();
+    assert_plain_reason(&refused, "this app runs no signed release");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_is_told_when_its_release_declares_no_outbound_prefix() {
+    let service = echo_service();
+    let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
+    let (alice, app) = unapproved_app(&c, Some(&[])).await;
+    let refused = enrich(&alice, &app, "acme").await.unwrap_err();
+    assert_plain_reason(&refused, "its signed release declares no outbound prefix");
 }
 
 /// Run the app's `enrich` action for `key` (set to `value` first): `Ok` with what the echo
@@ -132,7 +217,7 @@ async fn enrich(cl: &Client, app: &str, key: &str) -> Result<String, String> {
     clippy::result_large_err,
     reason = "the client's own error, passed through for the test to read its code"
 )]
-async fn post(
+pub(crate) async fn post(
     cl: &Client,
     path: &str,
     body: Value,
@@ -143,6 +228,112 @@ async fn post(
         Some(pk) => cl.transport().confirmed(req, pk).await,
         None => cl.transport().json(req).await,
     }
+}
+
+/// A sign-in on node `i` with `pk` whose one passkey assertion also approves `then`: the
+/// session's answer, with what each follow-up answered.
+async fn sign_in_approving(
+    c: &Cluster,
+    i: usize,
+    pk: &mut SoftAuthenticator,
+    then: Value,
+) -> Value {
+    let client = c.client(i);
+    let begin = client
+        .transport()
+        .json(Request::new(Method::POST, "auth/passkey/login/begin").json(json!({ "then": then })))
+        .await
+        .unwrap();
+    assert_eq!(begin["options"]["userVerification"], "required", "{begin}");
+    let challenge =
+        calimero_identity::from_b64url(begin["options"]["challenge"].as_str().unwrap()).unwrap();
+    let assertion = pk.get(&challenge);
+    let finish = json!({ "challengeId": begin["challengeId"], "assertion": assertion });
+    client
+        .transport()
+        .json(Request::new(Method::POST, "auth/passkey/login/finish").json(finish))
+        .await
+        .unwrap()
+}
+
+/// One passkey prompt signs in and approves the host a release declares, in an existing
+/// organization or in one the sign-in makes; a member without MANAGE_APPLICATION gets the
+/// session and a refused approval.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn one_sign_in_prompt_approves_the_outbound_host() {
+    let (c, alice, mut pk) = outbound_cluster().await;
+    let org = home_org(&alice).await;
+    let approve = |mut item: Value| {
+        item["package"] = json!(PACKAGE);
+        item["prefixes"] = json!([PREFIX]);
+        json!([{ "approveOutbound": item }])
+    };
+
+    let s = sign_in_approving(&c, 1, &mut pk, approve(json!({ "org": org }))).await;
+    assert!(s["sessionToken"].is_string(), "{s}");
+    assert_eq!(
+        s["then"][0]["result"]["approval"]["prefixes"],
+        json!([PREFIX]),
+        "{s}"
+    );
+    let o = get(&alice, &format!("orgs/{org}")).await;
+    assert!(
+        !o["outboundApprovals"].as_object().unwrap().is_empty(),
+        "{o}"
+    );
+
+    let s = sign_in_approving(&c, 2, &mut pk, approve(json!({ "newOrg": "acme-tools" }))).await;
+    let made = s["then"][0]["org"].as_str().unwrap().to_owned();
+    assert_eq!(
+        s["then"][0]["result"]["approval"]["prefixes"],
+        json!([PREFIX]),
+        "{s}"
+    );
+    let o = get(&alice, &format!("orgs/{made}")).await;
+    assert_eq!(o["name"], "acme-tools", "{o}");
+    assert!(
+        !o["outboundApprovals"].as_object().unwrap().is_empty(),
+        "{o}"
+    );
+
+    let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
+    let bob_id = wire(bob.auth().me().await.unwrap())["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = alice
+        .orgs()
+        .set_member(&org, &bob_id, OrgRole::Member, Some(&mut pk))
+        .await
+        .unwrap();
+    let s = sign_in_approving(&c, 0, &mut bob_pk, approve(json!({ "org": org }))).await;
+    assert!(s["sessionToken"].is_string(), "{s}");
+    assert!(
+        s["then"][0]["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("MANAGE_APPLICATION")),
+        "{s}"
+    );
+}
+
+/// Begin answers a challenge for a package the node does not have, as for one it has, so an
+/// unauthenticated caller learns nothing of what is installed; the follow-up is refused after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_sign_in_judges_its_package_only_once_signed_in() {
+    let (c, alice, mut pk) = outbound_cluster().await;
+    let org = home_org(&alice).await;
+    let then = json!([{ "approveOutbound": {
+        "org": org, "package": "com.calimero.not-installed", "prefixes": [PREFIX],
+    } }]);
+
+    let s = sign_in_approving(&c, 0, &mut pk, then).await;
+    assert!(s["sessionToken"].is_string(), "{s}");
+    assert_eq!(s["then"][0]["error"]["status"], 404, "{s}");
+    let o = get(&alice, &format!("orgs/{org}")).await;
+    assert!(
+        o["outboundApprovals"].as_object().unwrap().is_empty(),
+        "{o}"
+    );
 }
 
 async fn get(cl: &Client, path: &str) -> Value {
@@ -198,10 +389,7 @@ async fn egress_off_refuses_an_approved_host_whatever_the_approval() {
 
     // The same approved request is refused now, on every replica the action may run on.
     let refused = enrich(&alice, &app, "beta").await.unwrap_err();
-    assert!(
-        refused.contains("EgressOff: its organization turned egress off"),
-        "{refused}"
-    );
+    assert_plain_reason(&refused, "EgressOff: its organization turned egress off");
 
     // The approval is still recorded, and stays overridden; a new one is refused.
     let o = get(&alice, &format!("orgs/{org}")).await;
@@ -267,10 +455,7 @@ async fn an_instances_egress_is_turned_off_and_back_on_only_on_the_page() {
         (Some(app.as_str()), &json!(false))
     );
     let refused = enrich(&alice, &app, "acme").await.unwrap_err();
-    assert!(
-        refused.contains("EgressOff: the instance turned egress off"),
-        "{refused}"
-    );
+    assert_plain_reason(&refused, "EgressOff: the instance turned egress off");
     let card = get(&alice, &format!("apps/{app}/egress")).await;
     assert_eq!(
         (&card["egress"], &card["offBy"]),

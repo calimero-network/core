@@ -46,7 +46,7 @@ release that holds that K_r opens it.
 Each node's snapshot frames and backups, and the node rows that mark its store,
 are sealed under one 32-byte **cluster key**, K_c, which the node keeps on disk
 wrapped under its **storage key**, K_r, from mero-kms. Its Raft entries, votes,
-state rows and blobs are kept as they are (store format 2) on the data disk the TD
+state rows and blobs are kept as they are (store formats 2 and 3) on the data disk the TD
 encrypts with a key from mero-kms: `merod kms disk-key` fetches it for the image's
 boot script under the same signed release policy, and the boot script opens the
 LUKS2 volume (`aes-xts-plain64`, `hmac-sha256` integrity) inside the TD. A node

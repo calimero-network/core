@@ -64,6 +64,7 @@ fn mpk_using(
         frontend: (!frontend.is_empty()).then(|| calimero_bundle::BundleFrontend {
             entry: frontend[0].0.to_owned(),
             files: frontend.iter().map(|(p, b)| artifact(p, b)).collect(),
+            connect: Vec::new(),
         }),
         frontend_aliases: Vec::new(),
         upgrades: None,
@@ -132,24 +133,7 @@ async fn account_of(client: &Client) -> String {
 /// Append `cmd` to the system log as the system leader's own code would,
 /// and read what `apply` answered: a command no API checked first.
 async fn append(c: &Cluster, cmd: &Value) -> Result<Value, String> {
-    for _ in 0..100 {
-        let leader = c
-            .nodes
-            .iter()
-            .flatten()
-            .find(|r| r.node.system.status().is_leader);
-        if let Some(r) = leader {
-            let (_index, out) = r
-                .node
-                .system
-                .write(serde_json::to_vec(cmd).unwrap())
-                .await
-                .unwrap();
-            return calimero_node::system::output(&out).map_err(|e| e.to_string());
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("no system leader");
+    crate::harness::append_routed(c, cmd).await
 }
 
 /// `pk`'s holder's consent to `method` on `subject` with `args`, as the log
@@ -1303,6 +1287,14 @@ async fn each_deployment_serves_its_frontend_on_its_own_host() {
         )
         .await
         .unwrap();
+    // Its passkey is the deployment's: another deployment's host of the same package, or the
+    // package's own host, refuses it.
+    for host in [&beta_host, &package_host] {
+        let mut there =
+            SoftAuthenticator::with_key(&again_pk, "localhost", &format!("http://{host}:{port}"));
+        let e = c.client(0).sign_in(&mut there).await.unwrap_err();
+        assert_eq!(crate::package_origins::status(&e), 401, "{host}: {e}");
+    }
     // CORS admits the deployment's host as an origin.
     let pre = reqwest::Client::new()
         .request(reqwest::Method::OPTIONS, format!("{}/health", c.urls[0]))
@@ -1317,6 +1309,29 @@ async fn each_deployment_serves_its_frontend_on_its_own_host() {
             .map(|v| v.to_str().unwrap().to_owned()),
         Some(origin.clone())
     );
+
+    // A passkey made on beta's host is beta's while beta serves that package: beta serving
+    // another package is another site.
+    let beta_origin = format!("http://{beta_host}:{port}");
+    let mut erin_pk = SoftAuthenticator::new("localhost", &beta_origin);
+    let _s = c.client(2).sign_up(&mut erin_pk, "erin").await.unwrap();
+    let _ok = alice
+        .deployments()
+        .withdraw(&beta, "site", Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let _ok = offer(
+        &alice,
+        &mut alice_pk,
+        &beta,
+        "other",
+        "com.test.other",
+        "1.0.0",
+    )
+    .await
+    .unwrap();
+    let e = c.client(0).sign_in(&mut erin_pk).await.unwrap_err();
+    assert_eq!(crate::package_origins::status(&e), 401, "{e}");
 }
 
 /// Every redirect a frontend host answers keeps the request's query: an

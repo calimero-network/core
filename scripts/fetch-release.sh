@@ -30,7 +30,7 @@ DL=$(mktemp -d)
 trap 'rm -rf "$DL"' EXIT
 
 fetch() {
-  if ! curl -fsSL --retry 3 --retry-delay 5 -o "$DL/$1" "$BASE/$1"; then
+  if ! curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$DL/$1" "$BASE/$1"; then
     echo "::error::fetch-release: release $TAG exists but $1 could not be downloaded from $BASE/$1." \
       "The release workflow (release.yml) publishes it; re-run that workflow for $TAG, or fix the asset." >&2
     exit 1

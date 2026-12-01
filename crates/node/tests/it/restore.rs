@@ -588,3 +588,82 @@ async fn a_cluster_that_lost_its_system_majority_is_founded_again_from_a_survivo
     let new = found_again(&name, store.path()).await;
     alice_and_her_app_come_back(&new, &alice, &kv, &[("a", "1"), ("b", "2")]).await;
 }
+
+/// A cluster founded again from its backups keeps what only an organization's
+/// tenant group held and the sessions as they stood: an invite made before the
+/// backup is redeemed after it, and a refresh token already exchanged before the
+/// backup, presented again after it, is a reused copy that ends its session
+/// ([design note](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md),
+/// "snapshots, backup, recovery").
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_cluster_founded_again_keeps_invites_and_ends_a_reused_session() {
+    let mut old = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&old, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let token = alice
+        .orgs()
+        .invite_create(&org, typed(json!({ "role": "member" })), Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Alice's first refresh token is exchanged before the backup.
+    let first = alice.session().await.unwrap();
+    let _second = alice.refresh().await.unwrap();
+    let store = tempfile::tempdir().unwrap();
+    for i in 0..3 {
+        let _n = old.nodes[i].as_ref().unwrap().node.backup().await.unwrap();
+        collect(&backup_dir(&old, i), store.path());
+    }
+    let name = old.name.clone();
+    for i in 0..3 {
+        old.stop(i).await;
+    }
+
+    let new = found_again(&name, store.path()).await;
+    // The invite comes back with the tenant group, and is redeemed.
+    let mut redeemed = None;
+    for _ in 0..100 {
+        let bob = new.client(1);
+        let mut bob_pk =
+            calimero_identity::testing::SoftAuthenticator::new("localhost", harness::ORIGIN);
+        match bob.sign_up_invited(&mut bob_pk, "bob", Some(&token)).await {
+            Ok(_) => {
+                redeemed = Some(bob);
+                break;
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+    let bob = redeemed.expect("bob signs up with the invite made before the backup");
+    assert!(
+        bob.sole_org().await.is_ok_and(|o| o == org),
+        "bob joined Acme"
+    );
+
+    // The exchanged token, presented again: a reuse, which ends the session.
+    let thief = new.client(0);
+    thief.use_session(first).await;
+    let reused = thief
+        .refresh()
+        .await
+        .expect_err("an exchanged token is refused");
+    assert!(reused.to_string().starts_with("401"), "{reused}");
+    let owner = new.client(2);
+    owner.use_session(alice.session().await.unwrap()).await;
+    let ended = owner
+        .refresh()
+        .await
+        .expect_err("the reused token's session ended");
+    assert!(ended.to_string().starts_with("401"), "{ended}");
+}

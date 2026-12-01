@@ -122,7 +122,7 @@ impl Node {
         peer: &JobPeer,
         blobs: &Blobs,
     ) -> eyre::Result<Assignment> {
-        let file_key = crate::backup::file_key(&self.cluster_key, &app.app_id);
+        let file_key = Zeroizing::new(crate::backup::file_key(&self.cluster_key, &app.app_id));
         let wrap = |kind, index| JobWrap {
             app_id: &app.app_id,
             run_id: &rec.run,
@@ -137,7 +137,10 @@ impl Node {
                 .and_then(|id| blobs.get(&id))
                 .and_then(|record| record.file.as_ref())
                 .ok_or_else(|| eyre::eyre!("input {} is no longer a file", input.id))?;
-            let data_key = unwrap_key(&file_key, &app.app_id, &seal.wrapped_key.0)?;
+            let opening = self
+                .wrap_key_of(&app.app_id, seal)
+                .ok_or_else(|| eyre::eyre!("input {} is lost: its run key is gone", input.id))?;
+            let data_key = unwrap_key(&opening, &app.app_id, &seal.wrapped_key.0)?;
             let index = u32::try_from(i)?;
             inputs.push(RunInput {
                 id: input.id.clone(),
@@ -188,7 +191,10 @@ impl Node {
 
 impl Drive<'_> {
     fn token(&self, attempt: u32) -> String {
-        let file_key = crate::backup::file_key(&self.node.cluster_key, &self.app.app_id);
+        let file_key = Zeroizing::new(crate::backup::file_key(
+            &self.node.cluster_key,
+            &self.app.app_id,
+        ));
         hex::encode(run_token(&file_key, &self.rec.run, attempt))
     }
 

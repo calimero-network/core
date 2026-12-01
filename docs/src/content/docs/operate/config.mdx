@@ -173,6 +173,11 @@ follow-up or timer, never a view or migration); and the URL is `https` on port
 443 to a name that resolves only to public addresses. Secrets are filled in by
 the node and redacted from the answer the app sees.
 
+`GET /ops/status` reports the table as `outbound: { enabled, anyHost, hosts }`:
+whether it is on, whether `hosts` holds `"*"`, and how many names it lists.
+It never names a host or a secret.
+A node started without `[outbound]` reports `enabled: false`, so an operator can see apps that declare outbound prefixes will be refused.
+
 <Aside type="note">
   An `[outbound.testing]` table exists only in builds with the
   `outbound-testing` feature (the test build the cluster tests and scenarios run). A release `merod` refuses it

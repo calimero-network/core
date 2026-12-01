@@ -53,6 +53,7 @@ node refuses its bundles and answers `410 UNSUPPORTED_ENGINE` for an app it left
 ## Shared types
 
 - [primitives](primitives/AGENTS.md) (`calimero-primitives`) - ids, hashes, the outbound and search wire types.
+- [cbor](cbor/AGENTS.md) (`calimero-cbor`) - the one CBOR codec: deterministic encoding of stored values (the SDK in every app, the host, the search index), a decoder, `Value` and `Tagged`.
 
 ## Build and development
 

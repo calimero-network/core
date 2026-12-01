@@ -943,7 +943,8 @@ impl Drive<'_> {
     async fn place(&self, watch: &mut Watch) {
         let refused = FinalPlan::failed(self.rec, FailedReason::Refused);
         // Only a run recorded before compute components existed lacks one.
-        if self.rec.compute_bundle.is_none() || self.component_is_gone().await {
+        let lost = self.g.read_local(|m, _| m.inputs_lost(self.rec));
+        if lost || self.rec.compute_bundle.is_none() || self.component_is_gone().await {
             self.end(&refused, watch).await;
             return;
         }
@@ -1538,6 +1539,7 @@ impl Drive<'_> {
                                     compute: None,
                                 },
                                 RunExtras {
+                                    ahead: None,
                                     runs: Some(runs),
                                     compute_component,
                                     ..RunExtras::default()
@@ -1548,6 +1550,7 @@ impl Drive<'_> {
                                 outcome: Outcome::default(),
                                 blobs: Vec::new(),
                                 _pending: None,
+                                read_set: None,
                             }
                         } else {
                             Ran {
@@ -1557,6 +1560,7 @@ impl Drive<'_> {
                                 ),
                                 blobs: Vec::new(),
                                 _pending: None,
+                                read_set: None,
                             }
                         };
                         let entry = FinalEntry {
@@ -1784,6 +1788,7 @@ mod tests {
             sha256: calimero_log::Bytes(vec![1; 32]),
             wrapped_key: calimero_log::Bytes(vec![2; 8]),
             segments: vec!["cd".repeat(32)],
+            scope: None,
         }];
         let mut old = Watch::new(1, 1);
         old.staged = Some(marks.clone());
