@@ -606,7 +606,7 @@ fn mpk_build(
     tar.into_inner().unwrap().finish().unwrap()
 }
 
-/// Uploads in-memory bytes as a sealed file, through the client's session-or-single upload.
+/// Uploads in-memory bytes as a file, through the client's session-or-single upload.
 pub trait UploadBytes {
     fn upload_bytes(
         &self,

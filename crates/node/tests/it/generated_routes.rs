@@ -6,7 +6,7 @@
 use crate::common;
 
 use calimero_client::types::{AppCreateRequest, OpsQuotasSetRequest, TeamJoin};
-use common::{component, operator_sign, signed_up, Cluster};
+use common::{component, operator_sign, signed_up, wire, Cluster};
 use serde_json::json;
 
 /// `x-calimero-step-up`: without a passkey the node's `412` is the answer and nothing
@@ -116,15 +116,17 @@ async fn raw_bodies_go_up_and_come_back_as_bytes() {
     assert_eq!(viewed.result, json!("v"));
     assert!(viewed.index >= called.index);
 
-    let blob = alice
+    let file = alice
         .apps()
-        .blob_upload(&app, b"hello".to_vec(), None)
+        .files_upload(&app, b"hello".to_vec())
         .await
+        .map(wire)
         .unwrap();
-    assert_eq!(blob.size, 5);
+    assert_eq!(file["size"], json!(5));
+    let id = file["id"].as_str().unwrap();
     let back = alice
         .apps()
-        .blob_download(&app, &blob.id, None)
+        .exports_segment(&app, id, "0", None)
         .await
         .unwrap();
     assert_eq!(back, b"hello");

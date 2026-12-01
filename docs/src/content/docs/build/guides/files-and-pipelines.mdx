@@ -28,18 +28,20 @@ The example is a word counter.
 The Rust code builds for both components, and the pipeline passes
 `calimero_pipeline::compile` and `check` against the app's compute methods.
 
-## Files or blobs
+## Files
 
-| | Plain blob | File |
-| --- | --- | --- |
-| Uploaded with | `POST /apps/{app}/blobs` (`meroctl blob upload`) | `POST /apps/{app}/files`, or an upload session for a large one (`meroctl file upload`) |
-| Who may upload | a signed-in account the app's access admits | the app's owner and its organization's members |
-| Size | 47 MiB | 2 GiB per file, uploaded in 16 MiB parts |
-| App code reads the bytes | no (`BlobRef::info` only) | only inside a compute run (`files::open`) |
-| Leaves the cluster | `GET .../blobs/{id}` with a session or a grant | only through an export, over the requester's attested sealed channel, or as a published compute output |
+Files are an app's only bytes:
 
-For blobs, and `grant` links, see [Files and blobs](/build/guides/blobs/).
-The rest of this page is about files.
+| | File |
+| --- | --- |
+| Uploaded with | `POST /apps/{app}/files`, or an upload session for a large one (`meroctl file upload`) |
+| Who may upload | the app's owner and its organization's members |
+| Size | 2 GiB per file, uploaded in 16 MiB parts |
+| App code reads the bytes | only inside a compute run (`files::open`) |
+| Leaves the cluster | only through an export, over the requester's attested sealed channel, an export grant, or a public file a person approved |
+
+Keeping a file by `BlobRef` and letting one out are in [Files](/build/guides/blobs/).
+The rest of this page is about pipelines over files.
 
 ## Keep a member's file
 

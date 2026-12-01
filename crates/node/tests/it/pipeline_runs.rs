@@ -895,7 +895,7 @@ async fn a_pipeline_key_calls_only_the_methods_it_also_names() {
 }
 
 /// `__blob` on a pipeline key uploads, and reads only the files its pipelines' runs took in or
-/// made: not another run's files, nor a file someone else uploaded, and it deletes none.
+/// made: not another run's files, nor a file someone else uploaded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_pipeline_key_with_blob_reaches_only_its_pipelines_files() {
     let mut rig = Rig::start(&[JOB_A]).await;
@@ -942,22 +942,6 @@ async fn a_pipeline_key_with_blob_reaches_only_its_pipelines_files() {
         assert_eq!(refused(e).0, 404, "info of {file}");
         let e = key.export_file(&rig.app, file).await;
         assert_eq!(refused(e).0, 404, "export of {file}");
-        let e = key.apps().blob_info(&rig.app, file).await;
-        assert_eq!(refused(e).0, 404, "blob info of {file}");
-        let e = key.apps().blob_download(&rig.app, file, None).await;
-        assert_eq!(refused(e).0, 404, "download of {file}");
-    }
-    let blobs: Value = wire(key.apps().blob_list(&rig.app).await.unwrap());
-    let blobs = blobs["blobs"].as_array().unwrap();
-    assert!(blobs
-        .iter()
-        .all(|b| !other.contains(&b["id"].as_str().unwrap().to_owned())));
-
-    for file in made.iter().chain(&other).chain([&mine, &theirs]) {
-        let e = key.apps().blob_delete(&rig.app, file).await;
-        assert_eq!(refused(e).0, 403, "a pipeline key deletes {file}");
-        let e = key.apps().blob_revoke(&rig.app, file).await;
-        assert_eq!(refused(e).0, 403, "a pipeline key revokes {file}");
     }
     key.apps().file_info(&rig.app, &mine).await.unwrap();
 }

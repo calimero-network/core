@@ -420,13 +420,15 @@ mod segment_tests {
         let e = segments_of_row(&row).unwrap_err().to_string();
         assert!(e.contains("does not read"), "{e}");
 
+        // A record with no file (a plain blob of a release before files were the only bytes)
+        // is not read either.
         let plain = serde_json::json!({ "size": 1, "mime": "", "refs": 0, "idleSinceMs": 0 });
         let row = calimero_log::PortableRow::Hidden {
             tag: rows::CBLOB,
             key: vec![1; 32],
             value: serde_json::to_vec(&plain).unwrap(),
         };
-        assert_eq!(segments_of_row(&row).unwrap(), Vec::<String>::new());
+        assert!(segments_of_row(&row).is_err());
     }
 
     /// A segment sealed for the recovery disk opens only as that segment of that app: another

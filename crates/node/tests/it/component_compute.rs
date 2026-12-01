@@ -78,19 +78,13 @@ async fn a_call_starts_a_queued_run_and_an_identical_call_answers_the_same_one()
     let r = releases();
     let (c, alice, _pk) = cluster_with_releases(&r).await;
     let app = create(&alice, "1.0.0").await;
-    // A plain blob is not an input: only the app's sealed files are.
-    let plain = alice
-        .apps()
-        .blob_upload(&app, vec![7u8; 5000], None)
-        .await
-        .map(wire)
-        .unwrap();
+    // An id the app does not hold is not an input: only the app's files are.
     let refused = alice
         .apps()
         .call(
             &app,
             "startDigest",
-            Some(json!({ "inputs": [plain["id"]] })),
+            Some(json!({ "inputs": ["11".repeat(32)] })),
             None,
             None,
         )

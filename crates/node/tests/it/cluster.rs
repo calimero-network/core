@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::common::UploadBytes as _;
 use calimero_client::types::{AppCreateRequest, OrgRole, TeamJoin, ViewsRequestConsistency};
 use calimero_client::{Client, Error, Policy, Request};
 use calimero_identity::testing::SoftAuthenticator;
@@ -673,24 +674,6 @@ async fn eventually(
     .await
 }
 
-/// A blob reaches the other nodes base64-encoded inside a sealed request
-/// capped at 64 MiB, so the node refuses one too large to spread (413) before
-/// keeping any of it, instead of storing it and failing to reach a majority.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_blob_too_large_to_reach_the_other_nodes_is_refused_up_front() {
-    let c = Cluster::start(3).await;
-    let (alice, _a) = signed_up(&c, 0, "alice").await;
-    let (files, _) = deploy(&alice, "files", kv_wasm(), json!({})).await;
-    let e = alice
-        .apps()
-        .blob_upload(&files, vec![7u8; 48 * 1024 * 1024], None)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("TOO_LARGE"), "{e}");
-    let listed = alice.apps().blob_list(&files).await.map(wire).unwrap();
-    assert_eq!(listed["blobs"], json!([]), "{listed}");
-}
-
 /// An upload past the sealed channel's own cap is answered `413 TOO_LARGE`
 /// naming the cap, not dropped mid-upload: merobox's 100 and 250 MiB blob
 /// sweep saw the connection closed with no answer.
@@ -703,7 +686,7 @@ async fn an_upload_past_the_sealed_cap_is_answered_413() {
     for size in [cap + 1, 100 << 20] {
         let e = alice
             .apps()
-            .blob_upload(&files, vec![7u8; size], None)
+            .files_upload(&files, vec![7u8; size])
             .await
             .unwrap_err();
         let Error::Api {
@@ -716,8 +699,8 @@ async fn an_upload_past_the_sealed_cap_is_answered_413() {
         assert!(message.contains("64 MiB"), "{e}");
     }
     // The session still works after a refusal.
-    let listed = alice.apps().blob_list(&files).await.map(wire).unwrap();
-    assert_eq!(listed["blobs"], json!([]), "{listed}");
+    let listed = alice.apps().files_list(&files).await.map(wire).unwrap();
+    assert_eq!(listed["files"], json!([]), "{listed}");
 }
 
 async fn set(cl: &Client, app: &str, v: &str) -> Result<(), Box<calimero_client::Error>> {
@@ -2247,17 +2230,15 @@ async fn the_nodes_own_commands_cannot_be_called_as_methods() {
         "the bundle is unchanged"
     );
 
-    // Alice's private blob, and bob's own app.
+    // Alice's private file, and bob's own app.
     let (private, _) = deploy(&alice, "private", kv.clone(), json!({})).await;
     let up = alice
-        .apps()
-        .blob_upload(&private, b"alice's".to_vec(), None)
+        .upload_bytes(&private, b"alice's".to_vec())
         .await
-        .map(wire)
         .unwrap();
     let id = up["id"].as_str().unwrap().to_owned();
     let (mine, _) = deploy(&bob, "mine", kv.clone(), json!({})).await;
-    for method in ["__blob", "__blob_forget", "__blob_revoke"] {
+    for method in ["__file_public", "__file_private", "__file_grants"] {
         let r = bob
             .apps()
             .call(
@@ -2271,8 +2252,8 @@ async fn the_nodes_own_commands_cannot_be_called_as_methods() {
         assert!(r.is_err(), "{method} through /intents: {r:?}");
     }
     assert!(
-        bob.apps().blob_download(&mine, &id, None).await.is_err(),
-        "bob cannot read alice's blob through his app"
+        bob.export_file(&mine, &id).await.is_err(),
+        "bob cannot read alice's file through his app"
     );
     assert!(
         bob.apps()
@@ -2829,10 +2810,9 @@ async fn org_metadata_labels_and_deletion_work_like_v1() {
 /// usage. A deleted blob is the app's no longer; its bytes leave every node
 /// once no other app holds the same content, and never while one does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn blobs_list_and_delete_and_storage_is_inspectable() {
+async fn files_list_and_storage_is_inspectable() {
     let c = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (bob, _bpk) = signed_up(&c, 1, "bob").await;
     let (a1, _) = deploy(
         &alice,
         "one",
@@ -2840,37 +2820,15 @@ async fn blobs_list_and_delete_and_storage_is_inspectable() {
         json!({ "grants": [{ "kind": "anyone" }] }),
     )
     .await;
-    let (a2, _) = deploy(&alice, "two", kv_wasm(), json!({})).await;
     let bytes = b"the same picture".to_vec();
-    let up = alice
-        .apps()
-        .blob_upload(&a1, bytes.clone(), None)
-        .await
-        .map(wire)
-        .unwrap();
+    let up = alice.upload_bytes(&a1, bytes.clone()).await.unwrap();
     let id = up["id"].as_str().unwrap().to_owned();
-    let _ = alice
-        .apps()
-        .blob_upload(&a2, bytes.clone(), None)
-        .await
-        .unwrap();
-    let other = alice
-        .apps()
-        .blob_upload(&a1, b"another".to_vec(), None)
-        .await
-        .map(wire)
-        .unwrap();
+    let _other = alice.upload_bytes(&a1, b"another".to_vec()).await.unwrap();
 
-    let listed = alice.apps().blob_list(&a1).await.map(wire).unwrap();
-    assert_eq!(listed["blobs"].as_array().unwrap().len(), 2, "{listed}");
-    let info = alice.apps().blob_info(&a1, &id).await.map(wire).unwrap();
+    let listed = alice.apps().files_list(&a1).await.map(wire).unwrap();
+    assert_eq!(listed["files"].as_array().unwrap().len(), 2, "{listed}");
+    let info = alice.apps().file_info(&a1, &id).await.map(wire).unwrap();
     assert_eq!(info["size"], json!(bytes.len()));
-    // The base58 id apps print works too.
-    let b58 = up["blobId"].as_str().unwrap();
-    assert_eq!(
-        alice.apps().blob_info(&a1, b58).await.map(wire).unwrap()["id"],
-        json!(id)
-    );
 
     let _ = alice
         .apps()
@@ -2890,41 +2848,8 @@ async fn blobs_list_and_delete_and_storage_is_inspectable() {
     let abi = alice.apps().abi(&a1).await.map(wire).unwrap();
     assert!(abi.get("bundle").is_some(), "{abi}");
     let usage = alice.auth().usage().await.map(wire).unwrap();
-    assert_eq!(usage["apps"], json!(2), "{usage}");
+    assert_eq!(usage["apps"], json!(1), "{usage}");
     assert!(usage["quotas"]["maxAppsPerAccount"].as_u64().is_some());
-
-    // Only the owner (or an org admin) deletes; a caller of a public app cannot.
-    assert!(bob.apps().blob_delete(&a1, &id).await.is_err());
-    let _ = alice.apps().blob_delete(&a1, &id).await.unwrap();
-    assert!(alice.apps().blob_info(&a1, &id).await.is_err());
-    assert!(alice.apps().blob_download(&a1, &id, None).await.is_err());
-    // The other app holds the same bytes: they stay everywhere they were.
-    assert_eq!(
-        alice.apps().blob_download(&a2, &id, None).await.unwrap(),
-        bytes
-    );
-    let held_somewhere = |c: &Cluster| {
-        c.nodes
-            .iter()
-            .flatten()
-            .filter(|r| r.node.engine.get_blob(&id).unwrap().is_some())
-            .count()
-    };
-    assert!(held_somewhere(&c) >= 2, "a majority kept the shared bytes");
-
-    // Once the last app lets it go, no node keeps the bytes.
-    let _ = alice.apps().blob_delete(&a2, &id).await.map(wire).unwrap();
-    assert_eq!(held_somewhere(&c), 0, "the bytes outlived every app");
-    // The app's other blob is untouched.
-    let other_id = other["id"].as_str().unwrap();
-    assert_eq!(
-        alice
-            .apps()
-            .blob_download(&a1, other_id, None)
-            .await
-            .unwrap(),
-        b"another".to_vec()
-    );
 }
 
 // ---------------------------------------------------------------- upgrade runs, aliases
@@ -4361,12 +4286,10 @@ async fn a_cluster_started_on_one_node_grows_and_survives_losing_it() {
         )
         .await
         .unwrap();
-    // A blob, held by node 1 alone for now.
+    // A file, held by node 1 alone for now.
     let blob = alice
-        .apps()
-        .blob_upload(&app, b"held by one node".to_vec(), None)
+        .upload_bytes(&app, b"held by one node".to_vec())
         .await
-        .map(wire)
         .unwrap()["id"]
         .as_str()
         .unwrap()
@@ -4507,13 +4430,9 @@ async fn a_cluster_started_on_one_node_grows_and_survives_losing_it() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let _ = wrote.expect("a call commits after node 1 stopped");
-    // The move handed the bundle and the blob over: node 1 held them alone.
+    // The move handed the bundle and the file over: node 1 held them alone.
     assert_eq!(
-        alice2
-            .apps()
-            .blob_download(&app, &blob, None)
-            .await
-            .unwrap(),
+        alice2.export_file(&app, &blob).await.unwrap(),
         b"held by one node".to_vec()
     );
     // Through a node that did not take the write (the kv fixture's `get` is not

@@ -1,26 +1,30 @@
 ---
-title: Files and blobs
-description: Store large binaries for an app — files written from a run, blobs uploaded by a client — keep them by BlobRef, read them back and hand out download grants.
+title: Files
+description: Store large binaries for an app — files a client uploads or a run writes — keep them by BlobRef, read them in a compute run, and let them out by an export, an export grant or a public file a person approves.
 sidebar:
   order: 5
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-**Task:** store a large binary (a file, an image) for your app and read it back.
+**Task:** store a large binary (a document, an image) for your app and read it back.
 
-Blobs live outside the app's state: the bytes go to the cluster's sealed blob
-store, and the state keeps a `BlobRef`, the blob's SHA-256. A reference in state
-is what keeps a blob: drop the reference and the blob goes. The store and its
-replication are in the [blobs reference](/protocol/blobs/).
+Files are an app's only bytes. They live outside the app's state, on the app's
+replicas, and the state keeps a `BlobRef`, the file's id. A reference in state
+is what keeps a file: drop the reference and the file goes an hour later. How
+the node stores and replicates them is in the [files reference](/protocol/blobs/).
 
-## Keep a blob a client uploaded
+## Keep a file a client uploaded
 
-A client uploads to `POST /apps/{app}/blobs` and gets back the blob's id (64
-hex digits). It then calls a method with that id; a `BlobRef` parameter takes it
-as a string:
+A client uploads to `POST /apps/{app}/files` (`meroctl file upload`, or
+`Client::upload_file`, which takes a large file in resumable parts) and gets back
+the file's id (64 hex digits). Only the app's owner and members of its
+organization may upload. A client then calls a method with that id; a `BlobRef`
+parameter takes it as a string:
 
 ```rust
+use calimero_sdk::files;
+
 #[app::state(version = 1)]
 pub struct Files {
     /// The files kept, by name: a reference in state is what retains one.
@@ -28,24 +32,24 @@ pub struct Files {
 }
 
 pub fn attach(&mut self, name: String, file: BlobRef) -> app::Result<()> {
-    let Some(info) = file.info() else {
+    let Some(info) = files::info(&file) else {
         app::bail!(Error::NotUploaded);
     };
-    env::log(&format!("{name}: {} bytes of {}", info.size, info.mime));
+    env::log(&format!("{name}: {} bytes of {}", info.size, info.content_type));
     self.kept.insert(&name, &file)?;
     Ok(())
 }
 ```
 
-`BlobRef::info()` is `None` for a blob the app does not hold.
+`files::info` is `None` for a file the app does not hold.
 
 ## Write a file from a run
 
-`calimero_sdk::files` writes and reads blobs from inside the app
+`calimero_sdk::files` writes and reads files from inside the app
 (`apps/fixture-files`, the sample guest):
 
 ```rust
-use std::io::{Read, Write};
+use std::io::Write;
 use calimero_sdk::files;
 
 pub fn save_file(&mut self, data: Vec<u8>) -> app::Result<BlobRef> {
@@ -56,30 +60,37 @@ pub fn save_file(&mut self, data: Vec<u8>) -> app::Result<BlobRef> {
 
 #[app::view]
 pub fn file_len(&self, id: BlobRef) -> app::Result<Option<u64>> {
-    Ok(id.info().map(|info| info.size))
+    Ok(files::info(&id).map(|info| info.size))
 }
 ```
 
 - `files::create()` returns a `Writer` (`std::io::Write`); `finish()` gives the
   `BlobRef`. A writer dropped unfinished leaves no file.
-- `files::open(&blob)` returns a `Reader` (`std::io::Read`), but only inside an
+- `files::open(&file)` returns a `Reader` (`std::io::Read`), but only inside an
   `#[app::compute]` run: in a call, view, timer or `init` it is refused, and
-  `BlobRef::info` gives the size and hash instead.
+  `files::info` gives the size and hash instead.
 - A file a failed call wrote is not kept: only a committed call's files are.
+- The same bytes are always the same file: writing or uploading bytes the app
+  holds answers that file's id.
 
-## Let a client download one
+## Let a file out
 
-```rust
-#[app::view]
-pub fn share(&self, file: BlobRef) -> app::Result<String> {
-    Ok(file.grant(3600))
-}
-```
+The app's owner and its organization's members export a file
+(`meroctl file download`, `Client::export_file`). Anyone else gets a file only
+in one of two ways, each declared by the release so the consent page shows it:
 
-`grant(ttl_seconds)` (1 to 86,400) returns a grant; a client downloads with
-`GET /apps/{app}/blobs/{id}?grant=<grant>`, signed in or not.
+- an [export grant](/protocol/blobs/#export-grants) a run mints for its caller
+  (`files::grant_export(&file, ttl_secs)`, up to 10 minutes; `grants = "export"`
+  under `[package.metadata.calimero.files]`);
+- a [public file](/protocol/blobs/#public-files): a run asks with
+  `files::request_public(&file)` (`grants` lists `public`), and the file is
+  served to anyone only once the instance's owner or an org admin approves it
+  with a passkey.
+
+The owner can turn both off at once, and sees every export they allowed in the
+app's [export log](/protocol/blobs/#the-export-log).
 
 <Aside type="tip">
-  Keep the bytes in blobs and only the `BlobRef` and metadata in state: a log
+  Keep the bytes in files and only the `BlobRef` and metadata in state: a log
   entry is capped at 1 MiB.
 </Aside>

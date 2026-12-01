@@ -2898,11 +2898,6 @@ mod tests {
         store_blob(key, FileMark::fixture_id(n))
     }
 
-    /// A write of a `BlobRef` to the plain blob whose id is 32 bytes of `n`.
-    fn store_plain_ref(key: &str, n: u8) -> Write {
-        store_blob(key, [n; 32])
-    }
-
     fn store_blob(key: &str, id: [u8; 32]) -> Write {
         Write {
             key: Bytes(key.as_bytes().to_vec()),
@@ -3142,7 +3137,7 @@ mod tests {
         assert_eq!(up.result["mark"]["id"], json!(fid(1)));
         assert_eq!(held(&r), [fid(1)]);
         let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-        assert!((record.file.is_some(), record.refs, record.idle_since_ms) == (true, 0, 5));
+        assert!((record.refs, record.idle_since_ms) == (0, 5));
         // Its answer is what a retry under the key gets back.
         let kept = r
             .machine
@@ -3247,7 +3242,6 @@ mod tests {
         );
         let stats = r.machine.storage_stats();
         assert_eq!(stats.blob_bytes, 2 * 5);
-        assert!(stats.blobs.is_empty());
     }
 
     #[test]
@@ -3260,7 +3254,7 @@ mod tests {
         );
         calimero_log::Machine::restore(&mut r.machine, &[]).unwrap();
         let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-        let seal = record.file.as_ref().expect("the seal is kept");
+        let seal = &record.file;
         assert_eq!(seal.sha256, mark(1).sha256);
         assert_eq!((record.size, record.refs), (5, 1));
     }

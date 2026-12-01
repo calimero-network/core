@@ -78,34 +78,30 @@ The usage series carry `app`, `org` and `developer`.
 
 ## Files for component apps
 
-A component app (the wasmtime runtime) has **files**: blobs whose contents only its compute runs read.
-A file shares its ids and the `BlobRef` type with the blobs of [Blobs](/protocol/blobs/).
+A component app (the wasmtime runtime) has **files**, its only bytes, whose contents only its compute runs read ([Files](/protocol/blobs/)).
 A call, view, timer or `init` may create a file and ask for its size and hash, but `files.open` is refused there.
-**A file's contents can be read only inside a compute run of the app release the organization approved, and leave only through an export (over the exporter's attested sealed channel) or as a compute output published through a logged call.**
+**A file's contents can be read only inside a compute run of the app release the organization approved, and leave only through an export (over the exporter's attested sealed channel), an export grant or a public file a person approved.**
 
-- **Content-addressed.** A file's bytes are cut into segments of 16 MiB, each named by its SHA-256, and the file's id is a domain-separated SHA-256 of that list, in the id space every blob uses.
+- **Content-addressed.** A file's bytes are cut into segments of 16 MiB, each named by its SHA-256, and the file's id is a domain-separated SHA-256 of that list.
   The same bytes are always the same file.
-- **No key of its own.** The node keeps a file's bytes as they are: they rest on the TD's encrypted data disk, travel only over attested sealed channels, and are plaintext only in the memory of an attested node ([Blobs](/protocol/blobs/#files-of-component-apps)).
-- **The record.** The app's blob record for the file holds its size, its SHA-256 and its segment hashes, in rows the guest cannot reach.
+- **No key of its own.** The node keeps a file's bytes as they are: they rest on the TD's encrypted data disk, travel only over attested sealed channels, and are plaintext only in the memory of an attested node ([Files](/protocol/blobs/#files-of-component-apps)).
+- **The record.** The app's record for the file holds its size, its SHA-256 and its segment hashes, in rows the guest cannot reach.
   Reading a file checks each segment against its hash and the end against the size and SHA-256.
-- **Where they live.** On the app's replicas, not on every node: a file is stored locally and pushed to the other replicas over the node-to-node blob route, and a write succeeds once a majority of the app group's Raft voters hold it.
+- **Where they live.** On the app's replicas, not on every node: a file is stored locally and pushed to the other replicas segment by segment, and a write succeeds once a majority of the app group's Raft voters hold it.
   A replica move hands the files over with the rest of the app.
-- **Uploads.** `POST /apps/{app}/files` with the raw bytes (through the sealed channel, like any request) uploads a file of up to 16 MiB; a larger file goes through an upload session (`POST /apps/{app}/files/uploads`, one part per request; see Blobs).
-  The receiving node passes the body to the app's leader, which cuts it into segments, charges the quota, stores it on a majority of the group's voters and commits the blob record.
-  A file is at most 47 MiB (`MAX_FILE_BYTES`).
-  The answer carries the file's `id` (the blob id, which an app and `runs.start` take as a `BlobRef`), its size and plaintext `sha256`.
+- **Uploads.** `POST /apps/{app}/files` with the raw bytes (through the sealed channel, like any request) uploads a file of up to 16 MiB; a larger file goes through an upload session (`POST /apps/{app}/files/uploads`, one part per request; see [Files](/protocol/blobs/)).
+  The receiving node passes the body to the app's leader, which cuts it into segments, charges the quota, stores it on a majority of the group's voters and commits the record.
+  The answer carries the file's `id` (which an app and `runs.start` take as a `BlobRef`), its size and plaintext `sha256`.
   Only the app's owner and members of its organization (role `member` or above) may upload or list files, even where an `anyone` grant admits others, because the organization pays for the bytes.
-- **Who sees what.** `GET /apps/{app}/blobs` lists the files after the blobs, and `GET /apps/{app}/blobs/{id}/info` answers a file's size and plaintext SHA-256, to the owner and the organization's members only.
-  Everyone else gets the list without files and `404` on a file's info, as for an id the app does not hold.
+- **Who sees what.** `GET /apps/{app}/files` and `GET /apps/{app}/files/{id}` answer a file's size and SHA-256 to the owner and the organization's members only; anyone else gets `404` on a file, as for an id the app does not hold.
   Neither answer carries any content.
-- **No download, no grant.** A file is read by the app's own code through the `files` interface (`open`, `info`, and `create` to write), never through the API: `GET /apps/{app}/blobs/{id}` answers `409 NOT_SUPPORTED`, and `blobs.grant` refuses a file.
 - **No delete.** There is no `files.delete`: dropping the last reference is the delete.
-- **Retention.** Files follow the [retention of blobs](/protocol/blobs/).
+- **Retention.** Files are held by [references](/protocol/blobs/#which-files-are-an-apps).
   A file is held while a stored `BlobRef` names it, and is forgotten `BLOB_IDLE_MS` (1 hour) after it was made or after its last reference went.
-  Every replica forgets the record in the same entry, and the bytes are then collected from every node that holds them.
+  Every replica forgets the record in the same entry, and each node's sweep then deletes the segments no file lists.
   An uploaded file is held the same way, so the app has that hour to store its `BlobRef`.
 - **Quota.** Stored plaintext bytes are counted per organization in the [system group](/protocol/system-group/).
-  A write is charged before its record commits and released when retention collects the file or the app is deleted; one past `maxFileBytesPerOrg` is refused with `429 QUOTA_EXCEEDED`.
+  A write is charged before its record commits and released when retention forgets the file or the app is deleted; one past `maxFileBytesPerOrg` is refused with `429 QUOTA_EXCEEDED`.
 - **Who may use them.** Calls, timers and `init` create files.
   Views and actions may read them, and an action may send what it read out over outbound HTTP, but an action cannot write one.
   A migration touches no file.
@@ -461,10 +457,10 @@ Each row is one decision and the reason for it.
 | --- | --- | --- |
 | CA1 | The WIT package stays one package and moves additively to `calimero:app@0.5.1`, with new `files`, `runs` and `job` interfaces (a file is created, opened and read, never deleted) and no change to any existing type. The import check accepts `calimero:app/*@0.5.z` for `z` up to 1. | Components built against 0.5.0 keep linking, as wasmtime's semver matching within 0.5.z allows. |
 | CA2 | A compute run is a second component, world `calimero:app/compute`, whose `run` export the job node calls through the existing `action` kind. Its profile is fixed per method in the ABI of both components: `compute: { fuel, memoryMib, wallSecs, result }`. The result method is marked `computeResult`, runs as `kind = call` with the system as caller, and `/intents` refuses it. Host caps are 900 s, 4096 MiB and `MAX_COMPUTE_FUEL`. | One action kind with two profiles keeps the model small, and a result method no client can call means no client can forge an outcome. The result method stays on the app component, which is the one that may write state. |
-| CA3 | A file has no key of its own: its bytes are stored as they are on the TD's encrypted data disk and move only over attested sealed channels. A file is a list of segments of 16 MiB of its bytes, each named by its SHA-256, and its id is a domain-separated SHA-256 of the segment hashes (`"calimero.file.segments.v2\0"`, the count, the hashes), so it never equals a plain blob's content hash and files still share the blobs' ids. Reading checks each segment against its hash and the end against the record's size and SHA-256. | The disk and the channels already protect the bytes, so a key per file encrypted them twice. Naming segments by their hash lets a replica, a job node and a client check every segment they receive, and makes the same bytes one file, stored once per node. |
-| CA4 | Component files live on the app's replicas, pushed over the existing blob route and successful at a majority of those replicas. | A cluster-wide majority multiplies disk for large uploads. Replicas already survive a node loss and move with the app. |
-| CA5 | Uploads go through the sealed channel to `POST /apps/{app}/blobs`. The receiving node passes the body to the app's leader, which cuts it into segments, charges, stores on a majority of the voters and commits the blob record; an upload is at most 47 MiB. A file cannot be downloaded or granted through the API: `GET` answers `409`. | The sealed channel already protects the upload, and the leader is where the quota and the record are decided. |
-| CA6 | A per-organization stored-file quota, `maxFileBytesPerOrg` (50 GB), is counted in the system group, charged before a file's record commits, and released when retention collects the file or the app is deleted. | The organization pays for the bytes. The charge is not atomic with the app log, so a crash between them can leave a small over-count. |
+| CA3 | A file has no key of its own: its bytes are stored as they are on the TD's encrypted data disk and move only over attested sealed channels. A file is a list of segments of 16 MiB of its bytes, each named by its SHA-256, and its id is a domain-separated SHA-256 of the segment hashes (`"calimero.file.segments.v2\0"`, the count, the hashes), so it never equals the plain SHA-256 of any content. Reading checks each segment against its hash and the end against the record's size and SHA-256. | The disk and the channels already protect the bytes, so a key per file encrypted them twice. Naming segments by their hash lets a replica, a job node and a client check every segment they receive, and makes the same bytes one file, stored once per node. |
+| CA4 | Component files live on the app's replicas, pushed segment by segment and successful at a majority of those replicas. | A cluster-wide majority multiplies disk for large uploads. Replicas already survive a node loss and move with the app. |
+| CA5 | Uploads go through the sealed channel to `POST /apps/{app}/files`. The receiving node passes the body to the app's leader, which cuts it into segments, charges, stores on a majority of the voters and commits the record. Files are an app's only bytes: there are no plain blobs to download or grant. | The sealed channel already protects the upload, and the leader is where the quota and the record are decided. |
+| CA6 | A per-organization stored-file quota, `maxFileBytesPerOrg` (50 GB), is counted in the system group, charged before a file's record commits, and released when retention forgets the file or the app is deleted. | The organization pays for the bytes. The charge is not atomic with the app log, so a crash between them can leave a small over-count. |
 | CA7 | Job nodes are registered with `role: job` but are never Raft members. They are excluded from admission, placement, blob pushes, key delivery and placement counts, and run `merod run --job-node` with no KMS key, no cluster key and no store. | A member keeps its log sealed under the cluster key, which a job node must never hold. "No vote" then holds structurally rather than by policy. |
 | CA8 | **Q-P1, how the leader checks a job node's release.** The existing attestation machinery, with a job variant: `GET /attestation?purpose=jobs` returns a quote binding the transport key and an Ed25519 job key, verified by `verify_job_key` with the shared peer policy. The attested release must then be approved for the app's organization. | One verification path, one policy. The leader learns the job node's keys and its release from a single quote, before it sends any input or wraps the seed to it. |
 | CA9 | The leader sends each input's segments to the job node over its attested sealed channel, and the job node checks each against the hashes the signed assignment lists. The run's noise seed is wrapped to the job node's attested transport key (ephemeral X25519, HKDF over the key pair, kind, app, run, attempt and index, AES-256-GCM). The run token is `HMAC-SHA256(file key, "calimero.compute.token.v1\|" \|\| run \|\| "\|" \|\| attempt` with the attempt in decimal`. | The wrapped seed travels only in the assignment, never in the log. The job node opens it through its sealed transport, and any replica can derive the token, so a new leader can keep polling. |
@@ -627,7 +623,7 @@ Code: `component/runs.rs`.
 - `RunRecord::compute_bundle` is `ComponentHead::compute_bundle`, set by the app log's `Init` or `Upgrade` entry; apply never reads system state for it.
 - A record with no `compute_bundle` (from before compute components) means no compute component.
 - `runs.start` answers the soft error `NO_COMPUTE_COMPONENT` when the running release has none.
-- The host refuses an input that is a plain blob, unknown, or a file the same run just made.
+- The host refuses an input that is unknown or a file the same run just made.
 - `pin_inputs` adds one reference per input at the start and removes it at the final.
 - An upgrade that would leave an active run's result method undeclared is refused on the leader (`RunNeedsResultMethod`).
 - A run record that cannot be read makes the host deny start and cancel (`RUN_RECORDS_UNREADABLE`).

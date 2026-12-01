@@ -15,4 +15,4 @@ hard-cutover: 5357 SetEgress (the egress switch) is an ungated system command a 
 hard-cutover: 5352 a release's secrets are credential bindings (one host, one header or body field, attached by the node); manifests and InstallPackage records in the earlier {{secret:NAME}} shape are not read
 hard-cutover: 5583 the system group is sharded (root, a tenant group per organization, session groups) and the single-group path is gone: an earlier release's one system log is not split, and its nodes cannot apply the new groups' commands
 hard-cutover: 5688 an app's files are stored as their bytes, with no key of their own: files an earlier node sealed are not read, and its exports and job nodes speak the earlier protocol
-hard-cutover: PR_B files are an app's only bytes: plain blobs, their log entries (componentBlob, componentBlobForget, componentBlobRevoke) and calimero:app 0.5 components are not read
+hard-cutover: 5699 files are an app's only bytes: plain blobs, their log entries (componentBlob, componentBlobForget, componentBlobRevoke) and calimero:app 0.5 components are not read

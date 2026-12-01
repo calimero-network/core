@@ -115,45 +115,45 @@ why = "a job node's outputs are their bytes, so it has no output key to hand ove
 # `runs.publish`). Clusters are recreated, not rolled.
 [[cutover]]
 route = "POST /apps/{app}/blobs"
-pr = PR_B
+pr = 5699
 why = "plain blobs are gone: upload a file with POST /apps/{app}/files"
 
 [[cutover]]
 route = "GET /apps/{app}/blobs"
-pr = PR_B
+pr = 5699
 why = "plain blobs are gone: GET /apps/{app}/files lists an app's files"
 
 [[cutover]]
 route = "GET /apps/{app}/blobs/{id}"
-pr = PR_B
+pr = 5699
 why = "plain blobs and their download grants are gone: a file leaves through an export, an export grant or an approved public read"
 
 [[cutover]]
 route = "DELETE /apps/{app}/blobs/{id}"
-pr = PR_B
+pr = 5699
 why = "plain blobs are gone; a file has no delete and is forgotten once nothing refers to it"
 
 [[cutover]]
 route = "GET /apps/{app}/blobs/{id}/info"
-pr = PR_B
+pr = 5699
 why = "plain blobs are gone: GET /apps/{app}/files/{id} answers a file"
 
 [[cutover]]
 route = "POST /apps/{app}/blobs/{id}/revoke"
-pr = PR_B
+pr = 5699
 why = "published blobs and their grants are gone"
 
 [[cutover]]
 route = "POST /internal/blob/delete"
-pr = PR_B
+pr = 5699
 why = "no app's bytes are deleted across apps any more: a file's segments go with each node's sweep"
 
 [[cutover]]
 route = "POST /internal/blob/pin"
-pr = PR_B
+pr = 5699
 why = "no app's bytes are deleted across apps any more, so nothing pins them on a leader"
 
 [[cutover]]
 wit = "0.6.0"
-pr = PR_B
+pr = 5699
 why = "calimero:app 0.6.0 drops the blobs interface and runs.publish: a component built on 0.5 is refused and rebuilt with the 0.6 SDK"

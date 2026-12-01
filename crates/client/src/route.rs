@@ -108,7 +108,7 @@ pub(crate) async fn clear<T: DeserializeOwned>(t: &Transport, req: Request) -> R
     decode(&what, crate::transport::answer(resp).await?)
 }
 
-/// Send a route that answers raw bytes (a blob).
+/// Send a route that answers raw bytes (a file segment or a public file).
 pub(crate) async fn bytes(t: &Transport, req: Request) -> Result<Vec<u8>> {
     bytes_up_to(t, req, usize::MAX).await
 }

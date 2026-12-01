@@ -1028,7 +1028,7 @@ fn an_output_the_app_holds_is_that_file_and_one_listed_twice_is_refused() {
     let a = w.finish(entry);
     assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-    assert!(record.file.as_ref().is_some_and(|f| f.output));
+    assert!(record.file.output);
 
     let mut w = World::new();
     w.start("r1");
@@ -1755,7 +1755,6 @@ fn a_result_method_that_stores_an_output_keeps_it_past_the_idle_time() {
     let entry = final_storing(&mut w, Some("kept"));
     assert!(!w.finish(entry).conflict);
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-    assert!(record.file.is_some());
     assert_eq!(record.refs, 1, "counted in the entry that registered it");
     assert!(!touch(&mut w, 10 + 3 * BLOB_IDLE_MS, store_ref("later", 2)).conflict);
     assert!(
@@ -1792,7 +1791,7 @@ fn the_result_method_sees_the_outputs_as_sealed_files_of_the_app() {
         .is_none());
     let view = w.r.machine.blob_view_with_outputs(&[out(1)], 10);
     let record = &view[&FileMark::fixture_id(1)];
-    assert_eq!((record.size, record.file.is_some()), (out(1).size, true));
+    assert_eq!(record.size, out(1).size);
     assert!(
         w.r.machine
             .blob_view()
@@ -1858,7 +1857,7 @@ fn runs_page_newest_first_by_start_then_id_with_a_cursor_to_continue() {
 #[test]
 fn an_unreadable_file_record_fails_the_load_instead_of_losing_the_file() {
     let mut w = World::new();
-    let state = w.r.engine.group_state(1);
+    let state = w.r.engine.group_state(5);
     let mut tx = StateTx::new(&state);
     tx.put_hidden(rows::CBLOB, &[2; 32], b"not json");
     tx.commit().unwrap();
@@ -2059,7 +2058,7 @@ fn a_log_that_cannot_be_a_new_file_is_dropped_and_the_run_still_ends() {
                 .blobs
                 .records
                 .get(&parse_hex32(&log.id).unwrap());
-        assert!(seal.is_none_or(|r| !r.file.as_ref().unwrap().log), "{name}");
+        assert!(seal.is_none_or(|r| !r.file.log), "{name}");
         assert!(held(&w.r).len() >= held_before.len(), "{name}");
     }
 }
@@ -2067,6 +2066,12 @@ fn a_log_that_cannot_be_a_new_file_is_dropped_and_the_run_still_ends() {
 /// The owner's switch of the app's file grants and its export log are rows of the group: a
 /// restart reads them back, and the log keeps only its last `MAX_EXPORT_LOG` rows
 /// ([The export log](https://calimero-network.github.io/core/protocol/blobs/#the-export-log)).
+/// Applies a node command of the app's (an owner's or the API's) as the next entry.
+fn owner_cmd(w: &mut World, cmd: &ComponentCmd) -> Applied {
+    w.last += 1;
+    w.r.apply(w.last, &serde_json::to_vec(cmd).unwrap())
+}
+
 #[test]
 fn the_grants_switch_and_the_export_log_survive_a_restart_and_the_log_stays_bounded() {
     let mut w = World::new();

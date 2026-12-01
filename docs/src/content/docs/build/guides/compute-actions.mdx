@@ -1,6 +1,6 @@
 ---
 title: Compute actions
-description: Run long, private work over files outside the log - write a compute method and its result method, build both components, start and cancel runs, publish an output with a grant link, and test it locally.
+description: Run long, private work over files outside the log - write a compute method and its result method, build both components, start and cancel runs, let an output out, and test it locally.
 sidebar:
   order: 6.4
 ---
@@ -148,12 +148,11 @@ A refused start (for example when the release ships no compute component) return
 
 A file is a blob whose bytes the app can read only inside a compute run.
 A call or a view can ask a file's size and hash (`file.info()`), and `files::open` is refused there.
-The bytes leave only through an export or as a compute output you publish.
+The bytes leave only through an export, an export grant or a public file a person approved.
 
 A client uploads one through `/apps/{app}/files`: one request up to 16 MiB, else a session of parts that can be resumed.
 Only the app's owner and members of its organization may upload, and the answer carries the file's `id`, which a call takes as a `BlobRef`.
 `calimero-client`'s `Client::upload_file` picks between the two and resumes a dropped upload, and `meroctl file upload` runs it on a file.
-`meroctl blob upload` uploads an ordinary blob, not a file.
 
 The app sets the policy for who may start a run.
 `compute-redact` lets a member submit only a file they uploaded, and admins any file:
@@ -227,29 +226,10 @@ pub fn cancel(&mut self, run: RunId) -> app::Result<()> {
 The result method then receives a `Cancelled` outcome.
 A run that already finished keeps its report and outputs.
 
-## Share an output with a grant link
+## Let an output out
 
-A sealed output cannot be downloaded or granted.
-`compute::publish` turns the output of one of the app's done runs into a plain blob, in a logged write, and `grant` gives a link to it:
-
-```rust
-pub fn publish(&mut self, output: BlobRef) -> app::Result<BlobRef> {
-    let blob = compute::publish(&output)?;
-    self.published.insert(&blob.id(), &blob)?;
-    Ok(blob)
-}
-
-pub fn link(&mut self, job: String, part: u32, ttl_secs: u32) -> app::Result<String> {
-    // ... check the caller may see the job, find the published part ...
-    Ok(part.grant(ttl_secs))
-}
-```
-
-- Store the published blob's `BlobRef`, or it is forgotten like any unreferenced blob.
-- A published output over 47 MiB cannot be published, so size parts below that.
-- `grant(ttl_seconds)` takes 1 to 86,400 seconds and is a call, so the log records who shared it (a view is refused for a published blob).
-- Anyone holding the grant downloads with `GET /apps/{app}/blobs/{id}?grant=<grant>`, with no session.
-- The app's owner or an org admin ends every grant made so far with `meroctl blob revoke ID -i INSTANCE`, or removes the blob with `meroctl blob delete ID -i INSTANCE`.
+An output is a file of the app: the owner and the organization's members export it (`meroctl file download`), and anyone else gets it only through an [export grant](/protocol/blobs/#export-grants) or as a [public file](/protocol/blobs/#public-files) a person approved.
+Store its `BlobRef`, or it is forgotten an hour after the run like any unreferenced file.
 
 ## Test it before you deploy
 
@@ -266,8 +246,7 @@ It uses the engine, caps and determinism of a job node, writes outputs to `out/o
 It runs no app, no state and no result method.
 
 Test the app side with the SDK's `TestApp` harness, which runs the real component but no compute: `compute::start` fails on the host target.
-`compute-redact` therefore passes the start and the publish as parameters (`Starter`, `Publisher`) and tests the queue and the outcomes with fakes in `src/lib.rs`.
-`TestApp::add_run_output` seeds a file that `compute::publish` accepts.
+`compute-redact` therefore passes the start as a parameter (`Starter`) and tests the queue and the outcomes with a fake in `src/lib.rs`.
 
 ## Limits and failures
 

@@ -697,7 +697,7 @@ pub struct AppSecrets {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/storage`: keys, bytes, blobs, and when it last committed a write (Unix seconds; `null` before its first).
+/// `GET /apps/{app}/storage`: keys, bytes, files (`blobs`, `blobBytes`), and when it last committed a write (Unix seconds; `null` before its first).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppStorage {
     pub keys: u64,
@@ -2295,40 +2295,6 @@ pub struct XcallsReport {
     pub pending: u64,
     #[serde(rename = "deadLetters")]
     pub dead_letters: Vec<DeadLetter>,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// `GET /apps/{app}/blobs`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct BlobList {
-    pub blobs: Vec<BlobView>,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// A blob stored, and the index of the app's log entry that holds it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct BlobStored {
-    #[serde(rename = "blobId")]
-    pub blob_id: String,
-    pub id: String,
-    pub size: u64,
-    pub index: u64,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// A blob of an app: its id (base58 `blobId` and hex `id`) and size.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct BlobView {
-    #[serde(rename = "blobId")]
-    pub blob_id: String,
-    pub id: String,
-    pub size: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

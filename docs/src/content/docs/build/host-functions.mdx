@@ -101,16 +101,14 @@ starts an `#[app::action]` method and returns its key. See
 ## Files, blobs and search
 
 `calimero_sdk::files` writes and reads files (`files::create()`,
-`files::open(&BlobRef)`); `BlobRef::info` and `BlobRef::grant` wrap
-`env::blob_info` and `env::blob_grant`. `Table::search` wraps
-`env::search_query`. See [Blobs](/build/guides/blobs/) and
+`files::open(&BlobRef)`, `files::info(&BlobRef)`). `Table::search` wraps
+`env::search_query`. See [Files](/build/guides/blobs/) and
 [Search](/build/guides/search/).
 
 ## Compute runs
 
 `calimero_sdk::compute` starts and cancels runs from a logged write
-(`compute::start(method, &args, &inputs)`, `compute::cancel(&run)`), publishes a
-done run's output (`compute::publish(&output)`), and, inside an
+(`compute::start(method, &args, &inputs)`, `compute::cancel(&run)`) and, inside an
 `#[app::compute]` method, lists the run's inputs (`compute::inputs()`) and
 reports progress (`compute::progress(percent, step)`).
 `files::uploader(&file)` names the account that uploaded a file (`account#keyId` for one a pipeline key uploaded), and
@@ -152,12 +150,11 @@ system, a socket or the network except through these.
 | `rebuild` | Nothing: it is for state migrations, which this version does not run |
 | `context` | `env::caller` (with `visitor`), `via`, `grant_scope`, `app_id`, `linked`, `unit_of`, `app_owner`, `org`, `org_role`, `in_team`, `applied_index`, `unique_id`, `start_action` (`org-role-strict` and `orgs-of` have no SDK wrapper) |
 | `events` | `env::emit`, `env::emit_raw` |
-| `blobs` | `BlobRef::info`, `BlobRef::grant` (`env::blob_info`, `env::blob_grant`) |
 | `search` | `Table::search` (`env::search_query`), views only |
 | `files` | `files::create`, `files::open`, `files::info` |
 | `xcall` (`send`, `batch`; `call` and `view` for components built before 0.5.4) | `env::xcall`; `env::xcall_call`, `env::xcall_view` and typed clients, awaited, through `batch` |
 | `action` | `ActionCtx::key`, `view`, `call` inside an `#[app::action]` |
-| `runs` | `compute::start`, `cancel`, `publish`, `files::uploader`, `files::grant_export` (0.5.8), `files::request_public` and `files::make_private` (0.5.9) |
+| `runs` | `compute::start`, `cancel`, `files::uploader`, `files::grant_export` (0.5.8), `files::request_public` and `files::make_private` (0.5.9) |
 | `wasi:clocks`, `wasi:random` | `env::time_now`, `env::random_bytes` (and `std`'s clock and `HashMap` seed), served by the host so a logged run is deterministic |
 | `wasi:cli/stdout`, `stderr` | `env::log` |
 | `wasi:http` | `env::fetch`, `ActionCtx::fetch` |
