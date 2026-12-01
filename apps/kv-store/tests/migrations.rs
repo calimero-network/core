@@ -10,7 +10,7 @@ mod common;
 
 use std::path::Path;
 
-use calimero_sdk::testing::{release_component, run_migration};
+use calimero_sdk::testing::{release_component, run_migration, TestApp};
 
 /// Releases built for `calimero:app` 0.5, which files as an app's only bytes cut over: no node
 /// runs them, so no state of theirs is left to upgrade.
@@ -28,15 +28,16 @@ fn every_release_upgrades_to_this_build() {
             .unwrap_or_default();
         let mpk = dir.join("releases").join(format!("{version}.mpk"));
         let mpk = std::fs::read(&mpk).unwrap_or_else(|e| panic!("{}: {e}", mpk.display()));
+        let old = release_component(&mpk, None).unwrap_or_else(|e| panic!("{version}: {e:#}"));
+        let org = common::org_of(&path);
         if BEFORE_CUTOVER.contains(&version) {
+            let loads = std::panic::catch_unwind(|| TestApp::new(&old, org.clone(), common::T0));
             assert!(
-                release_component(&mpk, None).is_err(),
-                "{version} is from before the cutover, yet its component loads"
+                loads.is_err(),
+                "{version} is from before the cutover, yet its component runs"
             );
             continue;
         }
-        let old = release_component(&mpk, None).unwrap_or_else(|e| panic!("{version}: {e:#}"));
-        let org = common::org_of(&path);
         if let Err(e) = run_migration(&old, common::component(), org, common::T0, &path) {
             panic!("{}: {e:#}", path.display());
         }
