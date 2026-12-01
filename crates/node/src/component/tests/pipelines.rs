@@ -2827,7 +2827,7 @@ fn another_runs_final_output_taken_as_an_input_keeps_the_file_key_and_survives_t
 }
 
 #[test]
-fn an_app_reference_to_a_file_under_a_run_key_counts_for_nothing() {
+fn an_app_call_that_stores_a_reference_to_a_file_under_a_run_key_is_refused() {
     let mut w = World::new();
     let _a = granted_start(&mut w, "first", &["a"], &grant(7, &[(INPUT, 9)]));
     assert_eq!(scope_of(&w, INPUT).as_deref(), Some("first"));
@@ -2835,16 +2835,30 @@ fn an_app_reference_to_a_file_under_a_run_key_counts_for_nothing() {
     let bytes = super::call(w.last, None, vec![store_ref("late", INPUT)]);
     w.last += 1;
     let stored = w.r.apply(w.last, &bytes);
-    assert!(!stored.conflict, "{stored:?}");
     assert_eq!(
-        refs(&w, INPUT),
-        pinned,
-        "the app's reference is not counted"
+        why(&stored),
+        "a value refers to a file that goes with its run"
     );
+    assert_eq!(refs(&w, INPUT), pinned, "the count is as it was");
+    assert!(
+        w.r.machine.view().get(&b"late".to_vec()).is_none(),
+        "the call changed nothing"
+    );
+}
+
+#[test]
+fn a_released_run_holds_no_key_to_release_again() {
+    let mut w = World::new();
+    let _a = granted_start(&mut w, "first", &["a"], &grant(7, &[(INPUT, 9)]));
     let _s = decide(&mut w, "first", "a", StepVerdict::Skipped);
     let end = end_ms(&w, "first");
-    let _w = sweep(&mut w, end + DAY + HOUR + 1);
-    assert!(!has_file(&w, INPUT), "released and forgotten with its key");
+    let _w = sweep(&mut w, end + DAY);
+    assert!(w.r.machine.run_key("first").is_none());
+    let kept = pipeline(&w, "first").retention.unwrap().run_keys;
+    assert!(
+        kept.is_empty(),
+        "a released key is not named again: {kept:?}"
+    );
 }
 
 #[test]
