@@ -1198,7 +1198,8 @@ pub struct OpsStatus {
     pub apps: u64,
     pub accounts: u64,
     pub rollback: Option<RollbackStatus>,
-    pub outbound: OpsStatusOutbound,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbound: Option<OpsStatusOutbound>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
