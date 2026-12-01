@@ -81,7 +81,7 @@ def sync_detailed(
      The owner's switch of the app's file grants and its export log, the last 1000 rows: every export
     with a grant, logged before the file's record is answered, and the public reads each node served,
     counted per file and logged once a minute. The app's owner or an admin of its organization. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** signed in (a session or an API key).
 
@@ -117,7 +117,7 @@ def sync(
      The owner's switch of the app's file grants and its export log, the last 1000 rows: every export
     with a grant, logged before the file's record is answered, and the public reads each node served,
     counted per file and logged once a minute. The app's owner or an admin of its organization. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** signed in (a session or an API key).
 
@@ -148,7 +148,7 @@ async def asyncio_detailed(
      The owner's switch of the app's file grants and its export log, the last 1000 rows: every export
     with a grant, logged before the file's record is answered, and the public reads each node served,
     counted per file and logged once a minute. The app's owner or an admin of its organization. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** signed in (a session or an API key).
 
@@ -182,7 +182,7 @@ async def asyncio(
      The owner's switch of the app's file grants and its export log, the last 1000 rows: every export
     with a grant, logged before the file's record is answered, and the public reads each node served,
     counted per file and logged once a minute. The app's owner or an admin of its organization. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** signed in (a session or an API key).
 

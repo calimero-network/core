@@ -85,7 +85,7 @@ def sync_detailed(
     other file, an app whose release no longer declares public files, a file made private again, or any
     file while the app's owner turned its file grants off is `404`. Each node counts the reads it serves
     per file and logs them in the app's export log once a minute. At most 600 reads a minute per app per
-    node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** anyone.
 
@@ -129,7 +129,7 @@ def sync(
     other file, an app whose release no longer declares public files, a file made private again, or any
     file while the app's owner turned its file grants off is `404`. Each node counts the reads it serves
     per file and logs them in the app's export log once a minute. At most 600 reads a minute per app per
-    node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** anyone.
 
@@ -168,7 +168,7 @@ async def asyncio_detailed(
     other file, an app whose release no longer declares public files, a file made private again, or any
     file while the app's owner turned its file grants off is `404`. Each node counts the reads it serves
     per file and logs them in the app's export log once a minute. At most 600 reads a minute per app per
-    node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** anyone.
 
@@ -210,7 +210,7 @@ async def asyncio(
     other file, an app whose release no longer declares public files, a file made private again, or any
     file while the app's owner turned its file grants off is `404`. Each node counts the reads it serves
     per file and logs them in the app's export log once a minute. At most 600 reads a minute per app per
-    node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** anyone.
 
