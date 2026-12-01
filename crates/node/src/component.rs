@@ -55,9 +55,9 @@ use crate::types::{AppId, Audience, Caller, EventRecord};
 pub use pipelines::{
     run_id, CostCap, FanOut, PipelineCancelEntry, PipelineRun, PipelineStartEntry, PipelineState,
     Retention, StepDecisionEntry, StepRun, StepState, StepStatus, StepVerdict, COST_CAP,
-    FINAL_OUTPUT_RETENTION_MS, FINISHED_PIPELINE_RUNS_KEPT, INPUT_NOT_HELD, INPUT_RETRY_WINDOW_MS,
+    DEFAULT_RESULT_DAYS, FINISHED_PIPELINE_RUNS_KEPT, INPUT_NOT_HELD, INPUT_RETRY_WINDOW_MS,
     KEY_TAKEN, MAX_ACTIVE_PIPELINE_RUNS, MAX_STEP_RESULTS_BYTES, MAX_STEP_RESULT_BYTES,
-    MAX_STEP_RUNS, NO_ROOM, SWEEP_EVERY_MS, TOO_MANY_PIPELINE_RUNS,
+    MAX_STEP_RUNS, NO_ROOM, RESULT_DAYS_RANGE, SWEEP_EVERY_MS, TOO_MANY_PIPELINE_RUNS,
 };
 pub use runs::{
     Attempt, AttemptEntry, ComputeStart, FailedReason, Final, FinalEntry, FinalOutcome,
@@ -733,6 +733,10 @@ pub enum ComponentCmd {
     /// say is due at `ts_ms`, so an app nothing else writes to still expires its files.
     #[serde(rename = "componentSweep")]
     Sweep { ts_ms: u64 },
+    /// An app manager set how many days a pipeline run's final outputs are held after it ends
+    /// (`PUT /apps/{app}/pipeline-settings`); the next sweep releases by it.
+    #[serde(rename = "componentResultDays")]
+    ResultDays { days: u32 },
     /// The leader assigned a run to a job node. Applies to an active run whatever else was
     /// logged since (see [`AttemptEntry`]).
     #[serde(rename = "computeAttempt")]
@@ -926,6 +930,10 @@ const fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+const fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
 /// A component's host records, outside the keys the app sees, kept in the group's `Head`,
 /// so a snapshot carries them like every other row.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1001,6 +1009,9 @@ pub struct ComponentHead {
     /// The timestamp of the last applied `componentSweep`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub last_sweep_ms: u64,
+    /// Days a pipeline run's final outputs are held after it ends; 0 is [`DEFAULT_RESULT_DAYS`].
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub result_days: u32,
     /// The app's usage book: the summed [`RunUsage`] of its applied `init`,
     /// calls and ticks, per UTC day of their entry timestamps ([`utc_day`]).
     /// Outside the app's keyspace; a snapshot carries it with the rest of the
@@ -1173,6 +1184,15 @@ impl AppMachine {
             .group()?
             .get_hidden(rows::CACT, &action::action_key(id))?;
         serde_json::from_slice(&raw).ok()
+    }
+
+    /// Days a pipeline run's final outputs are held after it ends.
+    #[must_use]
+    pub fn result_days(&self) -> u32 {
+        match self.state.component.head.result_days {
+            0 => DEFAULT_RESULT_DAYS,
+            days => days,
+        }
     }
 
     /// The pending actions, by id.
@@ -1566,6 +1586,7 @@ impl AppMachine {
                 | ComponentCmd::BlobRevoke { .. }
                 | ComponentCmd::SecretSet { .. }
                 | ComponentCmd::SecretClear { .. }
+                | ComponentCmd::ResultDays { .. }
                 | ComponentCmd::BlobsCollected { .. }
                 | ComponentCmd::ComputeAttempt(_)
                 | ComponentCmd::Barrier
@@ -1815,6 +1836,13 @@ impl AppMachine {
                 head.last_sweep_ms = head.last_sweep_ms.max(ts_ms);
                 self.sweep_pipelines(tx, ts_ms);
                 host_answer(index, true, "")
+            }
+            Ok(ComponentCmd::ResultDays { days }) => {
+                let ok = RESULT_DAYS_RANGE.contains(&days);
+                if ok {
+                    self.state.component.head.result_days = days;
+                }
+                host_answer(index, ok, "days outside the range")
             }
             Ok(ComponentCmd::BlobsCollected { ids }) => {
                 let head = &mut self.state.component.head;

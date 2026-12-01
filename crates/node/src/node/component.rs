@@ -349,6 +349,7 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::BlobRevoke { .. }
         | ComponentCmd::SecretSet { .. }
         | ComponentCmd::SecretClear { .. }
+        | ComponentCmd::ResultDays { .. }
         | ComponentCmd::BlobsCollected { .. }
         | ComponentCmd::Sweep { .. }
         | ComponentCmd::File { .. }
@@ -2470,6 +2471,16 @@ impl Node {
         if req.method == PIPELINE_VIEW {
             return self.pipeline_view(g, req);
         }
+        if req.method == crate::node::PIPELINE_SETTINGS_VIEW {
+            let (days, applied) = g.read_local(|m, applied| (m.result_days(), applied));
+            return Ok(ViewAnswer {
+                index: applied,
+                status: Status::Ok,
+                result: json!({ "resultDays": days }),
+                error: Value::Null,
+                timeout: false,
+            });
+        }
         if req.method == crate::node::SECRETS_VIEW {
             let (all, applied) = g.read_local(|m, applied| (m.instance_secrets(), applied));
             let result: serde_json::Map<String, Value> = all
@@ -2647,6 +2658,26 @@ impl Node {
         } else {
             ComponentCmd::SecretClear { name }
         };
+        let p = g
+            .propose_led(|_, _, _| Proposal::Append(serde_json::to_vec(&cmd).unwrap_or_default()))
+            .await?;
+        let a: Applied = serde_json::from_slice(&p.output)
+            .map_err(|e| WriteError::Unavailable(e.to_string()))?;
+        Ok(to_host_applied(a))
+    }
+
+    /// `__pipeline_settings { resultDays }`: how long the app's pipeline final outputs are held,
+    /// built by the API after judging who may and that the days are in range.
+    pub(super) async fn component_pipeline_settings_cmd(
+        &self,
+        g: &Group<AppMachine>,
+        req: &CallRequest,
+    ) -> Result<crate::app::Applied, WriteError> {
+        let days = req.args["resultDays"]
+            .as_u64()
+            .and_then(|d| u32::try_from(d).ok())
+            .unwrap_or_default();
+        let cmd = ComponentCmd::ResultDays { days };
         let p = g
             .propose_led(|_, _, _| Proposal::Append(serde_json::to_vec(&cmd).unwrap_or_default()))
             .await?;

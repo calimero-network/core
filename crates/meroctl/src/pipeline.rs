@@ -13,7 +13,7 @@ use eyre::{bail, eyre, WrapErr};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 
-use crate::env::Env;
+use crate::env::{to_json, DevPasskey, Env};
 
 const WAIT_POLL: Duration = Duration::from_secs(1);
 
@@ -101,6 +101,15 @@ pub enum PipelineCmd {
     Watch { app: String, run: String },
     /// The instance's recent runs, newest first.
     Runs { app: String },
+    /// Show how many days the app keeps its pipeline results, or with `--result-days` set it
+    /// (1 to 90, 7 until set). An app's owner or whoever manages its organization's apps.
+    Settings {
+        app: String,
+        #[arg(long, value_name = "DAYS")]
+        result_days: Option<u32>,
+        #[arg(long)]
+        dev_passkey: Option<PathBuf>,
+    },
     /// The signed receipt of an ended run; with `--verify`, also check its signature under the
     /// answering node's attested key and every output's hash against the downloaded file.
     Receipt {
@@ -464,6 +473,30 @@ pub async fn run(cmd: PipelineCmd, env: &Env) -> eyre::Result<Value> {
                 .await?
         }
         PipelineCmd::Watch { app, run } => watch(env, &env.app(&app).await?, &run).await?,
+        PipelineCmd::Settings {
+            app,
+            result_days: None,
+            ..
+        } => to_json(
+            &env.client
+                .apps()
+                .pipeline_settings(&env.app(&app).await?)
+                .await?,
+        )?,
+        PipelineCmd::Settings {
+            app,
+            result_days: Some(days),
+            dev_passkey,
+        } => {
+            let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
+            let out = env
+                .client
+                .apps()
+                .pipeline_settings_set(&env.app(&app).await?, days.into(), pk.get())
+                .await;
+            pk.save()?;
+            to_json(&out?)?
+        }
         PipelineCmd::Runs { app } => env.client.pipeline_runs(&env.app(&app).await?).await?,
         PipelineCmd::Receipt {
             app,

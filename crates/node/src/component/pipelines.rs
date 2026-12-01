@@ -30,8 +30,11 @@ pub const MAX_ACTIVE_PIPELINE_RUNS: usize = 8;
 pub const FINISHED_PIPELINE_RUNS_KEPT: usize = 64;
 /// How long after a run ends its inputs stay held, so a retry can use them.
 pub const INPUT_RETRY_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
-/// How long after a run ends its final outputs stay held; no organization setting exists.
-pub const FINAL_OUTPUT_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// Days a run's final outputs stay held after it ends, until the app's setting says otherwise.
+pub const DEFAULT_RESULT_DAYS: u32 = 7;
+/// The fewest and most days the app's setting may name.
+pub const RESULT_DAYS_RANGE: std::ops::RangeInclusive<u32> = 1..=90;
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 /// The least time between two sweeps of an app.
 pub const SWEEP_EVERY_MS: u64 = 15 * 60 * 1000;
 /// The most of one run's result a record keeps.
@@ -1610,6 +1613,7 @@ impl AppMachine {
         if c.head.last_sweep_ms.saturating_add(SWEEP_EVERY_MS) > now_ms {
             return false;
         }
+        let final_ms = u64::from(self.result_days()) * DAY_MS;
         let cache_due = c
             .head
             .step_cache
@@ -1626,15 +1630,15 @@ impl AppMachine {
                     return false;
                 };
                 (!r.inputs_released && end.saturating_add(INPUT_RETRY_WINDOW_MS) <= now_ms)
-                    || (!r.finals_released
-                        && end.saturating_add(FINAL_OUTPUT_RETENTION_MS) <= now_ms)
+                    || (!r.finals_released && end.saturating_add(final_ms) <= now_ms)
             })
     }
 
     /// Releases the holds of the finished runs whose time came at `now_ms`: the inputs
     /// [`INPUT_RETRY_WINDOW_MS`] after the run ended, the final outputs
-    /// [`FINAL_OUTPUT_RETENTION_MS`] after.
+    /// the app's `result_days` after.
     pub(super) fn sweep_pipelines(&mut self, tx: &mut StateTx<'_>, now_ms: u64) {
+        let final_ms = u64::from(self.result_days()) * DAY_MS;
         let finished: Vec<String> = self
             .state
             .component
@@ -1658,7 +1662,7 @@ impl AppMachine {
                     .iter_mut()
                     .for_each(|r| r.inputs_released = true);
             }
-            if !r.finals_released && due(FINAL_OUTPUT_RETENTION_MS) {
+            if !r.finals_released && due(final_ms) {
                 let files = Self::step_files(tx, &run, |s| run.is_final(s));
                 self.pin_files(tx, &files, -1, now_ms);
                 for (id, n) in std::mem::take(&mut run.final_files) {
