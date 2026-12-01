@@ -4,8 +4,8 @@ The app is built as two components (`app.wasm` and `compute.wasm`) and installed
 package that carries both. Scenarios: happy path, a job node killed mid-run, restart determinism,
 cancel, the three caps, an output the result method does not store, the quota, the job
 nodes' logs showing only the compute component, and compute-redact end to end (an admin's
-policy, a member's CSV, a job node killed mid-run, the published output downloaded through a grant the admin can
-revoke). Forged finals, per-run key isolation and
+policy, a member's CSV, a job node killed mid-run, the outputs exported by the organization).
+Forged finals, per-run key isolation and
 the collection of unreferenced files after `BLOB_IDLE_MS` (an hour of entry time, which only an
 in-process clock can pass) are proved by in-process tests that are run and quoted. Binaries from
 `RV2_BIN_DIR` (default target/release); the compute fixture is built by that `meroctl app build`
@@ -404,12 +404,20 @@ def local_part(wd, compute, csv_path, policy, start, rows):
     return (out / "output-0").read_bytes(), int(result["cells"])  # a decimal string: exact past 2^53
 
 
-def download(cl, app, blob, grant=None, key=None):
-    """A published blob through its grant, with no session; `key` signs in instead, as any caller."""
-    url = cl.url(1) + f"apps/{app}/blobs/{blob}" + (f"?grant={urllib.parse.quote(grant)}" if grant else "")
-    req = urllib.request.Request(url, headers={"authorization": f"Bearer {key}"} if key else {})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        return r.read()
+def export(cl, app, file, key=None):
+    """File `file` of `app` as an export answers it: its record, then each segment, checked against its
+    hash; `key` signs in (no key: an anonymous caller)."""
+    headers = {"authorization": f"Bearer {key}"} if key else {}
+    record = http("POST", cl.url(1) + f"apps/{app}/files/{file}/export", None, headers=headers)
+    out = b""
+    for k, want in enumerate(record["segments"]):
+        req = urllib.request.Request(cl.url(1) + f"apps/{app}/files/{file}/segments/{k}", headers=headers)
+        with urllib.request.urlopen(req, timeout=120) as r:
+            segment = r.read()
+        if hashlib.sha256(segment).hexdigest() != want:
+            raise AssertionError(f"segment {k} of {file} does not match its hash")
+        out += segment
+    return out
 
 
 def status_of(call):
@@ -418,6 +426,8 @@ def status_of(call):
         call()
     except urllib.error.HTTPError as e:
         return e.code
+    except HttpError as e:
+        return e.status
     return 200
 
 
@@ -499,19 +509,14 @@ def redact_job(cl):
           f"job {view['status']}, {view['rowsDone']}/{view['totalRows']} rows in {parts} parts; the killed run "
           f"{rec['state']} after attempts on nodes {attempts}")
 
-    shared = member_client.call(1, "share", {"job": job})["result"]
-    blobs = [p["published"] for p in shared["parts"]]
-    texts, grants = [], []
-    for i, blob in enumerate(blobs):
-        grant = member_client.call(1, "link", {"job": job, "part": i, "ttlSecs": 600})["result"]
-        grants.append(grant)
-        texts.append(download(cl, app, blob, grant))
+    outputs = [p["output"] for p in view["parts"]]
+    texts = [export(cl, app, output, key=member_key) for output in outputs]
     refs = []
     for i in range(parts):
         start = i * REDACT_PER_PART
         refs.append(local_part(wd, compute_wasm, csv_path, policy, start, min(REDACT_PER_PART, REDACT_ROWS - start)))
     identical = [text == ref[0] for text, ref in zip(texts, refs)]
-    check("11b published parts equal meroctl local compute run's output, retried part included", all(identical) and parts == len(refs),
+    check("11b exported parts equal meroctl local compute run's output, retried part included", all(identical) and parts == len(refs),
           f"each part rerun locally with meroctl local compute run; part of the killed run among {parts}",
           f"parts byte-identical to the local runs: {identical}; sizes {[len(t) for t in texts]}")
 
@@ -531,16 +536,12 @@ def redact_job(cl):
           f"patterns left: {leaks or 'none'}; {len(rows)} rows out, {len(tokens)} pseudonyms each the HMAC of its name; "
           f"cells redacted {view['cellsRedacted']} (local runs {cells})")
 
-    plain = status_of(lambda: download(cl, app, blobs[0], key=member_key))
-    revoke = f"apps/{app}/blobs/{blobs[0]}/revoke"
-    http("POST", cl.url(1) + revoke, {}, headers=admin_client.h)
-    stale = status_of(lambda: download(cl, app, blobs[0], grants[0]))
-    fresh = member_client.call(1, "link", {"job": job, "part": 0, "ttlSecs": 600})["result"]
-    again = download(cl, app, blobs[0], fresh) == texts[0]
-    check("11d a published part downloads only through a grant, which the admin can revoke",
-          plain == 404 and stale == 404 and again,
-          "a signed-in member's plain download, then the admin revokes part 0 and its old grant is used",
-          f"plain download {plain}, revoked grant {stale}, a new grant gives the same bytes: {again}")
+    anonymous = status_of(lambda: export(cl, app, outputs[0]))
+    admin = export(cl, app, outputs[0], key=admin_client.h["authorization"].removeprefix("Bearer ")) == texts[0]
+    check("11d a part leaves only through an export by the organization",
+          anonymous in (401, 403, 404) and admin,
+          "an anonymous export of part 0, then the admin's",
+          f"anonymous export {anonymous}; the admin's export gives the same bytes: {admin}")
 
 
 def main():

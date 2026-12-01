@@ -157,3 +157,38 @@ why = "no app's bytes are deleted across apps any more, so nothing pins them on 
 wit = "0.6.0"
 pr = 5699
 why = "calimero:app 0.6.0 drops the blobs interface and runs.publish: a component built on 0.5 is refused and rebuilt with the 0.6 SDK"
+
+[[cutover]]
+field = "epoch"
+pr = 5699
+why = "a published blob's revocation count is gone with published blobs (internal/blob/held no longer answers it)"
+
+[[cutover]]
+field = "ids"
+pr = 5699
+why = "internal/blob/pin is gone, and with it its ids"
+
+[[cutover]]
+field = "metered"
+pr = 5699
+why = "componentBlob, which carried it, is gone with plain blobs"
+
+[[cutover]]
+field = "mime"
+pr = 5699
+why = "componentBlob, which carried it, is gone with plain blobs; a file's content type is its contentType"
+
+[[cutover]]
+field = "pinned"
+pr = 5699
+why = "internal/blob/held no longer counts pinned bytes: nothing pins an app's bytes across apps"
+
+[[cutover]]
+field = "published"
+pr = 5699
+why = "a run's outcome no longer carries published marks, and internal/blob/held no longer answers whether a blob is published: runs.publish is gone"
+
+[[cutover]]
+field = "sealed"
+pr = 5699
+why = "POST /apps/{app}/blobs and its ?sealed= are gone: files go through POST /apps/{app}/files"

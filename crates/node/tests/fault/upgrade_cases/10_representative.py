@@ -1,6 +1,5 @@
 """The representative data set: accounts and keys, an organization with teams and
-app teams, a signed package's app instance with history, plain blobs, sealed
-files (several segments) and a finished compute run.
+app teams, a signed package's app instance with history, files (several segments) and a finished compute run.
 
 Every value here is written through the public API on the old release and read
 back on the new one; `extend` adds the same kinds on the new release.
@@ -189,40 +188,6 @@ class KvPackage(Case):
         self.expected["after"] = "upgrade"
         self.index = int(alice.call(self.app, "remove", {"key": "k0"})["index"])
         self.expected.pop("k0")
-
-
-@case
-class Blobs(Case):
-    """Plain blobs of the kv app, one referenced from its state."""
-
-    name = "blobs"
-    group = "representative"
-
-    def seed(self, w):
-        alice = w.account("alice")
-        self.app = w.shared["kv_app"]
-        self.blobs = {}
-        for tag, size in (("small", 1000), ("large", 3 * MIB + 17)):
-            self._upload(alice, tag, size)
-        alice.call(self.app, "attach", {"name": "large", "blob": self.blobs["large"][0]})
-
-    def _upload(self, who, tag, size):
-        data = payload(f"blob-{tag}", size)
-        up = who.raw_bytes("POST", f"apps/{self.app}/blobs", data)
-        self.blobs[tag] = (up["id"], hashlib.sha256(data).hexdigest(), size)
-
-    def verify(self, w):
-        alice, bob = w.account("alice"), w.account("bob")
-        for tag, (blob, sha, size) in self.blobs.items():
-            for node in w.members():  # whichever node is asked serves it
-                data = alice.download(f"apps/{self.app}/blobs/{blob}", node=node)
-                w.check(len(data) == size and hashlib.sha256(data).hexdigest() == sha,
-                        f"blob {tag} through node {node}: {len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()}")
-        attached = bob.view(self.app, "file", {"name": "large"})["result"]
-        w.check(attached and self.blobs["large"][0] in json.dumps(attached), f"attached blob {attached}")
-
-    def extend(self, w):
-        self._upload(w.account("bob"), "new", 2 * MIB + 5)
 
 
 @case

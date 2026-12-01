@@ -98,11 +98,11 @@ def main(argv=None) -> int:
         alice.call(own, "set", {"key": "o", "value": "own"})
         ro = alice.cli("account", "api-key", "create", "--label", "ro", "--read-only", "--instance", app,
                        "--dev-passkey", pk)["key"]
-        blob = work / "blob.bin"
-        blob.write_bytes(bytes(range(256)) * 40)
-        up = alice.cli("blob", "upload", "--instance", app, str(blob))
-        blob_id = up.get("blobId") or up.get("id")
-        alice.call(app, "attach", {"name": "doc", "blob": blob_id})
+        doc = work / "doc.bin"
+        doc.write_bytes(bytes(range(256)) * 40)
+        up = alice.cli("file", "upload", "--instance", app, str(doc))
+        file_id = up.get("id")
+        alice.call(app, "attach", {"name": "doc", "blob": file_id})
 
         keys = {"alice": alice.key, "bob": bob.key, "carol": carol.key, "ro": ro}
         view = lambda m, a=None: {"method": m, "args": a or {}}  # noqa: E731
@@ -117,7 +117,7 @@ def main(argv=None) -> int:
             ("alice", "GET", f"apps/{app}", None),
             ("alice", "GET", f"apps/{app}/storage", None),
             ("alice", "GET", f"apps/{app}/abi", None),
-            ("alice", "GET", f"apps/{app}/blobs/{blob_id}/info", None),
+            ("alice", "GET", f"apps/{app}/files/{file_id}", None),
             ("alice", "GET", "auth/usage", None),
             ("alice", "POST", f"apps/{app}/views", view("entries")),
             ("bob", "POST", f"apps/{app}/views", view("len")),
