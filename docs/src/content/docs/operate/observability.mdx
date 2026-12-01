@@ -153,8 +153,12 @@ short fixed list, no other label exists (a page's bytes may also be counted
 under a deployment or a package: [Egress](#egress)).
 
 **Cardinality.** `org` and `developer` each have one value per app at a time,
-so they add no series: a node exports at most 12 `calimero_app_*` series per
-app it runs or hosts (below), whatever the number of developers.
+so they add no series: a node exports at most 34 `calimero_app_*` series per
+app it runs or hosts (below), whatever the number of developers: 12 for its runs
+and stored bytes (4 call kinds, CPU, memory, 3 compute, outbound requests,
+state, blobs) and 22 for its egress (20 `calimero_app_egress_bytes_total`, 2
+`calimero_app_outbound_bytes_total`); a node that only answers the app's
+clients exports its 22 egress series at most.
 
 **Where a run is counted.** On the node that ran the WASM, once:
 
@@ -175,9 +179,13 @@ not sum them).
 **Series per app.** A counter's series appears once it counts something, and
 `calimero_app_blob_bytes` once the app holds a blob, so an app that takes
 mutations and views costs 5 series on each node that runs or hosts it
-(`mutation`, `view`, CPU, memory, state bytes) and up to 12 with blobs,
-follow-ups, outbound requests and compute runs. An app's series leave the node's output once
-it is deleted or its replica moves off the node.
+(`mutation`, `view`, CPU, memory, state bytes), and one more
+(`calimero_app_egress_bytes_total{via="api",status="2xx"}`) on each node its
+clients call; up to 12 of the first kind with blobs, follow-ups, outbound
+requests and compute runs, and up to 22 egress series. An app's run and
+stored-bytes series leave the node's output once it is deleted or its replica
+moves off the node; its egress series once the cluster forgets it
+([Egress](#egress)).
 
 ### Egress
 

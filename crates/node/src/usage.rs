@@ -36,7 +36,8 @@
 //! (sent, received); at most 4 per deployment and per package (their frontend's).
 //! They go once the cluster forgets the app, deployment or package
 //! ([`Usage::retain_egress`]): a node answers an app's clients whether or not it
-//! hosts a replica.
+//! hosts a replica. With the 12 above, an app this node hosts costs at most 34
+//! `calimero_app_*` series on it, and an app it only answers clients for at most 22.
 
 pub mod egress;
 
