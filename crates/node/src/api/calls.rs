@@ -5,7 +5,7 @@
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::files::{files_gate_p, refuse_pipeline_key};
-use super::pipeline_access::owns;
+use super::pipeline_access::{owns, reader};
 use super::*;
 use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
@@ -569,7 +569,7 @@ async fn app_run(
             app_id,
             method: crate::node::RUN_VIEW.to_owned(),
             args: json!({ "run": run, "files": files, "owner": owner }),
-            caller: p.caller,
+            caller: reader(&p),
             strong: true,
             min_index: 0,
             via: None,
@@ -646,7 +646,7 @@ async fn app_runs(
             app_id,
             method: crate::node::RUN_VIEW.to_owned(),
             args: json!({ "limit": limit, "before": q.before, "files": files, "owner": owner }),
-            caller: p.caller,
+            caller: reader(&p),
             strong: true,
             min_index: 0,
             via: None,

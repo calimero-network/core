@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use calimero_client::pipeline_events::{PipelineEvent, RunProgress};
 use serde_json::json;
 
-use super::pipeline_access::shown;
+use super::pipeline_access::{reader, shown};
 use super::pipelines::component_app;
 use super::{pipeline_gate, still_admitted, Principal};
 use crate::error::ApiError;
@@ -111,7 +111,12 @@ impl Watch {
                 Err(e) if e.status == 503 => continue,
                 Err(_) => return None,
             };
-            let run = shown(&self.node, &self.app, &self.principal.caller, answer.result);
+            let run = shown(
+                &self.node,
+                &self.app,
+                &reader(&self.principal),
+                answer.result,
+            );
             let now = RunProgress::from_view(&run)?;
             let news: Vec<PipelineEvent> = match &self.prev {
                 None => vec![now.snapshot()],

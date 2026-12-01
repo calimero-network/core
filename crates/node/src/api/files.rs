@@ -4,7 +4,7 @@
     clippy::wildcard_imports,
     reason = "the handlers moved here from `api.rs` read its items"
 )]
-use super::pipeline_access::private_files;
+use super::pipeline_access::{private_files, reader};
 use super::*;
 use crate::system::cluster_version::Feature::MeteredBlobs;
 use std::collections::{HashMap, HashSet};
@@ -525,7 +525,7 @@ async fn files_list(
     let (app, _account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
     let held = key_files(&node, &app, &p).await?;
     let stats = node.storage_stats_strong(&app).await?;
-    let private = private_files(&node, &app, &p.caller).await?;
+    let private = private_files(&node, &app, &reader(&p)).await?;
     let readable = stats
         .private_files
         .iter()
@@ -547,7 +547,7 @@ async fn file_info(
     let raw = parse_blob_id(&id)?;
     reach_file(&node, &app, &p, &raw).await?;
     let stats = node.storage_stats_strong(&app).await?;
-    let private = private_files(&node, &app, &p.caller).await?;
+    let private = private_files(&node, &app, &reader(&p)).await?;
     let readable = stats
         .private_files
         .iter()

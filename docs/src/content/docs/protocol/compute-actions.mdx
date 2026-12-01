@@ -429,20 +429,24 @@ A `forEach` over `inputs.x` makes `ceil(min(count, maxItems) / batch)` runs, and
 
 A run's input and output file ids, sizes and hashes, its step results, its step error text, its params, limits and cost are readable by its starter, by the owners of the app's organization, and by the accounts an owner granted that run to.
 The starter is the caller that started the run: an account, an API key or an app.
-An account is also the starter of what its own API keys started, but a key is the starter only of its own runs, so a read-only key of another member reads none of them.
+A plain API key reads as its account does, so a member's key reads what the member started or was granted, including a run one of the account's pipeline keys started, and a read-only key of another member reads none of them.
+A pipeline key is the starter only of the runs it started, and it never grants or revokes a reader (`403`).
 Every other caller who reaches the app, whether a member, a guest or a signed-in account an `anyone` grant admits, gets the run's status, timing and step states, with `inputs` and `params` empty and no `reason`, file, result, cost or limit.
-A step's `reason` is cut at 512 bytes and holds no control character.
+A step's `reason` is cut at 512 bytes and holds no control character, in the run view, the events and the signed receipt.
+A reader who does not handle the app's files (a granted account on an `anyone` app) gets the output file ids and no size, hash or result, as master does.
 
-The rule needs no cluster version, since it changes no replicated data: the node that serves the request applies it to the leader's answer.
-`GET /apps/{app}/pipeline-runs/{run}`, the list, the events stream, the receipt (`403` for a caller who does not read the run in full) and a retry (`403`, since a retry starts a run on the original's inputs) all follow it.
+The view rule needs no cluster version, since it changes no replicated data: the node that serves the request applies it to the leader's answer.
+`GET /apps/{app}/pipeline-runs/{run}`, the list, the events stream and the receipt (`403` for a caller who does not read the run in full) all follow it.
+A retry (`403`) is the starter's and the organization owners' alone, since it starts a run on the original's inputs: a granted reader reads a run and does not act on it.
 A pipeline step's compute run (`<run>.<step>.<index>`) is the pipeline run's data too: in `GET /apps/{app}/runs/{run}` and `GET /apps/{app}/runs` a caller who does not read its pipeline run (or whose pipeline run's record is dropped, unless an owner) sees its state and start time, with no input or output, hash, fuel, usage, attempt, progress or failure text.
 The app's leader judges that one, so on a leader of an earlier release it applies once the leader is upgraded.
 
 `PUT /apps/{app}/pipeline-runs/{run}/readers/{account}` lets an account read one run and `DELETE` takes that back; only an owner of the app's organization may, and both answer `{ run, account, grant }`.
 The grant is a `pipelineReaders` entry in the app's log (`409 FEATURE_NOT_ACTIVE` below the cluster version that brings `pipelineRunReaders`), kept in the run's `readers` (at most 32) until the run's record is dropped.
 A grant covers what the starter reads: the run view, the receipt and the run's final output files.
+A revoked reader keeps what it already exported: a file's wrapped key and the bytes it fetched stay with it.
 
-A run's final output files (`FileSeal::private`, set by apply on a run that started with `finalSteps`) are in the files list, and answer info, export and segments, only for the run's starter, the owners of the app's organization and an account granted a live run that names them; for everyone else they answer `404` as an id the app does not hold.
+A run's final output files (`FileSeal::private`, set by apply on a run whose start the leader stamped `restrictOutputs`, which it does with `finalSteps` once the cluster version brings `pipelineRunReaders`; an unstamped start restricts nothing, so a replica on an earlier build replays it alike) are in the files list, and answer info, export and segments, only for the run's starter, the owners of the app's organization and an account granted a live run that names them; for everyone else they answer `404` as an id the app does not hold.
 The files of a run whose record was dropped are the owners' alone until the app forgets them.
 The node asks the leader's `__pipeline_run` view for the final outputs of the runs the caller started or was granted (`readable`), and an owner needs no such answer.
 An app's code that holds a file id may still publish it as a run output (`compute::publish`); a non-reader is never told an id.
