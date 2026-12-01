@@ -4254,7 +4254,8 @@ async fn only_those_who_may_read_a_run_and_its_files_export_it() {
     assert_eq!(status, 401, "a revoked key: {answer}");
 }
 
-/// A member of the app's organization exports a run another member started, until removed.
+/// A member of the app's organization exports a run another member started once the owner grants
+/// it to them, until removed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_organization_member_exports_a_run_until_removed() {
     let mut rig = Rig::start(&[JOB_A]).await;
@@ -4305,9 +4306,18 @@ async fn an_organization_member_exports_a_run_until_removed() {
         .token;
     let _joined = bob.orgs().invite_redeem(&invite).await.unwrap();
     let (status, answer) = export_run(&bob, &app, &run).await;
-    assert_eq!(status, 200, "a member: {answer}");
-
+    assert_eq!(status, 403, "a member who did not start the run: {answer}");
     let account = bob.auth().me().await.unwrap().account_id;
+    assert_eq!(
+        set_reader_on(&app, &rig.alice, &run, &account, true).await,
+        200
+    );
+    let (status, answer) = export_run(&bob, &app, &run).await;
+    assert_eq!(
+        status, 200,
+        "a member the owner granted the run to: {answer}"
+    );
+
     let _r = rig
         .alice
         .orgs()
@@ -5038,8 +5048,13 @@ async fn key_for(
 
 /// The status a `PUT` (grant) or `DELETE` (revoke) of `account`'s read of `run` answers.
 async fn set_reader(rig: &Rig, by: &Client, run: &str, account: &str, grant: bool) -> u16 {
+    set_reader_on(&rig.app, by, run, account, grant).await
+}
+
+/// [`set_reader`] on the app `app`.
+async fn set_reader_on(app: &str, by: &Client, run: &str, account: &str, grant: bool) -> u16 {
     let method = if grant { Method::PUT } else { Method::DELETE };
-    let path = format!("apps/{}/pipeline-runs/{run}/readers/{account}", rig.app);
+    let path = format!("apps/{app}/pipeline-runs/{run}/readers/{account}");
     let resp = by
         .transport()
         .send(Request::new(method, path))
@@ -5713,11 +5728,11 @@ async fn a_plain_key_reads_a_run_its_accounts_pipeline_key_started() {
 
 /// A whole-run export is for the run's readers, as a single file's is: the starter, the owners
 /// and a granted account; another member and a revoked reader are refused, and a pipeline key is
-/// held to its pipeline.
+/// refused (the route needs `*`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_whole_run_export_is_for_the_runs_readers_only() {
     let mut rig = Rig::start(&[JOB_A]).await;
-    let (bob, _bob_pk) = member_with_passkey(&mut rig, 1, "bob").await;
+    let (bob, mut bob_pk) = member_with_passkey(&mut rig, 1, "bob").await;
     let carol = member(&mut rig, 2, "carol").await;
     let doc = bob.upload_bytes(&rig.app, vec![5u8; 4096]).await.unwrap()["id"]
         .as_str()
@@ -5730,10 +5745,18 @@ async fn a_whole_run_export_is_for_the_runs_readers_only() {
         .as_str()
         .unwrap()
         .to_owned();
-    let _done = rig.ended(&run).await;
-    for (who, client) in [("starter", &bob), ("owner", &rig.alice)] {
+    let done = rig.ended(&run).await;
+    let mut finals = output_ids(&done, "b");
+    finals.sort();
+    let plain = key_for(&rig, &bob, &mut bob_pk, 1, true).await;
+    for (who, client) in [
+        ("starter", &bob),
+        ("owner", &rig.alice),
+        ("the starter's plain key", &plain),
+    ] {
         let (status, answer) = export_run(client, &rig.app, &run).await;
         assert_eq!(status, 200, "{who}: {answer}");
+        assert_eq!(exported_ids(&answer), finals, "{who} gets the run's finals");
     }
     let (status, answer) = export_run(&carol, &rig.app, &run).await;
     assert_eq!(status, 403, "another member: {answer}");
@@ -5752,8 +5775,119 @@ async fn a_whole_run_export_is_for_the_runs_readers_only() {
     let (status, answer) = export_run(&carol, &rig.app, &run).await;
     assert_eq!(status, 403, "a revoked reader: {answer}");
 
+    // The export route takes `*`, which no pipeline key has.
     let scoped = json!({ "apps": [rig.app], "pipelines": ["empty"] });
     let scoped = rig.key_client(scoped).await.unwrap();
     let (status, answer) = export_run(&scoped, &rig.app, &run).await;
-    assert_eq!(status, 404, "a pipeline key of another pipeline: {answer}");
+    assert_eq!(status, 403, "a pipeline key: {answer}");
+
+    let (status, answer) = export_run(&bob, &rig.app, "no-such-run").await;
+    assert_eq!(status, 404, "a run that does not exist: {answer}");
+    let going = bob
+        .start_pipeline_run(&rig.app, "slow", json!({}), json!({}))
+        .await
+        .unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, answer) = export_run(&carol, &rig.app, &going).await;
+    assert_eq!(status, 403, "a non-reader of a running run: {answer}");
+    let (status, answer) = export_run(&bob, &rig.app, &going).await;
+    assert_eq!(status, 409, "its starter: {answer}");
+}
+
+/// An API key scoped to pipelines reads only what it started or was granted: an owner's key does
+/// not read other members' runs by the owner's rule, and a second key of the same account does not
+/// read the first key's run, while the account and its plain key do (receipts; a pipeline key has
+/// no export).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_exports_and_reads_only_what_it_started() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    set_prices(&rig).await;
+    let (bob, mut bob_pk) = member_with_passkey(&mut rig, 1, "bob").await;
+    let doc = bob.upload_bytes(&rig.app, vec![5u8; 4096]).await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bobs = bob
+        .start_pipeline_run(&rig.app, "chain", json!({ "docs": [doc] }), json!({}))
+        .await
+        .unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _done = rig.ended(&bobs).await;
+
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let owners_key = rig.key_client(body).await.unwrap();
+    assert_eq!(
+        receipt_status(&owners_key, &rig.app, &bobs).await,
+        403,
+        "an owner's pipeline key, another member's run"
+    );
+    let own = pipeline_key_run(&rig, &owners_key).await;
+    assert_eq!(
+        receipt_status(&owners_key, &rig.app, &own).await,
+        200,
+        "an owner's pipeline key, its own run"
+    );
+
+    let first = pipeline_key(&rig, &bob, &mut bob_pk, 1).await;
+    let second = pipeline_key(&rig, &bob, &mut bob_pk, 2).await;
+    let plain = key_for(&rig, &bob, &mut bob_pk, 1, true).await;
+    let run = pipeline_key_run(&rig, &first).await;
+    for (who, client, want) in [
+        ("the key that started it", &first, 200),
+        ("another key of the same pipeline", &second, 403),
+        ("the account", &bob, 200),
+        ("the account's plain key", &plain, 200),
+    ] {
+        assert_eq!(receipt_status(client, &rig.app, &run).await, want, "{who}");
+    }
+    // The export route takes `*`, which no pipeline key has.
+    for (who, client, want) in [
+        ("the key that started it", &first, 403),
+        ("the account", &bob, 200),
+        ("the account's plain key", &plain, 200),
+    ] {
+        let (status, answer) = export_run(client, &rig.app, &run).await;
+        assert_eq!(status, want, "{who}: {answer}");
+    }
+}
+
+/// The status a receipt of `run` answers `client`.
+async fn receipt_status(client: &Client, app: &str, run: &str) -> u16 {
+    match client.pipeline_receipt(app, run).await {
+        Ok(_) => 200,
+        Err(calimero_client::Error::Api { status, .. }) => status,
+        Err(e) => panic!("not an answer: {e}"),
+    }
+}
+
+/// A pipeline key of `owner` for the app's `chain`, on node `node`.
+async fn pipeline_key(
+    rig: &Rig,
+    owner: &Client,
+    pk: &mut SoftAuthenticator,
+    node: usize,
+) -> Client {
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let req = Request::new(Method::POST, "auth/apikeys").json(body);
+    let made = owner.transport().confirmed(req, pk).await.unwrap();
+    let client = rig.c.client(node);
+    client.use_api_key(made["key"].as_str().unwrap()).await;
+    client
+}
+
+/// A run of `chain` that the pipeline key `key` started over a file it uploaded, once it ended.
+async fn pipeline_key_run(rig: &Rig, key: &Client) -> String {
+    let doc = key.upload_bytes(&rig.app, vec![7u8; 4096]).await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body = json!({ "inputs": { "docs": [doc] }, "maxCost": AMPLE_COST.to_string() });
+    let started = key.start_pipeline_run_with(&rig.app, "chain", body).await;
+    let run = started.unwrap()["run"].as_str().unwrap().to_owned();
+    let _done = rig.ended(&run).await;
+    run
 }
