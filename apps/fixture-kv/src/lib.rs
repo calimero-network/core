@@ -116,6 +116,15 @@ struct SetArgs<'a> {
     value: &'a str,
 }
 
+/// `stream`'s arguments, as `startStream` passes them.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StreamArgs<'a> {
+    prompt: &'a str,
+    chunk: u32,
+    pace_ms: u32,
+}
+
 /// A file as `file` lists it (the size as a decimal string).
 #[derive(serde::Serialize, AbiType)]
 pub struct FileOut {
@@ -735,6 +744,51 @@ impl Kv {
     #[app::allow(app = "*")]
     pub fn start_from_app(&mut self, method: String) -> app::Result<String> {
         env::start_action(&method, &NoArgs {})
+    }
+
+    /// Starts the `stream` action for `prompt`, echoed back `chunk` characters an event,
+    /// `pace_ms` apart; returns its key.
+    pub fn start_stream(
+        &mut self,
+        prompt: String,
+        chunk: u32,
+        pace_ms: u32,
+    ) -> app::Result<String> {
+        env::start_action(
+            "stream",
+            &StreamArgs {
+                prompt: &prompt,
+                chunk,
+                pace_ms,
+            },
+        )
+    }
+
+    /// An action: asks the echo host for a streamed answer, which echoes the request body
+    /// back as events, and writes the answer under the action's key through `applyEnrichment`.
+    #[app::action]
+    pub fn stream(
+        ctx: &mut ActionCtx,
+        prompt: String,
+        chunk: u32,
+        pace_ms: u32,
+    ) -> app::Result<()> {
+        let body = serde_json::json!({ "prompt": prompt });
+        let request = Request::post(
+            format!("https://echo.outbound.test/v1/stream?chunk={chunk}&pace_ms={pace_ms}"),
+            body.to_string(),
+        )
+        .header("content-type", "application/json")
+        .header("calimero-stream", "sse");
+        let answer = ctx.fetch(&request)?.text();
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &ctx.key(),
+                value: &answer,
+            },
+        )?;
+        Ok(())
     }
 
     /// An action that fails at once with an app error. Another app's delivery may start it.

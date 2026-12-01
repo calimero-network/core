@@ -990,7 +990,7 @@ async fn a_lost_or_older_commit_index_is_learned_again() {
             .wait_applied(last, Duration::from_secs(5))
             .await
     );
-    let older = c.groups[&3].raft().metrics().borrow().last_applied.unwrap();
+    let older = c.groups[&3].metrics().last_applied.unwrap();
     for i in 10..30 {
         let key = format!("k{i}");
         last = c.put(&key, &key).await;
@@ -1027,8 +1027,8 @@ async fn a_lost_or_older_commit_index_is_learned_again() {
         );
         let leader = c.leader().await;
         wait_for("the restarted node to agree with the leader", || {
-            let ours = g.raft().metrics().borrow().last_applied;
-            ours == c.groups[&leader].raft().metrics().borrow().last_applied
+            let ours = g.metrics().last_applied;
+            ours == c.groups[&leader].metrics().last_applied
         })
         .await;
         for key in &keys {
@@ -1109,7 +1109,7 @@ async fn an_in_memory_machine_applies_each_entry_once_after_losing_its_commit_in
         let id = (1..=3).find(|i| *i != leader).unwrap();
         assert!(groups[&id].wait_applied(last, Duration::from_secs(5)).await);
         // Past its last checkpoint (one per 20 entries), behind what it applies next.
-        let older = groups[&id].raft().metrics().borrow().last_applied;
+        let older = groups[&id].metrics().last_applied;
         for _ in 0..5 {
             last = add_one(&groups).await;
             adds += 1;
@@ -1558,8 +1558,7 @@ async fn a_row_changed_under_a_replica_shows_once_an_entry_rewrites_it() {
 async fn core_stops<M: Machine>(g: &Group<M>, timeout: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + timeout;
     while tokio::time::Instant::now() < deadline {
-        let m = g.raft().metrics();
-        if m.borrow().running_state.is_err() || m.has_changed().is_err() {
+        if g.stopped().is_some() {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1858,6 +1857,58 @@ mod snapshot_amplification {
         assert!(
             aware < fixed,
             "the size-aware cadence re-seals less often: size-aware={aware} fixed={fixed}"
+        );
+    }
+}
+
+/// A snapshot larger than one RPC body goes to a new node in pieces of
+/// `SNAPSHOT_CHUNK_BYTES`, written in order and installed whole once the last arrives: the
+/// node holds every row of it, without the log it was built from (purged).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_snapshot_of_several_pieces_reaches_a_new_node_whole() {
+    let mut c = DiskCluster::new(3).await;
+    let value = "v".repeat(256 * 1024);
+    let mut last = 0;
+    for i in 0..12 {
+        last = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
+    }
+    for g in c.groups.values() {
+        assert!(g.wait_applied(last, Duration::from_secs(10)).await);
+        g.snapshot_through(last, Duration::from_secs(10))
+            .await
+            .unwrap();
+        g.purge_log_through(last, Duration::from_secs(10))
+            .await
+            .unwrap();
+    }
+    let lid = c.leader().await;
+    let engine = Arc::clone(&c.net.engines.read().unwrap()[&lid]);
+    let (_index, _id, file) = engine.snapshot_file(1).unwrap().unwrap();
+    let size = std::fs::metadata(&file).unwrap().len();
+    assert!(
+        size > 2 * calimero_log::SNAPSHOT_CHUNK_BYTES,
+        "the snapshot is {size} bytes: it would go in one piece"
+    );
+
+    let g4 = c.start_node(4, tempfile::tempdir().unwrap()).await;
+    // A blocking add waits until the learner has caught up: by the snapshot.
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        c.groups[&lid].add_learner(4, "node-4".into()),
+    )
+    .await
+    .expect("node 4 never caught up")
+    .unwrap();
+    assert!(
+        c.applies[&4].lock().unwrap().len() <= 1,
+        "node 4 came by snapshot: {:?}",
+        c.applies[&4].lock().unwrap()
+    );
+    for i in 0..12 {
+        assert_eq!(
+            g4.read_local(|m, _| m.get(&format!("k{i}"))),
+            Some(format!("{i}{value}")),
+            "row k{i}"
         );
     }
 }

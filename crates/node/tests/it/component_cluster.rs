@@ -3104,11 +3104,12 @@ fn id_parts(v: &Value) -> (u64, u64, u64) {
     (parts[0], parts[1], parts[2])
 }
 
-/// A node that leads the same term again after a restart (a one-replica group:
-/// openraft restores it as leader without an election) must not issue an
-/// `id_seq` it issued before.
+/// A node that leads again after a restart (a one-replica group) must not issue an id it
+/// issued before. openraft 0.10 restores a former leader by an election in the next term
+/// (`Config::enable_leader_restore`), never into the term it led, so the ids continue in
+/// that term.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn unique_ids_survive_a_restart_into_the_same_term() {
+async fn unique_ids_survive_a_leader_restart() {
     let mut c = Cluster::start(1).await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
@@ -3161,9 +3162,9 @@ async fn unique_ids_survive_a_restart_into_the_same_term() {
         }
         after.push(got.expect("no call after the restart"));
     }
-    // The test proves what it claims only if the restart kept the term.
+    // The restart led a later term: one election, the node's own.
     assert!(
-        after.iter().all(|a| a.0 == term),
+        after.iter().all(|a| a.0 == term + 1),
         "{before:?} then {after:?}"
     );
     for a in &after {
@@ -3172,14 +3173,14 @@ async fn unique_ids_survive_a_restart_into_the_same_term() {
 }
 
 /// Unique ids in a three-replica group: the app's leader restarts before any
-/// follower's election timer fires, so openraft restores it as leader of its committed term
-/// without an election (openraft 0.9.25 `Engine::startup`, "Previously it is a leader.
-/// restore it as leader at once"). Preconditions, asserted: the term is the same on every
-/// node before and after, and no other node reported itself leader, or any later term, at
-/// any point of the window (each follower's group status sampled every 2 ms). Then the next
-/// ids are in the same term and continue strictly after the last committed one.
+/// follower's election timer fires, and openraft restores it as leader by an election of
+/// its own in the next term (openraft 0.10 `Config::enable_leader_restore`; 0.9 restored it
+/// into its old term without one). Preconditions, asserted: no other node reported itself
+/// leader, or followed another, or saw a term past the next, at any point of the window
+/// (each follower's group status sampled every 2 ms). Then the next ids are in that term
+/// and none was issued before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn unique_ids_continue_when_a_leader_restarts_into_its_term_in_a_three_replica_group() {
+async fn unique_ids_continue_when_a_leader_restarts_in_a_three_replica_group() {
     // Election timers long enough that a restart always beats them.
     let mut c = Cluster::start_with(3, |cfg| {
         cfg.raft.election_min_ms = 6_000;
@@ -3272,9 +3273,10 @@ async fn unique_ids_continue_when_a_leader_restarts_into_its_term_in_a_three_rep
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     };
-    assert_eq!(restored.term, term, "the restart kept the term");
+    assert_eq!(restored.term, term + 1, "the restart led the next term");
     println!(
-        "node {leader} resumed leading term {term} {:?} after the restart began",
+        "node {leader} resumed leading in term {} {:?} after the restart began",
+        restored.term,
         started.elapsed()
     );
 
@@ -3293,25 +3295,28 @@ async fn unique_ids_continue_when_a_leader_restarts_into_its_term_in_a_three_rep
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let seen = sampler.await.unwrap();
 
-    // Preconditions: nobody else led, no election started (a candidate's term would rise).
+    // Preconditions: nobody else led, no election but the restarted node's.
     assert!(seen.len() > 100, "{} samples", seen.len());
     for (f, t, is_leader, l) in &seen {
         assert!(!is_leader, "node {f} led during the window: {seen:?}");
-        assert_eq!(*t, term, "node {f} saw term {t} during the window");
+        assert!(
+            *t == term || *t == term + 1,
+            "node {f} saw term {t} during the window"
+        );
         assert!(
             l.is_none() || *l == Some(leader as u64 + 1),
             "node {f} followed {l:?}"
         );
     }
     for i in 0..3 {
-        assert_eq!(status(&c, i).term, term, "node {i} after");
+        assert_eq!(status(&c, i).term, term + 1, "node {i} after");
     }
     assert_eq!(c.app_leader(&app), Some(leader));
 
-    // The outcome: same term, ids strictly after the last committed one, none reused.
+    // The outcome: the next term, ids strictly after the last committed one, none reused.
     let last = *before.iter().max().unwrap();
     assert!(
-        after.iter().all(|a| a.0 == term),
+        after.iter().all(|a| a.0 == term + 1),
         "{before:?} then {after:?}"
     );
     assert!(after[0] > last, "{before:?} then {after:?}");
@@ -4848,8 +4853,9 @@ async fn new_id(cl: &Client, app: &str) -> (u64, u64, u64) {
 /// hook (`Engine::lose_unsynced_writes`) drops both for the app's group, as a
 /// crash right after the leader appended an entry would: the entry is in the
 /// synced log, but neither its commit nor its apply reaches the disk. The leader
-/// restarts into the same term (a one-replica group), its counter memory gone,
-/// with that entry past its saved commit index and applied index.
+/// restarts (a one-replica group; openraft 0.10 restores it by an election in the next
+/// term), its counter memory gone, with that entry past its saved commit index and
+/// applied index.
 ///
 /// Whether the restarted leader re-applies the entry before its first proposal is
 /// built is a second race (openraft re-commits the tail at startup); a second hook
@@ -4959,9 +4965,9 @@ async fn unique_ids_survive_a_crash_before_the_commit_index_reaches_the_disk() {
         after.push(new_id(&cl, &app).await);
     }
     println!("issued {issued:?}; durable {durable:?}; held {held:?}; after {after:?}");
-    // The test proves what it claims only if the restart kept the term.
+    // The restart led the next term: one election, the node's own.
     assert!(
-        after.iter().all(|a| a.0 == term),
+        after.iter().all(|a| a.0 == term + 1),
         "{issued:?} then {after:?}"
     );
     for a in &after {
@@ -5061,7 +5067,7 @@ async fn a_snapshot_install_carries_a_components_host_records() {
         if c.app_leader(&app) == Some(lagging) {
             break;
         }
-        let _r = group.raft().trigger().elect().await;
+        let _r = group.raft().trigger().elect(false).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
     drop(group);
@@ -6193,7 +6199,7 @@ fn mpk_full(
 
 /// [`mpk_declaring`], also binding `secrets` and declaring `uses` (the manifest's JSON for
 /// it) in the signed manifest.
-fn mpk_bound(
+pub(crate) fn mpk_bound(
     package: &str,
     version: &str,
     wasm: &[u8],
@@ -6234,6 +6240,7 @@ fn mpk_bound(
         uses: serde_json::from_value(uses).unwrap(),
         services: None,
         pipelines: Vec::new(),
+        recipes: Vec::new(),
         signature: None,
     };
     let mut manifest = serde_json::to_value(&manifest).unwrap();

@@ -8,6 +8,10 @@
 //! [Architecture](https://calimero-network.github.io/core/contribute/architecture/).
 //! Crate guide: [`crates/node/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/node/AGENTS.md).
 
+// openraft 0.10's futures nest deeper than the default limit lets rustc lay out the
+// handlers that await a group's Raft core (`api::account_proof::prove`).
+#![recursion_limit = "256"]
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +19,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+pub mod action_streams;
 pub mod api;
 pub mod app;
 pub mod app_host;

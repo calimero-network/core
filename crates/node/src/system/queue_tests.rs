@@ -425,6 +425,7 @@ fn deleting_an_org_releases_the_runs_of_all_its_apps() {
         org: "x".into(),
         actor: "alice".into(),
         consent: serde_json::Value::Null,
+        at: 0,
     })
     .unwrap();
     assert_eq!(m.state.compute.keys().collect::<Vec<_>>(), ["b1"]);

@@ -683,6 +683,33 @@ impl PackageVersion {
         }
     }
 
+    /// Whether the release ships pipelines and no WASM at all. It is recorded as a compute-only
+    /// release whose one part is its own `.mpk` (never a hash of a component), so an app of it
+    /// has a bundle to name and nothing to load.
+    #[must_use]
+    pub fn pipelines_only(&self) -> bool {
+        self.components == Components::ComputeOnly
+            && self.compute.get("").is_some_and(|h| *h == self.mpk)
+    }
+
+    /// The compute component a pipeline's `self` module is: the single-service release's, none
+    /// for a release that ships only pipelines.
+    #[must_use]
+    pub fn own_compute(&self) -> Option<&String> {
+        self.compute.get("").filter(|_| !self.pipelines_only())
+    }
+
+    /// The compute components an app of the release runs its own compute in, by service: none
+    /// for a release that ships only pipelines, whose recorded part is no component.
+    #[must_use]
+    pub fn app_compute(&self) -> BTreeMap<String, String> {
+        if self.pipelines_only() {
+            BTreeMap::new()
+        } else {
+            self.compute.clone()
+        }
+    }
+
     /// Every WASM the release records under `package`, with the part of the release it is:
     /// each service, then each service's compute component.
     fn parts<'a>(&'a self, package: &'a str) -> impl Iterator<Item = (&'a str, PackageRef)> {
@@ -884,6 +911,23 @@ pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
     root.used_proofs.extend(group.used_proofs.iter().cloned());
 }
 
+/// How long a deleted organization still counts against its owner's
+/// `maxOrgsPerAccount` (`SystemState::held_deleted_orgs`), in seconds: well past
+/// the reconcile that drops its tenant group on every node that follows the
+/// system group (`Node::prune_deleted_tenants`, every half second or so).
+pub const DELETED_ORG_HOLD_SECS: u64 = 60;
+
+/// A deleted organization that still counts against its owner's quota
+/// (`SystemState::held_deleted_orgs`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldDeletedOrg {
+    /// Its owner when it was deleted.
+    pub owner: AccountId,
+    /// When it was deleted (Unix seconds, the `DeleteOrg`'s time).
+    pub at: u64,
+}
+
 /// Everything the system group replicates.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -902,6 +946,11 @@ pub struct SystemState {
     /// the operator (`/ops/nodes`).
     #[serde(default)]
     pub removed_nodes: std::collections::BTreeSet<u64>,
+    /// Nodes being drained for their removal (`DrainNode`): placement picks none of them, and
+    /// the tenant and session groups that vote on one move off it. Registering the node again
+    /// or removing it ends the drain.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub draining_nodes: std::collections::BTreeSet<u64>,
     /// Moves with every registration and removal of a node id, so what a
     /// node kept about an id (an attestation) is dropped when the id changes.
     #[serde(default)]
@@ -1049,6 +1098,15 @@ pub struct SystemState {
     /// empty, so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unbound_publishers: BTreeMap<String, u64>,
+    /// Root-owned: organizations deleted within the last
+    /// [`DELETED_ORG_HOLD_SECS`] (a `DeleteOrg` with its time), each with its
+    /// owner, counted against that owner's `maxOrgsPerAccount` until every node
+    /// has dropped its tenant group, so creating and deleting organizations in
+    /// a loop keeps no more groups alive than the quota allows. Forgotten by
+    /// the next `CreateOrg` or `DeleteOrg` past the hold. Left out when empty,
+    /// so state from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub held_deleted_orgs: BTreeMap<OrgId, HeldDeletedOrg>,
     /// When each session in `revoked_sessions` was revoked (Unix seconds), so
     /// it can be forgotten once no token of it can still be valid.
     #[serde(default)]
@@ -2955,6 +3013,13 @@ impl SystemState {
     pub fn components_of(&self, r: Option<&PackageRef>) -> Components {
         r.and_then(|r| self.packages.get(&r.package)?.versions.get(&r.version))
             .map_or(Components::App, |v| v.components)
+    }
+
+    /// Whether `r` names an installed release that ships only pipelines.
+    #[must_use]
+    pub fn pipelines_only_release(&self, r: Option<&PackageRef>) -> bool {
+        r.and_then(|r| self.packages.get(&r.package)?.versions.get(&r.version))
+            .is_some_and(PackageVersion::pipelines_only)
     }
 
     /// Whether `r` names an installed release whose service `r.service` is
@@ -6570,7 +6635,7 @@ impl SystemCmd {
     pub(crate) const fn area(&self) -> Area {
         match self {
             Self::RegisterNode { .. } => Area::Fleet,
-            Self::RemoveNode { .. } => Area::Fleet,
+            Self::RemoveNode { .. } | Self::DrainNode { .. } => Area::Fleet,
             Self::PutBundle { .. } => Area::Packages,
             Self::InstallPackage { .. } => Area::Packages,
             Self::UninstallPackage { .. } => Area::Packages,
@@ -7366,6 +7431,18 @@ pub enum SystemCmd {
     RemoveNode {
         id: u64,
         /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
+    /// Mark node `id` draining (`SystemState::draining_nodes`): the first step of its removal
+    /// while a tenant or session group still votes on it, written by the system leader for
+    /// `DELETE /ops/nodes/{id}`. Placement picks a draining node for nothing, and each such
+    /// group's leader moves its vote off it; the removal then goes ahead
+    /// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
+    DrainNode {
+        id: u64,
+        /// The operator's signature for the removal (`cluster / __remove_node / { id }`),
+        /// judged but not spent: the `RemoveNode` that ends the removal spends it.
         #[serde(default)]
         proof: Value,
     },
@@ -8709,6 +8786,14 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// When it was deleted (Unix seconds): for [`DELETED_ORG_HOLD_SECS`]
+        /// after, the organization still counts against its owner's
+        /// `maxOrgsPerAccount` (`SystemState::held_deleted_orgs`), while every
+        /// node drops its tenant group. Outside what the consent signs, as
+        /// `CreateOrg`'s `at` is. 0 (an entry an earlier release logged, or
+        /// one below [`cluster_version::Feature::HeldDeletedOrgs`]): not held.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
     },
     /// Node-written, never from a client: seeds an organization's own record and
     /// a projection of its members' account identity (their passkeys) into the

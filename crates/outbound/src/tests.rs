@@ -800,6 +800,7 @@ fn a_counted_run_counts_only_the_requests_it_sent() {
             Arc::clone(&sent),
             Arc::default(),
             Duration::from_millis(TIMEOUT_MS),
+            None,
         )
         .unwrap();
     let _answer = approved
@@ -818,6 +819,7 @@ fn a_counted_run_counts_only_the_requests_it_sent() {
             Arc::clone(&sent),
             Arc::default(),
             Duration::from_millis(TIMEOUT_MS),
+            None,
         )
         .unwrap();
     let _refused = unapproved
@@ -857,6 +859,7 @@ fn a_run_sends_within_its_own_timeout() {
             Arc::default(),
             Arc::default(),
             long,
+            None,
         ),
     ];
     for run in runs {
@@ -1196,6 +1199,7 @@ fn the_audit_records_sent_and_refused_requests_without_values() {
                 Arc::default(),
                 Arc::clone(&audit),
                 Duration::from_millis(TIMEOUT_MS),
+                None,
             )
             .expect("the app declares a URL")
     };
@@ -1464,6 +1468,7 @@ fn the_audit_records_a_transport_failure_by_kind_never_its_words() {
         Arc::default(),
         Arc::clone(&audit),
         Duration::from_millis(TIMEOUT_MS),
+        None,
     )
     .expect("the app declares a URL");
     let request = post(VERIFY, "response=tok");
@@ -1627,12 +1632,26 @@ fn send_streamed(
     transport: &Arc<Streams>,
     request: &OutboundRequest,
 ) -> Result<OutboundResponse, String> {
+    send_streamed_to(app, transport, request, None)
+}
+
+/// [`send_streamed`] through a run whose streamed text goes to `texts`.
+fn send_streamed_to(
+    app: AppIdentity,
+    transport: &Arc<Streams>,
+    request: &OutboundRequest,
+    texts: Option<Arc<dyn TextSink>>,
+) -> Result<OutboundResponse, String> {
     let run = OutboundService::with_parts(&["api.example.com"], None, transport.clone())
-        .for_run(
+        .for_run_counted(
             app,
             vec![STREAM_URL.to_owned()],
             Some(approving(&BTreeSet::from([STREAM_URL.to_owned()]))),
             "ctx".to_owned(),
+            Arc::default(),
+            Arc::default(),
+            Duration::from_millis(TIMEOUT_MS),
+            texts,
         )
         .expect("the app declares a URL");
     run.send(&borsh::to_vec(request).unwrap())
@@ -1778,4 +1797,54 @@ fn the_stream_header_takes_one_value() {
     let reason = send_streamed(streaming_app(&[]), &transport, &request).expect_err("refused");
     assert!(reason.contains(STREAM_SSE), "{reason}");
     assert!(transport.sent.lock().unwrap().is_empty());
+}
+
+/// The text a run's sink was handed, piece by piece.
+#[derive(Debug, Default)]
+struct Texts(Mutex<Vec<String>>);
+
+impl TextSink for Texts {
+    fn text(&self, text: &str) {
+        self.0.lock().unwrap().push(text.to_owned());
+    }
+}
+
+#[test]
+fn a_runs_sink_gets_the_streamed_text_redacted_with_the_secret_split_at_every_offset() {
+    let app = || streaming_app(&[("KEY", stream_binding("authorization", Some("/t")))]);
+    for split in 1..STREAM_KEY.len() {
+        let (a, b) = STREAM_KEY.split_at(split);
+        let events = text_events(&["key: ", a]) + &text_events(&[b, " ok"]);
+        let texts = Arc::new(Texts::default());
+        let _sent = send_streamed_to(
+            app(),
+            &Streams::new(200, true, events),
+            &streamed_request(&[], ""),
+            Some(texts.clone()),
+        )
+        .expect("sent");
+        let pieces = texts.0.lock().unwrap();
+        // Joined, the pieces are the redacted text: none holds any of the key.
+        assert_eq!(pieces.concat(), "key: [redacted] ok", "split at {split}");
+        assert!(pieces.iter().all(|p| !p.is_empty()), "{pieces:?}");
+    }
+}
+
+#[test]
+fn a_runs_sink_gets_nothing_from_an_answer_that_is_not_a_stream() {
+    let app = || streaming_app(&[("KEY", stream_binding("authorization", Some("/t")))]);
+    for (status, event_stream) in [(401, true), (200, false)] {
+        let texts = Arc::new(Texts::default());
+        let _sent = send_streamed_to(
+            app(),
+            &Streams::new(status, event_stream, text_events(&["hidden"])),
+            &streamed_request(&[], ""),
+            Some(texts.clone()),
+        )
+        .expect("sent");
+        assert!(
+            texts.0.lock().unwrap().is_empty(),
+            "{status} {event_stream}"
+        );
+    }
 }

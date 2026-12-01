@@ -364,6 +364,9 @@ async fn ops_register_node(
 /// app keeps a replica on it (move them with `/ops/apps/{app}/replicas`). Runs
 /// on the system leader; any other node answers `421 NOT_LEADER`. A registered
 /// learner takes the removed voter's place while fewer than 3 voters are left.
+/// The most group ids a refused node removal names: the count says how many there are.
+const MAX_GROUPS_NAMED: usize = 8;
+
 async fn ops_remove_node(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -399,11 +402,38 @@ async fn ops_remove_node(
         ));
     }
     let in_membership = st.voters.iter().chain(&st.learners).any(|m| *m == id);
-    // With the control plane sharded, every tenant and session group follows
-    // the system voters a reconcile later: a node is removed only once they all
-    // have, or removing several in turn could leave one of them without a
-    // quorum, which no membership change can then repair.
-    if let Some(group) = node.system_family_lagging() {
+    // Placed tenant and session groups keep their own voters: a node is removed only once
+    // none of them votes on it, or removing several in turn could leave one without a quorum,
+    // which no membership change can then repair. The first ask drains it (`DrainNode`, on
+    // the removal's own signature, unspent), each such group's leader moves its vote off it,
+    // and the same signed request goes ahead once none is left
+    // ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
+    if node.places_family_groups() {
+        let voting = node.family_groups_voting_on(id);
+        if !voting.is_empty() {
+            if !node.sys(|s| s.draining_nodes.contains(&id)) {
+                let _drained = node
+                    .sys_write(&SystemCmd::DrainNode {
+                        id,
+                        proof: proof.clone(),
+                    })
+                    .await?;
+            }
+            let named: Vec<String> = voting
+                .iter()
+                .take(MAX_GROUPS_NAMED)
+                .map(u64::to_string)
+                .collect();
+            return Err(ApiError::unavailable(&format!(
+                "node {id} is draining: {} tenant or session groups still vote on it (groups {}{}); they are moving off it: retry in a moment",
+                voting.len(),
+                named.join(", "),
+                if voting.len() > MAX_GROUPS_NAMED { ", …" } else { "" }
+            )));
+        }
+    // Below the feature every tenant and session group follows the system voters a reconcile
+    // later: a node is removed only once they all have, for the same reason.
+    } else if let Some(group) = node.system_family_lagging() {
         return Err(ApiError::unavailable(&format!(
             "group {group} has not yet followed the system voters: retry in a moment"
         )));
