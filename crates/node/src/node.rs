@@ -91,6 +91,10 @@ struct StatsWire {
     blobs: Vec<(String, u64)>,
     #[serde(default)]
     files: Vec<(String, u64, String)>,
+    #[serde(default)]
+    public: Vec<crate::app::PublicRow>,
+    #[serde(default)]
+    content_types: std::collections::BTreeMap<String, String>,
 }
 
 impl From<StatsWire> for crate::app::StorageStats {
@@ -115,6 +119,8 @@ impl From<StatsWire> for crate::app::StorageStats {
                     Some((id, size, hex::decode(sha256).ok()?.try_into().ok()?))
                 })
                 .collect(),
+            public: w.public,
+            content_types: w.content_types,
         }
     }
 }

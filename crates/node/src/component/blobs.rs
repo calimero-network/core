@@ -100,6 +100,7 @@ impl BlobRecord {
                 log: false,
                 uploader: None,
                 public: None,
+                content_type: mark.content_type.clone(),
             }),
             charged: false,
             epoch: 0,
@@ -133,6 +134,10 @@ pub struct FileSeal {
     /// ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public: Option<PublicState>,
+    /// The content type the file was first made or uploaded with (also the record's `mime`);
+    /// none for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
 }
 
 /// A file's public read: asked for by a run, approved by a person.

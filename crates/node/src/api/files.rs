@@ -26,10 +26,16 @@ fn blob_json(id: &[u8; 32], size: u64) -> BlobView {
 }
 
 /// A file as the routes show it: its size and SHA-256.
-fn file_json(id: &[u8; 32], size: u64, sha256: &[u8; 32]) -> FileView {
+fn file_json(
+    id: &[u8; 32],
+    size: u64,
+    sha256: &[u8; 32],
+    types: &std::collections::BTreeMap<String, String>,
+) -> FileView {
     FileView {
         blob: blob_json(id, size),
         sha256: hex::encode(sha256),
+        content_type: types.get(&hex::encode(id)).cloned(),
     }
 }
 
@@ -44,10 +50,14 @@ pub(super) struct BlobView {
 
 /// A file of an app: its ids, size and SHA-256 (hex).
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct FileView {
     #[serde(flatten)]
     blob: BlobView,
     sha256: String,
+    /// The content type it was made or uploaded with; absent for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content_type: Option<String>,
 }
 
 /// A blob stored, and the index of the app's log entry that holds it.
@@ -81,7 +91,7 @@ pub(super) struct FileList {
 /// A change logged on the app: the index of its entry.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Logged {
-    index: u64,
+    pub(super) index: u64,
 }
 
 /// Refuses `raw` when it is one of the component `app`'s files: only its code reads
@@ -492,7 +502,15 @@ fn uploaded_json(up: &crate::node::Uploaded) -> Result<FileStored, ApiError> {
     let sha256 = <[u8; 32]>::try_from(up.mark.sha256.0.as_slice())
         .map_err(|_| ApiError::internal("bad file mark"))?;
     Ok(FileStored {
-        file: file_json(&parse_blob_id(&up.mark.id)?, up.mark.size, &sha256),
+        file: FileView {
+            content_type: up.mark.content_type.clone(),
+            ..file_json(
+                &parse_blob_id(&up.mark.id)?,
+                up.mark.size,
+                &sha256,
+                &std::collections::BTreeMap::new(),
+            )
+        },
         index: up.index,
     })
 }
@@ -542,7 +560,7 @@ async fn files_list(
     let stats = node.storage_stats_strong(&app).await?;
     let files = (stats.files.iter())
         .filter(|(id, ..)| held.as_ref().is_none_or(|h| h.contains(id)))
-        .map(|(id, size, h)| file_json(id, *size, h))
+        .map(|(id, size, h)| file_json(id, *size, h, &stats.content_types))
         .collect();
     Ok(Json(FileList { files }))
 }
@@ -559,7 +577,7 @@ async fn file_info(
     let stats = node.storage_stats_strong(&app).await?;
     let (_, size, sha256) = (stats.files.iter().find(|(f, ..)| *f == raw))
         .ok_or_else(|| ApiError::not_found("no such file in this app"))?;
-    Ok(Json(file_json(&raw, *size, sha256)))
+    Ok(Json(file_json(&raw, *size, sha256, &stats.content_types)))
 }
 
 #[derive(Deserialize)]
@@ -738,7 +756,14 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             "/apps/{app}/files/uploads/{upload}/complete",
             post(upload_complete),
         )
+        .route("/apps/{app}/files/public", get(super::public_files::list))
         .route("/apps/{app}/files/{id}", get(file_info))
+        .route(
+            "/apps/{app}/files/{id}/public",
+            get(super::public_files::read)
+                .post(super::public_files::approve)
+                .delete(super::public_files::make_private),
+        )
         .route("/apps/{app}/files/{id}/export", post(exports::export))
         .route("/apps/{app}/files/{id}/segments/{k}", get(exports::segment))
 }

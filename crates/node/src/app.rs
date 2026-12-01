@@ -472,6 +472,29 @@ impl AppMachine {
                     Some((*id, r.size, sha256.ok()?))
                 })
                 .collect(),
+            public: blobs
+                .iter()
+                .filter_map(|(id, r)| {
+                    let seal = r.file.as_ref()?;
+                    let public = seal.public.as_ref()?;
+                    Some(PublicRow {
+                        id: hex::encode(id),
+                        size: r.size,
+                        content_type: seal.content_type.clone(),
+                        uploader: seal.uploader.clone(),
+                        requested_ms: public.requested_ms,
+                        approved_by: public.approved_by.clone(),
+                        approved_ms: public.approved_ms,
+                    })
+                })
+                .collect(),
+            content_types: blobs
+                .iter()
+                .filter_map(|(id, r)| {
+                    let t = r.file.as_ref()?.content_type.clone()?;
+                    Some((hex::encode(id), t))
+                })
+                .collect(),
             blob_bytes: blobs.values().map(|r| r.size).sum(),
         }
     }
@@ -603,6 +626,24 @@ impl Machine for AppMachine {
     }
 }
 
+/// A file a run asked to make public, as its owner and admins list it
+/// ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicRow {
+    pub id: String,
+    pub size: u64,
+    #[serde(default)]
+    pub content_type: Option<String>,
+    #[serde(default)]
+    pub uploader: Option<String>,
+    pub requested_ms: u64,
+    #[serde(default)]
+    pub approved_by: Option<String>,
+    #[serde(default)]
+    pub approved_ms: Option<u64>,
+}
+
 /// What an app's storage holds.
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -616,6 +657,12 @@ pub struct StorageStats {
     /// A component's sealed files: id, plaintext size and plaintext SHA-256.
     #[serde(skip)]
     pub files: Vec<([u8; 32], u64, [u8; 32])>,
+    /// The files a run asked to make public, pending or approved.
+    #[serde(skip)]
+    pub public: Vec<PublicRow>,
+    /// The content type of each file that has one, by hex id.
+    #[serde(skip)]
+    pub content_types: BTreeMap<String, String>,
     pub blob_bytes: u64,
 }
 
