@@ -1071,7 +1071,7 @@ class CalimeroClient(
         slice: (Long, Long) -> ByteArray,
     ): FileInfo {
         if (size <= FILE_PART_BYTES) {
-            return wire.decodeFromJsonElement(FileInfo.serializer(), binary("POST", defaultApi.apps.filesUploadRequestConfig(app, NO_BYTES), Body(slice(0, size), OCTET_STREAM)))
+            return wire.decodeFromJsonElement(FileInfo.serializer(), binary("POST", defaultApi.apps.filesUploadRequestConfig(app, NO_BYTES, null), Body(slice(0, size), OCTET_STREAM)))
         }
         return try {
             uploadSession(app, size, slice)
