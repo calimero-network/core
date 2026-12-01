@@ -1,0 +1,159 @@
+//! Files in xcalls ([Files in xcalls](https://calimero-network.github.io/core/protocol/xcall/#files-in-xcalls)):
+//! an app sends one of its files to an app its release names in `uses`, and the target holds
+//! it as its own once the delivery commits, on every replica, while the sender keeps its own.
+//! An app its release does not name cannot be sent one.
+//!
+//! Builds the kv fixture `apps/fixture-kv` from this checkout.
+
+use calimero_client::types::ViewsRequestConsistency;
+use calimero_client::Client;
+use serde_json::{json, Value};
+
+use crate::common;
+use crate::component_cluster::mpk_using;
+use common::UploadBytes as _;
+use common::{signed_up, typed, wire, Cluster};
+
+fn s(v: &Value) -> String {
+    v.as_str()
+        .unwrap_or_else(|| panic!("not a string: {v}"))
+        .to_owned()
+}
+
+/// `app`'s file named `name` as node `i`'s client reads it, strongly: `null` until it holds it.
+async fn file(cl: &Client, app: &str, name: &str) -> Value {
+    cl.apps()
+        .view(
+            app,
+            "file",
+            Some(json!({ "name": name })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap()
+        .result
+}
+
+/// A release that names the kv fixture under `peer` (created with each instance) sends it a
+/// file: the peer holds it under the same name, with the same id, size and bytes, read on every
+/// node, and the sender still holds its own. An app of the same organization that the release
+/// does not name is refused at the send, and nothing reaches it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_sends_a_file_to_an_app_its_release_uses_and_no_other() {
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[23; 32]);
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let wasm = common::component("fixture-kv");
+    let uses = json!({
+        "peer": { "package": "com.test.xf-peer", "range": "^0.1", "version": "0.1.0" },
+    });
+    for (package, u) in [
+        ("com.test.xf-peer", Value::Null),
+        ("com.test.xf-sender", uses),
+    ] {
+        let _ok = alice
+            .packages()
+            .upload(mpk_using(package, "0.1.0", &wasm, &publisher, &[], u), None)
+            .await
+            .unwrap();
+    }
+    let made = alice
+        .apps()
+        .create(typed(json!({
+            "name": "sender", "package": "com.test.xf-sender", "version": "0.1.0",
+        })))
+        .await
+        .map(wire)
+        .unwrap();
+    let sender = s(&made["appId"]);
+    let peer = s(&made["links"]["peer"]);
+    let raw = alice.packages().bundle_put(wasm).await.unwrap();
+    let stranger = s(&alice
+        .apps()
+        .create(typed(json!({ "name": "stranger", "bundle": raw.hash })))
+        .await
+        .map(wire)
+        .unwrap()["appId"]);
+
+    let report = b"the quarterly report, sent along".repeat(1_000);
+    let up = alice.upload_bytes(&sender, report.clone()).await.unwrap();
+    let id = s(&up["id"]);
+    let call = |app: String, method: &'static str, args: Value| {
+        let alice = &alice;
+        async move {
+            alice
+                .apps()
+                .call(&app, method, Some(args), None, None)
+                .await
+        }
+    };
+    let _ok = call(
+        sender.clone(),
+        "attach",
+        json!({ "name": "doc", "blob": id }),
+    )
+    .await
+    .unwrap();
+
+    // Not named by the release: refused at the send, and the stranger never holds it.
+    let e = call(
+        sender.clone(),
+        "sendFile",
+        json!({ "app": stranger, "name": "doc" }),
+    )
+    .await
+    .unwrap_err();
+    let refused = format!("{:?}", e.details());
+    assert!(
+        refused.contains(calimero_app_host::XCALL_FILES_REFUSED),
+        "{refused}"
+    );
+
+    let _ok = call(
+        sender.clone(),
+        "sendFile",
+        json!({ "app": peer, "name": "doc" }),
+    )
+    .await
+    .unwrap();
+    let mut held = Value::Null;
+    for _ in 0..200 {
+        held = file(&alice, &peer, "doc").await;
+        if !held.is_null() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(held["id"], json!(id), "the peer holds the file: {held}");
+    assert_eq!(held["size"], json!(report.len().to_string()));
+    // Every replica records it as the peer's, and a majority store its bytes.
+    let raw = <[u8; 32]>::try_from(hex::decode(&id).unwrap()).unwrap();
+    let mut stored = 0;
+    for i in 0..3 {
+        let node = &c.nodes[i].as_ref().unwrap().node;
+        let mut record = None;
+        for _ in 0..100 {
+            record = node.hosted(&peer).and_then(|g| {
+                g.read_local(|m, _| m.state.component.blobs.records.get(&raw).cloned())
+            });
+            if record.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let record = record.unwrap_or_else(|| panic!("node {i} records the peer's file"));
+        if (record.file.segments.iter()).all(|h| node.engine.get_segment(h).unwrap().is_some()) {
+            stored += 1;
+        }
+    }
+    assert!(stored >= 2, "a majority store its bytes: {stored}");
+    assert_eq!(alice.export_file(&peer, &id).await.unwrap(), report);
+    assert_eq!(
+        file(&alice, &sender, "doc").await["id"],
+        json!(id),
+        "the sender keeps its own"
+    );
+    assert!(file(&alice, &stranger, "doc").await.is_null());
+}

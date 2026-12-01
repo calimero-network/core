@@ -168,6 +168,19 @@ pub const MAX_XCALL_NAME_BYTES: usize = 128;
 /// `xcall.send`'s soft errors (the WIT `result<_, string>`).
 pub const XCALL_TOO_MANY: &str = "too many xcalls";
 pub const XCALL_BAD_TARGET: &str = "malformed xcall target";
+/// Files one xcall may carry (`xcall.send-with-files`).
+pub const MAX_XCALL_FILES: usize = 16;
+/// Files the xcalls of one run may carry together.
+pub const MAX_XCALL_FILES_PER_RUN: usize = 64;
+/// Bytes of the files one xcall may carry together.
+pub const MAX_XCALL_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// `xcall.send-with-files` with more than [`MAX_XCALL_FILES`] files, or past
+/// [`MAX_XCALL_FILES_PER_RUN`] in the run.
+pub const XCALL_TOO_MANY_FILES: &str = "too many files in xcalls";
+/// `xcall.send-with-files` naming a file twice.
+pub const XCALL_DUPLICATE_FILE: &str = "a file is named twice";
+/// `xcall.send-with-files` with files over [`MAX_XCALL_FILE_BYTES`] together.
+pub const XCALL_FILES_TOO_LARGE: &str = "the files of an xcall are too large";
 /// An action's `view` or `call` of a reserved `__` method: the node's own views
 /// (`__secrets`, `__run`, `__pipeline_run`) and commands are its routes', never
 /// an app's (security review: an action read its app's secret fingerprints).
@@ -393,6 +406,18 @@ impl HostCore {
     #[must_use]
     pub fn with_files(mut self, files: Arc<dyn Files>) -> Self {
         self.provider = files;
+        self
+    }
+
+    /// The files an xcall delivered with this run (`kind = xcall-deliver`): the run sees them
+    /// as files it finished, so it may read their info and store their ids, and they are the
+    /// app's once its entry commits, on the outcome's `new_files`. They count toward
+    /// [`crate::files::MAX_NEW_FILES`]. Ignored for any other kind.
+    #[must_use]
+    pub fn with_delivered_files(mut self, files: Vec<crate::files::NewFile>) -> Self {
+        if self.inv.kind == InvocationKind::XcallDeliver {
+            self.files.deliver(files);
+        }
         self
     }
 
@@ -1068,7 +1093,60 @@ impl HostCore {
             app: app.to_owned(),
             method: method.to_owned(),
             args: args.to_vec(),
+            files: Vec::new(),
         });
+        Ok(Ok(()))
+    }
+
+    /// [`Self::xcall_send`] with files of the app, which the target receives as its own in the
+    /// delivery's entry ([Files in xcalls](https://calimero-network.github.io/core/protocol/xcall/#files-in-xcalls)).
+    /// Beyond `send`'s checks, in order: at most [`MAX_XCALL_FILES`] (and
+    /// [`MAX_XCALL_FILES_PER_RUN`] in the run, [`XCALL_TOO_MANY_FILES`]), none named twice
+    /// ([`XCALL_DUPLICATE_FILE`]), each a file the provider holds ([`NO_SUCH_FILE`]: a file this
+    /// run made is not held yet), at most [`MAX_XCALL_FILE_BYTES`] together
+    /// ([`XCALL_FILES_TOO_LARGE`]), then the provider's [`Files::may_send_to`].
+    ///
+    /// [`NO_SUCH_FILE`]: crate::files::NO_SUCH_FILE
+    pub fn xcall_send_with_files(
+        &mut self,
+        app: &str,
+        method: &str,
+        args: &[u8],
+        files: &[String],
+    ) -> Result<Result<(), String>, HostDenied> {
+        let named: usize = files.iter().map(String::len).sum();
+        self.burn_bytes(named);
+        if !self.is_logged_write() {
+            return Err(self.denied("xcall"));
+        }
+        let sent: usize = self.xcalls.iter().map(|x| x.files.len()).sum();
+        if files.len() > MAX_XCALL_FILES || sent + files.len() > MAX_XCALL_FILES_PER_RUN {
+            return Ok(Err(XCALL_TOO_MANY_FILES.to_owned()));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        if !files.iter().all(|f| seen.insert(f.as_str())) {
+            return Ok(Err(XCALL_DUPLICATE_FILE.to_owned()));
+        }
+        let mut total = 0u64;
+        for id in files {
+            let Some(info) = self.provider.info(id) else {
+                return Ok(Err(crate::files::NO_SUCH_FILE.to_owned()));
+            };
+            total = total.saturating_add(info.size);
+        }
+        if total > MAX_XCALL_FILE_BYTES {
+            return Ok(Err(XCALL_FILES_TOO_LARGE.to_owned()));
+        }
+        if let Err(why) = self.provider.may_send_to(app) {
+            return Ok(Err(why));
+        }
+        match self.xcall_send(app, method, args)? {
+            Ok(()) => {}
+            Err(why) => return Ok(Err(why)),
+        }
+        if let Some(last) = self.xcalls.last_mut() {
+            last.files = files.to_vec();
+        }
         Ok(Ok(()))
     }
 

@@ -138,6 +138,15 @@ pub fn xcall(app: &str, method: &str, args: &[u8]) -> std::result::Result<(), St
     xcall::send(app, method, args)
 }
 
+pub fn xcall_with_files(
+    app: &str,
+    method: &str,
+    args: &[u8],
+    files: &[String],
+) -> std::result::Result<(), String> {
+    xcall::send_with_files(app, method, args, files)
+}
+
 pub fn xcall_batch(
     requests: &[crate::xcall::Request],
 ) -> Vec<std::result::Result<Vec<u8>, String>> {

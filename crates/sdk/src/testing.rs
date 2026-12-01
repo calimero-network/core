@@ -471,6 +471,8 @@ pub struct SentXcall {
     /// The person the sending run served: a node delivers the message as them when they
     /// granted the sending app the method (`t.deliver_for`).
     pub on_behalf_of: Option<crate::env::Caller>,
+    /// The files it carried (`env::xcall_with_files`), by id; empty for `env::xcall`.
+    pub files: Vec<String>,
 }
 
 /// One engine and compile cache for the whole test process: compiled components are keyed by
@@ -958,6 +960,12 @@ impl TestApp {
         self.files.grant_exports();
     }
 
+    /// `env::xcall_with_files` to app `target` passes the node's checks (same organization,
+    /// named by the release's `uses`, no more files let out); without it every target is refused.
+    pub fn send_files_to(&self, target: &str) {
+        self.files.send_to(target);
+    }
+
     /// Plays a release whose manifest declares `files.grants = ["public"]`: from then on
     /// `files::request_public` and `files::make_private` record instead of refusing.
     pub fn declare_public_files(&self) {
@@ -1166,6 +1174,7 @@ impl TestApp {
                         method: x.method,
                         args,
                         on_behalf_of: self.forwarding.as_ref().map(sdk_caller),
+                        files: x.files,
                     });
                 }
                 if !is_view {

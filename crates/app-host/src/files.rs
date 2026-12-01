@@ -52,6 +52,10 @@ pub const GRANTS_NOT_DECLARED: &str = "the release does not declare files.grants
 pub const PUBLIC_NOT_DECLARED: &str = "the release does not declare public files";
 /// `runs.make-private` where the cluster does not serve public files yet.
 pub const PUBLIC_DISABLED: &str = "public files are not enabled";
+/// `xcall.send-with-files` to a target the provider does not let the app's files reach (another
+/// organization, an app the release's `uses` does not name, one that lets more files out, or a
+/// cluster before files in xcalls).
+pub const XCALL_FILES_REFUSED: &str = "these files cannot be sent to that app";
 /// More than [`MAX_PUBLIC_CHANGES_PER_RUN`] public requests and makings private in one run.
 pub const PUBLIC_TOO_MANY: &str = "too many public changes";
 /// `files.create-typed` with an empty content type, one over [`MAX_CONTENT_TYPE_BYTES`], or
@@ -163,6 +167,11 @@ pub trait Files: Send + Sync {
     /// Whether the cluster serves public files: only then may a run make a file private.
     fn public_enabled(&self) -> bool {
         false
+    }
+    /// Whether the app may send its files to `target` with an xcall (`xcall.send-with-files`):
+    /// a soft error when it may not ([`XCALL_FILES_REFUSED`] by default).
+    fn may_send_to(&self, _target: &str) -> Result<(), String> {
+        Err(XCALL_FILES_REFUSED.to_owned())
     }
 }
 

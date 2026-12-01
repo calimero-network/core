@@ -1,4 +1,4 @@
-package calimero:app@0.6.0;
+package calimero:app@0.6.1;
 
 interface types {
   type account-id = string;
@@ -164,6 +164,7 @@ interface job {
 }
 
 interface xcall {
+  use types.{blob-id};
   send: func(app: string, method: string, args: list<u8>) -> result<_, string>; // outbox; delivered after commit
   // Synchronous: the target's call, logged in its own log before this run continues, under a
   // key derived from this run's; not atomic with this run. Calls, timers and actions.
@@ -176,6 +177,11 @@ interface xcall {
   // Runs every request at once and answers in order; each counts as one synchronous xcall
   // and gets the same checks, key and replay as `call`/`view`. 0.5.4.
   batch: func(requests: list<request>) -> list<result<list<u8>, string>>;
+  // `send` with files of the app, which the target receives as its own, in the delivery's
+  // entry: the bytes stay where they are, the target records them. Logged writes only; the
+  // target is in the app's organization and named by its release's `uses` (or attached by its
+  // owner), and its release may let no more files out than this one's. 0.6.1.
+  send-with-files: func(app: string, method: string, args: list<u8>, files: list<blob-id>) -> result<_, string>;
 }
 
 // Available only while handling kind = action

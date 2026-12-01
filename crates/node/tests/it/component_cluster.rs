@@ -10280,6 +10280,7 @@ async fn a_delivered_xcall_into_an_over_cap_developers_app_is_refused() {
     let req = CallRequest {
         idempotency_key: Some(format!("node:xcall-{source}-1")),
         xcall: Some(XcallFrom {
+            files: Vec::new(),
             source: source.clone(),
             seq: 1,
             budget: None,

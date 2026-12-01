@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, ReadError,
-    GRANTS_NOT_DECLARED, NO_SUCH_FILE,
+    GRANTS_NOT_DECLARED, NO_SUCH_FILE, XCALL_FILES_REFUSED,
 };
 
 /// Shared by every clone, so a test keeps a handle while the host core holds another.
@@ -20,6 +20,7 @@ pub struct MemoryFiles(
     Arc<AtomicBool>,
     Arc<AtomicBool>,
     Arc<Mutex<BTreeMap<String, String>>>,
+    Arc<Mutex<std::collections::BTreeSet<String>>>,
 );
 
 impl MemoryFiles {
@@ -51,6 +52,15 @@ impl MemoryFiles {
     /// files: `runs.request-public` and `runs.make-private` then record instead of refusing.
     pub fn declare_public(&self) {
         self.3.store(true, Ordering::Relaxed);
+    }
+
+    /// Lets the app send its files to `target` with `xcall.send-with-files`.
+    pub fn send_to(&self, target: &str) {
+        let _new = self
+            .5
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(target.to_owned());
     }
 
     #[must_use]
@@ -153,6 +163,19 @@ impl Files for MemoryFiles {
             .unwrap_or_else(PoisonError::into_inner)
             .get(id)
             .cloned()
+    }
+
+    fn may_send_to(&self, target: &str) -> Result<(), String> {
+        if self
+            .5
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(target)
+        {
+            Ok(())
+        } else {
+            Err(XCALL_FILES_REFUSED.to_owned())
+        }
     }
 
     fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {

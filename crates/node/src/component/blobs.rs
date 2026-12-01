@@ -97,6 +97,19 @@ pub struct BlobRecord {
 }
 
 impl BlobRecord {
+    /// The mark of the file this record names as `id`, as an xcall carries it
+    /// ([Files in xcalls](https://calimero-network.github.io/core/protocol/xcall/#files-in-xcalls)).
+    #[must_use]
+    pub fn mark(&self, id: &[u8; 32]) -> FileMark {
+        FileMark {
+            id: hex::encode(id),
+            size: self.size,
+            sha256: self.file.sha256.clone(),
+            segments: self.file.segments.clone(),
+            content_type: self.file.content_type.clone(),
+        }
+    }
+
     /// The record of the file `mark` names, unreferenced and idle from `ts_ms`, and its
     /// id; none when the mark's id is not the hash of its segment list.
     #[must_use]
@@ -419,6 +432,20 @@ impl BlobTable {
         tag(&mut record.file);
         let _new = self.idle.insert((ts_ms, id));
         self.put(tx, id, record);
+    }
+
+    /// Holds the unreferenced file `id` from `ts_ms` on, as a new mark of it would: an xcall
+    /// queued with it keeps it at least as long as the message may be delivered.
+    pub fn hold(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32], ts_ms: u64) {
+        let Some(mut r) = self.records.get(id).cloned() else {
+            return;
+        };
+        if r.refs == 0 && r.idle_since_ms < ts_ms {
+            let _was = self.idle.remove(&(r.idle_since_ms, *id));
+            r.idle_since_ms = ts_ms;
+            let _new = self.idle.insert((ts_ms, *id));
+            self.put(tx, *id, r);
+        }
     }
 
     /// Forget a file; the bytes it held against the quota, if the app held it.

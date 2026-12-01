@@ -74,6 +74,15 @@ pub fn xcall(_app: &str, _method: &str, _args: &[u8]) -> std::result::Result<(),
     denied()
 }
 
+pub fn xcall_with_files(
+    _app: &str,
+    _method: &str,
+    _args: &[u8],
+    _files: &[String],
+) -> std::result::Result<(), String> {
+    denied()
+}
+
 pub fn xcall_batch(
     _requests: &[crate::xcall::Request],
 ) -> Vec<std::result::Result<Vec<u8>, String>> {

@@ -939,6 +939,8 @@ impl Node {
     ) -> Ran {
         // The run's wall clock, which its host calls keep too (`HostCore::with_deadline`).
         let deadline = Instant::now() + self.budget().wall_clock;
+        let delivered: Vec<calimero_app_host::NewFile> =
+            extras.delivered.iter().filter_map(delivered_file).collect();
         let http = extras.outbound.then(|| {
             let meter = self.meter(app_id, &prepared.hash);
             Arc::new(TimedHttp {
@@ -991,6 +993,7 @@ impl Node {
                 let host = host
                     .with_deadline(deadline)
                     .with_files(files.clone())
+                    .with_delivered_files(delivered)
                     .with_logs(self.config.app_logs);
                 let host = match extras.runs {
                     Some(runs) => host
@@ -1535,6 +1538,7 @@ impl Node {
                                 secrets,
                                 searches: None,
                                 xcall_budget: None,
+                                delivered: Vec::new(),
                             },
                         );
                         let outcome = ran.outcome;
@@ -1785,6 +1789,11 @@ impl Node {
                                     .as_ref()
                                     .and_then(|x| x.budget)
                                     .or(req.chain_budget),
+                                delivered: req
+                                    .xcall
+                                    .as_ref()
+                                    .map(|x| x.files.clone())
+                                    .unwrap_or_default(),
                             },
                         );
                         ran_for = Some(started.elapsed());
@@ -2476,6 +2485,7 @@ impl Node {
                         secrets: crate::component::InstanceSecrets::new(),
                         searches,
                         xcall_budget: None,
+                        delivered: Vec::new(),
                     },
                     search,
                 )
@@ -2894,6 +2904,16 @@ impl Node {
         if target.executor != Executor::Component {
             return Ok(Some("the target app is not a component".into()));
         }
+        if !msg.files.is_empty() {
+            // Judged again as the system stands now: an app detached or a release changed since
+            // the send stops it. Then the bytes go to the target's replicas before it runs.
+            if let Some(why) = self.sys(|s| xcall_files_refusal(s, source, &target.app_id)) {
+                return Ok(Some(why.to_owned()));
+            }
+            if let Err(e) = self.push_marks_to(source, &target.app_id, &msg.files).await {
+                return Err(e.message);
+            }
+        }
         // As the person the sending run served, where they granted the source this method
         // of the target, judged now (a grant taken back since stops it); else as the app.
         let (caller, via) = self.caller_for(
@@ -2912,6 +2932,7 @@ impl Node {
                 source: source.to_owned(),
                 seq: msg.seq,
                 budget: msg.budget,
+                files: msg.files.clone(),
             }),
             via,
             ..CallRequest::new(
@@ -3419,6 +3440,31 @@ struct RunExtras {
     /// not yet committed, so it calls no other app and sends no request. The first try sets
     /// the flag and fails, and the call is built again on the applied state.
     ahead: Option<Arc<AtomicBool>>,
+    /// The files a delivered xcall carried (`XcallFrom::files`): the run sees them as files it
+    /// finished, and its entry records them as the app's
+    /// ([Files in xcalls](https://calimero-network.github.io/core/protocol/xcall/#files-in-xcalls)).
+    delivered: Vec<crate::component::FileMark>,
+}
+
+/// A delivered file's mark as the host core takes a file the run finished: its segments are
+/// already on this node (the source's leader pushed them), so none carries bytes. None for a
+/// malformed mark, which the run then never sees.
+fn delivered_file(mark: &crate::component::FileMark) -> Option<calimero_app_host::NewFile> {
+    let segments = mark
+        .segment_hashes()?
+        .into_iter()
+        .map(|hash| calimero_app_host::NewSegment {
+            hash,
+            bytes: Vec::new(),
+        })
+        .collect();
+    Some(calimero_app_host::NewFile {
+        id: mark.id.clone(),
+        size: mark.size,
+        sha256: mark.sha256.0.clone(),
+        segments,
+        content_type: mark.content_type.clone(),
+    })
 }
 
 /// How long a call, timer or delivery waits for one outbound response: within the
@@ -3745,6 +3791,50 @@ impl calimero_app_host::HttpHost for NodeHttp {
 }
 
 /// Whether an xcall from `source` may reach `target`: both in one organization.
+/// Why `source` may not send its files to `target` with an xcall, judged on the system state
+/// as it stands, at the send and again at each delivery; none when it may
+/// ([Files in xcalls](https://calimero-network.github.io/core/protocol/xcall/#files-in-xcalls)).
+/// The cluster brings `Feature::FilesInXcalls`; the target is another component app of the
+/// source's organization, named by the source's release (`links`) or attached by its owner;
+/// and the target's release lets no file out in a way the source's does not.
+pub(crate) fn xcall_files_refusal(
+    s: &crate::system::SystemState,
+    source: &str,
+    target: &str,
+) -> Option<&'static str> {
+    if !s.cluster_brings(crate::system::cluster_version::Feature::FilesInXcalls) {
+        return Some("the cluster does not carry files in xcalls yet");
+    }
+    let (Some(a), Some(b)) = (s.apps.get(source), s.apps.get(target)) else {
+        return Some("the target app does not exist");
+    };
+    if a.app_id == b.app_id {
+        return Some("an app cannot send its files to itself");
+    }
+    if a.org != b.org {
+        return Some("the apps are not in the same organization");
+    }
+    if b.executor != Executor::Component {
+        return Some("the target app is not a component");
+    }
+    if !(a.links.values().chain(a.attached.values())).any(|t| *t == b.app_id) {
+        return Some("the sending release's uses does not name the target");
+    }
+    let grants = |app: &crate::types::AppRecord| -> Vec<calimero_bundle::FileGrants> {
+        app.release
+            .as_ref()
+            .and_then(|at| s.packages.get(&at.package)?.versions.get(&at.version))
+            .map(|v| v.file_grants.clone())
+            .unwrap_or_default()
+    };
+    let theirs = grants(b);
+    let ours = grants(a);
+    if theirs.iter().any(|g| !ours.contains(g)) {
+        return Some("the target's release lets files out in a way the sender's does not");
+    }
+    None
+}
+
 fn same_boundary(s: &crate::system::SystemState, source: &str, target: &str) -> bool {
     let (Some(a), Some(b)) = (s.apps.get(source), s.apps.get(target)) else {
         return false;
@@ -3832,6 +3922,7 @@ mod tests {
     fn a_call_that_sends_an_xcall_or_starts_an_action_is_a_write() {
         let xcall = Outcome {
             xcalls: vec![crate::component::xcall::XcallOut {
+                files: Vec::new(),
                 app: "other".into(),
                 method: "set".into(),
                 args: Value::Null,

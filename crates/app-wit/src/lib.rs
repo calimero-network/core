@@ -8,10 +8,10 @@
 pub const WIT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/wit");
 
 /// The fully qualified world every app component targets.
-pub const WORLD: &str = "calimero:app/app@0.6.0";
+pub const WORLD: &str = "calimero:app/app@0.6.1";
 
 /// The fully qualified world of a component holding only an app's compute methods.
-pub const COMPUTE_WORLD: &str = "calimero:app/compute@0.6.0";
+pub const COMPUTE_WORLD: &str = "calimero:app/compute@0.6.1";
 
 /// Whether an ABI's `world` names the compute world: [`COMPUTE_WORLD`], or the same world at
 /// an older `0.6` patch, which a compute component built before the newest patch names (an
@@ -34,16 +34,16 @@ pub fn names_compute_world(world: &str) -> bool {
 pub const MAX_RANDOM_BYTES_PER_CALL: usize = 1024 * 1024;
 
 const ALLOWED_IMPORTS: &[&str] = &[
-    "calimero:app/types@0.6.0",
-    "calimero:app/storage@0.6.0",
-    "calimero:app/context@0.6.0",
-    "calimero:app/events@0.6.0",
-    "calimero:app/search@0.6.0",
-    "calimero:app/files@0.6.0",
-    "calimero:app/xcall@0.6.0",
-    "calimero:app/action@0.6.0",
-    "calimero:app/runs@0.6.0",
-    "calimero:app/rebuild@0.6.0",
+    "calimero:app/types@0.6.1",
+    "calimero:app/storage@0.6.1",
+    "calimero:app/context@0.6.1",
+    "calimero:app/events@0.6.1",
+    "calimero:app/search@0.6.1",
+    "calimero:app/files@0.6.1",
+    "calimero:app/xcall@0.6.1",
+    "calimero:app/action@0.6.1",
+    "calimero:app/runs@0.6.1",
+    "calimero:app/rebuild@0.6.1",
     "wasi:io/error@0.2.12",
     "wasi:io/poll@0.2.12",
     "wasi:io/streams@0.2.12",
@@ -59,9 +59,9 @@ const ALLOWED_IMPORTS: &[&str] = &[
 ];
 
 const COMPUTE_ALLOWED_IMPORTS: &[&str] = &[
-    "calimero:app/types@0.6.0",
-    "calimero:app/files@0.6.0",
-    "calimero:app/job@0.6.0",
+    "calimero:app/types@0.6.1",
+    "calimero:app/files@0.6.1",
+    "calimero:app/job@0.6.1",
     "wasi:io/error@0.2.12",
     "wasi:io/poll@0.2.12",
     "wasi:io/streams@0.2.12",

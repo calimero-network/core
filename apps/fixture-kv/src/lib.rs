@@ -103,6 +103,13 @@ struct RunArg<'a> {
     run: &'a str,
 }
 
+/// `receiveFile`'s arguments, as `sendFile` sends them.
+#[derive(serde::Serialize)]
+struct FileArgs<'a> {
+    name: &'a str,
+    file: String,
+}
+
 /// `setFromApp`'s arguments, as an xcall sends them.
 #[derive(serde::Serialize)]
 struct SetArgs<'a> {
@@ -422,6 +429,35 @@ impl Kv {
             size: i.size.to_string(),
             mime: i.content_type,
         }))
+    }
+
+    /// Sends the file named `name` to app `app` (`receiveFile { name, file }`), which then holds
+    /// it as its own under the same name: an xcall with files.
+    pub fn send_file(&mut self, app: String, name: String) -> app::Result<()> {
+        let Some(blob) = self.files.get(&name)? else {
+            return Err(calimero_sdk::AppError::new("NoSuchName"));
+        };
+        env::xcall_with_files(
+            &app,
+            "receiveFile",
+            &FileArgs {
+                name: &name,
+                file: blob.id(),
+            },
+            &[blob],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps a file another app sent, under `name`: delivered with the message, it is this
+    /// app's own.
+    #[app::allow(app = "*")]
+    pub fn receive_file(&mut self, name: String, file: BlobRef) -> app::Result<()> {
+        if calimero_sdk::files::info(&file).is_none() {
+            return Err(calimero_sdk::AppError::new("FileMissing"));
+        }
+        self.files.insert(&name, &file)?;
+        Ok(())
     }
 
     /// Sends `setFromApp { key, value }` to app `app`.

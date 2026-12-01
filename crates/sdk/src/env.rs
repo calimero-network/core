@@ -244,6 +244,35 @@ pub fn xcall<T: Serialize + ?Sized>(app: &str, method: &str, args: &T) -> Result
     backend::xcall(app, method, &args).map_err(|message| AppError::host_soft("Xcall", message))
 }
 
+/// [`xcall`] with files of this app, which the target receives as its own: the delivery's run
+/// sees them as files it holds (`files::info`, a [`crate::blob::BlobRef`] it may store), and
+/// they are the target's once that entry commits. The bytes are not copied through the app:
+/// the platform moves them between the two apps' replicas. Each app keeps its file by its own
+/// references, and this app keeps its own until it drops them.
+///
+/// The target must be in this app's organization and named by this release's `uses` (or
+/// attached to this app by its owner), and its release may let no more files out
+/// (`files.grants`) than this one's. At most 16 files and 2 GiB per xcall, 64 files per run
+/// ([Files in xcalls](https://calimero-network.github.io/core/protocol/xcall/#files-in-xcalls)).
+///
+/// # Errors
+///
+/// `Xcall` with the host's reason: [`xcall`]'s, a file this app does not hold (one this run
+/// made is not held yet), one named twice, too many or too large files, or a target the files
+/// may not reach.
+pub fn xcall_with_files<T: Serialize + ?Sized>(
+    app: &str,
+    method: &str,
+    args: &T,
+    files: &[crate::blob::BlobRef],
+) -> Result<()> {
+    let args = serde_json::to_vec(args)
+        .map_err(|e| AppError::with_fields("Xcall", json!({ "message": e.to_string() })))?;
+    let ids: Vec<String> = files.iter().map(crate::blob::BlobRef::id).collect();
+    backend::xcall_with_files(app, method, &args, &ids)
+        .map_err(|message| AppError::host_soft("Xcall", message))
+}
+
 /// Call `method` of app `app` synchronously and decode its JSON result: the target runs it
 /// as one call in its own log, as `Caller::App(<this app>)`, before this run continues.
 /// The target must be in the same organization (or, for a personal app, have the same

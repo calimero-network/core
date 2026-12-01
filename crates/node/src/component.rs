@@ -456,6 +456,7 @@ impl Outcome {
                 args,
                 on_behalf_of: None,
                 budget: None,
+                files: x.files,
             });
         }
         let mut started = Vec::with_capacity(actions.len());
@@ -1315,12 +1316,10 @@ impl AppMachine {
             self.apply_run_changes(tx, ts_ms, starter, outcome);
             self.note_touched(index, touched);
             if !outcome.xcalls.is_empty() {
-                self.state.component.head.xcall.send(
-                    tx,
-                    &outcome.xcalls,
-                    outcome.keep_queue,
-                    ts_ms,
-                );
+                let c = &mut self.state.component;
+                c.head
+                    .xcall
+                    .send(tx, &outcome.xcalls, outcome.keep_queue, ts_ms, &mut c.blobs);
             }
             if !outcome.actions.is_empty() {
                 let refused =
@@ -2260,11 +2259,13 @@ mod tests {
             .collect(),
             xcalls: vec![
                 host::Xcall {
+                    files: Vec::new(),
                     app: "other".into(),
                     method: "take".into(),
                     args: br#"{"n":"1"}"#.to_vec(),
                 },
                 host::Xcall {
+                    files: Vec::new(),
                     app: "other".into(),
                     method: "ping".into(),
                     args: Vec::new(),
@@ -4144,6 +4145,7 @@ mod tests {
     #[test]
     fn a_replica_catching_up_keeps_the_dead_letter_its_leader_wrote() {
         let x = XcallOut {
+            files: Vec::new(),
             app: "no-such-app".into(),
             method: "setFromApp".into(),
             args: json!({}),
@@ -4169,6 +4171,7 @@ mod tests {
     /// delivered; the two sending entries carry `keep_queue`.
     fn past_a_full_outbox(keep_queue: bool) -> Value {
         let x = XcallOut {
+            files: Vec::new(),
             app: "b".into(),
             method: "m".into(),
             args: json!({}),

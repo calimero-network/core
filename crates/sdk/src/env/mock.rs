@@ -43,6 +43,8 @@ pub struct MockState {
     pub events: Vec<(String, Vec<u8>, Audience)>,
     /// xcalls sent: target app, method, JSON arguments.
     pub xcalls: Vec<(String, String, Vec<u8>)>,
+    /// The files each xcall in [`Self::xcalls`] carried, by its index there (`xcall_with_files`).
+    pub xcall_files: Vec<(usize, Vec<String>)>,
     /// What `search_query` answers, by table; a table not listed is not searchable.
     pub search: HashMap<String, crate::search::RawPage>,
     /// What answers synchronous xcalls (the JSON result, or the failure as text); without
@@ -76,6 +78,7 @@ impl Default for MockState {
             events: Vec::new(),
             search: HashMap::new(),
             xcalls: Vec::new(),
+            xcall_files: Vec::new(),
             sync_xcalls: None,
             sync_batches: Vec::new(),
         }
@@ -188,6 +191,20 @@ pub fn xcall(app: &str, method: &str, args: &[u8]) -> std::result::Result<(), St
     with_mut(|s| {
         s.xcalls
             .push((app.to_owned(), method.to_owned(), args.to_vec()))
+    });
+    Ok(())
+}
+
+pub fn xcall_with_files(
+    app: &str,
+    method: &str,
+    args: &[u8],
+    files: &[String],
+) -> std::result::Result<(), String> {
+    with_mut(|s| {
+        s.xcall_files.push((s.xcalls.len(), files.to_vec()));
+        s.xcalls
+            .push((app.to_owned(), method.to_owned(), args.to_vec()));
     });
     Ok(())
 }

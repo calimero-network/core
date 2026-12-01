@@ -563,7 +563,7 @@ mod tests {
     fn abi_with(methods: Value, errors: Value, events: Value, state: Value) -> AppAbi {
         AppAbi::from_json(&json!({
             "abiVersion": 1,
-            "world": "calimero:app@0.6.0",
+            "world": "calimero:app@0.6.1",
             "methods": methods,
             "errors": errors,
             "events": events,

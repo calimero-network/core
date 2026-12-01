@@ -476,6 +476,17 @@ impl Files for NodeFiles {
         self.sealed(id)?.1.uploader.clone()
     }
 
+    fn may_send_to(&self, target: &str) -> Result<(), String> {
+        let node = self
+            .node
+            .upgrade()
+            .ok_or_else(|| calimero_app_host::XCALL_FILES_REFUSED.to_owned())?;
+        match node.sys(|s| super::xcall_files_refusal(s, &self.app_id, target)) {
+            None => Ok(()),
+            Some(why) => Err(format!("{}: {why}", calimero_app_host::XCALL_FILES_REFUSED)),
+        }
+    }
+
     fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {
         let node = self
             .node
@@ -791,6 +802,63 @@ impl Node {
                 Ok(())
             }
             Ok(Err(e)) => Err(e),
+            Err(_) => Err(files_unavailable()),
+        }
+    }
+
+    /// Puts the segments of `marks`, files of `source`, on a majority of `target`'s replicas, as
+    /// its system record names them (this node need not host it): from this node's store, else
+    /// from `source`'s replicas. Only to a replica whose release may hold the target's data
+    /// ([`Node::may_send`]). `503 FILES_UNAVAILABLE` within [`PUSH_WAIT`] otherwise; what was
+    /// stored stays, and the sweep takes it if no delivery records it
+    /// ([Files in xcalls](https://calimero-network.github.io/core/protocol/xcall/#files-in-xcalls)).
+    pub(crate) async fn push_marks_to(
+        &self,
+        source: &str,
+        target: &str,
+        marks: &[crate::component::FileMark],
+    ) -> Result<(), ApiError> {
+        let deadline = Instant::now() + PUSH_WAIT;
+        let me = self.config.node_id;
+        let (group, replicas, source_peers) = self
+            .sys(|s| {
+                let t = s.apps.get(target)?;
+                let peers: Vec<String> = (s.apps.get(source).map(|a| a.replicas.clone()))
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|id| **id != me)
+                    .filter_map(|id| s.nodes.get(id).map(|n| n.addr.clone()))
+                    .collect();
+                let replicas: Vec<(NodeId, String)> = (t.replicas.iter())
+                    .filter_map(|id| s.nodes.get(id).map(|n| (*id, n.addr.clone())))
+                    .collect();
+                Some((t.group, replicas, peers))
+            })
+            .ok_or_else(files_unavailable)?;
+        let voters: Vec<NodeId> = replicas.iter().map(|(id, _)| *id).collect();
+        let push = async {
+            let allowed = allowed_by(replicas, deadline, |addr| async move {
+                self.may_send(&addr, group).await
+            })
+            .await;
+            let targets = Targets::of(me, &voters, &[], |id| allowed.get(&id).cloned());
+            for mark in marks {
+                for hash in &mark.segments {
+                    let bytes = self.segment_from(hash, &source_peers).await?;
+                    let bytes = axum::body::Bytes::from(bytes);
+                    let put = futures_util::future::join_all(
+                        (targets.voters.iter()).map(|a| self.put_on(a, hash, bytes.clone())),
+                    )
+                    .await;
+                    if !targets.is_majority(put.iter().filter(|r| r.is_ok()).count()) {
+                        return Err(files_unavailable());
+                    }
+                }
+            }
+            Ok::<(), ApiError>(())
+        };
+        match tokio::time::timeout_at(deadline, push).await {
+            Ok(r) => r,
             Err(_) => Err(files_unavailable()),
         }
     }

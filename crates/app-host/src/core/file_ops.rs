@@ -64,6 +64,15 @@ impl FileTable {
         self.unavailable
     }
 
+    /// Files an xcall delivered, as if the run had finished them; one already among them once.
+    pub(crate) fn deliver(&mut self, files: Vec<NewFile>) {
+        for file in files {
+            if !self.created.iter().any(|f| f.id == file.id) {
+                self.created.push(file);
+            }
+        }
+    }
+
     pub(crate) fn into_outputs(self) -> (Vec<NewFile>, Vec<PublicChange>) {
         (self.created, self.public)
     }

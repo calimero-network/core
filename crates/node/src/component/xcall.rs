@@ -30,6 +30,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::app::rows;
+use crate::component::blobs::BlobTable;
+use crate::component::FileMark;
 
 /// Messages one app's outbox holds; an xcall past it goes to the dead letters at once.
 pub const MAX_OUTBOX: u64 = 10_000;
@@ -70,6 +72,12 @@ pub struct XcallOut {
     /// (an earlier release's entry), and its delivery starts a chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u32>,
+    /// Files of the source the target receives as its own (`xcall.send-with-files`), by id;
+    /// apply records their marks from the source's records on the queued message
+    /// ([Files in xcalls](https://calimero-network.github.io/core/protocol/xcall/#files-in-xcalls)).
+    /// An earlier release's entry has none; one before `Feature::FilesInXcalls` carries none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 /// A message waiting in the outbox.
@@ -89,6 +97,9 @@ pub struct Outgoing {
     /// [`XcallOut::budget`]: a row an earlier release wrote has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u32>,
+    /// The marks of [`XcallOut::files`], as the source's records named them when it was sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileMark>,
 }
 
 /// A message that was never delivered.
@@ -114,6 +125,10 @@ pub struct XcallFrom {
     /// [`Outgoing::budget`]: the deliveries this one and the xcalls its run sends may take.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u32>,
+    /// [`Outgoing::files`]: the target's leader ran the delivery with them as files it
+    /// finished, so the entry's own `files` record them; kept here only to name them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileMark>,
 }
 
 /// An app's outbox, dead letters and watermarks, kept in its `ComponentHead`.
@@ -152,12 +167,17 @@ impl XcallHead {
     /// no budget left, is dead-lettered at once. With `keep_queue` (the entry's
     /// `Outcome::keep_queue`) one past a full outbox goes alone; without it, as an earlier
     /// release applied it, the outbox also skips every message queued before it.
+    ///
+    /// A message's files are resolved to their marks from `blobs` and held there from `ts_ms`;
+    /// a file the app no longer holds is left out (the run was judged on the same state, so
+    /// none is).
     pub fn send(
         &mut self,
         tx: &mut StateTx<'_>,
         xcalls: &[XcallOut],
         keep_queue: bool,
         ts_ms: u64,
+        blobs: &mut BlobTable,
     ) {
         for x in xcalls {
             if x.budget == Some(0) {
@@ -185,6 +205,17 @@ impl XcallHead {
                 self.dead(tx, seq, &x.app, &x.method, "the outbox is full", ts_ms);
                 continue;
             }
+            let mut files = Vec::with_capacity(x.files.len());
+            for id in &x.files {
+                let Some(raw) = crate::component::parse_hex32(id) else {
+                    continue;
+                };
+                let Some(record) = blobs.records.get(&raw) else {
+                    continue;
+                };
+                files.push(record.mark(&raw));
+                blobs.hold(tx, &raw, ts_ms);
+            }
             let out = Outgoing {
                 seq,
                 app: x.app.clone(),
@@ -193,6 +224,7 @@ impl XcallHead {
                 sent_ms: ts_ms,
                 on_behalf_of: x.on_behalf_of.clone(),
                 budget: x.budget,
+                files,
             };
             match serde_json::to_vec(&out) {
                 Ok(v) => tx.put_hidden(rows::COUT, &row(rows::COUT, seq), &v),
@@ -337,6 +369,7 @@ mod tests {
     fn a_watermark_only_moves_up() {
         let mut h = XcallHead::default();
         let from = |seq| XcallFrom {
+            files: Vec::new(),
             source: "a".into(),
             seq,
             budget: None,
@@ -351,6 +384,7 @@ mod tests {
 
     fn sends(n: usize) -> Vec<XcallOut> {
         let x = XcallOut {
+            files: Vec::new(),
             app: "a".into(),
             method: "m".into(),
             args: Value::Null,
