@@ -296,6 +296,16 @@ impl Node {
             ))
             .into());
         }
+        // A run's files are on the job node as they are: only on a disk the TD encrypts with a key
+        // from mero-kms, or in its memory. A development (mock) node may keep them anywhere.
+        if !crate::attest::job_scratch_protected(&doc) && (!doc.mock || self.strict_job_scratch()) {
+            crate::metrics::job_scratch_refused();
+            return Err(JobAttestError::Refused(format!(
+                "job node {id} keeps run files on a disk no mero-kms key encrypts: it must be \
+                 started with --kms-disk-evidence, or with its data directory in memory"
+            ))
+            .into());
+        }
         Ok(JobPeer {
             id,
             url: url.to_owned(),

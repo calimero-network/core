@@ -172,7 +172,7 @@ async fn sealed_file(
 ) -> Result<(u64, crate::component::blobs::FileSeal), ApiError> {
     match node.file_standing_strong(app, raw).await {
         // A run's log an earlier release kept may hold user data: it leaves the node no more.
-        Some(Some((_, seal, _))) if seal.log => {
+        Some(Some((_, seal, _))) if seal.log || !seal.leaves() => {
             Err(ApiError::not_found("no such file in this app"))
         }
         Some(Some((_, _, true))) if by_grant => {

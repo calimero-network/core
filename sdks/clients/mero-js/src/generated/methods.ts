@@ -310,6 +310,23 @@ export function createRoutes(api: RouteClient) {
       pipelinesEstimateRun: (args: operations['pipelines_estimate_run']['parameters']['path'] & operations['pipelines_estimate_run']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['pipelines_estimate_run']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/apps/{app}/pipelines/{name}/estimate","pathParams":["app","name"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_estimate_run']['responses'][200]['content']['application/json']>,
       /**
+       * An app's pipeline settings.
+       *
+       * `GET /apps/{app}/pipeline-settings` (`app_pipeline_settings`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      pipelineSettings: (args: operations['app_pipeline_settings']['parameters']['path'], options?: MethodOptions): Promise<operations['app_pipeline_settings']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/pipeline-settings","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_pipeline_settings']['responses'][200]['content']['application/json']>,
+      /**
+       * Set how long an app's pipeline results are kept.
+       *
+       * `PUT /apps/{app}/pipeline-settings` (`app_pipeline_settings_set`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      pipelineSettingsSet: (args: operations['app_pipeline_settings_set']['parameters']['path'] & operations['app_pipeline_settings_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['app_pipeline_settings_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/apps/{app}/pipeline-settings","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_pipeline_settings_set']['responses'][200]['content']['application/json']>,
+      /**
        * One pipeline run.
        *
        * `GET /apps/{app}/pipeline-runs/{run}` (`pipelines_get`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).

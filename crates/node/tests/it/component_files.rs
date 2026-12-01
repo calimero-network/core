@@ -1874,6 +1874,13 @@ async fn the_info_and_the_list_of_an_upload_are_read_from_the_leader() {
     .await;
     let leader = f.leader();
     let follower = (leader + 1) % 3;
+    // The follower must still be behind when it is read below: hold the app's group on it
+    // so the leader cannot replicate to it, however soon it restarts.
+    let (url, group) = (
+        f.node(follower).config.public_url.clone(),
+        f.node(leader).sys(|s| s.apps[&f.app].group),
+    );
+    calimero_node::testing::hold_raft(&url, group, true);
     f.c.stop(follower).await;
     let owner = &f.clients[leader];
     let file = owner.upload_bytes(&f.app, stream(4_000, 9)).await.unwrap();
@@ -1888,6 +1895,7 @@ async fn the_info_and_the_list_of_an_upload_are_read_from_the_leader() {
         local.files.iter().all(|(id, ..)| *id != file),
         "the replica already applied the upload"
     );
+    calimero_node::testing::hold_raft(&url, group, false);
     let stats = f.node(follower).storage_stats_strong(&app).await.unwrap();
     assert!(
         stats.files.iter().any(|(id, ..)| *id == file),
@@ -1926,6 +1934,13 @@ async fn internal_storage_answers_strongly_only_as_the_leader() {
     let mut f = start_with(Cluster::start_with(3, slow_raft).await).await;
     let leader = f.leader();
     let follower = (leader + 1) % 3;
+    // The follower must still be behind when it is read below: hold the app's group on it
+    // so the leader cannot replicate to it, however soon it restarts.
+    let (url, group) = (
+        f.node(follower).config.public_url.clone(),
+        f.node(leader).sys(|s| s.apps[&f.app].group),
+    );
+    calimero_node::testing::hold_raft(&url, group, true);
     f.c.stop(follower).await;
     let up = f.clients[leader]
         .upload_bytes(&f.app, stream(2_000, 7))
@@ -1952,6 +1967,7 @@ async fn internal_storage_answers_strongly_only_as_the_leader() {
         !listed(&local, &id),
         "the replica already applied the upload"
     );
+    calimero_node::testing::hold_raft(&url, group, false);
     let refused = from
         .peer_post(&addr(follower), "internal/storage", &ask(Some(true)))
         .await;

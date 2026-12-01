@@ -57,6 +57,13 @@ bytes twice; format 2 dropped that and reads no earlier store (a rollout's new
 nodes start empty and receive their data by snapshot).
 Search indexes, derived data tantivy writes as it is, are kept the same way: on
 that disk when the node has its record, and in memory otherwise.
+A job node keeps its runs' files as they are on such a disk too, with a disk
+identity of its own rather than the replicas', so its key opens no replica's
+disk; it holds no K_r and no K_c. It refuses to start outside `--dev` without
+its disk's record unless its data directory is in memory, its `purpose=jobs`
+quote binds that record (or memory-only scratch), and a leader sends no input
+to a job node whose quote binds neither
+([The job node](/protocol/compute-actions/#the-job-node)).
 
 ```text
 K_r = HKDF-SHA256(ikm = KMS key, salt = "calimero.cloud.storage.v1", info = cluster name)

@@ -1,8 +1,8 @@
 package com.calimero.mero.testkit
 
-import com.calimero.mero.app.AppFile
 import com.calimero.mero.app.AppContextEntry
 import com.calimero.mero.app.AppContextEvent
+import com.calimero.mero.app.AppFile
 import com.calimero.mero.app.AppFoundedNamespace
 import com.calimero.mero.app.AppJoinedNamespace
 import com.calimero.mero.app.AppMember

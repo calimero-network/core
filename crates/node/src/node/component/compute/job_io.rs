@@ -8,6 +8,7 @@ use futures_util::future::join_all;
 use reqwest::Method;
 use serde::Deserialize;
 use tracing::debug;
+use zeroize::Zeroizing;
 
 use super::{run_path, Drive};
 use crate::component::blobs::Blobs;
@@ -114,7 +115,7 @@ impl Node {
         peer: &JobPeer,
         blobs: &Blobs,
     ) -> eyre::Result<Assignment> {
-        let file_key = crate::backup::file_key(&self.cluster_key, &app.app_id);
+        let file_key = Zeroizing::new(crate::backup::file_key(&self.cluster_key, &app.app_id));
         let wrap = |kind, index| JobWrap {
             app_id: &app.app_id,
             run_id: &rec.run,
@@ -172,7 +173,10 @@ impl Node {
 
 impl Drive<'_> {
     fn token(&self, attempt: u32) -> String {
-        let file_key = crate::backup::file_key(&self.node.cluster_key, &self.app.app_id);
+        let file_key = Zeroizing::new(crate::backup::file_key(
+            &self.node.cluster_key,
+            &self.app.app_id,
+        ));
         hex::encode(run_token(&file_key, &self.rec.run, attempt))
     }
 
@@ -517,6 +521,7 @@ mod tests {
                 job_key: None,
                 cluster_identity: None,
                 interval: None,
+                scratch: None,
             },
             channel: Arc::new(calimero_sealed::client::SealedTransport::with_key(
                 url.parse().unwrap(),

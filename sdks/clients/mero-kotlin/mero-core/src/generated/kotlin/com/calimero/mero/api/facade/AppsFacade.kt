@@ -462,6 +462,42 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.appOutboundLog(app = app)
 
     /**
+     * An app's pipeline settings
+     *
+     * `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `GET /apps/{app}/pipeline-settings` (`app_pipeline_settings`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun pipelineSettings(
+        app: kotlin.String,
+    ): PipelineSettings =
+        api(null, null, emptySet()).apps.appPipelineSettings(app = app)
+
+    /**
+     * Set how long an app's pipeline results are kept
+     *
+     * Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+     *
+     * `PUT /apps/{app}/pipeline-settings` (`app_pipeline_settings_set`).
+     *
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun pipelineSettingsSet(
+        app: kotlin.String,
+        resultDays: kotlin.Long,
+        passkey: PasskeyProvider? = null,
+    ): PipelineSettingsSet =
+        api(passkey, null, emptySet()).apps.appPipelineSettingsSet(app = app, appPipelineSettingsSetRequest = AppPipelineSettingsSetRequest(resultDays = resultDays))
+
+    /**
      * The update policy an app follows
      *
      * For whoever may read the app. Its own policy where an owner or admin set one, else its organization's, else the defaults: nothing updates on its own, one approval applies an update.

@@ -196,6 +196,7 @@ impl Cluster {
                     },
                     read_wait: Duration::from_secs(2),
                     sys_read_lease: Duration::ZERO,
+                    app_read_lease: Some(true),
                     refresh_rotate_after: calimero_node::api::REFRESH_ROTATE_AFTER,
                     // Tests sign up many accounts on one node; a test of the pace sets its own.
                     sign_ups_per_minute: 100_000,
@@ -373,6 +374,7 @@ impl Cluster {
             tee_profile: from.tee_profile.clone(),
             cluster_identity: self.nodes[0].as_ref().unwrap().node.cluster_identity(),
             slots: calimero_node::RUNS_PER_JOB_NODE,
+            disk: None,
         };
         configure(&mut config);
         let url = format!("http://127.0.0.1:{}/", config.listen.port());
