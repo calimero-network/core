@@ -15,7 +15,7 @@ pub const MAX_ITEMS: u32 = 10_000; // upper bound for any maxItems
 pub const MAX_RUN_FILES: usize = 1024; // file ids across all inputs of one run, which its log entry carries
 pub const MAX_NAME_BYTES: usize = 64; // pipeline, step, input and param names
 pub const MAX_ARGS_BYTES: usize = 64 * 1024; // one step's args as JSON
-const NOT_IN_V1_FIELDS: [&str; 13] = [
+const NOT_IN_V1_FIELDS: &[&str] = &[
     "when",
     "runIf",
     "uses",
@@ -32,7 +32,7 @@ const NOT_IN_V1_FIELDS: [&str; 13] = [
 ]; // refused, not ignored
 const RESERVED_NAMES: [&str; 3] = ["inputs", "params", "item"]; // would make references ambiguous
 
-const TOP_FIELDS: [&str; 9] = [
+const TOP_FIELDS: &[&str] = &[
     "apiVersion",
     "kind",
     "name",
@@ -45,7 +45,7 @@ const TOP_FIELDS: [&str; 9] = [
 ];
 const PARAM_FIELDS: [&str; 6] = ["type", "default", "min", "max", "enum", "secret"];
 const INPUT_FIELDS: [&str; 3] = ["kind", "maxItems", "default"];
-const STEP_FIELDS: [&str; 14] = [
+const STEP_FIELDS: &[&str] = &[
     "module",
     "method",
     "needs",
@@ -121,7 +121,7 @@ fn lint_shape(root: &Value, errs: &mut Vec<SpecError>) {
     let Some(top) = strict(
         root,
         "",
-        &TOP_FIELDS,
+        TOP_FIELDS,
         &["apiVersion", "kind", "name", "steps"],
         errs,
     ) else {
@@ -130,7 +130,7 @@ fn lint_shape(root: &Value, errs: &mut Vec<SpecError>) {
     let sections: [(&str, &[&str], &[&str]); 3] = [
         ("params", &PARAM_FIELDS, &["type"]),
         ("inputs", &INPUT_FIELDS, &["kind"]),
-        ("steps", &STEP_FIELDS, &["method"]),
+        ("steps", STEP_FIELDS, &["method"]),
     ];
     for (key, allowed, required) in sections {
         let Some(v) = top.get(key) else { continue };

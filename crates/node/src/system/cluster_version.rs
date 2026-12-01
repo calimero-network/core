@@ -336,7 +336,7 @@ pub enum Feature {
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 71] = [
+pub const FEATURES: &[Feature] = &[
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -1935,7 +1935,7 @@ mod tests {
     #[test]
     fn a_feature_is_never_proposed_while_an_older_node_holds_the_log() {
         let mut nodes = cluster(&[RC16, RC16, RC14]);
-        for feature in FEATURES.into_iter().filter(|f| f.names_an_entry()) {
+        for feature in FEATURES.iter().copied().filter(|f| f.names_an_entry()) {
             let cmd = uses(feature);
             let needs = cmd.features();
             assert!(needs.contains(&feature), "{feature:?}: {needs:?}");
@@ -1969,6 +1969,7 @@ mod tests {
             .all(|n| n.machine.state.cluster_version.as_deref() == Some(RC16)));
         let (older, newer): (Vec<Feature>, Vec<Feature>) = FEATURES
             .iter()
+            .copied()
             .filter(|f| f.names_an_entry())
             .partition(|f| {
                 ![
@@ -2621,7 +2622,7 @@ mod tests {
 
     #[test]
     fn this_build_supports_its_features() {
-        for f in FEATURES {
+        for &f in FEATURES {
             assert!(check(Some(supported()), &[f]).is_ok(), "{f:?}");
             assert!(semver::Version::parse(f.since()).is_ok(), "{f:?}");
         }
