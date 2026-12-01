@@ -237,6 +237,68 @@ fn any_method_and_a_star_allows_every_host_an_app_declares() {
 }
 
 #[test]
+fn a_star_still_enforces_the_manifest_and_the_approval() {
+    let fake = Arc::new(Fake::default());
+    let s = OutboundService::with_parts(&["*"], Some(Arc::new(OneSecret)), fake);
+    let api = "https://api.example.com/v1/";
+    let declared = BTreeSet::from([api.to_owned()]);
+    let approved = approving(&declared);
+    let undeclared_host = s.prepare(
+        &forms(),
+        &declared,
+        Some(&approved),
+        post("https://evil.example.net/v1/x", "{}"),
+    );
+    assert!(undeclared_host
+        .unwrap_err()
+        .to_string()
+        .contains("under no URL prefix this app's manifest declares"));
+    let undeclared_path = s.prepare(
+        &forms(),
+        &declared,
+        Some(&approved),
+        post("https://api.example.com/v2/x", "{}"),
+    );
+    assert!(undeclared_path
+        .unwrap_err()
+        .to_string()
+        .contains("under no URL prefix this app's manifest declares"));
+    let unapproved = s.prepare(
+        &forms(),
+        &declared,
+        None,
+        post("https://api.example.com/v1/x", "{}"),
+    );
+    assert!(unapproved.is_err());
+    assert!(s
+        .prepare(
+            &forms(),
+            &declared,
+            Some(&approved),
+            post("https://api.example.com/v1/x", "{}")
+        )
+        .is_ok());
+}
+
+#[test]
+fn a_star_leaves_an_app_that_declares_nothing_with_no_client() {
+    let fake = Arc::new(Fake::default());
+    let s = OutboundService::with_parts(&["*"], Some(Arc::new(OneSecret)), fake);
+    let anything = approving(&BTreeSet::from(["https://api.example.com/".to_owned()]));
+    assert!(s
+        .for_run(forms(), vec![], Some(anything.clone()), "run".to_owned())
+        .is_none());
+    assert!(s
+        .for_run(
+            forms(),
+            vec!["not a url".to_owned()],
+            Some(anything),
+            "run".to_owned()
+        )
+        .is_none());
+}
+
+#[test]
 fn only_hosts_the_operator_lists_by_name_over_https_on_443() {
     let fake = Arc::new(Fake::default());
     let s = service(&fake);
