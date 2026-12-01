@@ -352,6 +352,8 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::BlobsCollected { .. }
         | ComponentCmd::File { .. }
         | ComponentCmd::FilePublic { .. }
+        | ComponentCmd::FileGrants { .. }
+        | ComponentCmd::FileExported { .. }
         | ComponentCmd::Barrier
         | ComponentCmd::Restored { .. }
         | ComponentCmd::XcallDone { .. }
@@ -2591,7 +2593,8 @@ impl Node {
 
     /// A component's blob command on its leader: `__blob { id, size, mime, metered }` (an upload),
     /// `__blob_forget` or `__blob_revoke` (`{ id }`, the owner's), `__file_public` (`{ id, by }`)
-    /// or `__file_private` (`{ id }`), built by the API after judging who may.
+    /// or `__file_private` (`{ id }`), `__file_grants` (`{ off, by }`) or `__file_exported`
+    /// (`{ id, by, count, firstMs }`), built by the API after judging who may.
     pub(super) async fn component_blob_cmd(
         &self,
         g: &Group<AppMachine>,
@@ -2619,6 +2622,21 @@ impl Node {
                         by: None,
                         ts_ms: self.stamp(m),
                     },
+                    "__file_grants" => ComponentCmd::FileGrants {
+                        off: req.args["off"].as_bool().unwrap_or(false),
+                        by: req.args["by"].as_str().unwrap_or_default().to_owned(),
+                        ts_ms: self.stamp(m),
+                    },
+                    "__file_exported" => {
+                        let ts_ms = self.stamp(m);
+                        ComponentCmd::FileExported {
+                            id: id.clone(),
+                            by: req.args["by"].as_str().unwrap_or_default().to_owned(),
+                            count: req.args["count"].as_u64().unwrap_or(1),
+                            first_ms: req.args["firstMs"].as_u64().unwrap_or(ts_ms),
+                            ts_ms,
+                        }
+                    }
                     _ => ComponentCmd::BlobForget { id: id.clone() },
                 };
                 Proposal::Append(crate::component::entry_json(&cmd))

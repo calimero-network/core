@@ -14,7 +14,7 @@
 //! The records are host-owned: hidden rows of the group (`rows::CBLOB`) and, in
 //! memory, an ordered map shared with runs as their view of the app's blobs.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use calimero_app_host::{BlobHost, BlobInfo};
@@ -47,6 +47,50 @@ pub const MAX_GRANT_BYTES: usize = 128;
 pub const COLLECT_BATCH: usize = 64;
 /// Key of the app's epoch floor in `rows::CBLOB`; a blob id is 32 bytes, so it never collides.
 pub(crate) const FLOOR_KEY: &[u8] = b"floor";
+
+/// Key of the owner's switch of the app's file grants in `rows::CBLOB` ([`GrantsSwitch`]).
+pub(crate) const GRANTS_KEY: &[u8] = b"grants";
+/// Prefix of an export log row's key in `rows::CBLOB`, before its sequence number (8 bytes,
+/// big-endian): 14 bytes, never a blob id.
+pub(crate) const EXPORT_KEY: &[u8] = b"export";
+/// Rows of an app's export log; a row past it drops the oldest
+/// ([The export log](https://calimero-network.github.io/core/protocol/blobs/#the-export-log)).
+pub const MAX_EXPORT_LOG: usize = 1_000;
+/// Bytes of who took a file out, as a row names it (`account:<id>`, `key:<id>`, `public`).
+pub const MAX_EXPORTER_BYTES: usize = 160;
+
+/// The owner's switch of the app's file grants: while `off`, no export grant a run made is
+/// honoured and no approved public file is served; the members' own exports go on
+/// ([Turning grants off](https://calimero-network.github.io/core/protocol/blobs/#turning-grants-off)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrantsSwitch {
+    pub off: bool,
+    /// `account:<id>` of the person who set it, with a passkey.
+    pub by: String,
+    /// When they set it (the entry's time).
+    pub at_ms: u64,
+}
+
+/// One row of an app's export log: a file taken out with an export grant (`count` 1), or the
+/// public reads of one file one node served over a span (`by` `public`)
+/// ([The export log](https://calimero-network.github.io/core/protocol/blobs/#the-export-log)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportRow {
+    /// Its place in the app's log, from 1.
+    pub seq: u64,
+    /// The file's id (hex).
+    pub id: String,
+    /// `account:<id>` or `key:<id>`, the grant's holder; `public` for anonymous reads.
+    pub by: String,
+    /// Exports the row counts.
+    pub count: u64,
+    /// The first of them (a node's time); the row's entry time for a grant.
+    pub first_ms: u64,
+    /// When the row was logged (the entry's time).
+    pub at_ms: u64,
+}
 
 /// What the host records of one of a component app's blobs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,9 +224,44 @@ pub struct BlobTable {
     /// The segments the files list, by hash, to how many times they are listed (a file is named
     /// by its content, so files may share a segment): rebuilt from the records on load.
     segments: HashMap<String, usize>,
+    /// The owner's switch of the app's file grants; none until first set (grants on).
+    pub grants: Option<GrantsSwitch>,
+    /// The app's export log, oldest first, at most [`MAX_EXPORT_LOG`] rows.
+    pub exports: VecDeque<ExportRow>,
 }
 
 impl BlobTable {
+    /// Whether the owner turned the app's file grants off.
+    #[must_use]
+    pub fn grants_off(&self) -> bool {
+        self.grants.as_ref().is_some_and(|g| g.off)
+    }
+
+    /// A person set the app's file grants on or off.
+    pub fn set_grants(&mut self, tx: &mut StateTx<'_>, switch: GrantsSwitch) {
+        match serde_json::to_vec(&switch) {
+            Ok(v) => tx.put_hidden(rows::CBLOB, GRANTS_KEY, &v),
+            Err(e) => tx.fail(e),
+        }
+        self.grants = Some(switch);
+    }
+
+    /// Append a row to the export log (its `seq` is set here), dropping the oldest past
+    /// [`MAX_EXPORT_LOG`].
+    pub fn log_export(&mut self, tx: &mut StateTx<'_>, mut row: ExportRow) {
+        row.seq = self.exports.back().map_or(1, |r| r.seq + 1);
+        match serde_json::to_vec(&row) {
+            Ok(v) => tx.put_hidden(rows::CBLOB, &export_key(row.seq), &v),
+            Err(e) => tx.fail(e),
+        }
+        self.exports.push_back(row);
+        while self.exports.len() > MAX_EXPORT_LOG {
+            if let Some(old) = self.exports.pop_front() {
+                tx.delete_hidden(rows::CBLOB, &export_key(old.seq));
+            }
+        }
+    }
+
     /// Whether a sealed file of the app lists segment `hash`.
     #[must_use]
     pub fn holds_segment(&self, hash: &str) -> bool {
@@ -213,10 +292,23 @@ impl BlobTable {
     pub fn load(&mut self, state: &GroupState) -> eyre::Result<()> {
         let mut records = BTreeMap::new();
         let mut floor = 0;
+        let mut grants = None;
+        let mut exports = BTreeMap::new();
         state.scan_hidden(rows::CBLOB, |k, v| {
             if k == FLOOR_KEY {
                 floor = serde_json::from_slice(v)
                     .map_err(|e| eyre::eyre!("the blob epoch floor is unreadable: {e}"))?;
+            }
+            if k == GRANTS_KEY {
+                grants = Some(
+                    serde_json::from_slice(v)
+                        .map_err(|e| eyre::eyre!("the file grants switch is unreadable: {e}"))?,
+                );
+            }
+            if k.len() == EXPORT_KEY.len() + 8 && k.starts_with(EXPORT_KEY) {
+                let row = serde_json::from_slice::<ExportRow>(v)
+                    .map_err(|e| eyre::eyre!("an export log row is unreadable: {e}"))?;
+                let _prev = exports.insert(row.seq, row);
             }
             if let Ok(id) = <[u8; 32]>::try_from(k) {
                 let r = serde_json::from_slice::<BlobRecord>(v)
@@ -239,6 +331,8 @@ impl BlobTable {
         }
         self.records = Arc::new(records);
         self.floor = floor;
+        self.grants = grants;
+        self.exports = exports.into_values().collect();
         Ok(())
     }
 
@@ -552,6 +646,13 @@ impl BlobTable {
         self.index_segments(&record);
         let _prev = Arc::make_mut(&mut self.records).insert(id, record);
     }
+}
+
+/// The key of export log row `seq` in `rows::CBLOB`.
+fn export_key(seq: u64) -> Vec<u8> {
+    let mut key = EXPORT_KEY.to_vec();
+    key.extend_from_slice(&seq.to_be_bytes());
+    key
 }
 
 /// The reference-count changes of replacing `old` with `new` in one stored value.

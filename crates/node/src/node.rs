@@ -411,13 +411,15 @@ pub struct CallRequest {
 /// request: they change what the app is (its bundle, its blob marks), so
 /// authority over them is the API's (`run_upgrade`, the blob routes), never
 /// the app's or a caller's.
-pub const HOST_METHODS: [&str; 10] = [
+pub const HOST_METHODS: [&str; 12] = [
     "__upgrade",
     "__blob",
     "__blob_forget",
     "__blob_revoke",
     "__file_public",
     "__file_private",
+    "__file_grants",
+    "__file_exported",
     "__pipeline_start",
     "__pipeline_cancel",
     "__secret_set",
@@ -675,6 +677,9 @@ pub struct Node {
     pub(crate) blob_guards: Arc<blob_guards::BlobGuards>,
     /// How many exports each account has asked of this node lately.
     pub(crate) export_limits: crate::api::ExportLimits,
+    /// Public reads served since the last flush, for the export log
+    /// ([`crate::api::file_grants::PublicReads`]).
+    pub(crate) public_reads: crate::api::file_grants::PublicReads,
     /// The accounts this node created lately (`api::SignUpLimit`).
     pub(crate) sign_up_limit: crate::api::SignUpLimit,
     /// Visitors' calls through each public link, per visitor key (`api::VisitorLimits`).
@@ -1327,6 +1332,7 @@ impl Node {
             uploads: component::Uploads::default(),
             blob_guards: Arc::default(),
             export_limits: crate::api::ExportLimits::default(),
+            public_reads: crate::api::file_grants::PublicReads::default(),
             sign_up_limit,
             visitor_limits: crate::api::VisitorLimits::default(),
             unknown_api_keys: crate::api::UnknownApiKeys::default(),
@@ -5236,20 +5242,36 @@ impl Node {
         app: &AppRecord,
         id: &[u8; 32],
     ) -> Option<Option<(u64, crate::component::blobs::FileSeal)>> {
+        let answer = self.file_standing_strong(app, id).await?;
+        Some(answer.map(|(size, seal, _)| (size, seal)))
+    }
+
+    /// [`Self::file_record_strong`], and whether the app's owner turned its file grants off
+    /// ([Turning grants off](https://calimero-network.github.io/core/protocol/blobs/#turning-grants-off)).
+    pub async fn file_standing_strong(
+        &self,
+        app: &AppRecord,
+        id: &[u8; 32],
+    ) -> Option<Option<(u64, crate::component::blobs::FileSeal, bool)>> {
         let body = json!({
             "app": app.app_id, "id": hex::encode(id), "strong": true, "file": true, "record": true
         });
         self.ask_leader(
             app,
             body,
-            |m| m.file_record(id),
+            |m| {
+                let off = m.state.component.blobs.grants_off();
+                m.file_record(id).map(|(size, seal)| (size, seal, off))
+            },
             |v| {
                 let Some(record) = v.get("record") else {
                     return Some(None);
                 };
                 let size = record["size"].as_u64()?;
                 let seal = serde_json::from_value(record["seal"].clone()).ok()?;
-                Some(Some((size, seal)))
+                // A replica of an earlier release names no switch: none was set then.
+                let off = record["grantsOff"].as_bool().unwrap_or(false);
+                Some(Some((size, seal, off)))
             },
         )
         .await
@@ -5490,7 +5512,13 @@ impl Node {
             && req.host
             && matches!(
                 req.method.as_str(),
-                "__blob" | "__blob_forget" | "__blob_revoke" | "__file_public" | "__file_private"
+                "__blob"
+                    | "__blob_forget"
+                    | "__blob_revoke"
+                    | "__file_public"
+                    | "__file_private"
+                    | "__file_grants"
+                    | "__file_exported"
             )
         {
             return self.component_blob_cmd(g, req).await;

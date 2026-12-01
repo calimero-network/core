@@ -715,6 +715,29 @@ pub enum ComponentCmd {
         by: Option<String>,
         ts_ms: u64,
     },
+    /// A person (the instance's owner or an admin of its organization) turned the app's file
+    /// grants off or on again, with a passkey: the node's own command, built by the API after
+    /// judging who may
+    /// ([Turning grants off](https://calimero-network.github.io/core/protocol/blobs/#turning-grants-off)).
+    #[serde(rename = "componentFileGrants")]
+    FileGrants {
+        off: bool,
+        /// `account:<id>` of the person.
+        by: String,
+        ts_ms: u64,
+    },
+    /// A file left the app outside its members' own exports: with an export grant (`count`
+    /// 1), or as `count` public reads one node served since `first_ms`. The node's own
+    /// command, built by the export route or the node's public-read counter
+    /// ([The export log](https://calimero-network.github.io/core/protocol/blobs/#the-export-log)).
+    #[serde(rename = "componentFileExported")]
+    FileExported {
+        id: String,
+        by: String,
+        count: u64,
+        first_ms: u64,
+        ts_ms: u64,
+    },
     /// Applies as nothing: committed through the leader to settle which earlier entries stand.
     /// The app's owner set its own value of a secret its release declares (`PUT
     /// /apps/{app}/secrets/{name}`): the node's own command, built by the API after judging
@@ -1589,6 +1612,8 @@ impl AppMachine {
                 ComponentCmd::Blob { ts_ms, .. }
                 | ComponentCmd::File { ts_ms, .. }
                 | ComponentCmd::FilePublic { ts_ms, .. }
+                | ComponentCmd::FileGrants { ts_ms, .. }
+                | ComponentCmd::FileExported { ts_ms, .. }
                 | ComponentCmd::XcallDone { ts_ms, .. }
                 | ComponentCmd::ActionEnd { ts_ms, .. },
             ) => Some(*ts_ms),
@@ -1782,6 +1807,46 @@ impl AppMachine {
                     }
                     (None, _) => host_answer(index, false, "no such file in this app"),
                 }
+            }
+            Ok(ComponentCmd::FileGrants { off, by, ts_ms }) => {
+                let c = &mut self.state.component;
+                c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
+                c.blobs.set_grants(
+                    tx,
+                    blobs::GrantsSwitch {
+                        off,
+                        by,
+                        at_ms: ts_ms,
+                    },
+                );
+                host_answer(index, true, "")
+            }
+            Ok(ComponentCmd::FileExported {
+                id,
+                by,
+                count,
+                first_ms,
+                ts_ms,
+            }) => {
+                let c = &mut self.state.component;
+                c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
+                let fits = parse_hex32(&id).is_some()
+                    && by.len() <= blobs::MAX_EXPORTER_BYTES
+                    && count > 0;
+                if fits {
+                    c.blobs.log_export(
+                        tx,
+                        blobs::ExportRow {
+                            seq: 0,
+                            id,
+                            by,
+                            count,
+                            first_ms: first_ms.min(ts_ms),
+                            at_ms: ts_ms,
+                        },
+                    );
+                }
+                host_answer(index, fits, "not an export of a file")
             }
             Ok(ComponentCmd::Barrier) => host_answer(index, true, ""),
             Ok(ComponentCmd::Restored { .. }) => {

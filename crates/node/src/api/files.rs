@@ -759,6 +759,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             post(upload_complete),
         )
         .route("/apps/{app}/files/public", get(public_files::list))
+        .route("/apps/{app}/files/grants", post(file_grants::set))
+        .route("/apps/{app}/files/exports", get(file_grants::exports))
         .route("/apps/{app}/files/{id}", get(file_info))
         .route(
             "/apps/{app}/files/{id}/public",

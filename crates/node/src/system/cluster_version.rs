@@ -316,10 +316,16 @@ pub enum Feature {
     /// an app's public requests and approvals: an earlier release cannot read them, nor serve
     /// a public file ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
     PublicFiles,
+    /// `componentFileGrants` and `componentFileExported` in an app's log: the owner's switch of
+    /// the app's file grants and its export log
+    /// ([Turning grants off](https://calimero-network.github.io/core/protocol/blobs/#turning-grants-off)).
+    /// An earlier release cannot decode either and would stop the app's group. An app's entry,
+    /// not a system one: the API writes both only once the logged version brings it.
+    FileExportControl,
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 68] = [
+pub const FEATURES: [Feature; 69] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -388,6 +394,7 @@ pub const FEATURES: [Feature; 68] = [
     Feature::PipelineKeyScope,
     Feature::FileGrants,
     Feature::PublicFiles,
+    Feature::FileExportControl,
 ];
 
 impl Feature {
@@ -463,14 +470,15 @@ impl Feature {
             Self::PipelineKeyScope => "pipelineKeyScope",
             Self::FileGrants => "fileGrants",
             Self::PublicFiles => "publicFiles",
+            Self::FileExportControl => "fileExportControl",
         }
     }
 
     /// Whether a system entry carries it ([`SystemCmd::features`] names it). `HeldTeamGrants`,
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
-    /// `PipelinedCalls` and `PipelineAppCaller` shape an app's entry, which the node writes by
-    /// the logged version: no system entry names them.
+    /// `PipelinedCalls`, `PipelineAppCaller` and `FileExportControl` shape an app's entry, which
+    /// the node writes by the logged version: no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
         !matches!(
@@ -484,6 +492,7 @@ impl Feature {
                 | Self::XcallKeepsQueue
                 | Self::PipelinedCalls
                 | Self::PipelineAppCaller
+                | Self::FileExportControl
         )
     }
 
@@ -558,7 +567,8 @@ impl Feature {
             | Self::PipelineAppCaller
             | Self::PipelineKeyScope
             | Self::FileGrants
-            | Self::PublicFiles => "1.0.0-rc.40",
+            | Self::PublicFiles
+            | Self::FileExportControl => "1.0.0-rc.40",
         }
     }
 }
@@ -1690,7 +1700,8 @@ mod tests {
             | Feature::XcallBudget
             | Feature::XcallKeepsQueue
             | Feature::PipelinedCalls
-            | Feature::PipelineAppCaller => unreachable!("no system entry names {feature:?}"),
+            | Feature::PipelineAppCaller
+            | Feature::FileExportControl => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big",

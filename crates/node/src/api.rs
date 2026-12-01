@@ -78,6 +78,7 @@ mod deprecation;
 #[cfg(test)]
 mod e7_oracles;
 mod exports;
+pub(crate) mod file_grants;
 mod files;
 #[cfg(test)]
 mod golden;

@@ -685,6 +685,15 @@ async fn internal_storage(
     let g = node
         .hosted(app)
         .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
+    // `exports`: the app's file grants switch and export log instead
+    // ([The export log](https://calimero-network.github.io/core/protocol/blobs/#the-export-log)).
+    if body["exports"].as_bool().unwrap_or(false) {
+        let (grants, exports) = g
+            .read_strong(|m, _| m.file_exports())
+            .await
+            .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+        return Ok(Json(json!({ "grants": grants, "exports": exports })));
+    }
     // `strong`: answered only by the app's leader, after it confirmed it leads.
     let stats = if body["strong"].as_bool().unwrap_or(false) {
         g.read_strong(|m, _| m.storage_stats())
@@ -878,9 +887,10 @@ async fn internal_blob_held(
         } else {
             None
         };
-        (asks(m), m.blob_standing(&raw), record)
+        let grants_off = m.state.component.blobs.grants_off();
+        (asks(m), m.blob_standing(&raw), (record, grants_off))
     };
-    let (held, standing, record) = if body.strong {
+    let (held, standing, (record, grants_off)) = if body.strong {
         g.read_strong(|m, _| read(m))
             .await
             .map_err(|e| ApiError::unavailable(&e.to_string()))?
@@ -890,7 +900,7 @@ async fn internal_blob_held(
     let (published, epoch) = standing.unwrap_or_default();
     let mut answer = json!({ "held": held, "published": published, "epoch": epoch });
     if let Some((size, seal)) = record {
-        answer["record"] = json!({ "size": size, "seal": seal });
+        answer["record"] = json!({ "size": size, "seal": seal, "grantsOff": grants_off });
     }
     Ok(Json(answer))
 }

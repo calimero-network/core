@@ -67,7 +67,7 @@ async fn component_app(node: &Node, app_id: &str) -> Result<AppRecord, ApiError>
 
 /// The caller and the app, when the caller is the app's owner or manages its organization's
 /// apps; anyone else is refused as for a file they cannot see.
-async fn manager(
+pub(super) async fn manager(
     node: &Node,
     headers: &HeaderMap,
     app_id: &str,
@@ -210,14 +210,20 @@ async fn serve(node: &Arc<Node>, app_id: &str, id: &str) -> Result<Response, Api
     if !node.declares_public(&app.app_id, &app.bundle) {
         return Err(not_found());
     }
-    let (size, seal) = match node.file_record_strong(&app, &raw).await {
-        Some(Some(record)) => record,
-        Some(None) => return Err(not_found()),
+    let (size, seal) = match node.file_standing_strong(&app, &raw).await {
+        // While the owner turned the app's file grants off, no public file is served.
+        Some(Some((_, _, true))) | Some(None) => return Err(not_found()),
+        Some(Some((size, seal, false))) => (size, seal),
         None => return Err(ApiError::unavailable("the app's leader did not answer")),
     };
     if seal.log || !seal.public.as_ref().is_some_and(|s| s.approved()) {
         return Err(not_found());
     }
+    // Counted for the export log, logged once a minute
+    // ([The export log](https://calimero-network.github.io/core/protocol/blobs/#the-export-log)).
+    let _counted = node
+        .public_reads
+        .count(&app.app_id, raw, node.app_clock().now_ms());
     let content_type = seal
         .content_type
         .clone()

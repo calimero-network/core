@@ -446,6 +446,22 @@ impl AppMachine {
         Some((record.size, record.file.clone()?))
     }
 
+    /// The app's file grants switch and its export log, oldest first
+    /// ([The export log](https://calimero-network.github.io/core/protocol/blobs/#the-export-log)).
+    #[must_use]
+    pub fn file_exports(
+        &self,
+    ) -> (
+        Option<crate::component::blobs::GrantsSwitch>,
+        Vec<crate::component::blobs::ExportRow>,
+    ) {
+        let blobs = &self.state.component.blobs;
+        (
+            blobs.grants.clone(),
+            blobs.exports.iter().cloned().collect(),
+        )
+    }
+
     /// The app's blobs and what its storage holds besides. A component's storage
     /// is its own keyspace, in memory; its blobs are host records beside it. An
     /// SDK 0.12 app's is not read: it is reported empty.

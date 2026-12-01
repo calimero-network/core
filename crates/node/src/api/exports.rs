@@ -20,6 +20,7 @@ use super::files::{files_gate_p, reach_file, reach_segment};
 use super::{gate, parse_blob_id, ApiResult};
 use crate::error::ApiError;
 use crate::files::export_grant_holds;
+use crate::node::CallRequest;
 use crate::node::Node;
 use crate::system::cluster_version::Feature;
 use crate::types::{AppRecord, Caller, Executor};
@@ -80,6 +81,15 @@ fn too_many_exports() -> ApiError {
     )
 }
 
+/// Who took a file out with a grant: the app, the grant's holder (`account:<id>` or
+/// `key:<id>`) and the caller, for the export log.
+struct Grantee {
+    app: AppRecord,
+    holder: String,
+    caller: Caller,
+    sys_index: Option<u64>,
+}
+
 /// The app whose file `raw` the caller may export with `grant`: one who reaches the app
 /// (its access rule, as for a call), a person or an API key named by the grant, which still
 /// holds, from a release that still grants exports. A grant that does not hold answers as a
@@ -90,7 +100,7 @@ async fn granted(
     app_id: &str,
     raw: &[u8; 32],
     grant: &str,
-) -> Result<AppRecord, ApiError> {
+) -> Result<Grantee, ApiError> {
     let app = node.app(&node.canonical_app_id(app_id)).await?;
     if app.executor != Executor::Component {
         return Err(ApiError::new(
@@ -120,19 +130,55 @@ async fn granted(
     if !holds || !node.grants_exports(&app.app_id, &app.bundle) {
         return Err(ApiError::not_found("no such file in this app"));
     }
-    Ok(app)
+    Ok(Grantee {
+        app,
+        holder,
+        caller: p.caller,
+        sys_index: p.sys_index,
+    })
 }
 
-/// The app's file `id` as its leader holds it, else 404.
+/// Logs that `g` took file `raw` out with a grant, before a byte leaves: an export the log
+/// cannot record is refused (`503`). Below [`Feature::FileExportControl`] nothing is logged
+/// ([The export log](https://calimero-network.github.io/core/protocol/blobs/#the-export-log)).
+async fn log_grant_export(node: &Node, g: &Grantee, raw: &[u8; 32]) -> Result<(), ApiError> {
+    if !node.sys(|s| s.cluster_brings(Feature::FileExportControl)) {
+        return Ok(());
+    }
+    let a = node
+        .call(&CallRequest {
+            sys_index: g.sys_index,
+            ..CallRequest::host(
+                g.app.app_id.clone(),
+                "__file_exported",
+                serde_json::json!({ "id": hex::encode(raw), "by": g.holder, "count": 1 }),
+                g.caller.clone(),
+            )
+        })
+        .await?;
+    if a.status != crate::app::Status::Ok {
+        return Err(ApiError::unavailable("the export could not be logged"));
+    }
+    Ok(())
+}
+
+/// The app's file `id` as its leader holds it, else 404. With `by_grant`, also 404 while the
+/// app's owner turned its file grants off.
 async fn sealed_file(
     node: &Node,
     app: &crate::types::AppRecord,
     raw: &[u8; 32],
+    by_grant: bool,
 ) -> Result<(u64, crate::component::blobs::FileSeal), ApiError> {
-    match node.file_record_strong(app, raw).await {
+    match node.file_standing_strong(app, raw).await {
         // A run's log an earlier release kept may hold user data: it leaves the node no more.
-        Some(Some((_, seal))) if seal.log => Err(ApiError::not_found("no such file in this app")),
-        Some(Some(record)) => Ok(record),
+        Some(Some((_, seal, _))) if seal.log => {
+            Err(ApiError::not_found("no such file in this app"))
+        }
+        Some(Some((_, _, true))) if by_grant => {
+            Err(ApiError::not_found("no such file in this app"))
+        }
+        Some(Some((size, seal, _))) => Ok((size, seal)),
         Some(None) => Err(ApiError::not_found("no such file in this app")),
         None => Err(ApiError::unavailable("the app's leader did not answer")),
     }
@@ -146,17 +192,17 @@ pub async fn export(
     Query(q): Query<ExportGrant>,
 ) -> ApiResult<Json<FileExport>> {
     let raw = parse_blob_id(&id)?;
-    let app = match q.grant.as_deref() {
+    let (app, grantee) = match q.grant.as_deref() {
         Some(grant) => {
-            let app = granted(&node, &headers, &app_id, &raw, grant).await?;
-            let bucket = format!("app:{}", app.app_id);
+            let g = granted(&node, &headers, &app_id, &raw, grant).await?;
+            let bucket = format!("app:{}", g.app.app_id);
             if !node
                 .export_limits
                 .take(&bucket, MAX_GRANT_EXPORTS_PER_MINUTE)
             {
                 return Err(too_many_exports());
             }
-            app
+            (g.app.clone(), Some(g))
         }
         None => {
             let (app, account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
@@ -164,10 +210,13 @@ pub async fn export(
             if !node.export_limits.take(&account, MAX_EXPORTS_PER_MINUTE) {
                 return Err(too_many_exports());
             }
-            app
+            (app, None)
         }
     };
-    let (size, seal) = sealed_file(&node, &app, &raw).await?;
+    let (size, seal) = sealed_file(&node, &app, &raw, grantee.is_some()).await?;
+    if let Some(g) = &grantee {
+        log_grant_export(&node, g, &raw).await?;
+    }
     Ok(Json(FileExport {
         app: app.app_id,
         id: hex::encode(raw),
@@ -185,15 +234,18 @@ pub async fn segment(
     Query(q): Query<ExportGrant>,
 ) -> Result<Response, ApiError> {
     let raw = parse_blob_id(&id)?;
-    let app = match q.grant.as_deref() {
-        Some(grant) => granted(&node, &headers, &app_id, &raw, grant).await?,
+    let (app, by_grant) = match q.grant.as_deref() {
+        Some(grant) => (
+            granted(&node, &headers, &app_id, &raw, grant).await?.app,
+            true,
+        ),
         None => {
             let (app, _account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
             reach_segment(&node, &app, &p, &raw).await?;
-            app
+            (app, false)
         }
     };
-    let (_, seal) = sealed_file(&node, &app, &raw).await?;
+    let (_, seal) = sealed_file(&node, &app, &raw, by_grant).await?;
     let hash = k
         .parse::<usize>()
         .ok()

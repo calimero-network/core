@@ -307,6 +307,21 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         }
     }));
 
+    // The public reads this node served, logged once a minute
+    // ([The export log](https://calimero-network.github.io/core/protocol/blobs/#the-export-log)).
+    let weak = Arc::downgrade(&node);
+    let stop = shutdown.clone();
+    drop(tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = tokio::time::sleep(api::file_grants::PUBLIC_READS_FLUSH) => {}
+            }
+            let Some(node) = weak.upgrade() else { return };
+            node.flush_public_reads().await;
+        }
+    }));
+
     // The leader of each app group compares its replicas' state digests.
     let weak = Arc::downgrade(&node);
     let stop = shutdown.clone();
