@@ -111,26 +111,26 @@ class AppFiles(DeepCase):
 not_covered("Blobs and files", "An export grant (`runs.grant-export`) of a release declaring `files.grants = export`, "
             "used with `?grant=` on a file's export",
             "a grant is never stored and lasts at most ten minutes, so no grant crosses a roll; what does is the "
-            "release's `PackageVersion::file_grants`, installed only from cluster version 1.0.0-rc.40 "
+            "release's `PackageVersion::file_grants`, installed only from cluster version 1.0.0-rc.41 "
             "(`Feature::FileGrants`), and the upgrade path packs no release that declares it yet. "
             "`tests/it/file_grants.rs`, `system::cluster_version`'s per-feature entries and "
             "`calimero_bundle::update`'s `moving_into_a_release_that_grants_exports_is_red` cover it on one build")
 
 not_covered("Blobs and files", "A public file: a run's `runs.request-public` of a release declaring `files.grants` `public`, "
             "the owner's passkey approval (`POST /apps/{app}/files/{id}/public`) and anyone's read of it",
-            "the request and approval are stored on the file's record, but only from cluster version 1.0.0-rc.40 "
+            "the request and approval are stored on the file's record, but only from cluster version 1.0.0-rc.41 "
             "(`Feature::PublicFiles`), so the release the upgrade path starts on cannot seed one, and it packs no "
             "release that declares it yet. `tests/it/public_files.rs`, `component::blobs`' record round trips and "
             "`system::cluster_version`'s per-feature entries cover it on one build")
 
 not_covered("Blobs and files", "The owner's switch of an app's file grants (`POST /apps/{app}/files/grants`) and its export log "
             "(`GET /apps/{app}/files/exports`)",
-            "both are rows of the app's group written only from cluster version 1.0.0-rc.40 "
+            "both are rows of the app's group written only from cluster version 1.0.0-rc.41 "
             "(`Feature::FileExportControl`), so the release the upgrade path starts on cannot seed them. "
             "`tests/it/public_files.rs`' `the_owner_turns_file_grants_off_and_sees_every_export`, "
             "`component::tests::runs`' `the_grants_switch_and_the_export_log_survive_a_restart_and_the_log_stays_bounded` "
             "and `system::cluster_version`'s feature list cover it on one build")
 not_covered("Blobs and files", "A file sent with an xcall (`xcall.send-with-files`) to an app the release uses",
-            "the release the upgrade path starts on cannot send one (`Feature::FilesInXcalls`, 1.0.0-rc.40), so no "
+            "the release the upgrade path starts on cannot send one (`Feature::FilesInXcalls`, 1.0.0-rc.41), so no "
             "message carrying files is queued across the roll. `tests/it/xcall_files.rs`' "
             "`an_app_sends_a_file_to_an_app_its_release_uses_and_no_other` covers the send and the delivery on one build")

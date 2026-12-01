@@ -205,8 +205,8 @@ it, any node that can compute the cluster secret could overwrite an app group's
 log.
 
 Raft itself is an RPC: `POST /internal/raft { group, target, rpc }` carries an
-`AppendEntries`, `Vote` or `InstallSnapshot` request as JSON and returns the
-response. `target` is the node id the sender meant. The route checks both ends
+`AppendEntries` or `Vote` request, or one piece of a snapshot file
+(`calimero_log::network::SnapshotChunk`), as JSON and returns the response. `target` is the node id the sender meant. The route checks both ends
 of the message: the sender must be the authenticated caller (above), and the
 addressee must be this node. A node reached under another id (a reused port, a
 node moved or replaced) refuses the message with `421 NOT_ADDRESSEE` instead of

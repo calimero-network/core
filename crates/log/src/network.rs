@@ -12,24 +12,44 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use openraft::error::{InstallSnapshotError, NetworkError, RPCError, RaftError, Unreachable};
-use openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
-use openraft::raft::{
-    AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest, InstallSnapshotResponse,
-    VoteRequest, VoteResponse,
+use openraft::error::{
+    NetworkError, RPCError, ReplicationClosed, StreamingError, Timeout, Unreachable,
 };
-use openraft::{AnyError, BasicNode};
+use openraft::network::{RPCOption, RPCTypes, RaftNetworkFactory};
+use openraft::raft::{
+    AppendEntriesRequest, AppendResult, SnapshotResponse, StreamAppendError, VoteRequest,
+    VoteResponse,
+};
+use openraft::{AnyError, BasicNode, OptionalSend, RaftNetworkV2};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use crate::types::{GroupId, NodeId, TypeConfig};
+use crate::machine::{Snapshot, SnapshotFile};
+use crate::types::{Bytes, GroupId, LogId, NodeId, SnapshotMeta, TypeConfig, Vote};
 
 /// A Raft RPC addressed to one group on one node.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum RpcRequest {
     Append(AppendEntriesRequest<TypeConfig>),
-    Vote(VoteRequest<NodeId>),
-    Snapshot(InstallSnapshotRequest<TypeConfig>),
+    Vote(VoteRequest<TypeConfig>),
+    Snapshot(SnapshotChunk),
+}
+
+/// One piece of a snapshot file the leader sends a follower whose log it no longer holds:
+/// the file goes in [`crate::SNAPSHOT_CHUNK_BYTES`] pieces, in order, and the follower
+/// installs it whole once the last (`done`) arrives.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SnapshotChunk {
+    /// The leader's vote.
+    pub vote: Vote,
+    pub meta: SnapshotMeta,
+    /// The id the file's frames are sealed under.
+    pub id: String,
+    /// Where `data` starts in the file.
+    pub offset: u64,
+    pub data: Bytes,
+    /// The file's last piece.
+    pub done: bool,
 }
 
 impl RpcRequest {
@@ -44,16 +64,19 @@ impl RpcRequest {
             Self::Vote(r) => &r.vote,
             Self::Snapshot(r) => &r.vote,
         };
-        vote.leader_id().voted_for()
+        Some(vote.leader_id.node_id)
     }
 }
 
 /// The answer to an [`RpcRequest`].
 #[derive(Debug, Serialize, Deserialize)]
 pub enum RpcResponse {
-    Append(AppendEntriesResponse<NodeId>),
-    Vote(VoteResponse<NodeId>),
-    Snapshot(InstallSnapshotResponse<NodeId>),
+    /// The last log id the follower took, or why it refused the append.
+    Append(Result<Option<LogId>, StreamAppendError<TypeConfig>>),
+    Vote(VoteResponse<TypeConfig>),
+    /// The follower's vote after a snapshot piece (the leader's own once installed); a higher
+    /// one stops the sending.
+    Snapshot(SnapshotResponse<TypeConfig>),
     /// The target refused or failed; the text is for logs only.
     Error(String),
 }
@@ -289,11 +312,17 @@ impl Batcher {
 
 /// openraft network factory for one group.
 pub struct Network {
+    pub(crate) node: NodeId,
     pub(crate) group: GroupId,
     pub(crate) batcher: Arc<Batcher>,
 }
 
+/// One group's RPCs to one peer. Each RPC is given the time openraft names for it
+/// (`RPCOption::hard_ttl`: one heartbeat interval for an append, `install_snapshot_timeout`
+/// for each piece of a snapshot), as openraft 0.9 gave them itself; a vote is timed by
+/// openraft's core.
 pub struct Connection {
+    node: NodeId,
     group: GroupId,
     target: NodeId,
     addr: String,
@@ -305,6 +334,7 @@ impl RaftNetworkFactory<TypeConfig> for Network {
 
     async fn new_client(&mut self, target: NodeId, node: &BasicNode) -> Self::Network {
         Connection {
+            node: self.node,
             group: self.group,
             target,
             addr: node.addr.clone(),
@@ -314,10 +344,7 @@ impl RaftNetworkFactory<TypeConfig> for Network {
 }
 
 impl Connection {
-    async fn call<E: std::error::Error>(
-        &self,
-        request: RpcRequest,
-    ) -> Result<RpcResponse, RPCError<NodeId, BasicNode, E>> {
+    async fn call(&self, request: RpcRequest) -> Result<RpcResponse, RPCError<TypeConfig>> {
         answered(
             self.batcher
                 .transport
@@ -325,69 +352,163 @@ impl Connection {
                 .await,
         )
     }
-}
 
-fn answered<E: std::error::Error>(
-    answer: Result<RpcResponse, String>,
-) -> Result<RpcResponse, RPCError<NodeId, BasicNode, E>> {
-    match answer {
-        Ok(RpcResponse::Error(e)) => Err(RPCError::Network(NetworkError::new(&AnyError::error(e)))),
-        Ok(r) => Ok(r),
-        Err(e) => Err(RPCError::Unreachable(Unreachable::new(&AnyError::error(e)))),
+    /// `rpc`, or a timeout once `ttl` has passed.
+    async fn within<T>(
+        &self,
+        action: RPCTypes,
+        ttl: Duration,
+        rpc: impl Future<Output = Result<T, RPCError<TypeConfig>>>,
+    ) -> Result<T, RPCError<TypeConfig>> {
+        tokio::time::timeout(ttl, rpc).await.unwrap_or_else(|_| {
+            Err(RPCError::Timeout(Timeout {
+                action,
+                id: self.node,
+                target: self.target,
+                timeout: ttl,
+            }))
+        })
+    }
+
+    /// Send the snapshot file in [`crate::SNAPSHOT_CHUNK_BYTES`] pieces, each answered before
+    /// the next goes; the follower installs it on the last.
+    async fn send_snapshot(
+        &self,
+        vote: Vote,
+        snapshot: Snapshot,
+        ttl: Duration,
+    ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
+        let Snapshot {
+            meta,
+            snapshot: SnapshotFile { id, path },
+        } = snapshot;
+        let mut offset = 0_u64;
+        loop {
+            // A read of the disk: on the blocking pool.
+            let at = path.clone();
+            let (data, len) = tokio::task::spawn_blocking(move || read_piece(&at, offset))
+                .await
+                .map_err(|e| unreachable(&e))?
+                .map_err(|e| NetworkError::new(&AnyError::error(e)))?;
+            let done = offset + data.len() as u64 >= len;
+            let piece = data.len() as u64;
+            let piece_rpc = self.call(RpcRequest::Snapshot(SnapshotChunk {
+                vote,
+                meta: meta.clone(),
+                id: id.clone(),
+                offset,
+                data: Bytes(data),
+                done,
+            }));
+            let answer = self
+                .within(RPCTypes::InstallSnapshot, ttl, piece_rpc)
+                .await
+                .map_err(streaming)?;
+            let RpcResponse::Snapshot(r) = answer else {
+                return Err(StreamingError::Network(NetworkError::new(
+                    &AnyError::error("unexpected RPC response"),
+                )));
+            };
+            // A follower with a greater vote refuses the rest: openraft learns of it.
+            if done || r.vote != vote {
+                return Ok(r);
+            }
+            offset += piece;
+        }
     }
 }
 
-fn unexpected<E: std::error::Error>() -> RPCError<NodeId, BasicNode, E> {
+/// The piece of the file at `path` that starts at `offset`, and the file's length.
+fn read_piece(path: &std::path::Path, offset: u64) -> std::io::Result<(Vec<u8>, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let _at = file.seek(SeekFrom::Start(offset))?;
+    let mut data = Vec::new();
+    let _read = file
+        .take(crate::SNAPSHOT_CHUNK_BYTES)
+        .read_to_end(&mut data)?;
+    Ok((data, len))
+}
+
+fn unreachable(e: &impl std::fmt::Display) -> Unreachable<TypeConfig> {
+    Unreachable::new(&AnyError::error(e.to_string()))
+}
+
+fn streaming(e: RPCError<TypeConfig>) -> StreamingError<TypeConfig> {
+    match e {
+        RPCError::Timeout(e) => StreamingError::Timeout(e),
+        RPCError::Unreachable(e) => StreamingError::Unreachable(e),
+        RPCError::Network(e) => StreamingError::Network(e),
+        RPCError::RemoteError(e) => StreamingError::Network(NetworkError::new(&e)),
+    }
+}
+
+fn answered(answer: Result<RpcResponse, String>) -> Result<RpcResponse, RPCError<TypeConfig>> {
+    match answer {
+        Ok(RpcResponse::Error(e)) => Err(RPCError::Network(NetworkError::new(&AnyError::error(e)))),
+        Ok(r) => Ok(r),
+        Err(e) => Err(RPCError::Unreachable(unreachable(&e))),
+    }
+}
+
+fn unexpected() -> RPCError<TypeConfig> {
     RPCError::Network(NetworkError::new(&AnyError::error(
         "unexpected RPC response",
     )))
 }
 
-impl RaftNetwork<TypeConfig> for Connection {
+impl RaftNetworkV2<TypeConfig> for Connection {
+    type SnapshotData = SnapshotFile;
+
     async fn append_entries(
         &mut self,
         rpc: AppendEntriesRequest<TypeConfig>,
-        _option: RPCOption,
-    ) -> Result<AppendEntriesResponse<NodeId>, RPCError<NodeId, BasicNode, RaftError<NodeId>>> {
+        option: RPCOption,
+    ) -> Result<AppendResult<TypeConfig>, RPCError<TypeConfig>> {
         // A heartbeat (nothing to append) joins the peer's batch; entries
         // always go on their own.
-        let answer = if rpc.entries.is_empty() {
-            answered(
-                self.batcher
-                    .heartbeat(self.target, self.addr.clone(), self.group, rpc)
-                    .await,
-            )?
-        } else {
-            self.call(RpcRequest::Append(rpc)).await?
+        let send = async {
+            if rpc.entries.is_empty() {
+                answered(
+                    self.batcher
+                        .heartbeat(self.target, self.addr.clone(), self.group, rpc)
+                        .await,
+                )
+            } else {
+                self.call(RpcRequest::Append(rpc)).await
+            }
         };
+        let answer = self
+            .within(RPCTypes::AppendEntries, option.hard_ttl(), send)
+            .await?;
         match answer {
-            RpcResponse::Append(r) => Ok(r),
-            _ => Err(unexpected()),
-        }
-    }
-
-    async fn install_snapshot(
-        &mut self,
-        rpc: InstallSnapshotRequest<TypeConfig>,
-        _option: RPCOption,
-    ) -> Result<
-        InstallSnapshotResponse<NodeId>,
-        RPCError<NodeId, BasicNode, RaftError<NodeId, InstallSnapshotError>>,
-    > {
-        match self.call(RpcRequest::Snapshot(rpc)).await? {
-            RpcResponse::Snapshot(r) => Ok(r),
+            RpcResponse::Append(r) => Ok(r.map_err(Into::into)),
             _ => Err(unexpected()),
         }
     }
 
     async fn vote(
         &mut self,
-        rpc: VoteRequest<NodeId>,
+        rpc: VoteRequest<TypeConfig>,
         _option: RPCOption,
-    ) -> Result<VoteResponse<NodeId>, RPCError<NodeId, BasicNode, RaftError<NodeId>>> {
+    ) -> Result<VoteResponse<TypeConfig>, RPCError<TypeConfig>> {
         match self.call(RpcRequest::Vote(rpc)).await? {
             RpcResponse::Vote(r) => Ok(r),
             _ => Err(unexpected()),
+        }
+    }
+
+    async fn full_snapshot(
+        &mut self,
+        vote: Vote,
+        snapshot: Snapshot,
+        cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
+        option: RPCOption,
+    ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
+        tokio::select! {
+            closed = cancel => Err(StreamingError::Closed(closed)),
+            sent = self.send_snapshot(vote, snapshot, option.hard_ttl()) => sent,
         }
     }
 }

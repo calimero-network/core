@@ -102,7 +102,7 @@ def sync_detailed(
     (`404`, as a grant that does not hold) and no approved public file is served (`404`) until `{ off:
     false }` turns them on again; the owner's and the organization's members' own exports go on. The
     app's owner or an admin of its organization, with a passkey over `{ off }` either way (`412` first;
-    the retry carries `confirm`). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    the retry carries `confirm`). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
     send the same request again with `confirm`, a passkey assertion over `details.challenge`.
@@ -143,7 +143,7 @@ def sync(
     (`404`, as a grant that does not hold) and no approved public file is served (`404`) until `{ off:
     false }` turns them on again; the owner's and the organization's members' own exports go on. The
     app's owner or an admin of its organization, with a passkey over `{ off }` either way (`412` first;
-    the retry carries `confirm`). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    the retry carries `confirm`). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
     send the same request again with `confirm`, a passkey assertion over `details.challenge`.
@@ -179,7 +179,7 @@ async def asyncio_detailed(
     (`404`, as a grant that does not hold) and no approved public file is served (`404`) until `{ off:
     false }` turns them on again; the owner's and the organization's members' own exports go on. The
     app's owner or an admin of its organization, with a passkey over `{ off }` either way (`412` first;
-    the retry carries `confirm`). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    the retry carries `confirm`). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
     send the same request again with `confirm`, a passkey assertion over `details.challenge`.
@@ -218,7 +218,7 @@ async def asyncio(
     (`404`, as a grant that does not hold) and no approved public file is served (`404`) until `{ off:
     false }` turns them on again; the owner's and the organization's members' own exports go on. The
     app's owner or an admin of its organization, with a passkey over `{ off }` either way (`412` first;
-    the retry carries `confirm`). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    the retry carries `confirm`). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
     send the same request again with `confirm`, a passkey assertion over `details.challenge`.

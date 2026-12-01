@@ -117,7 +117,7 @@ def sync_detailed(
     one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for
     the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a
     minute per app; a grant that does not hold, or any grant while the app's owner turned its file
-    grants off (`POST .../files/grants`), is `404`, and below cluster version 1.0.0-rc.40 `409
+    grants off (`POST .../files/grants`), is `404`, and below cluster version 1.0.0-rc.41 `409
     FEATURE_NOT_ACTIVE`. Each export with a grant is logged in the app's export log before the record is
     answered (`GET .../files/exports`); one the log cannot take is `503`. Answers the file's size,
     SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from
@@ -165,7 +165,7 @@ def sync(
     one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for
     the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a
     minute per app; a grant that does not hold, or any grant while the app's owner turned its file
-    grants off (`POST .../files/grants`), is `404`, and below cluster version 1.0.0-rc.40 `409
+    grants off (`POST .../files/grants`), is `404`, and below cluster version 1.0.0-rc.41 `409
     FEATURE_NOT_ACTIVE`. Each export with a grant is logged in the app's export log before the record is
     answered (`GET .../files/exports`); one the log cannot take is `503`. Answers the file's size,
     SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from
@@ -208,7 +208,7 @@ async def asyncio_detailed(
     one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for
     the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a
     minute per app; a grant that does not hold, or any grant while the app's owner turned its file
-    grants off (`POST .../files/grants`), is `404`, and below cluster version 1.0.0-rc.40 `409
+    grants off (`POST .../files/grants`), is `404`, and below cluster version 1.0.0-rc.41 `409
     FEATURE_NOT_ACTIVE`. Each export with a grant is logged in the app's export log before the record is
     answered (`GET .../files/exports`); one the log cannot take is `503`. Answers the file's size,
     SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from
@@ -254,7 +254,7 @@ async def asyncio(
     one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for
     the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a
     minute per app; a grant that does not hold, or any grant while the app's owner turned its file
-    grants off (`POST .../files/grants`), is `404`, and below cluster version 1.0.0-rc.40 `409
+    grants off (`POST .../files/grants`), is `404`, and below cluster version 1.0.0-rc.41 `409
     FEATURE_NOT_ACTIVE`. Each export with a grant is logged in the app's export log before the record is
     answered (`GET .../files/exports`); one the log cannot take is `503`. Answers the file's size,
     SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from
