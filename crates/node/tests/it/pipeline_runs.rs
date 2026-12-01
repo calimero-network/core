@@ -4063,7 +4063,7 @@ async fn a_runs_outputs_are_one_export_however_many_there_are() {
         assert_eq!(status, 200, "{answer}");
         assert_eq!(exported_ids(&answer), made);
     }
-    let left = single_exports_left(&rig.alice, &rig.app, &files[0]).await;
+    let left = single_exports_left(&rig.alice, &rig.app, &output_ids(&runs[0].1, "all")[0]).await;
     assert!(
         left >= 28,
         "two run exports spent more than two: {left} left"
@@ -4100,7 +4100,7 @@ async fn exports_of_a_run_are_rate_limited() {
     let run = rig
         .start_run("small", json!({ "docs": [file] }), json!({}))
         .await;
-    let _done = rig.ended(&run).await;
+    let done = rig.ended(&run).await;
     let mut answered = 0;
     loop {
         let (status, answer) = export_run(&rig.alice, &rig.app, &run).await;
@@ -4116,7 +4116,7 @@ async fn exports_of_a_run_are_rate_limited() {
         assert!(answered <= 45, "run exports are never refused");
     }
     assert!(answered >= 20, "stopped after {answered}");
-    let left = single_exports_left(&rig.alice, &rig.app, &file).await;
+    let left = single_exports_left(&rig.alice, &rig.app, &output_ids(&done, "each")[0]).await;
     assert!(left <= 5, "single exports have their own budget: {left}");
 }
 
@@ -4134,7 +4134,8 @@ async fn only_those_who_may_read_a_run_and_its_files_export_it() {
     let run = rig
         .start_run("small", json!({ "docs": [file] }), json!({}))
         .await;
-    let _done = rig.ended(&run).await;
+    let done = rig.ended(&run).await;
+    let out = output_ids(&done, "each")[0].clone();
     let (bob, _pk) = signed_up(&rig.c, 1, "bob").await;
     let anonymous = rig.c.client(2);
 
@@ -4213,7 +4214,7 @@ async fn only_those_who_may_read_a_run_and_its_files_export_it() {
         let reads_runs = client.pipeline_run(&rig.app, &run).await.is_ok();
         assert!(!reads_runs, "{body} reads the run");
         if body["methods"].is_array() {
-            assert!(client.export_file(&rig.app, &file).await.is_ok(), "{body}");
+            assert!(client.export_file(&rig.app, &out).await.is_ok(), "{body}");
         }
     }
 

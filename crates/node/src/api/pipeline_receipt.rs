@@ -15,13 +15,12 @@ use calimero_client::receipt::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{may_handle_files, pipeline_gate, ApiResult};
+use super::{may_handle_files, pipeline_gate, ApiResult, Principal};
 use crate::attest::AttestationDoc;
 use crate::component::{PipelineRun, PipelineState, RunInputRef, StepState};
 use crate::error::ApiError;
 use crate::node::{secret_params_key, shown_params, Node, PIPELINE_VIEW};
 use crate::packages::pipelines::SELF_MODULE;
-use crate::types::Caller;
 
 const RUN_NOT_ENDED: &str = "RUN_NOT_ENDED";
 const BAD_VERSION: &str = "BAD_VERSION";
@@ -147,7 +146,7 @@ pub(super) async fn ended_run(
     node: &Node,
     app_id: &str,
     run: &str,
-    caller: Caller,
+    p: &Principal,
     evidence: bool,
 ) -> Result<ReceiptSource, ApiError> {
     let answer = node
@@ -155,7 +154,7 @@ pub(super) async fn ended_run(
             app_id: app_id.to_owned(),
             method: PIPELINE_VIEW.to_owned(),
             args: json!({ "run": run, "files": true, "receipt": true, "evidence": evidence }),
-            caller,
+            caller: p.caller.clone(),
             strong: true,
             min_index: 0,
             via: None,
@@ -167,6 +166,9 @@ pub(super) async fn ended_run(
     }
     let source: ReceiptSource =
         serde_json::from_value(answer.result).map_err(|e| ApiError::internal(&e.to_string()))?;
+    if !p.runs_pipeline(&source.run.pipeline) {
+        return Err(ApiError::not_found("no such pipeline run"));
+    }
     if source.run.state == PipelineState::Running {
         return Err(ApiError::new(
             409,
@@ -204,10 +206,7 @@ pub(super) async fn receipt(
         ));
     }
     let evidence = version == RECEIPT_VERSION_JOBS;
-    let source = ended_run(&node, &app_id, &run, p.caller.clone(), evidence).await?;
-    if !p.runs_pipeline(&source.run.pipeline) {
-        return Err(ApiError::not_found("no such pipeline run"));
-    }
+    let source = ended_run(&node, &app_id, &run, &p, evidence).await?;
     let receipt = build_receipt(
         version,
         &hex::encode(node.cluster_identity()),

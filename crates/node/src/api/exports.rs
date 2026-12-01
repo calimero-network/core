@@ -183,10 +183,7 @@ pub async fn export_run(
     };
     let recipient = recipient_key(&body.recipient)?;
     spend_export(&node, &account)?;
-    let source = ended_run(&node, &app_id, &run, p.caller.clone(), false).await?;
-    if !p.runs_pipeline(&source.run.pipeline) {
-        return Err(ApiError::not_found("no such pipeline run"));
-    }
+    let source = ended_run(&node, &app_id, &run, &p, false).await?;
     let ids: BTreeSet<String> = match &source.run.final_steps {
         // A run that holds its other files hands out only the finals it counted.
         Some(_) => source.run.final_files.keys().cloned().collect(),
