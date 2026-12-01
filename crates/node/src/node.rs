@@ -1116,6 +1116,18 @@ pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
 /// connection at 30 s, so the caller saw a dropped request and not the reason.
 pub const SYSTEM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// `503` unless a freshness round (`sys_fresh`, `org_fresh`, ...) caught the replica up: a
+/// decision made on a replica that lags may be one the cluster already reversed.
+pub(crate) fn require_caught_up(fresh: bool) -> Result<(), ApiError> {
+    if fresh {
+        Ok(())
+    } else {
+        Err(ApiError::unavailable(
+            "this node could not catch up with the cluster; try again",
+        ))
+    }
+}
+
 /// How long a session revocation a session group did not take is tried again in the
 /// background (`Node::revoke_sessions_everywhere`).
 pub const REVOKE_RETRY_FOR: Duration = Duration::from_secs(300);
@@ -2150,6 +2162,12 @@ impl Node {
     /// True at once for an organization root names no tenant group for (root holds it).
     /// Regression: `a_member_removed_from_the_org_does_not_reach_its_app_on_a_follower_behind`.
     pub(crate) async fn org_fresh(&self, org: &str) -> bool {
+        self.org_fresh_with(org, self.config.sys_read_lease).await
+    }
+
+    /// [`Node::org_fresh`] with a read-index lease of `lease` (zero: a round begun after the
+    /// call).
+    async fn org_fresh_with(&self, org: &str, lease: Duration) -> bool {
         if !self.sys(|s| s.tenant_groups.contains_key(org)) {
             return true;
         }
@@ -2160,26 +2178,19 @@ impl Node {
             let deadline = tokio::time::Instant::now() + self.config.read_wait;
             self.await_tenant_ready(&org.to_owned(), deadline).await;
         }
-        self.tenant_fresh_with(org, self.config.sys_read_lease)
-            .await
+        self.tenant_fresh_with(org, lease).await
     }
 
-    /// Root, and organization `org`'s tenant group when given, caught up to their
-    /// leaders, or `503`: for a decision that fails open on a replica that lags (an
-    /// organization it lacks reads as unrestricted).
+    /// Root, and organization `org`'s tenant group when given, as of rounds begun after the
+    /// call (no lease), or `503`: for a decision that fails open on a replica that lags (an
+    /// organization it lacks reads as unrestricted) and must not rest on an older round.
     pub(crate) async fn require_fresh(&self, org: Option<&str>) -> Result<(), ApiError> {
-        let root = self.sys_fresh().await;
+        let root = self.sys_fresh_with(Duration::ZERO).await.1;
         let tenant = match org {
-            Some(org) => self.org_fresh(org).await,
+            Some(org) => self.org_fresh_with(org, Duration::ZERO).await,
             None => true,
         };
-        if root && tenant {
-            Ok(())
-        } else {
-            Err(ApiError::unavailable(
-                "this node could not catch up with the cluster; try again",
-            ))
-        }
+        require_caught_up(root && tenant)
     }
 
     /// [`Node::sys_fresh_from`] and [`Node::org_fresh`] together: a request about

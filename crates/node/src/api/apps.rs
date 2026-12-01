@@ -1570,8 +1570,9 @@ async fn app_move(
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     let app = node.app(&app_id).await?;
-    // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    // Both organizations' own state is judged below: as of rounds begun now, root's included.
+    node.require_fresh(Some(&app.org)).await?;
+    node.require_fresh(Some(&body.to_org)).await?;
     if !{
         let org = node.org_of(&app.org);
         node.sys(|s| {
@@ -1581,7 +1582,6 @@ async fn app_move(
         let refused = ApiError::forbidden(crate::system::ONLY_MANAGERS_MOVE);
         return Err(hidden_from(&node, &app, Some(&actor), refused));
     }
-    node.require_fresh(Some(&body.to_org)).await?;
     let to_org = node.org_of(&body.to_org);
     if !node.sys(|s| s.is_org_admin(to_org.as_ref(), &actor)) {
         return Err(ApiError::forbidden(crate::system::ONLY_ADMINS_MOVE_IN));
