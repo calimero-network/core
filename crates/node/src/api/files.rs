@@ -506,8 +506,29 @@ async fn files_upload(
 ) -> ApiResult<Json<FileStored>> {
     let (app, account) = files_gate(&node, &headers, &app_id, true).await?;
     refuse_full_app(&node, &app, 0).await?;
-    let up = node.upload_file(&app, body, &account).await?;
+    let named = (headers.get(axum::http::header::CONTENT_TYPE))
+        .map(|v| v.to_str().map_err(|_| bad_content_type()))
+        .transpose()?;
+    let content_type = content_type_of(named)?;
+    let up = node.upload_file(&app, body, &account, content_type).await?;
     Ok(Json(uploaded_json(&up)?))
+}
+
+/// A file's content type as a request names it: none for none, else 1 to
+/// [`calimero_app_host::MAX_CONTENT_TYPE_BYTES`] bytes of printable ASCII (`400 BAD_CONTENT_TYPE`).
+fn content_type_of(named: Option<&str>) -> Result<Option<String>, ApiError> {
+    match named {
+        None => Ok(None),
+        Some(t) if calimero_app_host::is_content_type(t) => Ok(Some(t.to_owned())),
+        Some(_) => Err(bad_content_type()),
+    }
+}
+
+fn bad_content_type() -> ApiError {
+    ApiError::bad_request(
+        "BAD_CONTENT_TYPE",
+        "a content type is 1 to 127 bytes of printable ASCII",
+    )
 }
 
 /// The app's files: size and plaintext SHA-256, never a key.
@@ -542,9 +563,12 @@ async fn file_info(
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct BeginUpload {
     size: u64,
+    /// The file's content type (printable ASCII, at most 127 bytes); none for none.
+    #[serde(default)]
+    content_type: Option<String>,
 }
 
 /// Begin an upload session for a file of `size` bytes.
@@ -556,7 +580,11 @@ async fn upload_begin(
 ) -> ApiResult {
     let (app, account) = files_gate(&node, &headers, &app_id, true).await?;
     refuse_full_app(&node, &app, 0).await?;
-    let op = crate::node::UploadOp::Begin { size: body.size };
+    let content_type = content_type_of(body.content_type.as_deref())?;
+    let op = crate::node::UploadOp::Begin {
+        size: body.size,
+        content_type,
+    };
     Ok(Json(node.upload_op(&app, &account, op).await?))
 }
 

@@ -270,6 +270,8 @@ impl Drive<'_> {
             size: out.size,
             sha256: Bytes(plain_hash.to_vec()),
             segments: out.segments.clone(),
+            // A job node's report names no content type: an output carries none.
+            content_type: None,
         })
     }
 }

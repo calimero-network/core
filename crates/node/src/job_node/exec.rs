@@ -98,6 +98,7 @@ impl Files for JobFiles {
         Some(FileInfo {
             size: input.size,
             sha256: input.sha256.to_vec(),
+            content_type: String::new(),
         })
     }
 
@@ -219,6 +220,7 @@ impl FileWrite for OutputWriter {
             size: sealed.size,
             sha256: sealed.sha256.to_vec(),
             segments: Vec::new(),
+            content_type: None,
         })
     }
 }

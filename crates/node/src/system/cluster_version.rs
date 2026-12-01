@@ -311,10 +311,15 @@ pub enum Feature {
     /// release cannot read them, nor honour a grant its runs make
     /// ([Export grants](https://calimero-network.github.io/core/protocol/blobs/#export-grants)).
     FileGrants,
+    /// `InstallPackage` of a release whose manifest declares `files.grants` `public`, an
+    /// upgrade class carrying `grantsPublicFiles`, `ImportHolder` bringing such a release, and
+    /// an app's public requests and approvals: an earlier release cannot read them, nor serve
+    /// a public file ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
+    PublicFiles,
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: [Feature; 67] = [
+pub const FEATURES: [Feature; 68] = [
     Feature::MoveApp,
     Feature::AppTeamJoin,
     Feature::OrgQuotas,
@@ -382,6 +387,7 @@ pub const FEATURES: [Feature; 67] = [
     Feature::PipelineAppCaller,
     Feature::PipelineKeyScope,
     Feature::FileGrants,
+    Feature::PublicFiles,
 ];
 
 impl Feature {
@@ -456,6 +462,7 @@ impl Feature {
             Self::PipelineAppCaller => "pipelineAppCaller",
             Self::PipelineKeyScope => "pipelineKeyScope",
             Self::FileGrants => "fileGrants",
+            Self::PublicFiles => "publicFiles",
         }
     }
 
@@ -550,7 +557,8 @@ impl Feature {
             Self::PipelinedCalls
             | Self::PipelineAppCaller
             | Self::PipelineKeyScope
-            | Self::FileGrants => "1.0.0-rc.40",
+            | Self::FileGrants
+            | Self::PublicFiles => "1.0.0-rc.40",
         }
     }
 }
@@ -793,7 +801,25 @@ fn brings_file_grants(slice: &super::HolderSlice) -> bool {
         .packages
         .values()
         .flat_map(|p| p.versions.values())
-        .any(|v| v.file_grants.is_some())
+        .any(|v| !v.file_grants.is_empty())
+}
+
+/// Whether `slice` brings a release declaring `files.grants` `public`
+/// ([`Feature::PublicFiles`]).
+fn brings_public_files(slice: &super::HolderSlice) -> bool {
+    slice
+        .packages
+        .values()
+        .flat_map(|p| p.versions.values())
+        .any(|v| v.file_grants.contains(&calimero_bundle::FileGrants::Public))
+}
+
+/// Whether `class` carries a `grantsPublicFiles` reason ([`Feature::PublicFiles`]).
+fn grants_public_files(class: &crate::types::UpgradeClass) -> bool {
+    class
+        .reasons
+        .iter()
+        .any(|r| matches!(r, calimero_bundle::update::Reason::GrantsPublicFiles { .. }))
 }
 
 /// Whether `class` carries a `grantsFileExports` reason ([`Feature::FileGrants`]).
@@ -871,6 +897,9 @@ impl SystemCmd {
                 if class.as_ref().is_some_and(grants_file_exports) {
                     f.push(Feature::FileGrants);
                 }
+                if class.as_ref().is_some_and(grants_public_files) {
+                    f.push(Feature::PublicFiles);
+                }
                 if *auto {
                     f.push(Feature::AutoUpdates);
                 }
@@ -896,6 +925,9 @@ impl SystemCmd {
                 }
                 if grants_file_exports(class) {
                     f.push(Feature::FileGrants);
+                }
+                if grants_public_files(class) {
+                    f.push(Feature::PublicFiles);
                 }
                 f
             }
@@ -1015,6 +1047,9 @@ impl SystemCmd {
                 if brings_file_grants(slice) {
                     f.push(Feature::FileGrants);
                 }
+                if brings_public_files(slice) {
+                    f.push(Feature::PublicFiles);
+                }
                 f
             }
             Self::SetBackupKey { .. } | Self::ImportHolder { .. } => vec![Feature::BackupKeys],
@@ -1092,8 +1127,14 @@ impl SystemCmd {
                 if !release.lineage.is_free() {
                     f.push(Feature::PinnedLineage);
                 }
-                if release.file_grants.is_some() {
+                if !release.file_grants.is_empty() {
                     f.push(Feature::FileGrants);
+                }
+                if release
+                    .file_grants
+                    .contains(&calimero_bundle::FileGrants::Public)
+                {
+                    f.push(Feature::PublicFiles);
                 }
                 f
             }
@@ -1633,6 +1674,7 @@ mod tests {
             }
             Feature::PinnedLineage => install(json!({ "lineage": "pinned" })),
             Feature::FileGrants => install(json!({ "fileGrants": "export" })),
+            Feature::PublicFiles => install(json!({ "fileGrants": ["public"] })),
             Feature::Pipelines => install(json!({
                 "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
             })),
@@ -2342,7 +2384,14 @@ mod tests {
         // rc.40's (a pipeline key; releases granting file exports) wait past rc.39: an rc.39
         // node drops `pipelines` and would take the key for one that calls every method, and
         // drops a release's `fileGrants` and cannot check the grants its runs make.
-        assert_eq!(rc40, [Feature::PipelineKeyScope, Feature::FileGrants]);
+        assert_eq!(
+            rc40,
+            [
+                Feature::PipelineKeyScope,
+                Feature::FileGrants,
+                Feature::PublicFiles
+            ]
+        );
         for &feature in &rc40 {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
             assert_eq!(

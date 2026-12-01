@@ -405,11 +405,13 @@ pub struct CallRequest {
 /// request: they change what the app is (its bundle, its blob marks), so
 /// authority over them is the API's (`run_upgrade`, the blob routes), never
 /// the app's or a caller's.
-pub const HOST_METHODS: [&str; 8] = [
+pub const HOST_METHODS: [&str; 10] = [
     "__upgrade",
     "__blob",
     "__blob_forget",
     "__blob_revoke",
+    "__file_public",
+    "__file_private",
     "__pipeline_start",
     "__pipeline_cancel",
     "__secret_set",
@@ -5482,7 +5484,7 @@ impl Node {
             && req.host
             && matches!(
                 req.method.as_str(),
-                "__blob" | "__blob_forget" | "__blob_revoke"
+                "__blob" | "__blob_forget" | "__blob_revoke" | "__file_public" | "__file_private"
             )
         {
             return self.component_blob_cmd(g, req).await;

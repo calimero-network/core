@@ -115,6 +115,9 @@ pub struct Outcome {
     /// enters the log; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub published: Vec<PublishedMark>,
+    /// The files the run asked to make public or made private, in order; empty unless `Ok`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub public: Vec<PublicMark>,
     /// The compute runs the run started; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compute_starts: Vec<ComputeStart>,
@@ -192,6 +195,21 @@ pub struct FileMark {
     pub sha256: Bytes,
     /// Hex SHA-256 of each segment, in order; at least one.
     pub segments: Vec<String>,
+    /// The content type it was made or uploaded with; absent for none. A file the app holds
+    /// already keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+}
+
+/// A file a logged run asked to make public (`public`), or made private again: applied in
+/// order after the entry's new files
+/// ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicMark {
+    /// Hex file id.
+    pub id: String,
+    pub public: bool,
 }
 
 impl FileMark {
@@ -357,6 +375,7 @@ impl Outcome {
         let http = out.http.into_iter().map(HttpRecord::from).collect();
         let files = out.new_files;
         let published = out.published;
+        let public = out.public_changes;
         let (starts, cancels) = (out.compute_starts, out.compute_cancels);
         let mut outcome = match out.status {
             host::Status::Ok => Self::ok(out.result, out.diff, out.events, out.xcalls, out.actions),
@@ -374,6 +393,12 @@ impl Outcome {
         if outcome.status == Status::Ok {
             outcome.files = files.into_iter().map(FileMark::from).collect();
             outcome.published = published.into_iter().map(PublishedMark::from).collect();
+            outcome.public = (public.into_iter())
+                .map(|c| PublicMark {
+                    id: c.id,
+                    public: c.public,
+                })
+                .collect();
             outcome.compute_starts = starts.into_iter().map(ComputeStart::from).collect();
             outcome.compute_cancels = cancels;
         }
@@ -484,6 +509,7 @@ impl Outcome {
             http: Vec::new(),
             files: Vec::new(),
             published: Vec::new(),
+            public: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             keep_queue: false,
@@ -518,6 +544,7 @@ impl From<host::NewFile> for FileMark {
             size: file.size,
             sha256: Bytes(file.sha256),
             segments: file.segments.iter().map(|s| hex::encode(s.hash)).collect(),
+            content_type: file.content_type,
         }
     }
 }
@@ -674,6 +701,18 @@ pub enum ComponentCmd {
         /// The authenticated account that uploaded it.
         #[serde(default)]
         uploader: Option<String>,
+    },
+    /// A person (the instance's owner or an admin of its organization) approved, with a
+    /// passkey, a run's request to make file `id` public (`by` set), or made it private (`by`
+    /// none): the node's own command, built by the API after judging who may
+    /// ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
+    #[serde(rename = "componentFilePublic")]
+    FilePublic {
+        id: String,
+        /// `account:<id>` of the approver; none to make it private.
+        #[serde(default)]
+        by: Option<String>,
+        ts_ms: u64,
     },
     /// Applies as nothing: committed through the leader to settle which earlier entries stand.
     /// The app's owner set its own value of a secret its release declares (`PUT
@@ -1291,6 +1330,11 @@ impl AppMachine {
                     c.blobs.add_published(tx, id, mark.size, ts_ms);
                 }
             }
+            for mark in &outcome.public {
+                if let Some(id) = parse_hex32(&mark.id) {
+                    c.blobs.set_public_request(tx, &id, mark.public, ts_ms);
+                }
+            }
             if !outcome.diff.is_empty() {
                 // References to blobs move with the values that hold them.
                 let mut deltas = BTreeMap::new();
@@ -1543,6 +1587,7 @@ impl AppMachine {
             Ok(
                 ComponentCmd::Blob { ts_ms, .. }
                 | ComponentCmd::File { ts_ms, .. }
+                | ComponentCmd::FilePublic { ts_ms, .. }
                 | ComponentCmd::XcallDone { ts_ms, .. }
                 | ComponentCmd::ActionEnd { ts_ms, .. },
             ) => Some(*ts_ms),
@@ -1721,6 +1766,21 @@ impl AppMachine {
                 };
                 self.remember_command(tx, ts_ms, key.as_deref(), &a);
                 a
+            }
+            Ok(ComponentCmd::FilePublic { id, by, ts_ms }) => {
+                let c = &mut self.state.component;
+                c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
+                match (parse_hex32(&id), by) {
+                    (Some(raw), Some(by)) => {
+                        let approved = c.blobs.approve_public(tx, &raw, by, ts_ms);
+                        host_answer(index, approved, "no public request for that file")
+                    }
+                    (Some(raw), None) => {
+                        let held = c.blobs.set_public_request(tx, &raw, false, ts_ms);
+                        host_answer(index, held, "no such file in this app")
+                    }
+                    (None, _) => host_answer(index, false, "no such file in this app"),
+                }
             }
             Ok(ComponentCmd::Barrier) => host_answer(index, true, ""),
             Ok(ComponentCmd::Restored { .. }) => {
