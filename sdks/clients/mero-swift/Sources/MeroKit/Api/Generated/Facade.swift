@@ -326,6 +326,32 @@ extension CalimeroClient {
             }
         }
 
+        /// An app's pipeline settings: `GET /apps/{app}/pipeline-settings` (`app_pipeline_settings`).
+        ///
+        /// `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func pipelineSettings(app: Swift.String) async throws -> Components.Schemas.PipelineSettings {
+            let input = Operations.AppPipelineSettings.Input(path: .init(app: app))
+            return try await client.perform { api in
+                try await api.appPipelineSettings(input).ok.body.json
+            }
+        }
+
+        /// Set how long an app's pipeline results are kept: `PUT /apps/{app}/pipeline-settings` (`app_pipeline_settings_set`).
+        ///
+        /// Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func pipelineSettingsSet(app: Swift.String, resultDays: Swift.Int64, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.PipelineSettingsSet {
+            let input = Operations.AppPipelineSettingsSet.Input(path: .init(app: app), body: .json(.init(resultDays: resultDays)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.appPipelineSettingsSet(input).ok.body.json
+            }
+        }
+
         /// The update policy an app follows: `GET /apps/{app}/upgrade-policy` (`app_policy`).
         ///
         /// For whoever may read the app. Its own policy where an owner or admin set one, else its organization's, else the defaults: nothing updates on its own, one approval applies an update.
@@ -689,6 +715,19 @@ extension CalimeroClient {
             }
         }
 
+        /// Export a pipeline run's outputs: `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`).
+        ///
+        /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func exportsExportRun(app: Swift.String, run: Swift.String, recipient: Swift.String) async throws -> Components.Schemas.PipelineRunExport {
+            let input = Operations.ExportsExportRun.Input(path: .init(app: app, run: run), body: .json(.init(recipient: recipient)))
+            return try await client.perform { api in
+                try await api.exportsExportRun(input).ok.body.json
+            }
+        }
+
         /// One segment of a sealed file: `GET /apps/{app}/files/{id}/segments/{k}` (`exports_segment`).
         ///
         /// Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members.
@@ -819,7 +858,7 @@ extension CalimeroClient {
 
         /// An app's pipeline runs: `GET /apps/{app}/pipeline-runs` (`pipelines_list`).
         ///
-        /// The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files.
+        /// The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
         ///
         /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
         @discardableResult
@@ -832,7 +871,7 @@ extension CalimeroClient {
 
         /// Retry a pipeline run: `POST /apps/{app}/pipeline-runs/{run}/retry` (`pipelines_retry`).
         ///
-        /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `idempotencyKey` as on a start.
+        /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
@@ -845,7 +884,7 @@ extension CalimeroClient {
 
         /// Start a pipeline run: `POST /apps/{app}/pipelines/{name}/runs` (`pipelines_start`).
         ///
-        /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it. With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
+        /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
@@ -1194,12 +1233,12 @@ extension CalimeroClient {
 
         /// Make an API key: `POST /auth/apikeys` (`apikey_create`).
         ///
-        /// Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. A node before 1.0.0-rc.36 ignores `then` and makes a plain key: a client checks that the `412` lists `then` and that the answer's `then` is as long as its own. `412` first. The key is shown once.
+        /// Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `pipelines` (1 to 64 names, with `apps`: `400 BAD_PIPELINE_SCOPE`) makes a pipeline key, which runs those pipelines of those apps, calls no app method (`methods` may name only `__blob`, to upload the files a run takes in, at most 1000 files and 1 GiB per key, `429 KEY_UPLOAD_LIMIT`: it then reads only the files its pipelines' runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is `403 PIPELINE_KEY_ONLY` off the pipeline and method routes (cluster version 1.0.0-rc.40, else `409 FEATURE_NOT_ACTIVE`); `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. A node before 1.0.0-rc.36 ignores `then` and makes a plain key: a client checks that the `412` lists `then` and that the answer's `then` is as long as its own. `412` first. The key is shown once.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func apikeyCreate(label: Swift.String? = nil, apps: [Swift.String]? = nil, methods: [Swift.String]? = nil, readOnly: Swift.Bool? = nil, allowConfirm: Swift.Bool? = nil, ttlSecs: Swift.Int64? = nil, upgrades: Operations.ApikeyCreate.Input.Body.JsonPayload.UpgradesPayload? = nil, then: Operations.ApikeyCreate.Input.Body.JsonPayload.ThenPayload? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.ApiKeyMade {
-            let input = Operations.ApikeyCreate.Input(body: .json(.init(label: label, apps: apps, methods: methods, readOnly: readOnly, allowConfirm: allowConfirm, ttlSecs: ttlSecs, upgrades: upgrades, then: then)))
+        public func apikeyCreate(label: Swift.String? = nil, apps: [Swift.String]? = nil, methods: [Swift.String]? = nil, pipelines: [Swift.String]? = nil, readOnly: Swift.Bool? = nil, allowConfirm: Swift.Bool? = nil, ttlSecs: Swift.Int64? = nil, upgrades: Operations.ApikeyCreate.Input.Body.JsonPayload.UpgradesPayload? = nil, then: Operations.ApikeyCreate.Input.Body.JsonPayload.ThenPayload? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.ApiKeyMade {
+            let input = Operations.ApikeyCreate.Input(body: .json(.init(label: label, apps: apps, methods: methods, pipelines: pipelines, readOnly: readOnly, allowConfirm: allowConfirm, ttlSecs: ttlSecs, upgrades: upgrades, then: then)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.apikeyCreate(input).ok.body.json
             }
@@ -1229,12 +1268,12 @@ extension CalimeroClient {
 
         /// Start a sign-in: `POST /auth/passkey/login/begin` (`login_begin`).
         ///
-        /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+        /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
         ///
         /// **Who:** anyone.
         @discardableResult
-        public func loginBegin(origin: Swift.String? = nil, holderKey: Swift.String? = nil) async throws -> Components.Schemas.PasskeyChallenge {
-            let input = Operations.LoginBegin.Input(body: .json(.init(origin: origin, holderKey: holderKey)))
+        public func loginBegin(origin: Swift.String? = nil, holderKey: Swift.String? = nil, then: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayload? = nil) async throws -> Components.Schemas.PasskeyChallenge {
+            let input = Operations.LoginBegin.Input(body: .json(.init(origin: origin, holderKey: holderKey, then: then)))
             return try await client.perform { api in
                 try await api.loginBegin(input).ok.body.json
             }

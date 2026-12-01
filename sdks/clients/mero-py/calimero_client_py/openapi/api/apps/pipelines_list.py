@@ -91,7 +91,7 @@ def sync_detailed(
     """An app's pipeline runs
 
      The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for
-    callers who may list the app's files.
+    callers who may list the app's files. A pipeline key lists the runs of its pipelines.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -128,7 +128,7 @@ def sync(
     """An app's pipeline runs
 
      The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for
-    callers who may list the app's files.
+    callers who may list the app's files. A pipeline key lists the runs of its pipelines.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -160,7 +160,7 @@ async def asyncio_detailed(
     """An app's pipeline runs
 
      The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for
-    callers who may list the app's files.
+    callers who may list the app's files. A pipeline key lists the runs of its pipelines.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -195,7 +195,7 @@ async def asyncio(
     """An app's pipeline runs
 
      The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for
-    callers who may list the app's files.
+    callers who may list the app's files. A pipeline key lists the runs of its pipelines.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 

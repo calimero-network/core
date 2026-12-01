@@ -462,6 +462,42 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.appOutboundLog(app = app)
 
     /**
+     * An app's pipeline settings
+     *
+     * `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `GET /apps/{app}/pipeline-settings` (`app_pipeline_settings`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun pipelineSettings(
+        app: kotlin.String,
+    ): PipelineSettings =
+        api(null, null, emptySet()).apps.appPipelineSettings(app = app)
+
+    /**
+     * Set how long an app's pipeline results are kept
+     *
+     * Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+     *
+     * `PUT /apps/{app}/pipeline-settings` (`app_pipeline_settings_set`).
+     *
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun pipelineSettingsSet(
+        app: kotlin.String,
+        resultDays: kotlin.Long,
+        passkey: PasskeyProvider? = null,
+    ): PipelineSettingsSet =
+        api(passkey, null, emptySet()).apps.appPipelineSettingsSet(app = app, appPipelineSettingsSetRequest = AppPipelineSettingsSetRequest(resultDays = resultDays))
+
+    /**
      * The update policy an app follows
      *
      * For whoever may read the app. Its own policy where an owner or admin set one, else its organization's, else the defaults: nothing updates on its own, one approval applies an update.
@@ -963,6 +999,24 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.exportsExport(app = app, id = id, exportsExportRequest = ExportsExportRequest(recipient = recipient))
 
     /**
+     * Export a pipeline run's outputs
+     *
+     * The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun exportsExportRun(
+        app: kotlin.String,
+        run: kotlin.String,
+        recipient: kotlin.String,
+    ): PipelineRunExport =
+        api(null, null, emptySet()).apps.exportsExportRun(app = app, run = run, exportsExportRunRequest = ExportsExportRunRequest(recipient = recipient))
+
+    /**
      * One segment of a sealed file
      *
      * Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members.
@@ -1142,7 +1196,7 @@ class AppsFacade internal constructor(
     /**
      * An app's pipeline runs
      *
-     * The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files.
+     * The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -1159,7 +1213,7 @@ class AppsFacade internal constructor(
     /**
      * Retry a pipeline run
      *
-     * The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `idempotencyKey` as on a start.
+     * The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -1179,7 +1233,7 @@ class AppsFacade internal constructor(
     /**
      * Start a pipeline run
      *
-     * The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it. With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
+     * The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
      *
      * **Who:** signed in (a session or an API key).
      *

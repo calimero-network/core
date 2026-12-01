@@ -23,7 +23,7 @@ use tracing::warn;
 use zeroize::Zeroizing;
 
 use crate::app::AppMachine;
-use crate::component::blobs::{BlobRecord, Blobs, FileSeal};
+use crate::component::blobs::{BlobRecord, Blobs, FileSeal, LOST_IN_RESTORE};
 use crate::component::{parse_hex32, ComponentCmd, FileMark};
 use crate::error::ApiError;
 use crate::files::{
@@ -56,6 +56,8 @@ pub(in crate::node) const MAX_RUN_OPEN_BYTES: usize = 256 << 20;
 pub(in crate::node) const MAX_PENDING_FILE_BYTES: usize = 256 << 20;
 /// Bytes of the account id a peer names as a file's uploader.
 const MAX_UPLOADER_BYTES: usize = 128;
+/// Joins an account and a pipeline key's id in the name that key's uploads are recorded under.
+const KEY_UPLOADER_SEP: char = '#';
 /// The bytes being pushed to replicas at once, across all calls of the node.
 pub(in crate::node) const MAX_PUSH_BYTES: usize = 512 << 20;
 /// What an open reader holds at most: a segment's ciphertext and the plaintext it opens to.
@@ -191,6 +193,8 @@ pub(crate) struct Probes {
     pub run_kicks: std::sync::atomic::AtomicU64,
     pub blob_puts_seen: std::sync::atomic::AtomicU64,
     pub conflict_next_call: std::sync::atomic::AtomicBool,
+    /// How many times a leader asked an app whether a sweep is due.
+    pub sweep_scans: std::sync::atomic::AtomicU64,
     /// While set, every run final this node logs conflicts.
     pub conflict_finals: std::sync::atomic::AtomicBool,
     /// Names a bogus source in the next call's publish marks, as a faulty leader would.
@@ -205,6 +209,8 @@ pub(crate) struct Probes {
     pub replica_behind: std::sync::atomic::AtomicBool,
     /// While set, this node's system reads fail.
     pub system_outage: std::sync::atomic::AtomicBool,
+    /// While set, this node answers `internal/read-index` `404`, as a release before the route.
+    pub read_index_route_gone: std::sync::atomic::AtomicBool,
     /// While set, this node refuses the system group's Raft messages, so it stops applying
     /// system entries while its app groups go on.
     pub system_log_held: std::sync::atomic::AtomicBool,
@@ -264,6 +270,7 @@ impl Default for Probes {
             run_kicks: std::sync::atomic::AtomicU64::new(0),
             blob_puts_seen: std::sync::atomic::AtomicU64::new(0),
             conflict_next_call: std::sync::atomic::AtomicBool::new(false),
+            sweep_scans: std::sync::atomic::AtomicU64::new(0),
             conflict_finals: std::sync::atomic::AtomicBool::new(false),
             forge_next_publish: std::sync::atomic::AtomicBool::new(false),
             run_open_cap: std::sync::atomic::AtomicUsize::new(MAX_RUN_OPEN_BYTES),
@@ -271,6 +278,7 @@ impl Default for Probes {
             limits: std::sync::Mutex::new(crate::node::ComputeLimits::default()),
             replica_behind: std::sync::atomic::AtomicBool::new(false),
             system_outage: std::sync::atomic::AtomicBool::new(false),
+            read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
             system_log_held: std::sync::atomic::AtomicBool::new(false),
             pending_low: Arc::new(std::sync::atomic::AtomicUsize::new(MAX_PENDING_FILE_BYTES)),
             push_low: std::sync::atomic::AtomicUsize::new(MAX_PUSH_BYTES),
@@ -436,11 +444,15 @@ impl NodeFiles {
         Some((run, permit))
     }
 
-    /// The record of `id` and its seal, if it is one of the app's sealed files; a run's log is
-    /// not one the app's code sees.
+    /// The record of `id` and its seal, if it is one of the app's sealed files; a run's log and a
+    /// file held inside a pipeline run are not ones the app's code sees. A compute run reads its
+    /// files through the job node's provider, never this one.
     fn sealed(&self, id: &str) -> Option<(&BlobRecord, &FileSeal)> {
         let record = self.blobs.get(&parse_blob_id(id)?)?;
-        Some((record, record.file.as_ref().filter(|f| !f.log)?))
+        Some((
+            record,
+            record.file.as_ref().filter(|f| !f.log && f.leaves())?,
+        ))
     }
 
     fn source(&self) -> SegmentSource {
@@ -480,7 +492,10 @@ impl Files for NodeFiles {
         let held = u32::try_from(sealed_len(raw.size).min(OPEN_READER_BYTES))
             .map_err(|_| FileError::Unavailable)?;
         let permits = self.reserve(held).ok_or(FileError::Unavailable)?;
-        let file_key = self.file_key().ok_or(FileError::Unavailable)?;
+        let node = self.node.upgrade().ok_or(FileError::Unavailable)?;
+        let file_key = node
+            .wrap_key_of(&self.app_id, seal)
+            .ok_or_else(|| FileError::Failed(LOST_IN_RESTORE.to_owned()))?;
         let source = self.source();
         Ok(Box::new(SealedReader::new(
             Box::new(move |hash| source.get(hash)),
@@ -508,7 +523,7 @@ impl Files for NodeFiles {
         let not_an_output = || FileError::Failed(NOT_A_RUN_OUTPUT.to_owned());
         let (record, seal) = self
             .sealed(id)
-            .filter(|(_, s)| s.output)
+            .filter(|(_, s)| s.output && s.leaves())
             .ok_or_else(not_an_output)?;
         publishable(record.size)?;
         Ok(PublishedFile {
@@ -1291,6 +1306,17 @@ pub(super) fn stored_of_blobs(blobs: &[Blob]) -> Stored {
     }
 }
 
+/// The name a pipeline key's uploads are recorded under: its account and its id, so the key's
+/// files are its own and a start can tell them from the account's.
+pub(crate) fn key_uploader(account: &str, key_id: &str) -> String {
+    format!("{account}{KEY_UPLOADER_SEP}{key_id}")
+}
+
+/// Whether `who` is [`key_uploader`]'s name.
+pub(crate) fn is_key_uploader(who: &str) -> bool {
+    who.contains(KEY_UPLOADER_SEP)
+}
+
 /// Whether a peer's uploader is an account id: printable ASCII, at most [`MAX_UPLOADER_BYTES`].
 pub(crate) fn valid_uploader(who: &str) -> bool {
     !who.is_empty() && who.len() <= MAX_UPLOADER_BYTES && who.bytes().all(|b| b.is_ascii_graphic())
@@ -1553,6 +1579,7 @@ mod tests {
             sha256: calimero_log::Bytes(done.sha256.to_vec()),
             wrapped_key: calimero_log::Bytes(wrap_key(&file_key, "app", &data_key).unwrap()),
             segments: done.segments.iter().map(hex::encode).collect(),
+            scope: None,
         };
         (segments, mark, file_key)
     }
@@ -1569,7 +1596,10 @@ mod tests {
             segments: mark.segments.clone(),
             output: false,
             log: false,
+            held: false,
+            final_refs: 0,
             uploader: None,
+            scope: None,
         };
         let held: HashMap<String, Vec<u8>> = mark.segments.iter().cloned().zip(segments).collect();
         let mut reader = SealedReader::new(
@@ -1630,5 +1660,49 @@ mod tests {
             Err(ReadError::Corrupt)
         );
         assert_eq!(read_all(segments, &mark, &[8; 32]), Err(ReadError::Corrupt));
+    }
+
+    /// A `NodeFiles` over one sealed file that is a run output with the given hold state.
+    fn files_with(held: bool, final_refs: u32) -> (NodeFiles, String) {
+        let (_segments, mark, _key) = sealed(b"plain");
+        let (id, mut record) = BlobRecord::sealed(&mark, 0).unwrap();
+        let seal = record.file.as_mut().unwrap();
+        (seal.output, seal.held, seal.final_refs) = (true, held, final_refs);
+        let files = NodeFiles {
+            node: Weak::new(),
+            runtime: None,
+            app_id: "app".to_owned(),
+            blobs: Arc::new(std::collections::BTreeMap::from([(id, record)])),
+            node_open: Arc::new(Semaphore::new(1)),
+            run_open: Arc::new(Semaphore::new(1)),
+            pending: Arc::new(PendingBytes::new(Arc::new(Semaphore::new(1)))),
+            made: Arc::default(),
+            waits: false,
+        };
+        (files, mark.id)
+    }
+
+    #[test]
+    fn the_apps_code_sees_a_held_file_as_missing_whatever_it_asks() {
+        let (files, id) = files_with(true, 0);
+        assert!(files.info(&id).is_none());
+        assert_eq!(files.uploader(&id), None);
+        let no_file = || FileError::Failed(NO_SUCH_FILE.to_owned());
+        assert_eq!(files.open(&id).err(), Some(no_file()));
+        assert_eq!(
+            files.publish(&id).err(),
+            Some(FileError::Failed(NOT_A_RUN_OUTPUT.to_owned())),
+            "the leader refuses before it reads a byte"
+        );
+    }
+
+    #[test]
+    fn a_held_file_some_run_hands_out_is_seen_and_a_plain_one_too() {
+        for (held, refs) in [(true, 1), (false, 0)] {
+            let (files, id) = files_with(held, refs);
+            assert!(files.info(&id).is_some(), "held {held}, final in {refs}");
+            let got = files.publish(&id).err();
+            assert_ne!(got, Some(FileError::Failed(NOT_A_RUN_OUTPUT.to_owned())));
+        }
     }
 }

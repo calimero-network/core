@@ -40,6 +40,7 @@ use calimero_log::{Group, GroupId, NodeId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::info;
+use zeroize::Zeroizing;
 
 use super::{Node, SYSTEM_GROUP};
 use crate::app::AppMachine;
@@ -48,6 +49,9 @@ use crate::component::ComponentCmd;
 use crate::error::ApiError;
 use crate::system::{normalize_addr, SystemCmd, SystemState};
 use crate::types::{AppRecord, NodeRecord, NodeRole};
+
+/// The file key a recovery file's data keys are wrapped under, and this cluster's.
+pub(crate) type RewrapKeys = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>);
 
 /// How long the seed waits for its new group to elect it, for a snapshot and
 /// for the purge.
@@ -113,8 +117,14 @@ pub const OLD_NODE_PROBE: Duration = Duration::from_secs(3);
 
 /// The system state a system backup holds: its in-memory machine's checkpoint.
 fn system_state_of(cluster_key: &[u8; 32], found: &Found) -> eyre::Result<SystemState> {
-    if found.group != SYSTEM_GROUP {
-        eyre::bail!("{} is not a backup of the system group", found.name);
+    state_of_group(cluster_key, found, SYSTEM_GROUP)
+}
+
+/// The state a backup of system-family group `group` (the system group, or a
+/// session group) holds: its in-memory machine's checkpoint.
+fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Result<SystemState> {
+    if found.group != group {
+        eyre::bail!("{} is not a backup of group {group}", found.name);
     }
     let mut data = None;
     calimero_log::read_snapshot_file(
@@ -131,6 +141,26 @@ fn system_state_of(cluster_key: &[u8; 32], found: &Found) -> eyre::Result<System
     )?;
     let data = data.ok_or_else(|| eyre::eyre!("{} holds no system state", found.name))?;
     Ok(serde_json::from_slice(&data)?)
+}
+
+/// Refuse a system backup an earlier release than the sharded system group wrote: it holds
+/// organizations no tenant group holds, which no group of this release serves (their every
+/// write would wait and be refused as on the wrong shard). 1.0.0-rc.40 is a hard cutover
+/// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions)).
+fn refuse_unsharded(state: &SystemState) -> eyre::Result<()> {
+    let unsharded = state
+        .orgs
+        .keys()
+        .filter(|o| !state.tenant_groups.contains_key(*o))
+        .count();
+    if unsharded > 0 {
+        eyre::bail!(
+            "the system backup holds {unsharded} organization(s) with no tenant group: an earlier \
+             release than 1.0.0-rc.40 wrote it, before the system group was sharded (a hard \
+             cutover), and this release does not read it; recreate the cluster"
+        );
+    }
+    Ok(())
 }
 
 impl Node {
@@ -154,7 +184,52 @@ impl Node {
         let found =
             super::off_workers(|| crate::backup::find(&dir, &key, crate::backup::SYSTEM, None))?;
         found.check_release(env!("CARGO_PKG_VERSION"))?;
-        let state = super::off_workers(|| system_state_of(&key, &found))?;
+        let mut state = super::off_workers(|| system_state_of(&key, &found))?;
+        refuse_unsharded(&state)?;
+        // The sessions the session groups held, folded into root's state: each
+        // moves back into its group on its first refresh.
+        for k in 0..crate::system::shard::SESSION_SHARDS {
+            let subject = crate::backup::session_subject(k);
+            let group = crate::system::shard::session_group(k);
+            let Ok(session) = super::off_workers(|| {
+                crate::backup::find(&dir, &key, &subject, None)
+                    .map_err(|e| eyre::eyre!("{e}"))
+                    .and_then(|f| state_of_group(&key, &f, group))
+            }) else {
+                continue;
+            };
+            crate::system::fold_sessions(&mut state, &session);
+        }
+        // Each tenant group's pending invites and used proofs, put back once
+        // the new fleet has seeded it (`Node::restore_tenant`).
+        let tenants: Vec<(String, u64)> = state
+            .tenant_groups
+            .iter()
+            .map(|(o, g)| (o.clone(), *g))
+            .collect();
+        for (org, group) in tenants {
+            let subject = crate::backup::tenant_subject(&org);
+            let Ok(tenant) = super::off_workers(|| {
+                crate::backup::find(&dir, &key, &subject, None)
+                    .map_err(|e| eyre::eyre!("{e}"))
+                    .and_then(|f| state_of_group(&key, &f, group))
+            }) else {
+                continue;
+            };
+            let invites: Vec<(String, crate::types::Invite)> = tenant
+                .invites
+                .into_iter()
+                .filter(|(_, i)| i.org == org)
+                .collect();
+            let used: Vec<String> = tenant.used_proofs.into_iter().collect();
+            if !invites.is_empty() || !used.is_empty() {
+                let _prev = self
+                    .tenant_restores
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(org, (invites, used));
+            }
+        }
         self.check_same_deployment(&state)?;
         self.refuse_while_old_nodes_answer(&state).await?;
         let code = super::off_workers(|| crate::backup::code(&dir, &key))?;
@@ -345,7 +420,7 @@ impl Node {
         app_id: &str,
         opened: &crate::recovery_disk::Opened,
         key: &[u8; 32],
-    ) -> Result<([u8; 32], [u8; 32]), ApiError> {
+    ) -> Result<RewrapKeys, ApiError> {
         use crate::node::recovery_disk::{segment_file, segments_of_row};
         let bad = |e: eyre::Report| ApiError::bad_request("BAD_RECOVERY_FILE", &format!("{e:#}"));
         let mut segments = Vec::new();
@@ -356,10 +431,10 @@ impl Node {
             })
         })
         .map_err(bad)?;
-        let old: [u8; 32] = hex::decode(&meta.file_key)
-            .ok()
-            .and_then(|k| k.try_into().ok())
-            .ok_or_else(|| bad(eyre::eyre!("the app file names no file key")))?;
+        let decoded = Zeroizing::new(hex::decode(&meta.file_key).unwrap_or_default());
+        let old = <[u8; 32]>::try_from(decoded.as_slice())
+            .map(Zeroizing::new)
+            .map_err(|_| bad(eyre::eyre!("the app file names no file key")))?;
         // Each segment is read from the recovery disk and stored here, off the async workers.
         let missing = super::off_workers(|| {
             let mut missing = 0_usize;
@@ -390,7 +465,10 @@ impl Node {
                 ),
             ));
         }
-        Ok((old, crate::backup::file_key(&self.cluster_key, app_id)))
+        Ok((
+            old,
+            Zeroizing::new(crate::backup::file_key(&self.cluster_key, app_id)),
+        ))
     }
 
     /// Keep code a recovery file holds in this node's store, its hash checked
@@ -582,4 +660,26 @@ pub struct RestoredFrom {
     pub format: u32,
     pub merod: Option<String>,
     pub release: Option<String>,
+}
+
+#[cfg(test)]
+mod unsharded_tests {
+    use super::*;
+
+    /// A system backup from before the sharded system group (an organization no tenant group
+    /// holds) is refused, naming the cutover; one where every organization has its group is
+    /// read.
+    #[test]
+    fn a_system_backup_from_before_the_sharded_system_group_is_refused() {
+        let mut state = SystemState::default();
+        let org: crate::types::Org = serde_json::from_value(serde_json::json!({
+            "orgId": "acme", "name": "Acme", "members": {}, "teams": {},
+        }))
+        .unwrap();
+        let _prev = state.orgs.insert("acme".into(), org);
+        let e = refuse_unsharded(&state).unwrap_err();
+        assert!(e.to_string().contains("1.0.0-rc.40"), "{e}");
+        let _prev = state.tenant_groups.insert("acme".into(), 1 << 32);
+        refuse_unsharded(&state).unwrap();
+    }
 }

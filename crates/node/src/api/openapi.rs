@@ -985,8 +985,8 @@ fn components() -> Vec<Component> {
         .of::<super::ops::OpsPools>(),
         component(
             "OpsStatus",
-            "`GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, and its rollback counter (`null`: unprotected).",
-            "{ node: uint, system: #GroupStatus, governance: #Governance, groups: { app: string, status: #GroupStatus }[], nodes: #NodeRecord[], apps: uint, accounts: uint, rollback: #RollbackStatus | null }",
+            "`GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret.",
+            "{ node: uint, system: #GroupStatus, governance: #Governance, groups: { app: string, status: #GroupStatus }[], nodes: #NodeRecord[], apps: uint, accounts: uint, rollback: #RollbackStatus | null, outbound?: { enabled: bool, anyHost: bool, hosts: uint } }",
         )
         .of::<super::ops::OpsStatus>(),
         component(
@@ -995,6 +995,12 @@ fn components() -> Vec<Component> {
             "{ run: string }",
         )
         .of::<super::pipelines::PipelineCancelled>(),
+        component(
+            "PipelineRunExport",
+            "What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files of the run's final steps, each as a file export answers it, and the ids of those the app no longer holds (`missing`).",
+            "{ files: #FileExport[], missing?: string[] }",
+        )
+        .of::<super::exports::PipelineRunExport>(),
         component(
             "PipelineRunList",
             "`GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.",
@@ -1133,6 +1139,18 @@ fn components() -> Vec<Component> {
             "{ logs: { attempt: uint, id: string, size: uint, sha256: string }[] }",
         )
         .of::<super::calls::RunLogs>(),
+        component(
+            "PipelineSettings",
+            "`GET /apps/{app}/pipeline-settings`: the days a pipeline run's final outputs are held after it ends.",
+            "{ resultDays: uint }",
+        )
+        .of::<super::apps::PipelineSettings>(),
+        component(
+            "PipelineSettingsSet",
+            "What `PUT /apps/{app}/pipeline-settings` answers: the days and the app log's entry.",
+            "{ resultDays: uint, index: uint }",
+        )
+        .of::<super::apps::PipelineSettingsSet>(),
         component(
             "SecretCleared",
             "What `DELETE /apps/{app}/secrets/{name}` answers: the app log's entry.",
@@ -1800,8 +1818,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "Session",
-            "A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`.",
-            "{ accountId: string, sessionToken: string, expiresAt: uint, refreshToken: string }",
+            "A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`. `then`: what each step-up a sign-in approved with it answered, in order.",
+            "{ accountId: string, sessionToken: string, expiresAt: uint, refreshToken: string, then?: { index: uint, org: string, result?: any, error?: any }[] }",
         )
         .of::<super::SessionAnswer>(),
         component(
@@ -2178,7 +2196,7 @@ fn components() -> Vec<Component> {
         component(
             "ApiKey",
             "An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key.",
-            "{ keyId: string, account: string, label: string, apps: string[] | null, methods: string[] | null, readOnly: bool, allowConfirm: bool, expiresAt: uint, upgrades?: { app: string, package: string, signer: string, proofKey: string } }",
+            "{ keyId: string, account: string, label: string, apps: string[] | null, methods: string[] | null, pipelines?: string[], readOnly: bool, allowConfirm: bool, expiresAt: uint, upgrades?: { app: string, package: string, signer: string, proofKey: string } }",
         )
         .of::<crate::types::ApiKeyRecord>(),
         component(
@@ -2395,14 +2413,14 @@ fn operations() -> Vec<Op> {
             .step_up_uv_preferred()
             .errors(&[(400, "BAD_HOLDER_KEY"), (400, "BAD_REGISTRATION"), (400, "WRONG_CHALLENGE"), (401, "PASSKEY_UNKNOWN_HERE"), (403, "SIGN_UP_REFUSED"), (409, "FEATURE_NOT_ACTIVE"), (421, "WRONG_NODE"), (429, "RATE_LIMITED")]),
         post("/auth/passkey/login/begin", "login_begin", Anyone, "Start a sign-in")
-            .about("A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
-            .opt_json::<super::LoginBegin>("{ origin?: string, holderKey?: string }")
+            .about("A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
+            .opt_json::<super::LoginBegin>("{ origin?: string, holderKey?: string, then?: { approveOutbound: { org?: string, newOrg?: string, package: string, prefixes: string[], replace?: bool } }[] }")
             .ok("#PasskeyChallenge")
-            .errors(&[(400, "BAD_HOLDER_KEY"), (409, "FEATURE_NOT_ACTIVE"), (429, "RATE_LIMITED")]),
+            .errors(&[(400, "BAD_HOLDER_KEY"), (400, "BAD_FOLLOW_UP"), (409, "FEATURE_NOT_ACTIVE"), (429, "RATE_LIMITED")]),
         post("/auth/passkey/login/finish", "login_finish", Anyone, "Finish a sign-in")
             .json::<super::AssertionBody>("{ challengeId: string, assertion: #Assertion }")
             .ok("#Session")
-            .errors(&[(400, "WRONG_CHALLENGE"), (400, "UNKNOWN_CHALLENGE"), (400, "EXPIRED_CHALLENGE"), (401, "PASSKEY_UNKNOWN_HERE"), (403, "SIGN_COUNT_REPLAYED"), (421, "WRONG_NODE")]),
+            .errors(&[(400, "WRONG_CHALLENGE"), (400, "UNKNOWN_CHALLENGE"), (400, "EXPIRED_CHALLENGE"), (401, "PASSKEY_UNKNOWN_HERE"), (403, "FORBIDDEN"), (403, "SIGN_COUNT_REPLAYED"), (421, "WRONG_NODE")]),
         post("/auth/passkeys/add/begin", "passkey_add_begin", AccountHolder, "Start adding a passkey")
             .about("Creation options for another passkey (a device) on the caller's account. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
             .ok("#PasskeyChallenge"),
@@ -2506,11 +2524,11 @@ fn operations() -> Vec<Op> {
             .errors(&[(404, "NOT_FOUND")]),
         delete("/auth/aliases/{alias}", "alias_delete", SignedIn, "Remove an alias").ok("{}"),
         post("/auth/apikeys", "apikey_create", AccountHolder, "Make an API key")
-            .about("Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. A node before 1.0.0-rc.36 ignores `then` and makes a plain key: a client checks that the `412` lists `then` and that the answer's `then` is as long as its own. `412` first. The key is shown once.")
-            .json::<super::ApiKeyBody>("{ label?: string, apps?: string[], methods?: string[], readOnly?: bool, allowConfirm?: bool, ttlSecs?: uint, upgrades?: { app: string, package?: string }, then?: { app: string, method: string, args?: any }[], confirm?: #Confirm }")
+            .about("Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `pipelines` (1 to 64 names, with `apps`: `400 BAD_PIPELINE_SCOPE`) makes a pipeline key, which runs those pipelines of those apps, calls no app method (`methods` may name only `__blob`, to upload the files a run takes in, at most 1000 files and 1 GiB per key, `429 KEY_UPLOAD_LIMIT`: it then reads only the files its pipelines' runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is `403 PIPELINE_KEY_ONLY` off the pipeline and method routes (cluster version 1.0.0-rc.40, else `409 FEATURE_NOT_ACTIVE`); `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. A node before 1.0.0-rc.36 ignores `then` and makes a plain key: a client checks that the `412` lists `then` and that the answer's `then` is as long as its own. `412` first. The key is shown once.")
+            .json::<super::ApiKeyBody>("{ label?: string, apps?: string[], methods?: string[], pipelines?: string[], readOnly?: bool, allowConfirm?: bool, ttlSecs?: uint, upgrades?: { app: string, package?: string }, then?: { app: string, method: string, args?: any }[], confirm?: #Confirm }")
             .ok("#ApiKeyMade")
             .step_up()
-            .errors(&[(400, "BAD_FOLLOW_UP"), (400, "BAD_UPGRADE_KEY"), (400, "RESERVED_METHOD"), (400, "WRONG_CHALLENGE"), (409, "FEATURE_NOT_ACTIVE"), (413, "ARGS_TOO_LARGE"), (422, "FOLLOW_UP_FAILED"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(400, "BAD_FOLLOW_UP"), (400, "BAD_PIPELINE_SCOPE"), (400, "BAD_UPGRADE_KEY"), (400, "RESERVED_METHOD"), (400, "WRONG_CHALLENGE"), (409, "FEATURE_NOT_ACTIVE"), (413, "ARGS_TOO_LARGE"), (422, "FOLLOW_UP_FAILED"), (429, "QUOTA_EXCEEDED")]),
         get("/auth/apikeys", "apikey_list", AccountHolder, "The account's API keys").ok("#ApiKeyList"),
         delete("/auth/apikeys/{key}", "apikey_revoke", AccountHolder, "Revoke an API key")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
@@ -2699,6 +2717,16 @@ fn operations() -> Vec<Op> {
             .ok("#UpgradeRun")
             .step_up()
             .errors(&[(400, "NOT_A_UNIT"), (400, "NO_REGISTRY"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CONFLICT"), (409, "OUTSIDE_DEPLOYMENT"), (409, "FEATURE_NOT_ACTIVE"), (409, "USES_NOT_INSTALLED")]),
+        get("/apps/{app}/pipeline-settings", "app_pipeline_settings", SignedIn, "An app's pipeline settings")
+            .about("`resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.")
+            .ok("#PipelineSettings")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
+        put("/apps/{app}/pipeline-settings", "app_pipeline_settings_set", AccountHolder, "Set how long an app's pipeline results are kept")
+            .about("Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.")
+            .json::<super::apps::PipelineSettingsBody>("{ resultDays: uint, confirm?: #Confirm }")
+            .ok("#PipelineSettingsSet")
+            .step_up()
+            .errors(&[(400, "BAD_RESULT_DAYS"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CONFLICT"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/apps/{app}/secrets", "app_secrets", SignedIn, "The secrets an app's release declares")
             .about("For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line (\"sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound one). Never a value. The owner, or whoever manages the organization's apps.")
             .ok("#AppSecrets")
@@ -2838,14 +2866,14 @@ fn operations() -> Vec<Op> {
             .about("Up to 16 MiB in one request; the owner and the organization's members.")
             .raw("application/octet-stream", "the file")
             .ok("#FileStored")
-            .errors(&[(403, "FORBIDDEN"), (413, "TOO_LARGE"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(403, "FORBIDDEN"), (413, "TOO_LARGE"), (429, "KEY_UPLOAD_LIMIT"), (429, "QUOTA_EXCEEDED")]),
         get("/apps/{app}/files", "files_list", SignedIn, "List an app's sealed files")
             .ok("#FileList"),
         post("/apps/{app}/files/uploads", "upload_begin", SignedIn, "Begin a file upload")
             .about("A session for a file of `size` bytes, sent in parts of `partBytes`.")
             .json::<super::BeginUpload>("{ size: uint }")
             .ok("#UploadView")
-            .errors(&[(413, "TOO_LARGE"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(413, "TOO_LARGE"), (429, "KEY_UPLOAD_LIMIT"), (429, "QUOTA_EXCEEDED")]),
         get("/apps/{app}/files/uploads/{upload}", "upload_status", SignedIn, "Where an upload is")
             .ok("#UploadStatus"),
         delete("/apps/{app}/files/uploads/{upload}", "upload_abort", SignedIn, "Abort an upload")
@@ -2896,13 +2924,13 @@ fn operations() -> Vec<Op> {
             .ok("#RunEstimate")
             .errors(&[(400, "BAD_INPUTS"), (400, "BAD_PARAMS"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE")]),
         post("/apps/{app}/pipelines/{name}/runs", "pipelines::start", SignedIn, "Start a pipeline run")
-            .about("The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it. With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).")
+            .about("The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).")
             .json::<super::pipelines::StartBody>("{ inputs?: { [string]: string[] }, params?: { [string]: any }, maxCost?: string, idempotencyKey?: string }")
             .ok("#PipelineStarted")
-            .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_INPUTS"), (400, "BAD_MAX_COST"), (400, "BAD_PARAMS"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE"), (409, "CLUSTER_NOT_UPGRADED"), (409, "IDEMPOTENCY_KEY_REUSED"), (409, "NO_PRICE_TABLE"), (410, "INPUT_EXPIRED"), (422, "PIPELINES_NEED_ONE_SERVICE"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])
+            .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_INPUTS"), (400, "BAD_MAX_COST"), (400, "BAD_PARAMS"), (400, "MAX_COST_REQUIRED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE"), (409, "CLUSTER_NOT_UPGRADED"), (409, "IDEMPOTENCY_KEY_REUSED"), (409, "NO_PRICE_TABLE"), (410, "INPUT_EXPIRED"), (422, "PIPELINES_NEED_ONE_SERVICE"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])
             .retry_safe_with("idempotencyKey"),
         get("/apps/{app}/pipeline-runs", "pipelines::list", AppAccess, "An app's pipeline runs")
-            .about("The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files.")
+            .about("The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.")
             .query::<super::pipelines::ListQuery>("{ limit?: string }")
             .ok("#PipelineRunList")
             .errors(&[(400, "BAD_LIMIT"), (404, "NOT_FOUND")]),
@@ -2919,15 +2947,20 @@ fn operations() -> Vec<Op> {
             .query::<super::pipeline_receipt::ReceiptQuery>("{ version?: uint }")
             .ok("#SignedPipelineReceipt")
             .errors(&[(400, "BAD_VERSION"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RUN_NOT_ENDED")]),
+        post("/apps/{app}/pipeline-runs/{run}/export", "exports::export_run", SignedIn, "Export a pipeline run's outputs")
+            .about("The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.")
+            .json::<super::exports::ExportBody>("{ recipient: string }")
+            .ok("#PipelineRunExport")
+            .errors(&[(400, "BAD_RECIPIENT"), (400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RUN_NOT_ENDED"), (429, "TOO_MANY_EXPORTS")]),
         post("/apps/{app}/pipeline-runs/{run}/cancel", "pipelines::cancel", SignedIn, "Cancel a pipeline run")
             .about("The owner and the organization's members. Its pending steps end cancelled and its running steps' runs stop.")
             .ok("#PipelineCancelled")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/pipeline-runs/{run}/retry", "pipelines::retry", SignedIn, "Retry a pipeline run")
-            .about("The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `idempotencyKey` as on a start.")
+            .about("The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.")
             .json::<super::pipelines::RetryBody>("{ limits?: { [string]: { fuel?: uint, memoryMib?: uint, wallSecs?: uint } }, maxCost?: string, idempotencyKey?: string }")
             .ok("#PipelineStarted")
-            .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_LIMITS"), (400, "BAD_MAX_COST"), (400, "LIMIT_EXCEEDS_CAP"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CLUSTER_NOT_UPGRADED"), (409, "IDEMPOTENCY_KEY_REUSED"), (409, "NO_PRICE_TABLE"), (409, "STILL_RUNNING"), (410, "INPUT_EXPIRED"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])
+            .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_LIMITS"), (400, "BAD_MAX_COST"), (400, "LIMIT_EXCEEDS_CAP"), (400, "MAX_COST_REQUIRED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CLUSTER_NOT_UPGRADED"), (409, "IDEMPOTENCY_KEY_REUSED"), (409, "NO_PRICE_TABLE"), (409, "STILL_RUNNING"), (410, "INPUT_EXPIRED"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])
             .retry_safe_with("idempotencyKey"),
         get("/apps/{app}/xcalls", "app_xcalls", SignedIn, "An app's cross-app calls")
             .about("The owner or an organization admin: how many calls wait in its outbox for delivery (`pending`, a count), and its dead letters, oldest first (`atMs`: the entry time it was dead-lettered at, Unix milliseconds).")
@@ -3215,11 +3248,11 @@ fn operations() -> Vec<Op> {
             .operator()
             .errors(&[(400, "BAD_ADDRESS"), (400, "BAD_POOL"), (400, "POOL_FOR_JOB_NODES"), (409, "ADDRESS_TAKEN"), (400, "NODE_HOLDS_CLUSTER")]),
         delete("/ops/nodes/{id}", "ops_remove_node", Ops, "Remove a node")
-            .about("One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`.")
+            .about("One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group has not yet followed the system voters (a reconcile after the last membership change): nothing is removed, and the same request succeeds once they have, within a reconcile.")
             .proof_body()
             .ok("#NodeRemoved")
             .operator()
-            .errors(&[(400, "LAST_NODE"), (421, "NOT_LEADER")]),
+            .errors(&[(400, "LAST_NODE"), (421, "NOT_LEADER"), (503, "UNAVAILABLE")]),
         get("/ops/job-nodes/{id}/attestation", "ops_job_node_attestation", Ops, "Whether the cluster accepts a job node")
             .about("Runs the check the leader makes before it sends a job node work: a quote that passes the release policy, this cluster and node, this cluster's identity, a release not retired (not the per-app release approval). `admitted` carries the attested `release`; `refused` (final), with the reason: a 400 or 404 from the node, a 2xx that is oversized or does not decode, a failed verification, or a 400 or 404 from the collateral source on the PCK certificate or TCB info request; `unreachable` (transient), with the reason: anything else, including no answer, any other status from the node and any other collateral failure. `503` when this node's directory is stale. A verified answer is reused for up to a minute.")
             .ok("#JobNodeVerdict")

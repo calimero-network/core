@@ -237,6 +237,68 @@ fn any_method_and_a_star_allows_every_host_an_app_declares() {
 }
 
 #[test]
+fn a_star_still_enforces_the_manifest_and_the_approval() {
+    let fake = Arc::new(Fake::default());
+    let s = OutboundService::with_parts(&["*"], Some(Arc::new(OneSecret)), fake);
+    let api = "https://api.example.com/v1/";
+    let declared = BTreeSet::from([api.to_owned()]);
+    let approved = approving(&declared);
+    let undeclared_host = s.prepare(
+        &forms(),
+        &declared,
+        Some(&approved),
+        post("https://evil.example.net/v1/x", "{}"),
+    );
+    assert!(undeclared_host
+        .unwrap_err()
+        .to_string()
+        .contains("under no URL prefix this app's manifest declares"));
+    let undeclared_path = s.prepare(
+        &forms(),
+        &declared,
+        Some(&approved),
+        post("https://api.example.com/v2/x", "{}"),
+    );
+    assert!(undeclared_path
+        .unwrap_err()
+        .to_string()
+        .contains("under no URL prefix this app's manifest declares"));
+    let unapproved = s.prepare(
+        &forms(),
+        &declared,
+        None,
+        post("https://api.example.com/v1/x", "{}"),
+    );
+    assert!(unapproved.is_err());
+    assert!(s
+        .prepare(
+            &forms(),
+            &declared,
+            Some(&approved),
+            post("https://api.example.com/v1/x", "{}")
+        )
+        .is_ok());
+}
+
+#[test]
+fn a_star_leaves_an_app_that_declares_nothing_with_no_client() {
+    let fake = Arc::new(Fake::default());
+    let s = OutboundService::with_parts(&["*"], Some(Arc::new(OneSecret)), fake);
+    let anything = approving(&BTreeSet::from(["https://api.example.com/".to_owned()]));
+    assert!(s
+        .for_run(forms(), vec![], Some(anything.clone()), "run".to_owned())
+        .is_none());
+    assert!(s
+        .for_run(
+            forms(),
+            vec!["not a url".to_owned()],
+            Some(anything),
+            "run".to_owned()
+        )
+        .is_none());
+}
+
+#[test]
 fn only_hosts_the_operator_lists_by_name_over_https_on_443() {
     let fake = Arc::new(Fake::default());
     let s = service(&fake);
@@ -340,6 +402,11 @@ fn headers_and_bodies_are_bounded() {
 
     let r = post(VERIFY, &"x".repeat(MAX_REQUEST_BODY + 1));
     assert!(refusal(&s, r).contains("longer than"));
+    // A model prompt with its tools and a long history fits.
+    let prompt = post(VERIFY, &"x".repeat(256 * 1024));
+    assert!(s
+        .prepare(&forms(), &declared(), Some(&approving(&declared())), prompt)
+        .is_ok());
 
     let mut r = post(VERIFY, "body");
     r.method = OutboundMethod::Get;
@@ -730,6 +797,7 @@ fn a_counted_run_counts_only_the_requests_it_sent() {
             "ctx".to_owned(),
             Arc::clone(&sent),
             Arc::default(),
+            Duration::from_millis(TIMEOUT_MS),
         )
         .unwrap();
     let _answer = approved
@@ -747,6 +815,7 @@ fn a_counted_run_counts_only_the_requests_it_sent() {
             "ctx".to_owned(),
             Arc::clone(&sent),
             Arc::default(),
+            Duration::from_millis(TIMEOUT_MS),
         )
         .unwrap();
     let _refused = unapproved
@@ -754,6 +823,50 @@ fn a_counted_run_counts_only_the_requests_it_sent() {
         .unwrap_err();
     assert_eq!(fake.0.lock().unwrap().len(), 1);
     assert_eq!(sent.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+/// The transport waits as long as the run allows: an action's declared wall clock, or
+/// `TIMEOUT_MS` for a run that names none.
+#[test]
+fn a_run_sends_within_its_own_timeout() {
+    #[derive(Debug, Default)]
+    struct Timeouts(Mutex<Vec<Duration>>);
+    impl Transport for Timeouts {
+        fn send(&self, request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
+            self.0.lock().unwrap().push(request.timeout);
+            Ok((200, b"{}".to_vec()))
+        }
+    }
+    let seen = Arc::new(Timeouts::default());
+    let s = OutboundService::with_parts(&[HOST], Some(Arc::new(OneSecret)), seen.clone());
+    let long = Duration::from_secs(120);
+    let runs = [
+        s.for_run(
+            forms(),
+            vec![VERIFY.to_owned()],
+            Some(approving(&declared())),
+            "ctx".to_owned(),
+        ),
+        s.for_run_counted(
+            forms(),
+            vec![VERIFY.to_owned()],
+            Some(approving(&declared())),
+            "ctx".to_owned(),
+            Arc::default(),
+            Arc::default(),
+            long,
+        ),
+    ];
+    for run in runs {
+        let _answer = run
+            .unwrap()
+            .send(&borsh::to_vec(&post(VERIFY, "response=tok")).unwrap())
+            .expect("sent");
+    }
+    assert_eq!(
+        *seen.0.lock().unwrap(),
+        [Duration::from_millis(TIMEOUT_MS), long]
+    );
 }
 
 mod merge {
@@ -1080,6 +1193,7 @@ fn the_audit_records_sent_and_refused_requests_without_values() {
                 "instance-1".to_owned(),
                 Arc::default(),
                 Arc::clone(&audit),
+                Duration::from_millis(TIMEOUT_MS),
             )
             .expect("the app declares a URL")
     };
@@ -1347,6 +1461,7 @@ fn the_audit_records_a_transport_failure_by_kind_never_its_words() {
         "ctx".to_owned(),
         Arc::default(),
         Arc::clone(&audit),
+        Duration::from_millis(TIMEOUT_MS),
     )
     .expect("the app declares a URL");
     let request = post(VERIFY, "response=tok");

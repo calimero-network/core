@@ -31,7 +31,7 @@ pub(crate) use self::compute::{secret_params_key, shown_params, PIPELINE_VIEW, R
 pub(crate) use self::compute::{RunFileView, RunList, RunView};
 #[cfg(feature = "testing")]
 pub(super) use self::files::Probes;
-pub(crate) use self::files::{valid_uploader, Uploaded};
+pub(crate) use self::files::{key_uploader, valid_uploader, Uploaded};
 pub(super) use self::files::{MAX_OPEN_FILE_BYTES, MAX_PENDING_FILE_BYTES, MAX_PUSH_BYTES};
 #[cfg(test)]
 pub(crate) use self::uploads::{PartTaken, UploadStatus, UploadView};
@@ -56,13 +56,14 @@ use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stor
 use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::pipelines::{self, AppMethod};
 use crate::app::{AppMachine, Status};
+use crate::component::action::Admit;
 use crate::component::blobs::{grant_key, Blobs, RunBlobs, COLLECT_BATCH};
 use crate::component::xcall::{
     backoff_ms, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
 use crate::component::{
     utc_day, Applied, CallEntry, ComponentCmd, DayUsage, Outcome, SysDirectory, TickEntry,
-    UsageBook,
+    UsageBook, SWEEP_EVERY_MS,
 };
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
@@ -259,6 +260,14 @@ pub fn due_slot(install_ms: u64, every: Duration, now_ms: u64) -> Option<u64> {
     (k >= 1).then(|| install_ms + k * every)
 }
 
+/// The wall clock `method` declares as an action, `None` if the release has no such action.
+fn action_wall_secs(prepared: &Prepared, method: &str) -> Option<u32> {
+    match prepared.abi.methods.get(method)?.kind {
+        MethodKind::Action { wall_secs } => Some(wall_secs),
+        _ => None,
+    }
+}
+
 /// The ABI checks of [`Node::abi_gate`] against `prepared`, the bundle that runs.
 fn abi_check(
     prepared: &Prepared,
@@ -277,7 +286,7 @@ fn abi_check(
     // A call of an action starts it (logged as started, run later by the leader's action
     // runner); an action never runs as a view, nor is it started by an action, an xcall
     // or the system.
-    let starts_action = m.kind == MethodKind::Action
+    let starts_action = matches!(m.kind, MethodKind::Action { .. })
         && !view
         && !from_action
         && matches!(caller, Caller::Account { .. } | Caller::ApiKey { .. });
@@ -349,7 +358,9 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::BlobRevoke { .. }
         | ComponentCmd::SecretSet { .. }
         | ComponentCmd::SecretClear { .. }
+        | ComponentCmd::ResultDays { .. }
         | ComponentCmd::BlobsCollected { .. }
+        | ComponentCmd::Sweep { .. }
         | ComponentCmd::File { .. }
         | ComponentCmd::Barrier
         | ComponentCmd::Restored { .. }
@@ -495,6 +506,20 @@ impl Node {
         zeroize::Zeroizing::new(crate::backup::file_key(&self.cluster_key, app))
     }
 
+    /// The key that opens the data key of `seal`, a file of `app`: the app's file key, or for a
+    /// file under a run key the key derived from it. None when that run key is gone.
+    pub(crate) fn wrap_key_of(
+        &self,
+        app: &str,
+        seal: &crate::component::blobs::FileSeal,
+    ) -> Option<zeroize::Zeroizing<[u8; 32]>> {
+        let Some(scope) = &seal.scope else {
+            return Some(self.file_key_of(app));
+        };
+        self.hosted(app)?
+            .read_local(|m, _| m.run_wrap_key(app, scope))
+    }
+
     /// The key `app`'s file data keys are wrapped under. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -592,6 +617,13 @@ impl Node {
     #[must_use]
     pub fn blob_puts_seen(&self) -> u64 {
         self.probes.blob_puts_seen.load(Ordering::Relaxed)
+    }
+
+    /// How many times this node asked an app it leads whether a sweep is due. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn sweep_scans(&self) -> u64 {
+        self.probes.sweep_scans.load(Ordering::Relaxed)
     }
 
     /// Makes the next call or run final this node logs conflict with the state it was built on. Tests only.
@@ -727,6 +759,27 @@ impl Node {
     #[cfg(feature = "testing")]
     pub fn set_system_outage(&self, on: bool) {
         self.probes.system_outage.store(on, Ordering::Relaxed);
+    }
+
+    /// Makes this node answer `internal/read-index` `404`, as a peer on a release before the
+    /// route does. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_read_index_route_gone(&self, on: bool) {
+        self.probes
+            .read_index_route_gone
+            .store(on, Ordering::Relaxed);
+    }
+
+    /// Whether [`Node::set_read_index_route_gone`] is on.
+    pub(crate) fn read_index_route_gone(&self) -> bool {
+        #[cfg(feature = "testing")]
+        {
+            self.probes.read_index_route_gone.load(Ordering::Relaxed)
+        }
+        #[cfg(not(feature = "testing"))]
+        {
+            false
+        }
     }
 
     /// Makes this node refuse the system group's Raft messages, so its system replica falls
@@ -958,6 +1011,7 @@ impl Node {
                     &prepared.hash,
                     self.usage.outbound(&meter.app, &meter.billed),
                     &extras.secrets,
+                    Duration::from_millis(calimero_primitives::outbound::TIMEOUT_MS),
                 ))),
                 timeout: CALL_FETCH_TIMEOUT,
                 deadline,
@@ -1477,8 +1531,10 @@ impl Node {
     }
 
     /// Propose the latest due slot of each of the app's timers not yet applied
-    /// (one catch-up tick for a gap). Nothing runs before the app is initialized.
+    /// (one catch-up tick for a gap). Nothing runs before the app is initialized; forgotten blobs are
+    /// collected for every app, a compute-only one included.
     async fn tick_app(&self, g: &Arc<Group<AppMachine>>) {
+        self.sweep_files(g).await;
         let id = g.read_local(|m, _| m.app_id.clone());
         if self.sys(|s| s.apps.get(&id).is_none_or(|a| !a.components.is_app())) {
             return;
@@ -1494,10 +1550,6 @@ impl Node {
         }) else {
             return;
         };
-        let collect = g.read_local(|m, _| m.state.component.head.collect.clone());
-        if !collect.is_empty() {
-            self.collect_component_blobs(g, collect).await;
-        }
         let Ok(prepared) = self.prepared_for(&bundle).await else {
             return;
         };
@@ -1518,6 +1570,47 @@ impl Node {
             if let Err(e) = self.tick(g, &app_id, &prepared, timer, slot).await {
                 debug!(app = %app_id, timer, slot, error = %e, "tick not proposed");
             }
+        }
+    }
+
+    /// Whether `group` was last checked at least [`SWEEP_EVERY_MS`] ago, and notes this check.
+    fn sweep_check_due(&self, group: GroupId) -> bool {
+        let now = self.clock.now_ms();
+        let Ok(mut checked) = self.swept.lock() else {
+            return false;
+        };
+        let due = checked
+            .get(&group)
+            .is_none_or(|last| last.saturating_add(SWEEP_EVERY_MS) <= now);
+        if due {
+            let _prev = checked.insert(group, now);
+        }
+        due
+    }
+
+    /// Collects the bytes of the files the app forgot, which gives their quota back, and logs a
+    /// sweep when files are due for release: for every component app, a compute-only one too.
+    async fn sweep_files(&self, g: &Group<AppMachine>) {
+        let collect = g.read_local(|m, _| m.state.component.head.collect.clone());
+        if !collect.is_empty() {
+            self.collect_component_blobs(g, collect).await;
+        }
+        if !self.retains_files() || !self.sweep_check_due(g.id()) {
+            return;
+        }
+        let logged = g
+            .propose_led(|m, _, _| {
+                let ts_ms = self.stamp(m);
+                #[cfg(feature = "testing")]
+                let _scan = self.probes.sweep_scans.fetch_add(1, Ordering::Relaxed);
+                if !m.state.initialized || !m.sweep_due(ts_ms) {
+                    return Proposal::Reply(Vec::new());
+                }
+                Proposal::Append(crate::component::entry_json(&ComponentCmd::Sweep { ts_ms }))
+            })
+            .await;
+        if let Err(e) = logged {
+            debug!(error = %e, "sweep not logged; tried again next round");
         }
     }
 
@@ -1685,7 +1778,10 @@ impl Node {
             _ => false,
         };
         let reached = match (&app, req.caller.account()) {
-            (Some(app), Some(account)) => self.sys(|s| s.may_reach(app, Some(account))),
+            (Some(app), Some(account)) => {
+                let org = self.org_of(&app.org);
+                self.sys(|s| s.may_reach(app, Some(account), org.as_ref()))
+            }
             _ => true,
         };
         if visitor_out || !reached {
@@ -1763,7 +1859,7 @@ impl Node {
                         .abi
                         .methods
                         .get(&req.method)
-                        .is_some_and(|m| m.kind == MethodKind::Action);
+                        .is_some_and(|m| matches!(m.kind, MethodKind::Action { .. }));
                     let ran = if starts_action {
                         // Started, not run here: logged as started, run by the action runner.
                         let id = format!("a.{id_term}.{id_seq}.0");
@@ -2420,6 +2516,16 @@ impl Node {
         if req.method == PIPELINE_VIEW {
             return self.pipeline_view(g, req);
         }
+        if req.method == crate::node::PIPELINE_SETTINGS_VIEW {
+            let (days, applied) = g.read_local(|m, applied| (m.result_days(), applied));
+            return Ok(ViewAnswer {
+                index: applied,
+                status: Status::Ok,
+                result: json!({ "resultDays": days }),
+                error: Value::Null,
+                timeout: false,
+            });
+        }
         if req.method == crate::node::SECRETS_VIEW {
             let (all, applied) = g.read_local(|m, applied| (m.instance_secrets(), applied));
             let result: serde_json::Map<String, Value> = all
@@ -2605,6 +2711,26 @@ impl Node {
         Ok(to_host_applied(a))
     }
 
+    /// `__pipeline_settings { resultDays }`: how long the app's pipeline final outputs are held,
+    /// built by the API after judging who may and that the days are in range.
+    pub(super) async fn component_pipeline_settings_cmd(
+        &self,
+        g: &Group<AppMachine>,
+        req: &CallRequest,
+    ) -> Result<crate::app::Applied, WriteError> {
+        let days = req.args["resultDays"]
+            .as_u64()
+            .and_then(|d| u32::try_from(d).ok())
+            .unwrap_or_default();
+        let cmd = ComponentCmd::ResultDays { days };
+        let p = g
+            .propose_led(|_, _, _| Proposal::Append(serde_json::to_vec(&cmd).unwrap_or_default()))
+            .await?;
+        let a: Applied = serde_json::from_slice(&p.output)
+            .map_err(|e| WriteError::Unavailable(e.to_string()))?;
+        Ok(to_host_applied(a))
+    }
+
     /// Start the app's pending actions this node is not running yet, as its leader, in the
     /// node's worker pool: each runs off the async workers and logs its end. See
     /// [Actions](https://calimero-network.github.io/core/protocol/execution/#actions-component-apps).
@@ -2614,6 +2740,7 @@ impl Node {
         };
         let pending = g.read_local(|m, _| m.pending_actions());
         let now = self.clock.now_ms();
+        let own = self.meter(app_id, &prepared.hash).billed.developer;
         for record in pending {
             let key = (app_id.to_owned(), record.id.clone());
             let waiting = self
@@ -2624,56 +2751,64 @@ impl Node {
             if waiting.is_some_and(|at| now < at) {
                 continue;
             }
-            let started = self
-                .actions_running
-                .lock()
-                .is_ok_and(|mut running| running.insert(key.clone()));
-            if !started {
-                continue;
-            }
-            let Ok(permit) = Arc::clone(&self.action_slots).try_acquire_owned() else {
-                if let Ok(mut running) = self.actions_running.lock() {
-                    let _was = running.remove(&key);
-                }
-                return;
+            let wall_secs = action_wall_secs(prepared, &record.method);
+            let owner = match crate::component::action::charged_app(app_id, &record) {
+                app if app == app_id => own.clone(),
+                sender => self.meter(sender, &prepared.hash).billed.developer,
+            };
+            let admitted = self.actions_running.lock().map_or(Admit::Wait, |mut r| {
+                r.admit(key.clone(), &owner, wall_secs.unwrap_or_default(), now)
+            });
+            let (permit, refused) = match admitted {
+                Admit::Wait => continue,
+                Admit::Refuse(why) => (None, Some(why)),
+                Admit::Run => match Arc::clone(&self.action_slots).try_acquire_owned() {
+                    Ok(permit) => (Some(permit), None),
+                    Err(_) => {
+                        if let Ok(mut r) = self.actions_running.lock() {
+                            r.done(&key, now, 0);
+                        }
+                        return;
+                    }
+                },
             };
             let (node, g, prepared) = (Arc::clone(&node), Arc::clone(g), prepared.clone());
             drop(tokio::spawn(async move {
-                node.run_action(&g, &prepared, record).await;
+                let started = node.clock.now_ms();
+                node.run_action(&g, &prepared, record, wall_secs, refused)
+                    .await;
                 drop(permit);
-                if let Ok(mut running) = node.actions_running.lock() {
-                    let _was = running.remove(&key);
+                let ended = node.clock.now_ms();
+                if let Ok(mut r) = node.actions_running.lock() {
+                    r.done(&key, ended, ended.saturating_sub(started));
                 }
             }));
         }
     }
 
     /// One attempt at an action, then its end logged: done; an attempt that
-    /// timed out (retried later, `MAX_ATTEMPTS` in all); or failed, which also runs the
-    /// app's `onActionFailed`.
+    /// timed out (retried later as `attempt_end` decides); or failed, which also runs the
+    /// app's `onActionFailed`. One the runner `refused` fails with that reason, unrun;
+    /// `wall_secs` is `None` for a method the release no longer has.
     async fn run_action(
         self: &Arc<Self>,
         g: &Group<AppMachine>,
         prepared: &Prepared,
         record: crate::component::action::ActionRecord,
+        wall_secs: Option<u32>,
+        refused: Option<String>,
     ) {
-        use crate::component::action::{reason, retry_after_ms, MAX_ATTEMPTS};
+        use crate::component::action::{attempt_end, retry_after_ms};
         let app_id = g.read_local(|m, _| m.app_id.clone());
-        let is_action = prepared
-            .abi
-            .methods
-            .get(&record.method)
-            .is_some_and(|m| m.kind == MethodKind::Action);
-        let (failed, retry) = if is_action {
-            let out = self.attempt_action(&app_id, prepared, &record).await;
-            match out.status {
-                Status::Ok => (None, false),
-                _ if out.is_retryable() && record.attempts + 1 < MAX_ATTEMPTS => (None, true),
-                _ if out.is_retryable() => (Some(format!("timed out {MAX_ATTEMPTS} times")), false),
-                _ => (Some(reason(&out.error.to_string())), false),
+        let (failed, retry) = match (refused, wall_secs) {
+            (Some(why), _) => (Some(why), false),
+            (None, Some(wall_secs)) => {
+                let out = self
+                    .attempt_action(&app_id, prepared, &record, wall_secs)
+                    .await;
+                attempt_end(&out, record.attempts, wall_secs)
             }
-        } else {
-            (Some("method removed".to_owned()), false)
+            (None, None) => (Some("method removed".to_owned()), false),
         };
         let id = record.id.clone();
         let ended = g
@@ -2708,17 +2843,18 @@ impl Node {
 
     /// Run `record` once on the engine, off the async workers, as `kind = action` with
     /// the starter's caller, storage off, views and calls through this node and outbound
-    /// HTTP through the gate.
+    /// HTTP through the gate, all within the `wall_secs` the action declares.
     async fn attempt_action(
         self: &Arc<Self>,
         app_id: &str,
         prepared: &Prepared,
         record: &crate::component::action::ActionRecord,
+        wall_secs: u32,
     ) -> Outcome {
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
         let directory = Arc::new(SysDirectory::new(this, app_id.to_owned()));
         let budget = Budget {
-            wall_clock: Budget::action().wall_clock,
+            wall_clock: Budget::action(wall_secs).wall_clock,
             ..self.budget()
         };
         // The action's wall clock, which its host calls keep too (`HostCore::with_deadline`).
@@ -2757,6 +2893,7 @@ impl Node {
                 &prepared.hash,
                 self.usage.outbound(&meter.app, &meter.billed),
                 &own_secrets,
+                budget.wall_clock,
             ))),
             timeout: budget.wall_clock,
             deadline,
@@ -3330,6 +3467,30 @@ impl Node {
         })
     }
 
+    /// Whether a pipeline run starting now gets a run key: from the logged cluster version that
+    /// brings `Feature::RunScopedFiles` on.
+    pub(super) fn holds_run_keys(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::RunScopedFiles],
+            )
+            .is_ok()
+        })
+    }
+
+    /// Whether the leader logs `componentSweep` and a pipeline run follows the file retention
+    /// rules: from the logged cluster version that brings `Feature::FileRetention` on.
+    pub(super) fn retains_files(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::FileRetention],
+            )
+            .is_ok()
+        })
+    }
+
     /// Whether a call is built before the calls ahead of it commit
     /// (`calimero_log::Group::propose_pipelined`): from the logged cluster version that
     /// brings `Feature::PipelinedCalls` on, so every replica refuses such a call on a state it
@@ -3356,6 +3517,19 @@ impl Node {
                 )
                 .is_ok()
             })
+    }
+
+    /// Whether a pipeline run starting now holds its inputs and intermediate files
+    /// (`PipelineStartEntry::final_steps`): from the logged cluster version that brings
+    /// `Feature::FinalOutputsOnly` on, so every replica applies the start alike.
+    pub(crate) fn holds_run_files(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::FinalOutputsOnly],
+            )
+            .is_ok()
+        })
     }
 
     /// Whom `source`'s call of `method` on `target` runs as: `person` (and `via` = `source`)
@@ -3386,11 +3560,14 @@ impl Node {
             Caller::Account { account } | Caller::ApiKey { account, .. } => account.clone(),
             _ => return as_app(),
         };
+        let org = self
+            .sys(|s| s.apps.get(target).map(|t| t.org.clone()))
+            .and_then(|o| self.org_of(&o));
         let granted = self.sys(|s| {
             s.delegates(&account, source, target, method)
                 && s.apps
                     .get(target)
-                    .is_some_and(|t| s.may_reach(t, Some(&account)))
+                    .is_some_and(|t| s.may_reach(t, Some(&account), org.as_ref()))
         });
         if granted {
             (person.clone(), Some(source.to_owned()))
@@ -3895,6 +4072,7 @@ mod tests {
             sha256: calimero_log::Bytes(vec![1; 32]),
             wrapped_key: calimero_log::Bytes(vec![2; 60]),
             segments: vec!["cd".repeat(32)],
+            scope: None,
         };
         let entry = FinalEntry {
             run: "r".into(),
@@ -3932,6 +4110,7 @@ mod tests {
             sha256: calimero_log::Bytes(vec![1; 32]),
             wrapped_key: calimero_log::Bytes(vec![2; 60]),
             segments: vec!["cd".repeat(32)],
+            scope: None,
         };
         ComponentCmd::ComputeFinal(Box::new(FinalEntry {
             run: "r".into(),

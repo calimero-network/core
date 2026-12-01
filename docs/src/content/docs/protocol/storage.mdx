@@ -34,7 +34,7 @@ one another.
 
 ## Sealing
 
-Rows are stored as they are (store format 2): the data directory is on the data
+Rows are stored as they are (store formats 2 and 3): the data directory is on the data
 disk the TD encrypts itself ([Encryption](/protocol/encryption/)). What is sealed
 with AES-256-GCM under the cluster key K_c, with a random 96-bit nonce stored in
 front and bound as associated data to its column tag, its group and its key
@@ -186,7 +186,7 @@ refuses what a later release wrote instead of misreading it:
 
 | Container | Where the version is | This release | Unmarked (written before markers) |
 | --- | --- | --- | --- |
-| The store (every row of every column) | node row `format` in `meta` (sealed, `calimero_log::STORE_FORMAT`) | 2 (rows as they are; only format 2 is read) | refused, as every format before 2 |
+| The store (every row of every column) | node row `format` in `meta` (sealed, `calimero_log::STORE_FORMAT`) | 3 (rows as they are, the system group sharded; only format 3 is read) | refused, as every format before 3 |
 | Snapshot and backup files | the first line, `CALIMERO-SNAPSHOT-<n>` (`calimero_log::SNAPSHOT_FORMAT`) | 2 read; 1 written unless a row spans frames (then 2) | none: every file says its format |
 | A component app's log entries (with the outcomes and file marks they carry) | `{"v":<n>,` as the start of the entry (`component::ENTRY_FORMAT`) | 1 | format 1: no entry so far carries a marker |
 | Sealed files and their segments | the domain strings the chunk AAD and the file id are bound to (`calimero.file.v1`, `calimero.file.segments.v1`) | v1 | none |
@@ -194,7 +194,7 @@ refuses what a later release wrote instead of misreading it:
 
 The store's format is settled when the engine opens it, before any group
 starts: an empty store takes the current format, and a store in any other
-format is refused (`the store is in format N, and this release reads format 2
+format is refused (`the store is in format N, and this release reads format 3
 only`), and the node does not start. No earlier store is read; a rollout
 never needs one, since a new release's nodes start on empty data directories
 and receive their data by snapshot, whose format is unchanged. A snapshot or backup of a later format is refused
@@ -221,6 +221,13 @@ adding nodes with empty data directories, which receive their data by snapshot.
 holds an app outside an organization is not read, so clusters are recreated
 on that release and nothing written before it is replayed ([changelog](https://github.com/calimero-network/core/blob/5757c837baf65fc1b58c79b111c489acfb05a300/CHANGELOG.md)).
 
+1.0.0-rc.40 is another (store format 3): the system group is sharded into root, a tenant
+group per organization and the session groups, and an earlier release's single system log
+is not split. A node does not start on an earlier data directory, and a cluster founded
+again from its backups (`--restore-from`) refuses a system backup that holds an
+organization no tenant group holds (`Node::refound`): an earlier release's organizations,
+which no group of this release would serve. Clusters are recreated on 1.0.0-rc.40.
+
 ## Inspecting a stopped node
 
 `merod inspect [--storage-key-file F]` summarizes the store's layout and sealed
@@ -242,7 +249,7 @@ records).
 The app's keys are hidden rows of its group (`rows::CKV`), idempotency records too (`rows::CIDEM`),
 events a ring of `EVENT_RING` (`rows::EVENT`).
 The system group stays in memory (`Machine::IN_MEMORY`).
-Backups (`Node::backup`) copy the group's sealed snapshot file with a sealed manifest beside it
+Backups (`Node::backup`) copy the group's sealed snapshot file, without the [run keys](/protocol/blobs/#run-keys) an app's state holds (`calimero_log::filter_snapshot_file`; the system group's is copied as it is), with a sealed manifest beside it
 (`backup::Manifest`: app, group, index, SHA-256, `backup::FORMAT`, the `merod` and release that
 wrote it, bound to the app and file name under `HMAC(K_c, "calimero.backup.manifest.v1")`);
 `backup::find` checks one, `backup::latest` opens one with K_c.

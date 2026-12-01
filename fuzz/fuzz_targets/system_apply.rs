@@ -131,7 +131,7 @@ fn genesis() -> &'static [u8] {
                 })
                 .collect(),
         };
-        let mut m = SystemMachine::new(CLUSTER.into());
+        let mut m = SystemMachine::root(CLUSTER.into());
         for (index, cmd) in [cmd, sign_up("alice"), sign_up("bob")].iter().enumerate() {
             let entry = serde_json::to_vec(cmd).expect("a command serializes");
             let out = m.apply(index as u64 + 1, &entry, &mut StateTx::new(group()));
@@ -147,7 +147,7 @@ fn genesis() -> &'static [u8] {
 }
 
 fn machine() -> SystemMachine {
-    let mut m = SystemMachine::new(CLUSTER.into());
+    let mut m = SystemMachine::root(CLUSTER.into());
     m.restore(genesis()).expect("the genesis snapshot restores");
     m
 }
@@ -191,7 +191,7 @@ fuzz_target!(|data: &[u8]| {
         end,
         "the replicas' states differ"
     );
-    let mut restored = SystemMachine::new(CLUSTER.into());
+    let mut restored = SystemMachine::root(CLUSTER.into());
     restored.restore(&end).expect("a snapshot restores");
     assert_eq!(
         restored.snapshot().expect("the state serializes"),

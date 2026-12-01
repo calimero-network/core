@@ -986,9 +986,13 @@ pub struct ApiKeyRecord {
     /// `None` = every app the account can reach.
     #[serde(default)]
     pub apps: Option<Vec<AppId>>,
-    /// `None` = every method.
+    /// `None` = every method, or no method on a key with `pipelines`.
     #[serde(default)]
     pub methods: Option<Vec<String>>,
+    /// Pipelines of `apps` the key runs: besides `methods`, it reaches their pipeline routes
+    /// and nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipelines: Option<Vec<String>>,
     #[serde(default)]
     pub read_only: bool,
     #[serde(default)]
@@ -998,6 +1002,24 @@ pub struct ApiKeyRecord {
     /// upgrade, only to signed releases of one package by its pinned signer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upgrades: Option<UpgradeScope>,
+}
+
+impl ApiKeyRecord {
+    /// Whether the key may call `method`; `*` in its methods is any.
+    #[must_use]
+    pub fn calls(&self, method: &str) -> bool {
+        self.methods.as_ref().map_or(self.pipelines.is_none(), |m| {
+            m.iter().any(|x| x == method || x == "*")
+        })
+    }
+
+    /// Whether the key may run, read and cancel runs of `pipeline`.
+    #[must_use]
+    pub fn runs(&self, pipeline: &str) -> bool {
+        self.pipelines
+            .as_ref()
+            .is_none_or(|p| p.iter().any(|x| x == pipeline))
+    }
 }
 
 /// A confirm call approved with the passkey consent that makes an API key
@@ -1059,6 +1081,26 @@ pub struct SignedFollowUp {
     pub app: AppId,
     pub method: String,
     pub args_hash: String,
+}
+
+/// A step-up a sign-in's passkey approves with it (`then` in `session / __sign_in`), logged
+/// as its own command carrying the sign-in's consent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum SignInFollowUp {
+    /// `SetOutboundApproval` of exactly `prefixes` on `org`; `new_org` names the organization
+    /// the sign-in creates under that id.
+    #[serde(rename_all = "camelCase")]
+    ApproveOutbound {
+        #[serde(default)]
+        org: OrgId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_org: Option<String>,
+        package: String,
+        prefixes: Vec<String>,
+        #[serde(default)]
+        replace: bool,
+    },
 }
 
 /// What an upgrade key ([`ApiKeyRecord::upgrades`]) may do: upgrade `app`
@@ -1663,6 +1705,53 @@ pub struct OutboundApproval {
 }
 
 impl Org {
+    /// The part of this organization that judges `accounts`' standing in it:
+    /// their roles and organization-wide capabilities ([`Self::role`],
+    /// [`Self::org_caps`]), the default capabilities, and nothing else — no
+    /// teams, metadata, approvals or policies. A governance command that
+    /// applies on the root group carries this, read at propose from the
+    /// organization's tenant group (where its membership lives once the control
+    /// plane is sharded), so `apply` judges the actor against it rather than
+    /// root's copy; projecting only the accounts judged keeps the entry small
+    /// whatever the organization's size
+    /// ([design note](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md)).
+    #[must_use]
+    pub fn standing_of<'a>(&self, accounts: impl IntoIterator<Item = &'a str>) -> Self {
+        let accounts: std::collections::BTreeSet<&str> = accounts.into_iter().collect();
+        Self {
+            org_id: self.org_id.clone(),
+            name: String::new(),
+            members: self
+                .members
+                .iter()
+                .filter(|(a, _)| accounts.contains(a.as_str()))
+                .map(|(a, r)| (a.clone(), *r))
+                .collect(),
+            teams: BTreeMap::new(),
+            default_capabilities: self.default_capabilities,
+            capabilities: self
+                .capabilities
+                .iter()
+                .filter(|(a, _)| accounts.contains(a.as_str()))
+                .map(|(a, c)| (a.clone(), *c))
+                .collect(),
+            approved_releases: std::collections::BTreeSet::new(),
+            outbound_approvals: BTreeMap::new(),
+            metadata: serde_json::Value::Null,
+            member_metadata: BTreeMap::new(),
+            upgrade_runs: BTreeMap::new(),
+            recovery: None,
+            all_apps: std::collections::BTreeSet::new(),
+            personal: self.personal,
+            allow_guests: self.allow_guests,
+            allow_public_links: self.allow_public_links,
+            egress_off: false,
+            upgrade_policy: None,
+            app_upgrade_policies: BTreeMap::new(),
+            pending_upgrades: BTreeMap::new(),
+        }
+    }
+
     #[must_use]
     pub fn role(&self, account: &str) -> Option<OrgRole> {
         self.members.get(account).copied()

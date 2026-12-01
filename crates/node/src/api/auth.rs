@@ -6,6 +6,8 @@
 )]
 use super::*;
 
+/// The most pipelines one API key names.
+const MAX_KEY_PIPELINES: usize = 64;
 /// The most confirm calls one API key's consent approves with it (`then`).
 const MAX_KEY_FOLLOW_UPS: usize = 4;
 /// The most bytes those calls take as JSON, so the key's entry and each call's stay small.
@@ -20,6 +22,8 @@ pub const MAX_ACCOUNT_NAME_CHARS: usize = 64;
 /// takes: a name, an origin, an invite and a registration or assertion fit in
 /// a few KiB.
 pub const MAX_PASSKEY_CEREMONY_BYTES: usize = 64 * 1024;
+/// The most step-ups one sign-in's passkey approves with it (`login/begin { then }`).
+const MAX_SIGN_IN_FOLLOW_UPS: usize = 4;
 /// The bytes of each follow-up's salt.
 const FOLLOW_UP_SALT_BYTES: usize = 16;
 /// How often a follow-up whose outcome is unknown (a 5xx) is sent again under its key.
@@ -36,6 +40,7 @@ async fn new_session(
     from: Option<AppOrigin>,
     new: NewSession,
     consent: Value,
+    then: Vec<crate::types::SignInFollowUp>,
 ) -> ApiResult<Json<SessionAnswer>> {
     let origin = from.as_ref().and_then(AppOrigin::registered);
     let registration = from
@@ -64,6 +69,7 @@ async fn new_session(
             hash: new.hash(),
             record,
             consent,
+            then,
         })
         .await?;
     Ok(session_answer(account, &token, &new))
@@ -110,6 +116,9 @@ pub(super) struct LoginBegin {
     /// it, so the passkey signs the binding.
     #[serde(default, rename = "holderKey")]
     holder_key: Option<String>,
+    /// Step-ups the sign-in's passkey approves with it, run once the session opens.
+    #[serde(default)]
+    then: Vec<crate::types::SignInFollowUp>,
 }
 
 /// The rp-id a ceremony begun on `origin` uses: the cluster's for its own
@@ -156,11 +165,27 @@ async fn refuse_sign_up(node: &Node, invite: Option<&str>) -> Result<(), ApiErro
     let key = invite.map(crate::proof::invite_key);
     let now = now_secs();
     let judge = |s: &SystemState| s.admits_key(key.as_deref().map(|k| (k, now))).map(|_| ());
-    if node.sys(judge).is_ok() {
+    // An organization invite on its tenant group is judged
+    // there, where its uses and expiry are: root knows only that it exists.
+    let on_tenant = |node: &Node| {
+        let org = key
+            .as_deref()
+            .and_then(|k| node.sys(|s| s.invite_org.get(k).cloned()))?;
+        Some(node.sys_org(&org, |s| {
+            s.invites.get(key.as_deref().unwrap_or_default()).map_or(
+                Err(crate::system::Rejection::sign_up(
+                    "this invite was used up, revoked or never existed",
+                )),
+                |_| judge(s),
+            )
+        }))
+    };
+    let judged = |node: &Node| on_tenant(node).unwrap_or_else(|| node.sys(judge));
+    if judged(node).is_ok() {
         return Ok(());
     }
     let _caught_up = node.sys_fresh().await;
-    node.sys(judge).map_err(crate::node::rejected)
+    judged(node).map_err(crate::node::rejected)
 }
 
 /// Refuse an account name past [`MAX_ACCOUNT_NAME_CHARS`], `400
@@ -445,19 +470,67 @@ async fn sign_up_confirmed(
         signature: crate::proof::sign_invite_redeem(token, &account_id, now),
         clamp_grants,
     });
+    // An organization invite lives on its tenant group, where its uses are: spend one for
+    // this account there first (the tenant registers it a member, from the account the entry
+    // carries), and root admits the account only once its mirror of the organization holds
+    // that member (`accounts::reserved_org`). One use admits one account, however many
+    // sign-ups present the token at once.
+    let mut spent = None;
+    if let Some(r) = &invite {
+        let org_of = || node.sys(|s| s.invite_org.get(&r.invite_key).cloned());
+        let org = match org_of() {
+            Some(org) => Some(org),
+            None => {
+                let _caught_up = node.sys_fresh().await;
+                org_of()
+            }
+        };
+        if let Some(org) = org.filter(|_| node.sys(|s| !s.invites.contains_key(&r.invite_key))) {
+            let _joined = node
+                .sys_write(&SystemCmd::RedeemInvite {
+                    invite_key: r.invite_key.clone(),
+                    signature: r.signature.clone(),
+                    account: account_id.clone(),
+                    now,
+                    free_when_unchanged: false,
+                    clamp_grants,
+                    org: Some(org.clone()),
+                    redeemer: Some(account.clone()),
+                })
+                .await?;
+            node.await_mirrored_member(&org, &account_id).await?;
+            spent = Some((r.invite_key.clone(), org));
+        }
+    }
+    let record = session.record(&account_id, &passkey, app, origin, registration);
     let _ok = node
         .sys_write(&SystemCmd::CreateAccount {
             account: *account,
             invite,
             refresh: Some(RefreshGrant {
                 hash: session.hash(),
-                record: session.record(&account_id, &passkey, app, origin, registration),
+                record: record.clone(),
             }),
             consent: super::consent_value(&consent)?,
             at: now,
             personal_org,
         })
         .await?;
+    // The session the sign-up opened lives in its session group: put it there,
+    // opened when the entry says (`accounts::stamp_sign_up_times`).
+    node.put_session(
+        &session.hash(),
+        crate::types::RefreshRecord {
+            opened_at: now,
+            ..record
+        },
+    )
+    .await?;
+    // Root admitted the account by the use spent for it: the directory entry goes once the
+    // invite has no use left.
+    if let Some((key, org)) = spent {
+        node.unbind_if_spent(&key, &org).await;
+    }
     Ok(session_answer(&account_id, &token, &session))
 }
 
@@ -469,11 +542,18 @@ async fn login_begin(
     let body = body.map(|Json(b)| b).unwrap_or_default();
     let rp_id = begin_rp_id(&node, body.origin.as_deref()).await?;
     let holder = holder_for(&node, body.holder_key).await?;
+    let then = sign_in_follow_ups(&node, body.then).await?;
     // The challenge states the session the sign-in opens, so the log takes
     // its refresh token only with this assertion (`CreateRefresh`).
     let session = NewSession::new(holder);
-    let statement = session.sign_in_statement();
+    let statement = session.sign_in_statement(&then);
     let challenge = statement.challenge().map_err(ApiError::internal)?;
+    // A step-up needs the user verified, and so does a sign-in that approves one.
+    let verification = if then.is_empty() {
+        "preferred"
+    } else {
+        "required"
+    };
     let id = put_pending(
         &node,
         Pending::Login {
@@ -481,13 +561,68 @@ async fn login_begin(
             expires: now_secs() + CHALLENGE_TTL,
             statement,
             session,
+            then,
         },
         sealed.map(|Extension(s)| s),
     )?;
     Ok(Json(PasskeyChallenge {
         challenge_id: id,
-        options: json!({ "challenge": b64url(&challenge), "rpId": rp_id, "userVerification": "preferred", "timeout": 60000 }),
+        options: json!({ "challenge": b64url(&challenge), "rpId": rp_id, "userVerification": verification, "timeout": 60000 }),
     }))
+}
+
+/// The step-ups a sign-in asks to approve, as its statement names them: `409
+/// FEATURE_NOT_ACTIVE` below the cluster version, an explicit prefix list, and for `newOrg` the
+/// id of the organization the sign-in will make. The package is judged once the caller is known.
+async fn sign_in_follow_ups(
+    node: &Node,
+    then: Vec<crate::types::SignInFollowUp>,
+) -> Result<Vec<crate::types::SignInFollowUp>, ApiError> {
+    if then.is_empty() {
+        return Ok(then);
+    }
+    if then.len() > MAX_SIGN_IN_FOLLOW_UPS {
+        return Err(bad_follow_up(&format!(
+            "a sign-in approves at most {MAX_SIGN_IN_FOLLOW_UPS} follow-ups"
+        )));
+    }
+    node.require_features(&[crate::system::cluster_version::Feature::SignInApprovals])
+        .await?;
+    then.into_iter()
+        .map(|f| {
+            let crate::types::SignInFollowUp::ApproveOutbound {
+                org,
+                new_org,
+                package,
+                prefixes,
+                replace,
+            } = f;
+            let org = match (&new_org, org.is_empty()) {
+                (Some(name), true) => {
+                    crate::system::org_name_fits(name).map_err(bad_follow_up)?;
+                    typed_id::<16>()
+                }
+                (None, false) => org,
+                _ => {
+                    return Err(bad_follow_up(
+                        "name an organization (`org`) or a new one (`newOrg`)",
+                    ))
+                }
+            };
+            if prefixes.is_empty() {
+                return Err(bad_follow_up(
+                    "an outbound approval at sign-in names its prefixes",
+                ));
+            }
+            Ok(crate::types::SignInFollowUp::ApproveOutbound {
+                org,
+                new_org,
+                package,
+                prefixes,
+                replace,
+            })
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -533,6 +668,7 @@ async fn login_finish(
         challenge,
         statement,
         session,
+        then,
         ..
     } = take_pending(&node, &body.challenge_id).await?
     else {
@@ -541,23 +677,51 @@ async fn login_finish(
             "not a login challenge",
         ));
     };
-    let (account, app) =
-        check_assertion(&node, &challenge, &body.assertion, None, false, None, true).await?;
-    let consent = crate::proof::Consent {
+    let step_up = !then.is_empty();
+    let (account, app) = check_assertion(
+        &node,
+        &challenge,
+        &body.assertion,
+        None,
+        step_up,
+        None,
+        true,
+    )
+    .await?;
+    // A session bound to an app's frontend never steps up for an organization; nor its sign-in.
+    if step_up && app.is_some() {
+        return Err(ApiError::forbidden(
+            "a sign-in on an app's frontend approves nothing with it",
+        ));
+    }
+    let consent = super::consent_value(&crate::proof::Consent {
         statement,
         assertion: body.assertion.clone(),
         // A sign-in: its activity entry comes from its session's opening.
         at: 0,
-    };
-    new_session(
+    })?;
+    let Json(mut answer) = new_session(
         &node,
         &account,
         &body.assertion.credential_id,
         app,
         session,
-        super::consent_value(&consent)?,
+        consent.clone(),
+        then.clone(),
     )
-    .await
+    .await?;
+    // The session stands whatever a follow-up answers: each answer says what applied.
+    for (index, f) in then.into_iter().enumerate() {
+        let crate::types::SignInFollowUp::ApproveOutbound { org, .. } = &f;
+        let org = org.clone();
+        answer.then.push(
+            match super::approvals::approve_at_sign_in(&node, &account, f, &consent, index).await {
+                Ok(Json(result)) => json!({ "index": index, "org": org, "result": result }),
+                Err(e) => json!({ "index": index, "org": org, "error": e }),
+            },
+        );
+    }
+    Ok(Json(answer))
 }
 
 async fn passkey_add_begin(
@@ -701,13 +865,19 @@ async fn passkey_remove(
         body.and_then(|Json(b)| b.confirm),
     )
     .await?;
+    let now = now_secs();
     let _ok = node
         .sys_write(&SystemCmd::RemovePasskey {
-            account,
-            credential_id: cred,
-            now: now_secs(),
+            account: account.clone(),
+            credential_id: cred.clone(),
+            now,
             consent,
         })
+        .await?;
+    // With sessions sharded, the sessions the passkey opened are in the session
+    // groups: they end there too.
+    let _revoked = node
+        .revoke_sessions_everywhere(&account, now, Some(&cred))
         .await?;
     Ok(Json(json!({})))
 }
@@ -749,7 +919,14 @@ async fn refresh(
     Json(body): Json<RefreshBody>,
 ) -> ApiResult<Json<SessionAnswer>> {
     let old_hash = b64url(&sha256(body.refresh_token.as_bytes()));
-    let mut found = node.sys(|s| s.refresh.get(&old_hash).cloned());
+    let token = body.refresh_token.as_str();
+    // The token's session group, opened here first if this node has not yet (it
+    // just started): read from root, a session's record could be one its group
+    // has exchanged since.
+    if let Some(k) = crate::system::shard::refresh_shard(token) {
+        node.host_session_now(k).await;
+    }
+    let mut found = node.refresh_sys(token, |s| s.refresh.get(&old_hash).cloned());
     let mut caught_up = true;
     if found.is_none() {
         // Not here yet, or exchanged or revoked already: this replica may be
@@ -758,8 +935,11 @@ async fn refresh(
         // (revoke the session) or an unknown one. The round returns as soon as
         // this replica has caught up, so a revoked token is refused at once
         // rather than after waiting `read_wait` for a record that will not come.
-        caught_up = node.sys_fresh().await;
-        found = node.sys(|s| s.refresh.get(&old_hash).cloned());
+        caught_up = node.refresh_fresh(token).await;
+        found = node.refresh_sys(token, |s| s.refresh.get(&old_hash).cloned());
+    }
+    if found.is_none() && crate::system::shard::refresh_shard(token).is_some() {
+        found = rehome_root_session(&node, &old_hash, body.holder_proof.as_ref()).await?;
     }
     let Some(rec) = found else {
         // A token already exchanged, presented again: someone else holds a
@@ -767,7 +947,7 @@ async fn refresh(
         // refused at apply for a token never exchanged, so a replica that
         // could not catch up lets the system log decide rather than answer
         // "unknown" to a thief from a stale view.
-        let rotated = node.sys(|s| s.rotated_refresh.get(&old_hash).cloned());
+        let rotated = node.refresh_sys(token, |s| s.rotated_refresh.get(&old_hash).cloned());
         let known_here = rotated.is_some();
         // A token bound to a holder key ends its session only with that key's proof: a copy
         // of an old token taken off the device cannot sign its owner out. Judged here before
@@ -782,6 +962,7 @@ async fn refresh(
                     hash: old_hash,
                     now: now_secs(),
                     holder_proof: body.holder_proof.clone(),
+                    session: rotated.as_ref().map(|r| r.session.clone()),
                 })
                 .await;
             if known_here || revoked.is_ok() {
@@ -804,18 +985,40 @@ async fn refresh(
         return Err(wrong_node());
     }
     check_holder(&rec, &old_hash, body.holder_proof.as_ref())?;
+    // The read-index rounds this refresh needs, each made once and the two
+    // together: root's for its origin, its passkey (root's) and a kept token's
+    // checks; the session group's for a kept token's record.
+    let keepable = keepable(&node, &rec, now_secs());
+    let root_round = rec.origin.is_some() || rec.passkey.is_some() || keepable;
+    let group_round = keepable;
+    let (root_fresh, group_fresh) =
+        futures_util::future::join(async { !root_round || node.sys_fresh().await }, async {
+            !group_round || node.session_fresh(&rec.session).await
+        })
+        .await;
+    // A session opened with a passkey the account no longer has is over: its
+    // records are its session group's, the passkeys root's, so judged here on
+    // root's directory, fresh.
+    if let Some(passkey) = &rec.passkey {
+        if node.sys(|s| s.credentials.get(passkey) != Some(&rec.account)) {
+            return Err(ApiError::unauthenticated(
+                "the passkey this session used was removed",
+            ));
+        }
+    }
+    // Judged on the cluster's latest state: a removal made through another
+    // node holds here at once.
     if let Some(origin) = &rec.origin {
-        // Judged on the cluster's latest state: a removal made through
-        // another node holds here at once.
-        let _caught_up = node.sys_fresh().await;
         if !origin_holds(&node, rec.app.as_deref(), origin, &rec.registration) {
             return Err(origin_gone());
         }
     }
-    if let Some(kept) = kept_refresh(&node, &body.refresh_token, &old_hash, &rec).await? {
-        return Ok(kept);
+    if keepable && root_fresh && group_fresh {
+        if let Some(kept) = kept_refresh(&node, &body.refresh_token, &old_hash, &rec)? {
+            return Ok(kept);
+        }
     }
-    let new_refresh = format!("rt_{}", b64url(&random::<32>()));
+    let new_refresh = super::refresh_token_for(&rec.session);
     let record = RefreshRecord {
         account: rec.account.clone(),
         session: rec.session.clone(),
@@ -863,6 +1066,7 @@ async fn refresh(
                 // Checked against this token's live record above (`check_holder`); the log
                 // judges it again against the exchanged one.
                 holder_proof: body.holder_proof.clone(),
+                session: Some(rec.session.clone()),
             })
             .await;
         if revoked.is_ok() {
@@ -892,7 +1096,77 @@ async fn refresh(
         session_token: token,
         expires_at,
         refresh_token: new_refresh,
+        then: Vec::new(),
     }))
+}
+
+/// A session root holds but its session group does not: one a cluster founded
+/// again from its backups folded into root's state (`system::fold_sessions`).
+/// It moves into its group (`PutSession`) and is exchanged there as any other.
+/// `None` when root does not hold it either; refused when root holds it
+/// revoked. A token root holds as already exchanged is a reused copy: it goes
+/// into the group as exchanged and its reuse is logged there (`RefreshReused`),
+/// which ends its session, as it would have before the backup.
+async fn rehome_root_session(
+    node: &Node,
+    hash: &str,
+    holder_proof: Option<&crate::types::HolderProof>,
+) -> Result<Option<crate::types::RefreshRecord>, ApiError> {
+    let _caught_up = node.sys_fresh_with(std::time::Duration::ZERO).await;
+    let (live, rotated) = node.sys(|s| {
+        (
+            s.refresh.get(hash).cloned(),
+            s.rotated_refresh.get(hash).cloned(),
+        )
+    });
+    if let Some(old) = rotated {
+        check_holder(&old, hash, holder_proof)?;
+        let session = old.session.clone();
+        let _put = node
+            .sys_write(&SystemCmd::PutSession {
+                hash: hash.to_owned(),
+                record: old,
+                exchanged: true,
+            })
+            .await?;
+        let _revoked = node
+            .sys_write(&SystemCmd::RefreshReused {
+                hash: hash.to_owned(),
+                now: now_secs(),
+                holder_proof: holder_proof.cloned(),
+                session: Some(session),
+            })
+            .await?;
+        return Err(ApiError::unauthenticated(
+            "refresh token already used; the session is revoked",
+        ));
+    }
+    let Some(rec) = live else {
+        return Ok(None);
+    };
+    if node.sys(|s| s.revoked_sessions.contains(&rec.session)) {
+        return Err(ApiError::unauthenticated("session revoked"));
+    }
+    let _put = node
+        .sys_write(&SystemCmd::PutSession {
+            hash: hash.to_owned(),
+            record: rec.clone(),
+            exchanged: false,
+        })
+        .await?;
+    let token_shard = crate::system::shard::session_shard(&rec.session);
+    let found = node
+        .hosted_session(token_shard)
+        .and_then(|g| g.read_local(|m, _| m.state.refresh.get(hash).cloned()));
+    Ok(found.or(Some(rec)))
+}
+
+/// Whether `rec`'s token is young enough to be kept rather than exchanged
+/// ([`kept_refresh`]): it uses a key and is younger than
+/// `Config::refresh_rotate_after`.
+fn keepable(node: &Node, rec: &RefreshRecord, now: u64) -> bool {
+    !rec.key.is_empty()
+        && now.saturating_sub(rec.issued_at()) < node.config.refresh_rotate_after.as_secs()
 }
 
 /// A refresh that keeps its token and writes nothing to the system log: the
@@ -906,31 +1180,30 @@ async fn refresh(
 /// it is old enough to rotate, it uses no key (`RefreshRecord::key`), this
 /// replica could not catch up, or the fresh state no longer holds it (revoked,
 /// or exchanged elsewhere, which the log then tells from a stolen copy).
-async fn kept_refresh(
+/// Called once the caller made root's and the session group's read-index
+/// rounds ([`keepable`] says when it may be).
+fn kept_refresh(
     node: &Node,
     token: &str,
     hash: &str,
     rec: &RefreshRecord,
 ) -> Result<Option<Json<SessionAnswer>>, ApiError> {
     let now = now_secs();
-    let issued = rec.issued_at();
-    if rec.key.is_empty()
-        || now.saturating_sub(issued) >= node.config.refresh_rotate_after.as_secs()
-    {
+    if !keepable(node, rec, now) {
         return Ok(None);
     }
-    if !node.sys_fresh().await {
-        return Ok(None);
-    }
-    let live = node.sys(|s| {
-        s.refresh.get(hash) == Some(rec)
-            && rec.expires_at > now
-            && !s.revoked_sessions.contains(&rec.session)
-            && rec
-                .passkey
-                .as_ref()
-                .is_none_or(|p| s.credentials.get(p) == Some(&rec.account))
+    // The session's records are its group's; its passkey is root's.
+    let passkey_held = node.sys(|s| {
+        rec.passkey
+            .as_ref()
+            .is_none_or(|p| s.credentials.get(p) == Some(&rec.account))
     });
+    let live = passkey_held
+        && node.session_sys(&rec.session, |s| {
+            s.refresh.get(hash) == Some(rec)
+                && rec.expires_at > now
+                && !s.revoked_sessions.contains(&rec.session)
+        });
     if !live {
         return Ok(None);
     }
@@ -954,6 +1227,7 @@ async fn kept_refresh(
         session_token: session,
         expires_at,
         refresh_token: token.to_owned(),
+        then: Vec::new(),
     })))
 }
 
@@ -973,12 +1247,19 @@ async fn logout(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult 
 /// Sign out everywhere: revoke every session of the caller's account.
 async fn logout_all(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
     let p = holder(&node, &headers).await?;
-    let out = node
+    let actor = p.account()?;
+    let now = now_secs();
+    let mut out = node
         .sys_write(&SystemCmd::RevokeAllSessions {
-            actor: p.account()?,
-            now: now_secs(),
+            actor: actor.clone(),
+            now,
         })
         .await?;
+    // With sessions sharded, the account's sessions live in the session groups.
+    let elsewhere = node.revoke_sessions_everywhere(&actor, now, None).await?;
+    if elsewhere > 0 {
+        out["revoked"] = json!(out["revoked"].as_u64().unwrap_or(0) + elsewhere);
+    }
     Ok(Json(out))
 }
 
@@ -1044,7 +1325,19 @@ async fn sessions_list(
     let account = p.account()?;
     let current = p.session.as_ref().map(|c| c.session.clone());
     let now = now_secs();
-    let sessions = node.sys(|s| account_sessions(s, &account, current.as_deref(), now));
+    // With sessions sharded, an account's sessions spread over every session
+    // group: listed from each, root's (unsharded) ones too.
+    let mut sessions = node.sys(|s| account_sessions(s, &account, current.as_deref(), now));
+    for g in node.hosted_sessions() {
+        sessions.extend(
+            g.read_local(|m, _| account_sessions(&m.state, &account, current.as_deref(), now)),
+        );
+    }
+    sessions.sort_by_key(|v| std::cmp::Reverse(v.last_active_at));
+    // A session root opened is in its group too (`PutSession`): listed once.
+    let mut seen = std::collections::BTreeSet::new();
+    sessions.retain(|v| seen.insert(v.session.clone()));
+    sessions.truncate(MAX_SESSIONS_LISTED);
     Ok(Json(SessionList { sessions }))
 }
 
@@ -1064,9 +1357,9 @@ async fn session_revoke(
         return Err(ApiError::not_found("no such session"));
     }
     // A session opened through another node a moment ago is the caller's too.
-    let _caught_up = node.sys_fresh().await;
+    let _caught_up = node.session_fresh(&session).await;
     let now = now_secs();
-    let theirs = node.sys(|s| {
+    let theirs = node.session_sys(&session, |s| {
         !s.revoked_sessions.contains(&session)
             && s.refresh
                 .values()
@@ -1231,6 +1524,9 @@ pub(super) struct ApiKeyBody {
     apps: Option<Vec<String>>,
     #[serde(default)]
     methods: Option<Vec<String>>,
+    /// Pipelines of `apps` the key runs, and nothing else besides `methods`.
+    #[serde(default)]
+    pipelines: Option<Vec<String>>,
     #[serde(default)]
     read_only: bool,
     #[serde(default)]
@@ -1645,6 +1941,29 @@ fn key_room(node: &Node, account: &str) -> Result<(), ApiError> {
         .map_err(crate::node::rejected)
 }
 
+/// `400 BAD_PIPELINE_SCOPE`: `pipelines` names pipelines of the apps the key is scoped to, and
+/// the key's only method may be `__blob`.
+fn pipeline_scope_fits(body: &ApiKeyBody) -> Result<(), ApiError> {
+    let Some(names) = &body.pipelines else {
+        return Ok(());
+    };
+    let bad = |message: String| Err(ApiError::bad_request("BAD_PIPELINE_SCOPE", &message));
+    if body.apps.as_ref().is_none_or(Vec::is_empty) {
+        return bad("name the key's `apps` too: a pipeline name holds in each of them".to_owned());
+    }
+    if body.methods.iter().flatten().any(|m| m != "__blob") {
+        return bad("a pipeline key names no method but `__blob` (to upload inputs)".to_owned());
+    }
+    if !(1..=MAX_KEY_PIPELINES).contains(&names.len()) {
+        return bad(format!("a key names 1 to {MAX_KEY_PIPELINES} pipelines"));
+    }
+    let most = calimero_pipeline::MAX_NAME_BYTES;
+    if names.iter().any(|n| !(1..=most).contains(&n.len())) {
+        return bad(format!("a pipeline name is 1 to {most} bytes"));
+    }
+    Ok(())
+}
+
 /// Create an API key: the account's, approved with a passkey over the key's
 /// record and hash (412 first). The first request makes the key, its id and
 /// expiry and keeps them with the challenge; the retry logs what was
@@ -1657,6 +1976,10 @@ async fn apikey_create(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
+    pipeline_scope_fits(&body)?;
+    if body.pipelines.is_some() {
+        node.require_features(&[Feature::PipelineKeyScope]).await?;
+    }
     let follow_ups = follow_ups(&node, &headers, &body).await?;
     let (key, hash) = calimero_identity::new_api_key();
     // An upgrade key is made, and used, only by whom the rule in force lets upgrade
@@ -1679,6 +2002,7 @@ async fn apikey_create(
         label: body.label,
         apps: body.apps,
         methods: body.methods,
+        pipelines: body.pipelines,
         read_only: body.read_only,
         allow_confirm: body.allow_confirm,
         expires_at: now_secs()
@@ -2053,7 +2377,10 @@ mod tests {
     fn a_follow_up_is_a_confirm_call_a_client_makes() {
         assert!(takes_follow_up(&method(MethodKind::Call, true)));
         assert!(!takes_follow_up(&method(MethodKind::Call, false)));
-        assert!(!takes_follow_up(&method(MethodKind::Action, true)));
+        assert!(!takes_follow_up(&method(
+            MethodKind::Action { wall_secs: 10 },
+            true
+        )));
         assert!(!takes_follow_up(&method(MethodKind::View, true)));
         let action_only = MethodAbi {
             action_only: true,

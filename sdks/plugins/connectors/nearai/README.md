@@ -35,11 +35,15 @@ The connector declares them in its own `Cargo.toml`: the endpoint `https://cloud
 ```rust
 use calimero_connector_nearai::{chat, Answer, Prompt};
 
-#[app::action]
+#[app::action(wall_secs = 120)]
 pub fn ask(ctx: &mut ActionCtx, prompt: Prompt) -> app::Result<Answer> {
     Ok(chat(ctx, &prompt)?)
 }
 ```
+
+A model can take longer than an action's default 10 s, so declare up to 300 s with `wall_secs`; the request waits as long.
+An action that declares more than 10 s is not retried after a timeout, because NEAR AI may already have charged for the request: it fails, and the app's `onActionFailed` decides.
+The request body, tools and history included, may be up to 256 KiB.
 
 `Prompt`, `Answer` and the message types derive `AbiType`, so they can be a method's arguments or result.
 They keep OpenAI's snake_case field names on the wire.

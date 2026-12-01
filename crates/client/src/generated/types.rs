@@ -1176,7 +1176,18 @@ pub struct OpsStatusGroupsItem {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, and its rollback counter (`null`: unprotected).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpsStatusOutbound {
+    pub enabled: bool,
+    #[serde(rename = "anyHost")]
+    pub any_host: bool,
+    pub hosts: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpsStatus {
     pub node: u64,
@@ -1187,6 +1198,8 @@ pub struct OpsStatus {
     pub apps: u64,
     pub accounts: u64,
     pub rollback: Option<RollbackStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbound: Option<OpsStatusOutbound>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1196,6 +1209,17 @@ pub struct OpsStatus {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineCancelled {
     pub run: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files of the run's final steps, each as a file export answers it, and the ids of those the app no longer holds (`missing`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelineRunExport {
+    pub files: Vec<FileExport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing: Option<Vec<String>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1758,6 +1782,27 @@ pub struct RunLogsLogsItem {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunLogs {
     pub logs: Vec<RunLogsLogsItem>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /apps/{app}/pipeline-settings`: the days a pipeline run's final outputs are held after it ends.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelineSettings {
+    #[serde(rename = "resultDays")]
+    pub result_days: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `PUT /apps/{app}/pipeline-settings` answers: the days and the app log's entry.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelineSettingsSet {
+    #[serde(rename = "resultDays")]
+    pub result_days: u64,
+    pub index: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6256,6 +6301,8 @@ pub struct ApiKey {
     pub label: String,
     pub apps: Option<Vec<String>>,
     pub methods: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipelines: Option<Vec<String>>,
     #[serde(rename = "readOnly")]
     pub read_only: bool,
     #[serde(rename = "allowConfirm")]
@@ -7558,6 +7605,8 @@ pub struct ApikeyCreateRequest {
     pub apps: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub methods: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipelines: Option<Vec<String>>,
     #[serde(rename = "readOnly")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only: Option<bool>,
@@ -7571,6 +7620,25 @@ pub struct ApikeyCreateRequest {
     pub upgrades: Option<ApikeyCreateRequestUpgrades>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub then: Option<Vec<ApikeyCreateRequestThenItem>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LoginBeginRequestThenItemApproveOutbound {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
+    #[serde(rename = "newOrg")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_org: Option<String>,
+    pub package: String,
+    pub prefixes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LoginBeginRequestThenItem {
+    #[serde(rename = "approveOutbound")]
+    pub approve_outbound: LoginBeginRequestThenItemApproveOutbound,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

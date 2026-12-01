@@ -199,11 +199,11 @@ class Account(suite.Account):
         h = {"authorization": f"Bearer {key or self.key}"}
         return self._send(node, lambda n: _get_bytes(self.c.url(n) + path, h, timeout))
 
-    def upload_file(self, app, data, node=None):
-        """A sealed file (`/apps/{app}/files`): one request up to a part, else an upload session."""
+    def upload_file(self, app, data, node=None, key=None):
+        """A sealed file (`/apps/{app}/files`): one request up to a part, else an upload session; as `key` when given."""
         base = f"apps/{app}/files"
         try:
-            self.http("GET", base, node=node)
+            self.http("GET", base, node=node, key=key)
         except HttpError as e:
             if e.status != 404:
                 raise
@@ -212,16 +212,16 @@ class Account(suite.Account):
             if len(data) > rollout_part_bytes():
                 raise NoUploadSessions(f"{len(data)} bytes: the node has no upload sessions") from None
             return self._check_upload(data, self.raw_bytes("POST", f"apps/{app}/blobs?sealed=true", data,
-                                                           node=node))
+                                                           node=node, key=key))
         if len(data) <= rollout_part_bytes():
-            return self._check_upload(data, _retry_unavailable(lambda: self.raw_bytes("POST", base, data, node=node)))
-        u = self.http("POST", base + "/uploads", {"size": len(data)}, node=node)
+            return self._check_upload(data, _retry_unavailable(lambda: self.raw_bytes("POST", base, data, node=node, key=key)))
+        u = self.http("POST", base + "/uploads", {"size": len(data)}, node=node, key=key)
         parts, step = f"{base}/uploads/{u['uploadId']}", u["partBytes"]
         for k in range(u["parts"]):
             _retry_unavailable(lambda k=k: self.raw_bytes("PUT", f"{parts}/parts/{k}",
-                                                          data[k * step:(k + 1) * step], node=node))
+                                                          data[k * step:(k + 1) * step], node=node, key=key))
         return self._check_upload(data, _retry_unavailable(lambda: self.http("POST", parts + "/complete", {},
-                                                                             node=node)))
+                                                                             node=node, key=key)))
 
     def file_info(self, app, file_id, node=None):
         """A sealed file's `{size, sha256}` (`GET /apps/{app}/files/{id}`; 1.0.0-rc.14 and

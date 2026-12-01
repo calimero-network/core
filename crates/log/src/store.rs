@@ -11,7 +11,7 @@
 //! | `state` | `group ‖ generation ‖ machine key` | the state machines |
 //! | `blobs` | `name` | content kept outside every log |
 //!
-//! Values are stored as they are (store format 2). The data directory is on a
+//! Values are stored as they are (store formats 2 and 3). The data directory is on a
 //! disk the TD encrypts itself: mero-tee's LUKS2 volume with `hmac-sha256`
 //! integrity, keyed by mero-kms under the signed release policy and opened
 //! inside the TD, which merod requires in production (`--kms-disk-evidence`).
@@ -271,6 +271,17 @@ impl SnapshotKeys {
             frames: Sealer::new(&derive(storage_key, "calimero.log.snapshot.v1")),
             rows: Sealer::new(storage_key),
         }
+    }
+
+    /// Seal a state row for a snapshot file; the writer of tests that make one.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn seal_row(
+        &self,
+        group: GroupId,
+        key: &[u8],
+        plain: &[u8],
+    ) -> eyre::Result<Vec<u8>> {
+        self.rows.seal(&aad(TAG_STATE, Some(group), key), plain)
     }
 
     pub(crate) fn open_row(
@@ -1081,8 +1092,12 @@ pub struct GroupState {
     overlay: Option<Arc<Overlay>>,
 }
 
-/// Rows written ahead of the log, by key: `None` deletes.
-pub type Overlay = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
+/// Rows written ahead of the log, by key: `None` deletes. A persistent map, so a copy that
+/// reads it, or one that adds an entry's rows, costs O(1) and shares the rest.
+pub type Overlay = imbl::OrdMap<Vec<u8>, Option<Vec<u8>>>;
+
+/// The rows one batch wrote, by key: `None` deletes.
+pub(crate) type Staged = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
 
 impl GroupState {
     pub(crate) fn new(db: Arc<Db>, group: GroupId, generation: u32) -> Self {
@@ -1173,7 +1188,7 @@ impl GroupState {
         };
         // The database's rows and the overlay's, merged in key order; the overlay's win.
         let mut ahead = overlay
-            .range::<[u8], _>((std::ops::Bound::Included(from), std::ops::Bound::Unbounded))
+            .range::<_, [u8]>((std::ops::Bound::Included(from), std::ops::Bound::Unbounded))
             .peekable();
         let mut stopped = false;
         self.db
@@ -1280,7 +1295,7 @@ impl<'a> StateTx<'a> {
     }
 
     /// The writes so far, and the state's digest as they leave it.
-    pub(crate) fn into_staged(self) -> (Overlay, crate::digest::StateDigest, bool) {
+    pub(crate) fn into_staged(self) -> (Staged, crate::digest::StateDigest, bool) {
         let failed = self.failed();
         (self.staged, self.base.plus(self.delta), failed)
     }

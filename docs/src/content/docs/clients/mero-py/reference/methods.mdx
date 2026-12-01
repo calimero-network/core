@@ -45,10 +45,11 @@ Generated from core's `docs/public/openapi.json`.
 | `delete(app)` | `DELETE /apps/{app}` | Delete an app. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `409 UNIT_MEMBER` |
 | `egress(app)` | `GET /apps/{app}/egress` | Where an app's unit may send data |
 | `exports_export(app, id, recipient)` | `POST /apps/{app}/files/{id}/export` | Export a sealed file's key. *Refusals:* `400 BAD_RECIPIENT`, `429 TOO_MANY_EXPORTS` |
+| `exports_export_run(app, run, recipient)` | `POST /apps/{app}/pipeline-runs/{run}/export` | Export a pipeline run's outputs. *Refusals:* `400 BAD_RECIPIENT`, `409 RUN_NOT_ENDED`, `429 TOO_MANY_EXPORTS` |
 | `exports_segment(app, id, k)` | `GET /apps/{app}/files/{id}/segments/{k}` | One segment of a sealed file. *Refusals:* `404 NO_SUCH_SEGMENT` |
 | `file_info(app, id)` | `GET /apps/{app}/files/{id}` | One sealed file |
 | `files_list(app)` | `GET /apps/{app}/files` | List an app's sealed files |
-| `files_upload(app, body)` | `POST /apps/{app}/files` | Upload a sealed file. *Refusals:* `429 QUOTA_EXCEEDED` |
+| `files_upload(app, body)` | `POST /apps/{app}/files` | Upload a sealed file. *Refusals:* `429 KEY_UPLOAD_LIMIT`, `429 QUOTA_EXCEEDED` |
 | `get(app)` | `GET /apps/{app}` | One app |
 | `invite_create(app, ttl_secs=…, uses=…, scope=…, confirm=None)` | `POST /apps/{app}/invites` | Invite someone to an instance. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `429 QUOTA_EXCEEDED` |
 | `invite_list(app)` | `GET /apps/{app}/invites` | An instance's invites |
@@ -65,12 +66,14 @@ Generated from core's `docs/public/openapi.json`.
 | `origins(app)` | `GET /apps/{app}/origins` | An instance's web origins |
 | `outbound_log(app)` | `GET /apps/{app}/outbound-log` | An app's outbound requests |
 | `pipeline_receipt_receipt(app, run, version=…)` | `GET /apps/{app}/pipeline-runs/{run}/receipt` | A pipeline run's receipt. *Refusals:* `400 BAD_VERSION`, `409 RUN_NOT_ENDED` |
+| `pipeline_settings(app)` | `GET /apps/{app}/pipeline-settings` | An app's pipeline settings |
+| `pipeline_settings_set(app, result_days, confirm=None)` | `PUT /apps/{app}/pipeline-settings` | Set how long an app's pipeline results are kept. **passkey**. *Refusals:* `400 BAD_RESULT_DAYS`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE` |
 | `pipelines_cancel(app, run)` | `POST /apps/{app}/pipeline-runs/{run}/cancel` | Cancel a pipeline run |
 | `pipelines_estimate_run(app, name, inputs=…, counts=…, params=…)` | `POST /apps/{app}/pipelines/{name}/estimate` | Estimate a pipeline run. *Refusals:* `400 BAD_INPUTS`, `400 BAD_PARAMS`, `404 NO_SUCH_PIPELINE` |
 | `pipelines_get(app, run)` | `GET /apps/{app}/pipeline-runs/{run}` | One pipeline run |
 | `pipelines_list(app, limit=…)` | `GET /apps/{app}/pipeline-runs` | An app's pipeline runs. *Refusals:* `400 BAD_LIMIT` |
-| `pipelines_retry(app, run, limits=…, max_cost=…, idempotency_key=…)` | `POST /apps/{app}/pipeline-runs/{run}/retry` | Retry a pipeline run. *Refusals:* `400 BAD_IDEMPOTENCY_KEY`, `400 BAD_LIMITS`, `400 BAD_MAX_COST`, `400 LIMIT_EXCEEDS_CAP`, `409 CLUSTER_NOT_UPGRADED`, `409 IDEMPOTENCY_KEY_REUSED`, `409 NO_PRICE_TABLE`, `409 STILL_RUNNING`, `410 INPUT_EXPIRED`, `429 TOO_MANY_PIPELINE_RUNS` |
-| `pipelines_start(app, name, inputs=…, params=…, max_cost=…, idempotency_key=…)` | `POST /apps/{app}/pipelines/{name}/runs` | Start a pipeline run. *Refusals:* `400 BAD_IDEMPOTENCY_KEY`, `400 BAD_INPUTS`, `400 BAD_MAX_COST`, `400 BAD_PARAMS`, `404 NO_SUCH_PIPELINE`, `409 CLUSTER_NOT_UPGRADED`, `409 IDEMPOTENCY_KEY_REUSED`, `409 NO_PRICE_TABLE`, `410 INPUT_EXPIRED`, `422 PIPELINES_NEED_ONE_SERVICE`, `429 TOO_MANY_PIPELINE_RUNS` |
+| `pipelines_retry(app, run, limits=…, max_cost=…, idempotency_key=…)` | `POST /apps/{app}/pipeline-runs/{run}/retry` | Retry a pipeline run. *Refusals:* `400 BAD_IDEMPOTENCY_KEY`, `400 BAD_LIMITS`, `400 BAD_MAX_COST`, `400 LIMIT_EXCEEDS_CAP`, `400 MAX_COST_REQUIRED`, `409 CLUSTER_NOT_UPGRADED`, `409 IDEMPOTENCY_KEY_REUSED`, `409 NO_PRICE_TABLE`, `409 STILL_RUNNING`, `410 INPUT_EXPIRED`, `429 TOO_MANY_PIPELINE_RUNS` |
+| `pipelines_start(app, name, inputs=…, params=…, max_cost=…, idempotency_key=…)` | `POST /apps/{app}/pipelines/{name}/runs` | Start a pipeline run. *Refusals:* `400 BAD_IDEMPOTENCY_KEY`, `400 BAD_INPUTS`, `400 BAD_MAX_COST`, `400 BAD_PARAMS`, `400 MAX_COST_REQUIRED`, `404 NO_SUCH_PIPELINE`, `409 CLUSTER_NOT_UPGRADED`, `409 IDEMPOTENCY_KEY_REUSED`, `409 NO_PRICE_TABLE`, `410 INPUT_EXPIRED`, `422 PIPELINES_NEED_ONE_SERVICE`, `429 TOO_MANY_PIPELINE_RUNS` |
 | `pipelines_validate(source, package=…, version=…)` | `POST /pipelines/validate` | Validate a pipeline. *Refusals:* `400 BAD_RELEASE` |
 | `policy(app)` | `GET /apps/{app}/upgrade-policy` | The update policy an app follows |
 | `policy_set(app, policy=…, confirm=None)` | `POST /apps/{app}/upgrade-policy` | Set an app's own update policy. **passkey**. *Refusals:* `400 BAD_UPGRADE_POLICY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE` |
@@ -96,7 +99,7 @@ Generated from core's `docs/public/openapi.json`.
 | `upgrade(app, bundle=…, package=…, version=…, service=…, migrate=…, confirm=None)` | `POST /apps/{app}/upgrade` | Upgrade an app instance. **passkey**. *Refusals:* `400 AMBIGUOUS_COMPUTE`, `400 BAD_BUNDLE`, `400 VERSION_REQUIRED`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `409 LINEAGE_OLDER_RELEASE`, `409 OUTSIDE_DEPLOYMENT`, `409 OUTSIDE_LINEAGE`, `409 OUTSIDE_UNIT_RANGE`, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`, `422 UPGRADE_FAILED` |
 | `upgrade_unit(app, version, confirm=None)` | `POST /apps/{app}/upgrade-unit` | Upgrade an app and the apps it created, in one consent. **passkey**. *Refusals:* `400 NOT_A_UNIT`, `400 NO_REGISTRY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `409 OUTSIDE_DEPLOYMENT`, `409 USES_NOT_INSTALLED` |
 | `upload_abort(app, upload)` | `DELETE /apps/{app}/files/uploads/{upload}` | Abort an upload |
-| `upload_begin(app, size)` | `POST /apps/{app}/files/uploads` | Begin a file upload. *Refusals:* `429 QUOTA_EXCEEDED` |
+| `upload_begin(app, size)` | `POST /apps/{app}/files/uploads` | Begin a file upload. *Refusals:* `429 KEY_UPLOAD_LIMIT`, `429 QUOTA_EXCEEDED` |
 | `upload_complete(app, upload)` | `POST /apps/{app}/files/uploads/{upload}/complete` | Commit an upload. *Refusals:* `409 UPLOAD_INCOMPLETE` |
 | `upload_part(app, upload, k, body)` | `PUT /apps/{app}/files/uploads/{upload}/parts/{k}` | Send one part. *Refusals:* `400 BAD_PART`, `409 PART_CONFLICT`, `409 PART_OUT_OF_ORDER`, `503 FILES_UNAVAILABLE` |
 | `upload_status(app, upload)` | `GET /apps/{app}/files/uploads/{upload}` | Where an upload is |
@@ -121,10 +124,10 @@ Generated from core's `docs/public/openapi.json`.
 | `alias_get(alias)` | `GET /auth/aliases/{alias}` | Resolve an alias |
 | `alias_list()` | `GET /auth/aliases` | The account's aliases |
 | `alias_set(alias, app)` | `PUT /auth/aliases/{alias}` | Set an alias |
-| `apikey_create(label=…, apps=…, methods=…, read_only=…, allow_confirm=…, ttl_secs=…, upgrades=…, then=…, confirm=None)` | `POST /auth/apikeys` | Make an API key. **passkey**. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_UPGRADE_KEY`, `400 RESERVED_METHOD`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `413 ARGS_TOO_LARGE`, `422 FOLLOW_UP_FAILED`, `429 QUOTA_EXCEEDED` |
+| `apikey_create(label=…, apps=…, methods=…, pipelines=…, read_only=…, allow_confirm=…, ttl_secs=…, upgrades=…, then=…, confirm=None)` | `POST /auth/apikeys` | Make an API key. **passkey**. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_PIPELINE_SCOPE`, `400 BAD_UPGRADE_KEY`, `400 RESERVED_METHOD`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `413 ARGS_TOO_LARGE`, `422 FOLLOW_UP_FAILED`, `429 QUOTA_EXCEEDED` |
 | `apikey_list()` | `GET /auth/apikeys` | The account's API keys |
 | `apikey_revoke(key, confirm=None)` | `DELETE /auth/apikeys/{key}` | Revoke an API key. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED` |
-| `login_begin(origin=…, holder_key=…)` | `POST /auth/passkey/login/begin` | Start a sign-in. *Refusals:* `400 BAD_HOLDER_KEY`, `409 FEATURE_NOT_ACTIVE` |
+| `login_begin(origin=…, holder_key=…, then=…)` | `POST /auth/passkey/login/begin` | Start a sign-in. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_HOLDER_KEY`, `409 FEATURE_NOT_ACTIVE` |
 | `login_finish(challenge_id, assertion)` | `POST /auth/passkey/login/finish` | Finish a sign-in. *Refusals:* `401 PASSKEY_UNKNOWN_HERE`, `403 SIGN_COUNT_REPLAYED` |
 | `logout()` | `POST /auth/logout` | End this session |
 | `logout_all()` | `POST /auth/logout-all` | End every session of the account |

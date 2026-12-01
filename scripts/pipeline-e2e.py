@@ -4,13 +4,15 @@
     scripts/pipeline-e2e.py --api https://node.example [--home DIR] [--key FILE] [--timeout 300] [--keep]
     scripts/pipeline-e2e.py --local            # starts 3 replicas and a job node of this tree's merod
 
-Packs the compute fixture and its fan-out pipeline into a signed package (or takes `--package-file`),
-installs it and creates the compute-only app, uploads three sealed files, runs the pipeline, and
-checks the run, its outputs byte for byte, its receipt and the step cache's answer to a re-run.
+Packs the compute fixture and its pipelines into a signed package (or takes `--package-file`),
+installs it and creates the compute-only app, uploads three sealed files, runs the fan-out pipeline,
+and checks the run, its outputs byte for byte, its receipt and the step cache's answer to a re-run.
+A second run makes more files than one account may export one by one in a minute, and is downloaded
+and verified too.
 Each step prints PASS or FAIL; the exit code is 1 if any failed.
 
 Credentials are meroctl's: CALIMERO_API_KEY in the environment (never an argument), or the session
-saved under `--home` by `meroctl login`. Binaries come from RV2_BIN_DIR (default target/release; build
+saved under `--home` by `meroctl login`. With an API key give `--max-cost`. Binaries come from RV2_BIN_DIR (default target/release; build
 them with `cargo build --release -p merod -p meroctl`); that meroctl builds, signs and packs the
 fixture. The cluster needs a job node, and a publisher key it trusts for `--key`.
 """
@@ -37,6 +39,7 @@ from rv2 import BIN, CLI, ORIGIN, PackageRegistry, stop_all  # noqa: E402
 PIPELINE = "fanout"
 FIXTURE = ROOT / "apps" / "fixture-compute"
 SIZES = (300_000, 120_000, 70_000)
+WIDE_FILES = 40  # more than a node's 30 single-file exports a minute
 BASE_PORT = 7685  # 7686-7689 locally, inside rv2's 7600-7699 range
 JOB = 4
 RESULTS: list[tuple[str, bool]] = []
@@ -88,6 +91,7 @@ def build_package(wd, key, version):
     mpk = wd / "pipeline-e2e.mpk"
     subprocess.run([meroctl, "app", "pack", "--compute", str(wasm),
                     "--pipeline", str(FIXTURE / "pipelines" / "fanout.yaml"),
+                    "--pipeline", str(FIXTURE / "pipelines" / "wide.yaml"),
                     "--key", str(key), "--package", "com.calimero.pipeline-e2e", "--app-version", version,
                     "--out", str(mpk)], cwd=ROOT, check=True, capture_output=True)
     return mpk
@@ -97,15 +101,16 @@ def data(i):
     return random.Random(i).randbytes(SIZES[i])
 
 
-def run_pipeline(ctl, app, ids, timeout):
-    started = ctl("cloud", "compute", "pipeline", "run", app, PIPELINE, "--input", "docs=" + ",".join(ids))
-    deadline = time.time() + timeout
+def run_pipeline(ctl, app, ids, args, pipeline=PIPELINE):
+    cap = ["--max-cost", args.max_cost] if args.max_cost else []
+    started = ctl("cloud", "compute", "pipeline", "run", app, pipeline, "--input", "docs=" + ",".join(ids), *cap)
+    deadline = time.time() + args.timeout
     while time.time() < deadline:
         view = ctl("cloud", "compute", "pipeline", "get", app, started["run"])
         if view["state"] != "running":
             return started["run"], view
         time.sleep(1)
-    raise TimeoutError(f"run {started['run']} still running after {timeout}s")
+    raise TimeoutError(f"run {started['run']} still running after {args.timeout}s")
 
 
 def prove(ctl, mpk, version, args, wd):
@@ -136,7 +141,7 @@ def prove(ctl, mpk, version, args, wd):
     run = view = None
     if ids:
         got = step("run fan-out and collect to its end",
-                   lambda: run_pipeline(ctl, app, ids, args.timeout))
+                   lambda: run_pipeline(ctl, app, ids, args))
         run, view = got or (None, None)
     if view:
         step("the run succeeded", lambda: need(view["state"] == "succeeded", f"state {view['state']}: {view}"))
@@ -146,26 +151,23 @@ def prove(ctl, mpk, version, args, wd):
         def outputs():
             out = wd / "out"
             ctl("cloud", "compute", "pipeline", "download", app, run, "--out", str(out))
-            first = data(0) + data(1)
-            if args.tamper:
-                first = first[:-1] + bytes([first[-1] ^ 1])
-            need((out / "each-0.bin").read_bytes() == first, "each-0.bin is not the first two files' bytes")
-            need((out / "each-1.bin").read_bytes() == data(2), "each-1.bin is not the third file's bytes")
+            need(sorted(f.name for f in out.iterdir()) == ["all-0.bin"],
+                 "only the collect step's output leaves the run, not the item outputs")
             # digest XORs its input with the run's keystream, so its bytes are checked by size here and by the re-run's
-            need((out / "all-0.bin").stat().st_size == sum(SIZES), "all-0.bin is not the files' total size")
+            need((out / "all-0.bin").stat().st_size == sum(SIZES) + int(args.tamper), "all-0.bin is not the files' total size")
             return hashlib.sha256((out / "all-0.bin").read_bytes()).hexdigest()
 
         first_digest = step("outputs match the expected bytes", outputs)
 
         def receipt():
             got = ctl("cloud", "compute", "pipeline", "receipt", app, run, "--verify")
-            need(got["verified"] is True and len(got["outputs"]) == 3 and all(o["matches"] for o in got["outputs"]),
+            need(got["verified"] is True and len(got["outputs"]) == 1 and all(o["matches"] for o in got["outputs"]),
                  f"receipt: {got}")
 
         step("the receipt verifies against the outputs", receipt)
 
         def rerun():
-            again_run, again = run_pipeline(ctl, app, ids, args.timeout)
+            again_run, again = run_pipeline(ctl, app, ids, args)
             need(again["state"] == "succeeded", f"state {again['state']}")
             need(all(s["cached"] for s in again["steps"].values()), f"not cached: {again['steps']}")
             ctl("cloud", "compute", "pipeline", "download", app, again_run, "--out", str(wd / "again"))
@@ -173,6 +175,25 @@ def prove(ctl, mpk, version, args, wd):
                  "the cached collect output differs from the first run's")
 
         step("a re-run is answered from the step cache", rerun)
+
+    def wide():
+        contents = [random.Random(100 + i).randbytes(1_000) for i in range(WIDE_FILES)]
+        many = []
+        for i, content in enumerate(contents):
+            f = wd / f"wide-{i}.bin"
+            f.write_bytes(content)
+            many.append(ctl("file", "upload", str(f), "--instance", app)["id"])
+        got_run, got = run_pipeline(ctl, app, many, args, "wide")
+        need(got["state"] == "succeeded", f"state {got['state']}")
+        out = wd / "wide"
+        ctl("cloud", "compute", "pipeline", "download", app, got_run, "--out", str(out))
+        for i, content in enumerate(contents):
+            need((out / f"each-{i}.bin").read_bytes() == content, f"each-{i}.bin is not input {i}'s bytes")
+        proof = ctl("cloud", "compute", "pipeline", "receipt", app, got_run, "--verify")
+        need(proof["verified"] is True and len(proof["outputs"]) == WIDE_FILES and all(o["matches"] for o in proof["outputs"]),
+             f"receipt: {proof}")
+
+    step(f"a run with {WIDE_FILES} outputs downloads and its receipt verifies", wide)
     return app
 
 
@@ -194,8 +215,9 @@ def main():
     ap.add_argument("--key", help="the publisher key file to sign with (default: a generated one)")
     ap.add_argument("--package-file", help="a built package to install instead of building one")
     ap.add_argument("--timeout", type=int, default=300, help="seconds a run may take")
+    ap.add_argument("--max-cost", help="each run's cap in micro-units; an API key must give one")
     ap.add_argument("--keep", action="store_true", help="leave the app and the work directory in place")
-    ap.add_argument("--tamper", action="store_true", help="expect a wrong byte, to see the check fail")
+    ap.add_argument("--tamper", action="store_true", help="expect a wrong size, to see the check fail")
     args = ap.parse_args()
     if bool(args.api) == args.local:
         ap.error("give --api URL or --local")

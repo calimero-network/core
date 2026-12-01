@@ -30,6 +30,7 @@ pub mod action;
 pub mod blobs;
 mod pipelines;
 mod proofs;
+pub mod run_keys;
 mod runs;
 pub mod search;
 mod step_cache;
@@ -54,9 +55,10 @@ use crate::types::{AppId, Audience, Caller, EventRecord};
 
 pub use pipelines::{
     run_id, CostCap, FanOut, PipelineCancelEntry, PipelineRun, PipelineStartEntry, PipelineState,
-    StepDecisionEntry, StepRun, StepState, StepStatus, StepVerdict, COST_CAP,
-    FINISHED_PIPELINE_RUNS_KEPT, INPUT_NOT_HELD, KEY_TAKEN, MAX_ACTIVE_PIPELINE_RUNS,
-    MAX_STEP_RESULTS_BYTES, MAX_STEP_RESULT_BYTES, MAX_STEP_RUNS, NO_ROOM, TOO_MANY_PIPELINE_RUNS,
+    Retention, StepDecisionEntry, StepRun, StepState, StepStatus, StepVerdict, COST_CAP,
+    DEFAULT_RESULT_DAYS, FINISHED_PIPELINE_RUNS_KEPT, INPUT_NOT_HELD, INPUT_RETRY_WINDOW_MS,
+    KEY_TAKEN, MAX_ACTIVE_PIPELINE_RUNS, MAX_STEP_RESULTS_BYTES, MAX_STEP_RESULT_BYTES,
+    MAX_STEP_RUNS, NO_ROOM, RESULT_DAYS_RANGE, SWEEP_EVERY_MS, TOO_MANY_PIPELINE_RUNS,
 };
 pub use runs::{
     Attempt, AttemptEntry, ComputeStart, FailedReason, Final, FinalEntry, FinalOutcome,
@@ -194,6 +196,9 @@ pub struct FileMark {
     pub wrapped_key: Bytes,
     /// Hex SHA-256 of each segment of the ciphertext, in order; at least one.
     pub segments: Vec<String>,
+    /// The run key the data key is wrapped under instead of the app's file key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 impl FileMark {
@@ -225,6 +230,7 @@ impl FileMark {
             sha256: Bytes(vec![n + 1; 32]),
             wrapped_key: Bytes(vec![2; 60]),
             segments: vec![hex::encode([n; 32])],
+            scope: None,
         }
     }
 }
@@ -522,6 +528,7 @@ impl From<host::NewFile> for FileMark {
             sha256: Bytes(file.sha256),
             wrapped_key: Bytes(file.wrapped_key),
             segments: file.segments.iter().map(|s| hex::encode(s.hash)).collect(),
+            scope: None,
         }
     }
 }
@@ -727,6 +734,15 @@ pub enum ComponentCmd {
     /// they leave the queue.
     #[serde(rename = "componentBlobsCollected")]
     BlobsCollected { ids: Vec<String> },
+    /// The leader's timer: releases what the
+    /// [file retention rules](https://calimero-network.github.io/core/protocol/compute-actions/#file-retention)
+    /// say is due at `ts_ms`, so an app nothing else writes to still expires its files.
+    #[serde(rename = "componentSweep")]
+    Sweep { ts_ms: u64 },
+    /// An app manager set how many days a pipeline run's final outputs are held after it ends
+    /// (`PUT /apps/{app}/pipeline-settings`); the next sweep releases by it.
+    #[serde(rename = "componentResultDays")]
+    ResultDays { days: u32 },
     /// The leader assigned a run to a job node. Applies to an active run whatever else was
     /// logged since (see [`AttemptEntry`]).
     #[serde(rename = "computeAttempt")]
@@ -920,6 +936,10 @@ const fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+const fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
 /// A component's host records, outside the keys the app sees, kept in the group's `Head`,
 /// so a snapshot carries them like every other row.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -992,6 +1012,12 @@ pub struct ComponentHead {
     /// Keys of the pipeline step cache, oldest first.
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub step_cache: VecDeque<String>,
+    /// The timestamp of the last applied `componentSweep`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub last_sweep_ms: u64,
+    /// Days a pipeline run's final outputs are held after it ends; 0 is [`DEFAULT_RESULT_DAYS`].
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub result_days: u32,
     /// The app's usage book: the summed [`RunUsage`] of its applied `init`,
     /// calls and ticks, per UTC day of their entry timestamps ([`utc_day`]).
     /// Outside the app's keyspace; a snapshot carries it with the rest of the
@@ -1166,6 +1192,15 @@ impl AppMachine {
         serde_json::from_slice(&raw).ok()
     }
 
+    /// Days a pipeline run's final outputs are held after it ends.
+    #[must_use]
+    pub fn result_days(&self) -> u32 {
+        match self.state.component.head.result_days {
+            0 => DEFAULT_RESULT_DAYS,
+            days => days,
+        }
+    }
+
     /// The pending actions, by id.
     #[must_use]
     pub fn pending_actions(&self) -> Vec<ActionRecord> {
@@ -1280,6 +1315,9 @@ impl AppMachine {
         }
         if outcome.status == Status::Ok && !self.publishes_only_outputs(&outcome.published) {
             return host_answer(index, false, host::NOT_A_RUN_OUTPUT);
+        }
+        if outcome.status == Status::Ok && self.refers_to_keyed(&outcome.diff) {
+            return host_answer(index, false, run_keys::REFERS_TO_KEYED);
         }
         let mut touched = Vec::new();
         let c = &mut self.state.component;
@@ -1547,6 +1585,7 @@ impl AppMachine {
             Ok(
                 ComponentCmd::Blob { ts_ms, .. }
                 | ComponentCmd::File { ts_ms, .. }
+                | ComponentCmd::Sweep { ts_ms }
                 | ComponentCmd::XcallDone { ts_ms, .. }
                 | ComponentCmd::ActionEnd { ts_ms, .. },
             ) => Some(*ts_ms),
@@ -1556,6 +1595,7 @@ impl AppMachine {
                 | ComponentCmd::BlobRevoke { .. }
                 | ComponentCmd::SecretSet { .. }
                 | ComponentCmd::SecretClear { .. }
+                | ComponentCmd::ResultDays { .. }
                 | ComponentCmd::BlobsCollected { .. }
                 | ComponentCmd::ComputeAttempt(_)
                 | ComponentCmd::Barrier
@@ -1798,6 +1838,20 @@ impl AppMachine {
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
                 let done = c.head.xcall.done(tx, head, seq, dead.as_deref(), ts_ms);
                 host_answer(index, done, "not the outbox's head")
+            }
+            Ok(ComponentCmd::Sweep { ts_ms }) => {
+                let head = &mut self.state.component.head;
+                head.last_ts_ms = head.last_ts_ms.max(ts_ms);
+                head.last_sweep_ms = head.last_sweep_ms.max(ts_ms);
+                self.sweep_pipelines(tx, ts_ms);
+                host_answer(index, true, "")
+            }
+            Ok(ComponentCmd::ResultDays { days }) => {
+                let ok = RESULT_DAYS_RANGE.contains(&days);
+                if ok {
+                    self.state.component.head.result_days = days;
+                }
+                host_answer(index, ok, "days outside the range")
             }
             Ok(ComponentCmd::BlobsCollected { ids }) => {
                 let head = &mut self.state.component.head;
@@ -2071,8 +2125,19 @@ impl SysDirectory {
         })
     }
 
+    /// The app's organization, read from the shard that owns it (its tenant
+    /// group once the control plane is sharded), not from this (root) state: the
+    /// app record and its id are root's, but its members and teams live in the
+    /// tenant group, so the caller-standing host functions below must read them
+    /// there (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     fn with_org<R: Default>(&self, f: impl FnOnce(&crate::types::Org) -> R) -> R {
-        self.with(|s, a| s.orgs.get(&a.org).map(f).unwrap_or_default())
+        let Some(node) = self.node.upgrade() else {
+            return R::default();
+        };
+        let Some(org_id) = node.sys(|s| s.apps.get(&self.app_id).map(|a| a.org.clone())) else {
+            return R::default();
+        };
+        node.org_of(&org_id).as_ref().map(f).unwrap_or_default()
     }
 }
 
@@ -2110,11 +2175,10 @@ impl host::Directory for SysDirectory {
     /// app's org with the account's role in it. A component runs code the platform
     /// doesn't vet, so it never maps its callers' memberships in other tenants.
     fn orgs_of(&self, account: &str) -> Vec<(String, host::OrgRole)> {
-        self.with(|s, a| {
-            s.orgs
-                .get(&a.org)
-                .and_then(|o| o.role(account))
-                .map(|r| vec![(a.org.clone(), host_role(r))])
+        let org_id = self.with(|_, a| a.org.clone());
+        self.with_org(|o| {
+            o.role(account)
+                .map(|r| vec![(org_id.clone(), host_role(r))])
                 .unwrap_or_default()
         })
     }
@@ -2859,16 +2923,11 @@ mod tests {
 
     /// A stored value that is a `BlobRef` to the blob with id `id`.
     fn blob_ref(id: [u8; 32]) -> Vec<u8> {
-        let mut out = Vec::new();
-        ciborium::into_writer(
-            &ciborium::Value::Tag(
-                calimero_app_host::BLOB_REF_TAG,
-                Box::new(ciborium::Value::Bytes(id.to_vec())),
-            ),
-            &mut out,
-        )
-        .unwrap();
-        out
+        calimero_cbor::to_vec(&calimero_cbor::Value::Tag(
+            calimero_app_host::BLOB_REF_TAG,
+            Box::new(calimero_cbor::Value::Bytes(id.to_vec())),
+        ))
+        .unwrap()
     }
 
     /// A write of a `BlobRef` to file `n`.

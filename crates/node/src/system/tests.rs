@@ -415,6 +415,9 @@ fn manage_application_lets_a_member_upgrade_and_approve_outbound() {
         replace: false,
         actor: actor.into(),
         consent: serde_json::Value::Null,
+        standings: Vec::new(),
+        reads_version: None,
+        at_sign_in: None,
     };
     // An approval covers the whole organization, so a team-only grant
     // does not reach it.
@@ -511,6 +514,7 @@ fn check(g: &Governance) {
         approved: true,
         actor: "alice".into(),
         consent: serde_json::Value::Null,
+        standing: None,
     });
     assert_eq!(
         ops_release.is_ok(),
@@ -535,6 +539,9 @@ fn check(g: &Governance) {
         replace: false,
         actor: actor.into(),
         consent: serde_json::Value::Null,
+        standings: Vec::new(),
+        reads_version: None,
+        at_sign_in: None,
     };
     let ops_outbound = m
         .run_authorized(outbound(ReleaseScope::Cluster, ""))
@@ -728,7 +735,7 @@ fn a_private_release_is_used_only_in_the_organizations_it_was_installed_for() {
     .unwrap();
     let _prev = m.state.apps.insert("x".into(), app);
     let v = m.state.packages["p"].versions["1.0.0"].clone();
-    assert!(m.state.may_reach(&m.state.apps["x"], Some("carol")));
+    assert!(m.state.may_reach_self(&m.state.apps["x"], Some("carol")));
     assert!(m.state.reads_release("p", &v, "carol") && !m.state.sees_release(&v, "carol"));
     assert!(!m.state.reads_release("p", &v, OPERATOR));
 
@@ -1133,6 +1140,9 @@ fn an_outbound_approval_takes_the_newest_release_its_approver_reads() {
         replace: false,
         actor: "alice".into(),
         consent: Value::Null,
+        standings: Vec::new(),
+        reads_version: None,
+        at_sign_in: None,
     };
     let mut old = SystemMachine {
         state: m.state.clone(),
@@ -1308,6 +1318,7 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
             }))
             .unwrap(),
         ),
+        org: None,
         unit_offer: None,
         offers_only: false,
     }
@@ -1452,6 +1463,7 @@ fn a_release_whose_compute_component_an_app_still_uses_is_not_uninstalled() {
             }))
             .unwrap(),
         ),
+        org: None,
         unit_offer: None,
         offers_only: false,
     };
@@ -1523,6 +1535,7 @@ fn approve_with(actor: &str, version: &str, consent: serde_json::Value) -> Syste
         approved: true,
         actor: actor.into(),
         consent,
+        standing: None,
     }
 }
 
@@ -1595,6 +1608,7 @@ fn a_decision_applies_with_its_makers_consent_once() {
             approved: false,
             actor: "alice".into(),
             consent: w,
+            standing: None,
         })
         .unwrap();
     assert_eq!(
@@ -1730,6 +1744,7 @@ fn an_upgrade_run_covers_what_its_consent_covers_and_moves_each_app_once() {
             consent: c,
             by_release: false,
             owner_approves: false,
+            published: None,
         }
     };
     let upgrade = |app: &str, bundle: &str, version: &str| SystemCmd::UpgradeApp {
@@ -1827,6 +1842,7 @@ fn a_run_moves_an_app_only_to_a_release_its_owner_may_use() {
             consent: c,
             by_release: false,
             owner_approves: false,
+            published: None,
         })
         .unwrap();
     let release = m
@@ -1921,6 +1937,7 @@ fn a_publishers_run_covers_the_instances_that_run_its_package() {
                 consent: c,
                 by_release,
                 owner_approves: false,
+                published: None,
             })
             .unwrap();
         let mut apps = m.state.orgs["org"].upgrade_runs[run_id].apps.clone();
@@ -2247,6 +2264,37 @@ fn a_keys_statement_names_follow_up_arguments_by_a_salted_hash_only() {
     assert_ne!(hash(secret, b"salt-2"), signed.args_hash);
 }
 
+/// A pipeline key's consent states its pipelines, so the log takes none under a consent
+/// without them; and an upgrade key takes none.
+#[test]
+fn a_pipeline_keys_consent_states_its_pipelines() {
+    let plain: crate::types::ApiKeyRecord = serde_json::from_value(json!({
+        "keyId": "k1", "account": "alice", "label": "ci", "apps": ["app"], "expiresAt": 99,
+    }))
+    .unwrap();
+    let scoped = crate::types::ApiKeyRecord {
+        pipelines: Some(vec!["ingest".into()]),
+        ..plain.clone()
+    };
+    let stated = super::api_key_args("h1", &scoped, &[]);
+    assert_eq!(stated["pipelines"], json!(["ingest"]));
+    assert_ne!(stated, super::api_key_args("h1", &plain, &[]));
+    let scope = crate::types::UpgradeScope {
+        app: "app".into(),
+        package: "p".into(),
+        signer: "s".into(),
+        proof_key: "k".into(),
+    };
+    let upgrade = crate::types::ApiKeyRecord {
+        apps: None,
+        ..scoped
+    };
+    assert_eq!(
+        SystemState::default().upgrade_key_fits(&upgrade, &scope, false),
+        Err("an upgrade key has no other scope")
+    );
+}
+
 /// A key without follow-ups states the bytes it did before they existed, so
 /// its consent verifies on every release.
 #[test]
@@ -2336,8 +2384,9 @@ fn a_sign_ins_refresh_token_needs_its_passkeys_assertion() {
         hash: hash.clone(),
         record: record.clone(),
         consent,
+        then: Vec::new(),
     };
-    let args = super::sign_in_args(&hash, &record);
+    let args = super::sign_in_args(&hash, &record, &[]);
     // Bob's passkey does not sign alice in, nor does a record naming bob's
     // passkey take alice's assertion.
     let c = consent(&mut bob, "session", "__sign_in", &args);
@@ -2350,6 +2399,7 @@ fn a_sign_ins_refresh_token_needs_its_passkeys_assertion() {
             hash: hash.clone(),
             record: bobs,
             consent: c,
+            then: Vec::new(),
         })
         .is_err());
     // An assertion over another token: refused.
@@ -2358,7 +2408,7 @@ fn a_sign_ins_refresh_token_needs_its_passkeys_assertion() {
         &mut alice,
         "session",
         "__sign_in",
-        &super::sign_in_args(&other_hash, &other),
+        &super::sign_in_args(&other_hash, &other, &[]),
     );
     assert!(m.run(create(c)).is_err());
     needs_consent(
@@ -2370,6 +2420,186 @@ fn a_sign_ins_refresh_token_needs_its_passkeys_assertion() {
         create,
     );
     assert_eq!(m.state.refresh[&hash].account, "alice");
+}
+
+const SIGN_IN_PREFIX: &str = "https://api.example.com/v1/"; // what package `p` declares
+
+/// `proven_cluster` with a package `p` whose release declares [`SIGN_IN_PREFIX`].
+fn cluster_with_outbound_package() -> (SystemMachine, Soft, Soft) {
+    let (mut m, alice, bob, _carol) = proven_cluster();
+    let _prev = m.state.packages.insert(
+        "p".into(),
+        serde_json::from_value(json!({
+            "name": "p", "signerId": "did:key:zP", "owner": "alice",
+            "versions": { "1.0.0": {
+                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "source": "upload",
+                "services": { "": "b1" }, "outbound": [SIGN_IN_PREFIX],
+                "installedBy": "alice", "installedAt": 0
+            } }
+        }))
+        .unwrap(),
+    );
+    (m, alice, bob)
+}
+
+/// A sign-in by `pk` for `account` whose passkey also approves `then`: its refresh token's
+/// command, and the consent the follow-ups reuse.
+fn sign_in_with(
+    pk: &mut Soft,
+    account: &str,
+    then: &[crate::types::SignInFollowUp],
+) -> (SystemCmd, Value) {
+    let (_token, hash, record) = refresh_token(account, &pk.credential_id(), "s1");
+    let args = super::sign_in_args(&hash, &record, then);
+    let c = consent(pk, "session", "__sign_in", &args);
+    let cmd = SystemCmd::CreateRefresh {
+        hash,
+        record,
+        consent: c.clone(),
+        then: then.to_vec(),
+    };
+    (cmd, c)
+}
+
+fn approve_at_sign_in(prefixes: &[&str]) -> crate::types::SignInFollowUp {
+    crate::types::SignInFollowUp::ApproveOutbound {
+        org: "org".into(),
+        new_org: None,
+        package: "p".into(),
+        prefixes: prefixes.iter().map(|p| (*p).to_owned()).collect(),
+        replace: false,
+    }
+}
+
+/// `SetOutboundApproval` of `prefixes` on `org` by `actor`, follow-up `at` of a sign-in.
+fn outbound_at_sign_in(prefixes: &[&str], actor: &str, consent: Value, at: usize) -> SystemCmd {
+    SystemCmd::SetOutboundApproval {
+        scope: ReleaseScope::Org { org: "org".into() },
+        package: "p".into(),
+        selection: calimero_primitives::outbound::OutboundSelection::Prefixes(
+            prefixes.iter().map(|p| (*p).to_owned()).collect(),
+        ),
+        replace: false,
+        actor: actor.into(),
+        consent,
+        standings: Vec::new(),
+        reads_version: None,
+        at_sign_in: Some(at),
+    }
+}
+
+/// One passkey assertion over a sign-in that states an outbound approval opens the session
+/// and approves exactly the prefixes it states, for the passkey's own account, once.
+#[test]
+fn one_sign_in_assertion_opens_the_session_and_approves_its_outbound_prefixes() {
+    let (mut m, mut alice, mut bob) = cluster_with_outbound_package();
+    let (sign_in, c) = sign_in_with(
+        &mut alice,
+        "alice",
+        &[approve_at_sign_in(&[SIGN_IN_PREFIX])],
+    );
+    let _ok = m.run(sign_in).unwrap();
+
+    let narrower = "https://api.example.com/v1/chat";
+    assert_eq!(
+        m.run(outbound_at_sign_in(&[narrower], "alice", c.clone(), 0)),
+        Err("the consent is for another change".into()),
+        "prefixes other than the signed ones"
+    );
+    assert_eq!(
+        m.run(outbound_at_sign_in(
+            &[SIGN_IN_PREFIX],
+            "alice",
+            c.clone(),
+            1
+        )),
+        Err("the consent is for another change".into()),
+        "a follow-up the sign-in did not state"
+    );
+    let (_, bobs) = sign_in_with(&mut bob, "bob", &[approve_at_sign_in(&[SIGN_IN_PREFIX])]);
+    assert!(
+        m.run(outbound_at_sign_in(&[SIGN_IN_PREFIX], "alice", bobs, 0))
+            .is_err(),
+        "another account's passkey"
+    );
+
+    let got = m
+        .run(outbound_at_sign_in(
+            &[SIGN_IN_PREFIX],
+            "alice",
+            c.clone(),
+            0,
+        ))
+        .unwrap();
+    assert_eq!(got["approval"]["prefixes"], json!([SIGN_IN_PREFIX]));
+    assert_eq!(
+        m.run(outbound_at_sign_in(&[SIGN_IN_PREFIX], "alice", c, 0)),
+        Err("that consent was used already".into()),
+        "the same assertion approves once"
+    );
+}
+
+/// A sign-in approves nothing it does not state, and its consent counts only as a
+/// sign-in's follow-up: a plain sign-in approves no prefix, a follow-up's command states
+/// which, and a sign-in logged without the `then` it signed opens no session.
+#[test]
+fn a_sign_in_consent_approves_only_the_follow_ups_it_states() {
+    let (mut m, mut alice, _bob) = cluster_with_outbound_package();
+    let (plain, c) = sign_in_with(&mut alice, "alice", &[]);
+    let _ok = m.run(plain).unwrap();
+    assert_eq!(
+        m.run(outbound_at_sign_in(&[SIGN_IN_PREFIX], "alice", c, 0)),
+        Err("the consent is for another change".into()),
+        "a sign-in with no then"
+    );
+
+    let (signed, c) = sign_in_with(
+        &mut alice,
+        "alice",
+        &[approve_at_sign_in(&[SIGN_IN_PREFIX])],
+    );
+    let mut not_at_sign_in = outbound_at_sign_in(&[SIGN_IN_PREFIX], "alice", c, 0);
+    if let SystemCmd::SetOutboundApproval { at_sign_in, .. } = &mut not_at_sign_in {
+        *at_sign_in = None;
+    }
+    assert_eq!(
+        m.run(not_at_sign_in),
+        Err("the consent is for another change".into()),
+        "a sign-in consent logged as the approval's own"
+    );
+    let SystemCmd::CreateRefresh {
+        hash,
+        record,
+        consent,
+        ..
+    } = signed
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        m.run(SystemCmd::CreateRefresh {
+            hash,
+            record,
+            consent,
+            then: Vec::new(),
+        }),
+        Err("the consent is for another change".into()),
+        "a session logged without the then its passkey signed"
+    );
+}
+
+/// A sign-in follow-up gives no authority the route would not: a member without
+/// organization-wide MANAGE_APPLICATION signs it and is refused where it applies.
+#[test]
+fn a_sign_in_follow_up_needs_manage_application_as_the_route_does() {
+    let (mut m, _alice, mut bob) = cluster_with_outbound_package();
+    let (sign_in, c) = sign_in_with(&mut bob, "bob", &[approve_at_sign_in(&[SIGN_IN_PREFIX])]);
+    let _ok = m.run(sign_in).unwrap();
+    assert_eq!(
+        m.run(outbound_at_sign_in(&[SIGN_IN_PREFIX], "bob", c, 0)),
+        Err("approving outbound hosts needs MANAGE_APPLICATION in the organization".into())
+    );
+    assert!(m.state.orgs["org"].outbound_approvals.is_empty());
 }
 
 /// Every sign-in's proof stayed in `used_proofs` for good, so
@@ -2388,12 +2618,13 @@ fn sign_in_proofs_are_forgotten_once_their_session_expires() {
             &mut alice,
             "session",
             "__sign_in",
-            &super::sign_in_args(&hash, &record),
+            &super::sign_in_args(&hash, &record, &[]),
         );
         let cmd = SystemCmd::CreateRefresh {
             hash,
             record,
             consent: c,
+            then: Vec::new(),
         };
         let used = super::authorize(&m.state, &cmd).unwrap().unwrap();
         let _ok = m.run(cmd.clone()).unwrap();
@@ -2494,6 +2725,7 @@ fn a_reused_holder_bound_token_revokes_only_with_its_holders_proof() {
         hash: hash.clone(),
         now,
         holder_proof,
+        session: None,
     };
     for (why, proof) in [
         ("no proof", None),
@@ -2515,6 +2747,7 @@ fn a_reused_holder_bound_token_revokes_only_with_its_holders_proof() {
             hash: plain_hash,
             now,
             holder_proof: None,
+            session: None,
         })
         .unwrap();
     assert!(m.state.revoked_sessions.contains("s-plain"));
@@ -2530,13 +2763,14 @@ fn a_refresh_token_is_exchanged_with_its_own_key() {
         &mut alice,
         "session",
         "__sign_in",
-        &super::sign_in_args(&hash, &record),
+        &super::sign_in_args(&hash, &record, &[]),
     );
     let _ok = m
         .run(SystemCmd::CreateRefresh {
             hash: hash.clone(),
             record: record.clone(),
             consent: c,
+            then: Vec::new(),
         })
         .unwrap();
     let (next, next_hash, next_record) = refresh_token("alice", &alice.credential_id(), "s1");
@@ -2729,13 +2963,14 @@ fn passkey_and_session_times_come_from_their_entries() {
             &mut alice,
             "session",
             "__sign_in",
-            &super::sign_in_args(&hash, &record),
+            &super::sign_in_args(&hash, &record, &[]),
         );
         let _ok = m
             .run(SystemCmd::CreateRefresh {
                 hash: hash.clone(),
                 record,
                 consent: c,
+                then: Vec::new(),
             })
             .unwrap();
         (token, hash)
@@ -2817,7 +3052,9 @@ fn passkey_and_session_times_come_from_their_entries() {
             last_sign_in_at: Some(70),
         }
     );
-    assert_eq!(m.state.refresh[&dave_hash].opened_at, 70);
+    // The session lives in its session group, where the node puts it, opened
+    // at the entry's time (`api::auth`).
+    assert!(!m.state.refresh.contains_key(&dave_hash));
 }
 
 /// An account and a refresh record as an earlier release wrote them read
@@ -2882,13 +3119,14 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
                 alice,
                 "session",
                 "__sign_in",
-                &super::sign_in_args(&hash, &record),
+                &super::sign_in_args(&hash, &record, &[]),
             );
             let _ok = m
                 .run(SystemCmd::CreateRefresh {
                     hash,
                     record,
                     consent: c,
+                    then: Vec::new(),
                 })
                 .unwrap();
         };
@@ -2958,6 +3196,7 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
             approved: false,
             actor: "alice".into(),
             consent: untimed,
+            standing: None,
         })
         .unwrap();
     assert_eq!(
@@ -3064,7 +3303,11 @@ fn an_account_is_created_by_its_own_passkey() {
     let real = consent(&mut dave, "account:dave", "__create_account", &args);
     let _ok = m.run(create(Some(grant.clone()), real)).unwrap();
     assert!(m.state.accounts.contains_key("dave"));
-    assert_eq!(m.state.refresh[&grant.hash].account, "dave");
+    // The session lives in its session group, where the node puts it.
+    assert!(
+        !m.state.refresh.contains_key(&grant.hash),
+        "root keeps no copy"
+    );
 }
 
 /// An API key is revoked only with its account's passkey consent over
@@ -3305,6 +3548,7 @@ fn a_create_apps_refusals_keep_their_wording_and_code() {
         }
         SystemCmd::CreateApp {
             app: Box::new(serde_json::from_value(app).unwrap()),
+            org: None,
             unit_offer,
             offers_only: false,
         }
@@ -3399,6 +3643,7 @@ fn an_org_commands_refusals_keep_their_wording_and_code() {
                 role: OrgRole::Member,
                 actor: "bob".into(),
                 consent: Value::Null,
+                member: None,
             },
             "only admins manage members",
         ),
@@ -3748,9 +3993,9 @@ fn an_account_has_one_personal_organization_outside_its_quota() {
         }))
         .unwrap()
     };
-    assert!(m.state.may_reach(&shared(&mine), Some("carol")));
-    assert!(!m.state.may_reach(&shared(&mine), Some("bob")));
-    assert!(!m.state.may_reach(&shared("team"), Some("carol")));
+    assert!(m.state.may_reach_self(&shared(&mine), Some("carol")));
+    assert!(!m.state.may_reach_self(&shared(&mine), Some("bob")));
+    assert!(!m.state.may_reach_self(&shared("team"), Some("carol")));
 
     // An app there handed to someone outside it goes to their personal
     // organization, `team` access becoming the organization's.
@@ -3765,6 +4010,7 @@ fn an_account_has_one_personal_organization_outside_its_quota() {
         consent: Value::Null,
         owner_in_org: true,
         owner_in_team: true,
+        org: None,
     };
     let _ok = m.run_unproven(transfer("bob")).unwrap();
     let gift = &m.state.apps["gift"];
@@ -3872,6 +4118,7 @@ fn once_organizations_are_ordinary_a_personal_one_is_like_any_other() {
         consent: Value::Null,
         owner_in_org: true,
         owner_in_team: true,
+        org: None,
     };
     assert_eq!(
         m.run_unproven(transfer),
@@ -3884,8 +4131,8 @@ fn once_organizations_are_ordinary_a_personal_one_is_like_any_other() {
     );
 
     // Its listed accounts still reach it without being members.
-    assert!(m.state.may_reach(&m.state.apps["gift"], Some("carol")));
-    assert!(!m.state.may_reach(&m.state.apps["gift"], Some("bob")));
+    assert!(m.state.may_reach_self(&m.state.apps["gift"], Some("carol")));
+    assert!(!m.state.may_reach_self(&m.state.apps["gift"], Some("bob")));
 }
 
 /// Guests (`Feature::Guests`): an account named on an instance (an `account` grant)
@@ -3934,8 +4181,9 @@ fn a_guest_reaches_one_instance_while_its_release_and_its_organization_allow() {
     ] {
         let _prev = m.state.apps.insert(a.app_id.clone(), a);
     }
-    let reaches =
-        |m: &SystemMachine, id: &str, who: &str| m.state.may_reach(&m.state.apps[id], Some(who));
+    let reaches = |m: &SystemMachine, id: &str, who: &str| {
+        m.state.may_reach_self(&m.state.apps[id], Some(who))
+    };
 
     // Before the version, a listed outsider reaches nothing, as before.
     assert!(!reaches(&m, "open", "carol"));
@@ -3949,7 +4197,7 @@ fn a_guest_reaches_one_instance_while_its_release_and_its_organization_allow() {
     assert!(m.state.guests_on());
     // The release allows guests: carol reaches it and its unit's member, not the rest.
     assert!(reaches(&m, "open", "carol"));
-    assert!(m.state.is_guest(&m.state.apps["open"], "carol"));
+    assert!(m.state.is_guest_self(&m.state.apps["open"], "carol"));
     assert!(
         reaches(&m, "member", "carol"),
         "a unit's member, by its instance's list"
@@ -3959,7 +4207,7 @@ fn a_guest_reaches_one_instance_while_its_release_and_its_organization_allow() {
         "a release that says nothing forbids them"
     );
     assert!(!reaches(&m, "wide", "carol"));
-    assert!(!m.state.manages_grants(&m.state.apps["open"], "carol"));
+    assert!(!m.state.manages_grants_self(&m.state.apps["open"], "carol"));
 
     // The organization's switch: its owner, with a passkey, once; a member is refused.
     let settings = |allow: bool, actor: &str, consent: Value| SystemCmd::SetOrgSettings {
@@ -4191,8 +4439,8 @@ fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
     let forms = &m.state.apps["forms"];
     assert_eq!(forms.access.link(&key).unwrap().created_by, "alice");
     assert_eq!(forms.access.grants()[0], crate::types::Grant::Org);
-    assert!(m.state.may_reach(forms, Some("bob")));
-    assert!(!m.state.may_reach(forms, None));
+    assert!(m.state.may_reach_self(forms, Some("bob")));
+    assert!(!m.state.may_reach_self(forms, None));
     // Setting the grants keeps the link as it is; a link it does not hold is never made
     // that way.
     let set = |access: Value| SystemCmd::SetAccess {
@@ -4201,6 +4449,7 @@ fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
         actor: "alice".into(),
         owner_in_org: true,
         owner_in_team: true,
+        org: None,
     };
     let _ok = m.run_unproven(set(json!([]))).unwrap();
     assert!(m.state.apps["forms"].access.link(&key).is_some());
@@ -4379,6 +4628,7 @@ fn an_instances_access_is_a_list_of_grants() {
         actor: "alice".into(),
         owner_in_org: true,
         owner_in_team: true,
+        org: None,
     };
     let partners = json!({ "channel": "partners" });
     let x = set(
@@ -4389,8 +4639,9 @@ fn an_instances_access_is_a_list_of_grants() {
     );
     assert_eq!(x.features(), [Feature::AccessGrants]);
     let _ok = m.run_unproven(x).unwrap();
-    let reaches =
-        |m: &SystemMachine, id: &str, who: Option<&str>| m.state.may_reach(&m.state.apps[id], who);
+    let reaches = |m: &SystemMachine, id: &str, who: Option<&str>| {
+        m.state.may_reach_self(&m.state.apps[id], who)
+    };
     // The team, a named member outside it, a guest; not another outsider, nor anyone signed
     // out, nor the owner outside the team (an owner is judged by the teams, as on `team`).
     for (who, want) in [
@@ -4404,7 +4655,7 @@ fn an_instances_access_is_a_list_of_grants() {
         assert_eq!(reaches(&m, "x", who), want, "{who:?}");
     }
     let xa = &m.state.apps["x"];
-    assert!(m.state.is_guest(xa, "carol") && !m.state.is_guest(xa, "dan"));
+    assert!(m.state.is_guest_self(xa, "carol") && !m.state.is_guest_self(xa, "dan"));
     assert_eq!(xa.access.scope_of("carol"), Some(&partners));
     assert_eq!(xa.access.the_team().map(String::as_str), Some("t"));
     // Anyone: every signed-in account, a member or not, never a caller without one.
@@ -4464,6 +4715,7 @@ fn an_instances_access_is_a_list_of_grants() {
             actor: "alice".into(),
             owner_in_org: true,
             owner_in_team: true,
+            org: None,
         })
         .unwrap();
     for token in ["inv_a", "inv_b"] {
@@ -4643,8 +4895,9 @@ fn a_team_deleted_keeping_its_instances_leaves_them_their_other_grants() {
     let out = m.run(delete("u", true, real)).unwrap();
     assert_eq!(out["keptApps"], json!(["e", "g", "m"]));
     assert_eq!(out["apps"], json!([]));
-    let reaches =
-        |m: &SystemMachine, id: &str, who: &str| m.state.may_reach(&m.state.apps[id], Some(who));
+    let reaches = |m: &SystemMachine, id: &str, who: &str| {
+        m.state.may_reach_self(&m.state.apps[id], Some(who))
+    };
     assert!(!m.state.orgs["org"].teams.contains_key("u"));
     assert_eq!(m.state.apps["g"].access, grants(json!([guest])));
     assert!(reaches(&m, "g", "erin"), "the guest keeps their way in");
@@ -4706,6 +4959,7 @@ fn memberships_need_the_actors_passkey() {
             role: OrgRole::Admin,
             actor: "alice".into(),
             consent,
+            member: None,
         },
     );
     assert_eq!(m.state.orgs["org"].members["bob"], OrgRole::Admin);
@@ -4829,6 +5083,8 @@ fn invites_are_redeemed_with_the_tokens_key() {
         signature,
         free_when_unchanged: true,
         clamp_grants: false,
+        org: None,
+        redeemer: None,
     };
     assert!(m.run(redeem(String::new())).is_err(), "no signature");
     let forged = crate::proof::sign_invite_redeem("inv_guess", "carol", 10);
@@ -4866,6 +5122,8 @@ fn redemption(token: &str, account: &str, now: u64) -> SystemCmd {
         signature: crate::proof::sign_invite_redeem(token, account, now),
         free_when_unchanged: true,
         clamp_grants: true,
+        org: None,
+        redeemer: None,
     }
 }
 
@@ -5005,7 +5263,7 @@ fn a_team_removal_takes_the_rows_below_it() {
         .unwrap();
     let o = &m.state.orgs["org"];
     assert!(!o.in_team("bob", "t") && !o.in_team("bob", "c"));
-    assert!(!m.state.may_reach(&m.state.apps["inapp"], Some("bob")));
+    assert!(!m.state.may_reach_self(&m.state.apps["inapp"], Some("bob")));
 }
 
 /// Deleting a team that holds apps needs the deleter's passkey over
@@ -5265,22 +5523,25 @@ fn an_org_app_is_reached_only_by_current_members() {
     }))
     .unwrap();
     let s = &m.state;
-    assert!(s.may_reach(&listed, Some("alice")) && s.may_reach(&listed, Some("bob")));
+    assert!(s.may_reach_self(&listed, Some("alice")) && s.may_reach_self(&listed, Some("bob")));
     assert!(
-        !s.may_reach(&listed, Some("carol")),
+        !s.may_reach_self(&listed, Some("carol")),
         "listed, never a member"
     );
     let _gone = m.state.orgs.get_mut("org").unwrap().members.remove("bob");
     let s = &m.state;
-    assert!(!s.may_reach(&listed, Some("bob")), "listed owner, removed");
-    assert!(!s.receives(&listed, &Audience::All, Some("alice"), Some("bob")));
-    assert!(s.receives(&listed, &Audience::All, Some("bob"), Some("alice")));
+    assert!(
+        !s.may_reach_self(&listed, Some("bob")),
+        "listed owner, removed"
+    );
+    assert!(!s.receives_self(&listed, &Audience::All, Some("alice"), Some("bob")));
+    assert!(s.receives_self(&listed, &Audience::All, Some("bob"), Some("alice")));
     // In its owner's personal organization, the list alone decides.
     let personal = AppRecord {
         org: p("bob"),
         ..listed
     };
-    assert!(m.state.may_reach(&personal, Some("carol")));
+    assert!(m.state.may_reach_self(&personal, Some("carol")));
 }
 
 /// An instance only named people reach (a DM, a private channel) of a package with an
@@ -5309,13 +5570,19 @@ fn an_accounts_instance_is_reached_only_through_its_app_team() {
     let m = fresh();
     let chat = m.state.apps["dm"].clone();
     let s = &m.state;
-    assert!(s.may_reach(&chat, Some("alice")) && s.may_reach(&chat, Some("bob")));
-    assert!(!s.may_reach(&chat, Some("carol")), "the owner, out of Chat");
-    assert!(!s.may_reach(&chat, Some("dave")), "listed, out of Chat");
-    assert!(!s.receives(&chat, &Audience::All, Some("bob"), Some("dave")));
+    assert!(s.may_reach_self(&chat, Some("alice")) && s.may_reach_self(&chat, Some("bob")));
+    assert!(
+        !s.may_reach_self(&chat, Some("carol")),
+        "the owner, out of Chat"
+    );
+    assert!(
+        !s.may_reach_self(&chat, Some("dave")),
+        "listed, out of Chat"
+    );
+    assert!(!s.receives_self(&chat, &Audience::All, Some("bob"), Some("dave")));
     // No app team for its package: the list alone, as before.
     let raw = dm("raw", "b1");
-    assert!(s.may_reach(&raw, Some("carol")) && s.may_reach(&raw, Some("dave")));
+    assert!(s.may_reach_self(&raw, Some("carol")) && s.may_reach_self(&raw, Some("dave")));
 
     // Moving the DM onto Chat's team gives rows to who reaches it: Alice and Bob.
     let scope = SystemCmd::ScopeApps {
@@ -5691,8 +5958,12 @@ fn a_new_app_team_gives_its_all_apps_members_a_row() {
         let t = &s.orgs["org"].teams[&team];
         assert_eq!(t.join, TeamJoin::Invite);
         assert_eq!(t.members.contains_key("dave"), flag, "{flag}");
-        assert_eq!(s.may_reach(&s.apps["notes"], Some("dave")), flag, "{flag}");
-        assert!(!s.may_reach(&s.apps["notes"], Some("carol")));
+        assert_eq!(
+            s.may_reach_self(&s.apps["notes"], Some("dave")),
+            flag,
+            "{flag}"
+        );
+        assert!(!s.may_reach_self(&s.apps["notes"], Some("carol")));
     }
     // Chat's team was there already: closing it again adds nobody.
     let mut m = fresh();
@@ -6138,6 +6409,7 @@ fn set_access(app: &str, actor: &str) -> SystemCmd {
         actor: actor.into(),
         owner_in_org: true,
         owner_in_team: true,
+        org: None,
     }
 }
 
@@ -6148,6 +6420,7 @@ fn set_app_metadata(app: &str, actor: &str) -> SystemCmd {
         actor: actor.into(),
         owner_in_org: true,
         owner_in_team: true,
+        org: None,
     }
 }
 
@@ -6169,6 +6442,7 @@ fn transfer_app(pk: &mut Soft, app: &str, actor: &str, to: &str) -> SystemCmd {
         consent: consent(pk, app, "__transfer", &json!({ "to": to })),
         owner_in_org: true,
         owner_in_team: true,
+        org: None,
     }
 }
 
@@ -6247,6 +6521,10 @@ fn move_app(app: &str, to: &str, actor: &str, bring: bool, consent: Value) -> Sy
         all_apps_rows: true,
         accounts_in_app_team: true,
         org_quotas: true,
+        app: None,
+        source: None,
+        accounts: Vec::new(),
+        payer: None,
     }
 }
 
@@ -6325,7 +6603,7 @@ fn a_moved_app_takes_its_payer_access_and_people_to_the_target() {
     assert_eq!(o.role("bob"), Some(OrgRole::Member));
     assert_eq!(o.role("carol"), Some(OrgRole::Guest));
     for who in ["alice", "bob", "carol"] {
-        assert!(s.may_reach(app, Some(who)), "{who}");
+        assert!(s.may_reach_self(app, Some(who)), "{who}");
     }
     assert_eq!((s.file_bytes("org"), s.file_bytes("new")), (0, 100));
     assert_eq!(s.compute["oa"]["r"].payer, "new");
@@ -6365,8 +6643,8 @@ fn an_app_moves_without_its_people_only_to_where_its_owner_is() {
     assert_eq!(out["added"], json!([]), "{out}");
     let s = &m.state;
     assert_eq!(s.orgs["new"].role("carol"), None);
-    assert!(!s.may_reach(&s.apps["oa"], Some("carol")));
-    assert!(s.may_reach(&s.apps["oa"], Some("bob")));
+    assert!(!s.may_reach_self(&s.apps["oa"], Some("carol")));
+    assert!(s.may_reach_self(&s.apps["oa"], Some("bob")));
 
     // Into a target whose app teams are all closed, without its people:
     // the owner still reaches (and manages) it, with a row of their own.
@@ -6384,8 +6662,8 @@ fn an_app_moves_without_its_people_only_to_where_its_owner_is() {
         crate::types::TeamJoin::Invite
     );
     assert_eq!(s.orgs["new"].teams[&team].members.get("bob"), Some(&false));
-    assert!(s.may_reach(&s.apps["oa"], Some("bob")));
-    assert!(s.owner_acts(&s.apps["oa"], "bob"));
+    assert!(s.may_reach_self(&s.apps["oa"], Some("bob")));
+    assert!(s.owner_acts_self(&s.apps["oa"], "bob"));
 }
 
 /// Who moves: the app's manager where it is now, as an admin of the
@@ -6622,7 +6900,7 @@ fn a_moved_app_follows_the_targets_mode() {
         t.default_capabilities,
         Some(crate::types::caps::CREATE_CHILD_TEAM)
     );
-    assert!(m.state.may_reach(&m.state.apps["oa"], Some("bob")));
+    assert!(m.state.may_reach_self(&m.state.apps["oa"], Some("bob")));
 
     // A second instance goes onto the same team.
     let _prev = m.state.apps.insert("ob".into(), {
@@ -6651,7 +6929,7 @@ fn a_moved_app_follows_the_targets_mode() {
         .unwrap();
     assert_eq!(out["grants"], json!([{ "kind": "org" }]), "{out}");
     assert!(m.state.orgs["leg"].teams.is_empty());
-    assert!(m.state.may_reach(&m.state.apps["ob"], Some("bob")));
+    assert!(m.state.may_reach_self(&m.state.apps["ob"], Some("bob")));
 
     // One app team closed alone (another still open): the team made for
     // the moved app is open, as the other apps' are.
@@ -6719,9 +6997,9 @@ fn a_moved_dm_brings_its_people_into_the_targets_closed_app_team() {
     assert_eq!(team.members.get("bob"), Some(&false));
     assert_eq!(team.members.get("carol"), Some(&false));
     for who in ["bob", "carol"] {
-        assert!(s.may_reach(&s.apps["dm"], Some(who)), "{who}");
+        assert!(s.may_reach_self(&s.apps["dm"], Some(who)), "{who}");
     }
-    assert!(s.owner_acts(&s.apps["dm"], "bob"));
+    assert!(s.owner_acts_self(&s.apps["dm"], "bob"));
 
     // The same move as an earlier release logged it (no
     // `accounts_in_app_team`) gives no such rows, as that release did,
@@ -6753,7 +7031,7 @@ fn a_moved_dm_brings_its_people_into_the_targets_closed_app_team() {
         s.orgs["new"].teams["np"].members.keys().collect::<Vec<_>>(),
         ["alice"]
     );
-    assert!(!s.may_reach(&s.apps["dm"], Some("bob")));
+    assert!(!s.may_reach_self(&s.apps["dm"], Some("bob")));
 
     // An open app team in the target: its members reach the DM already,
     // and nothing is added.
@@ -6775,7 +7053,7 @@ fn a_moved_dm_brings_its_people_into_the_targets_closed_app_team() {
         .unwrap();
     let s = &m.state;
     assert_eq!(s.orgs["new"].teams["np"].members.len(), 1);
-    assert!(s.may_reach(&s.apps["dm"], Some("bob")));
+    assert!(s.may_reach_self(&s.apps["dm"], Some("bob")));
 }
 
 /// A personal app moves into an organization its owner administers,
@@ -6866,7 +7144,7 @@ fn a_move_entry_without_its_optional_fields_reads_as_a_plain_move() {
 #[test]
 fn an_org_apps_owner_manages_it_only_while_a_member() {
     let (mut m, _alice, mut bob) = org_app_of_bob();
-    assert!(m.state.owner_acts(&m.state.apps["oa"], "bob"));
+    assert!(m.state.owner_acts_self(&m.state.apps["oa"], "bob"));
     assert!(m.state.may_upgrade(&m.state.apps["oa"], "bob", false));
     let _ok = m.run(set_app_metadata("oa", "bob")).unwrap();
 
@@ -6881,8 +7159,8 @@ fn an_org_apps_owner_manages_it_only_while_a_member() {
             }
         }
         let app = &m.state.apps["oa"];
-        assert!(!m.state.owner_acts(app, "bob"), "{demoted:?}");
-        assert!(!m.state.manages_app(app, "bob"), "{demoted:?}");
+        assert!(!m.state.owner_acts_self(app, "bob"), "{demoted:?}");
+        assert!(!m.state.manages_app_self(app, "bob"), "{demoted:?}");
         assert!(!m.state.may_upgrade(app, "bob", false), "{demoted:?}");
         assert!(m.run(set_access("oa", "bob")).is_err(), "{demoted:?}");
         assert!(m.run(set_app_metadata("oa", "bob")).is_err(), "{demoted:?}");
@@ -6930,8 +7208,8 @@ fn an_apps_owner_reaches_and_manages_an_app_on_a_team_only_while_in_it() {
     set(&mut m, team(&["bob"], TeamJoin::Invite));
     m.state.apps.get_mut("oa").unwrap().access = Access::team("t".into());
     let app = m.state.apps["oa"].clone();
-    assert!(m.state.may_reach(&app, Some("bob")));
-    assert!(m.state.owner_acts(&app, "bob"));
+    assert!(m.state.may_reach_self(&app, Some("bob")));
+    assert!(m.state.owner_acts_self(&app, "bob"));
     let _ok = m.run(set_app_metadata("oa", "bob")).unwrap();
 
     // Kicked or left (no row), closed without them (no row, no longer
@@ -6941,9 +7219,9 @@ fn an_apps_owner_reaches_and_manages_an_app_on_a_team_only_while_in_it() {
     for out in [team(&[], TeamJoin::Invite), barred] {
         set(&mut m, out);
         let app = &m.state.apps["oa"];
-        assert!(!m.state.may_reach(app, Some("bob")));
-        assert!(!m.state.owner_acts(app, "bob"));
-        assert!(!m.state.manages_app(app, "bob"));
+        assert!(!m.state.may_reach_self(app, Some("bob")));
+        assert!(!m.state.owner_acts_self(app, "bob"));
+        assert!(!m.state.manages_app_self(app, "bob"));
         assert!(!m.state.may_upgrade(app, "bob", false));
         assert!(m.run(set_access("oa", "bob")).is_err());
         assert!(m.run(set_app_metadata("oa", "bob")).is_err());
@@ -6963,13 +7241,13 @@ fn an_apps_owner_reaches_and_manages_an_app_on_a_team_only_while_in_it() {
     let _ok = m.run(old(set_app_metadata("oa", "bob"))).unwrap();
     // Open to the organization again: Bob, a member, is in it.
     set(&mut m, team(&[], TeamJoin::Everyone));
-    assert!(m.state.may_reach(&m.state.apps["oa"], Some("bob")));
-    assert!(m.state.owner_acts(&m.state.apps["oa"], "bob"));
+    assert!(m.state.may_reach_self(&m.state.apps["oa"], Some("bob")));
+    assert!(m.state.owner_acts_self(&m.state.apps["oa"], "bob"));
     set(&mut m, team(&["carol"], TeamJoin::Invite));
     let _ok = m
         .run(transfer_app(&mut alice, "oa", "alice", "carol"))
         .unwrap();
-    assert!(m.state.owner_acts(&m.state.apps["oa"], "carol"));
+    assert!(m.state.owner_acts_self(&m.state.apps["oa"], "carol"));
 }
 
 /// The organization's admins clean up an app whose owner left: they
@@ -6994,7 +7272,7 @@ fn an_org_admin_transfers_or_deletes_an_app_whose_owner_left() {
         .run(transfer_app(&mut alice, "oa", "alice", "carol"))
         .unwrap();
     assert_eq!(m.state.apps["oa"].owner, "carol");
-    assert!(m.state.owner_acts(&m.state.apps["oa"], "carol"));
+    assert!(m.state.owner_acts_self(&m.state.apps["oa"], "carol"));
     let _ok = m.run(delete_app("ob", "alice")).unwrap();
     assert!(!m.state.apps.contains_key("ob"));
 }
@@ -7010,8 +7288,8 @@ fn a_member_owner_and_a_personal_owner_manage_their_apps() {
     assert_eq!(m.state.apps["oa"].owner, "carol");
 
     // `app` is alice's own, outside any organization.
-    assert!(m.state.owner_acts(&m.state.apps["app"], "alice"));
-    assert!(!m.state.manages_app(&m.state.apps["app"], "bob"));
+    assert!(m.state.owner_acts_self(&m.state.apps["app"], "alice"));
+    assert!(!m.state.manages_app_self(&m.state.apps["app"], "bob"));
     let _ok = m.run(set_access("app", "alice")).unwrap();
     let _ok = m.run(set_app_metadata("app", "alice")).unwrap();
     let _ok = m
@@ -7181,7 +7459,7 @@ fn finish_with(
             pk,
             "session",
             "__sign_in",
-            &super::sign_in_args(hash, record),
+            &super::sign_in_args(hash, record, &[]),
         ),
         revoke_api_keys: true,
     }
@@ -7362,13 +7640,14 @@ fn an_account_recovery_finishes_after_the_delay_with_the_new_passkey() {
         &mut alice,
         "session",
         "__sign_in",
-        &super::sign_in_args(&old_hash, &old),
+        &super::sign_in_args(&old_hash, &old, &[]),
     );
     let _ok = m
         .run(SystemCmd::CreateRefresh {
             hash: old_hash.clone(),
             record: old,
             consent: c,
+            then: Vec::new(),
         })
         .unwrap();
     let (code, key) = recovery_code();
@@ -7437,7 +7716,8 @@ fn an_account_recovery_finishes_after_the_delay_with_the_new_passkey() {
         "the old session ended"
     );
     assert!(m.state.revoked_sessions.contains("s1"));
-    assert_eq!(m.state.refresh[&hash].session, "s2", "the new session");
+    // The new session lives in its session group, where the node puts it.
+    assert!(!m.state.refresh.contains_key(&hash), "root keeps no copy");
     // Replay: nothing is pending any more.
     assert_eq!(m.run(finish).unwrap_err(), NO_ACCOUNT_RECOVERY_PENDING);
     // The new passkey signs in as any of the account's.
@@ -7446,13 +7726,14 @@ fn an_account_recovery_finishes_after_the_delay_with_the_new_passkey() {
         &mut device,
         "session",
         "__sign_in",
-        &super::sign_in_args(&h5, &r5),
+        &super::sign_in_args(&h5, &r5, &[]),
     );
     let _ok = m
         .run(SystemCmd::CreateRefresh {
             hash: h5,
             record: r5,
             consent: c,
+            then: Vec::new(),
         })
         .unwrap();
 }
@@ -7818,6 +8099,7 @@ fn approve(org: &str, version: &str, actor: &str) -> SystemCmd {
         approved: true,
         actor: actor.into(),
         consent: serde_json::Value::Null,
+        standing: None,
     }
 }
 
@@ -7916,6 +8198,7 @@ fn approving_releases_is_a_capability() {
         approved: true,
         actor: "erin".into(),
         consent: serde_json::Value::Null,
+        standing: None,
     };
     let _ok = m.run_unproven(own).unwrap();
     assert!(m.state.orgs[&p("erin")].approved_releases.contains("2.4.0"));
@@ -7969,6 +8252,7 @@ fn a_release_deadline_stops_new_work_until_the_release_is_approved() {
             }))
             .unwrap(),
         ),
+        org: None,
         unit_offer: None,
         offers_only: false,
     };
@@ -8117,7 +8401,7 @@ fn bind_on(
 /// (release 1.0.0 ships `b1`, `upgrades` as given), a raw bundle `raw`,
 /// and the customer's instances `inst` (of `p`) and `rawapp`.
 fn publishing(signer: &str, upgrades: &str) -> SystemMachine {
-    let mut m = SystemMachine::new("test".into());
+    let mut m = SystemMachine::every_shard("test");
     let _ok = m.run_unproven(genesis(all(Authority::Owner))).unwrap();
     for who in ["pam", "bob", "cora", "dan"] {
         let _ok = m.run_unproven(account(who)).unwrap();
@@ -8280,6 +8564,7 @@ fn a_publisher_approves_the_releases_of_every_instance_of_its_packages() {
             }))
             .unwrap(),
         ),
+        org: None,
         unit_offer: None,
         offers_only: false,
     };
@@ -8401,6 +8686,7 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
         label: "ci".into(),
         apps: None,
         methods: None,
+        pipelines: None,
         read_only: false,
         allow_confirm: false,
         expires_at,
@@ -8992,6 +9278,7 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
         label: "ci".into(),
         apps: None,
         methods: None,
+        pipelines: None,
         read_only: false,
         allow_confirm: false,
         expires_at: 100,
@@ -9104,6 +9391,7 @@ fn grant(deployer: super::Deployer, until: Option<u64>, actor: &str) -> SystemCm
         actor: actor.into(),
         proof: None,
         consent: None,
+        standings: Vec::new(),
     }
 }
 
@@ -9191,6 +9479,7 @@ fn on_a_granted_cluster_only_deployers_install() {
             actor: OPERATOR.into(),
             proof: None,
             consent: None,
+            standings: Vec::new(),
         })
         .unwrap();
     assert!(m.run_unproven(install_at("carol", "2.3.0", T)).is_err());
@@ -9271,6 +9560,7 @@ fn on_a_granted_cluster_an_instance_outside_every_deployment_is_a_deployers() {
             actor: OPERATOR.into(),
             proof: None,
             consent: None,
+            standings: Vec::new(),
         })
         .unwrap();
     assert_eq!(
@@ -9352,6 +9642,7 @@ fn on_a_granted_cluster_an_instance_outside_every_deployment_keeps_out_of_a_depl
             actor: OPERATOR.into(),
             proof: None,
             consent: None,
+            standings: Vec::new(),
         })
         .unwrap();
     assert_eq!(
@@ -9625,6 +9916,7 @@ fn undo(app: &str) -> SystemCmd {
         at: 20,
         consent: Value::Null,
         release_installed: true,
+        standing: None,
     }
 }
 
@@ -10494,6 +10786,7 @@ fn deployer_grants_carry_the_operators_signature_then_the_owners_passkey() {
         actor: OPERATOR.into(),
         proof: Some(proof),
         consent: None,
+        standings: Vec::new(),
     };
 
     // Before the owner is named, the operator grants, with its key.
@@ -10538,6 +10831,7 @@ fn deployer_grants_carry_the_operators_signature_then_the_owners_passkey() {
                     "__grant_deployer",
                     &args("bob"),
                 )),
+                standings: Vec::new(),
             },
         ),
     ] {
@@ -10558,6 +10852,7 @@ fn deployer_grants_carry_the_operators_signature_then_the_owners_passkey() {
                 &json!({ "deployer": { "account": "bob" } }),
             )),
             consent: None,
+            standings: Vec::new(),
         })
         .unwrap();
     assert_eq!(
@@ -10601,6 +10896,7 @@ fn deployer_grants_carry_the_operators_signature_then_the_owners_passkey() {
             actor: OPERATOR.into(),
             proof: Some(fresh_operator),
             consent: None,
+            standings: Vec::new(),
         })
         .is_err());
     let by_owner = |actor: &str, pk: &mut calimero_identity::testing::SoftAuthenticator| {
@@ -10611,6 +10907,7 @@ fn deployer_grants_carry_the_operators_signature_then_the_owners_passkey() {
             actor: actor.into(),
             proof: None,
             consent: Some(consent(pk, "cluster", "__grant_deployer", &args("bob"))),
+            standings: Vec::new(),
         }
     };
     assert!(m.run(by_owner("bob", &mut bob)).is_err(), "not the owner");
@@ -10641,6 +10938,7 @@ fn create_deployment(id: &str, owner: super::Deployer, actor: &str) -> SystemCmd
         at: 10,
         consent: serde_json::Value::Null,
         deployment_needs_recovery: false,
+        standings: Vec::new(),
     }
 }
 
@@ -10653,6 +10951,8 @@ fn offer_app(deployment: &str, app: &str, version: &str, actor: &str) -> SystemC
         actor: actor.into(),
         at: 10,
         consent: serde_json::Value::Null,
+        serving: Vec::new(),
+        standings: Vec::new(),
     }
 }
 
@@ -10662,6 +10962,7 @@ fn withdraw_app(deployment: &str, app: &str, actor: &str) -> SystemCmd {
         app: app.into(),
         actor: actor.into(),
         consent: serde_json::Value::Null,
+        standings: Vec::new(),
     }
 }
 
@@ -10670,6 +10971,7 @@ fn delete_deployment(deployment: &str, actor: &str) -> SystemCmd {
         deployment: deployment.into(),
         actor: actor.into(),
         consent: serde_json::Value::Null,
+        standings: Vec::new(),
     }
 }
 
@@ -10683,6 +10985,7 @@ fn instance(id: &str, owner: &str, bundle: &str, deployment: Option<&str>) -> Sy
             }))
             .unwrap(),
         ),
+        org: None,
         unit_offer: None,
         offers_only: false,
     }
@@ -10726,6 +11029,7 @@ fn deployments_are_their_managers_and_keep_what_they_offer() {
         at: 10,
         consent: serde_json::Value::Null,
         deployment_needs_recovery: false,
+        standings: Vec::new(),
     };
     assert!(m.run_unproven(bad_name).is_err());
     assert!(m
@@ -11059,6 +11363,7 @@ fn on_a_granted_cluster_deploying_needs_a_grant() {
             actor: OPERATOR.into(),
             proof: None,
             consent: None,
+            standings: Vec::new(),
         })
         .unwrap();
     assert_eq!(
@@ -11088,6 +11393,7 @@ fn deployment_changes_carry_their_managers_consent() {
             at: 10,
             consent,
             deployment_needs_recovery: false,
+            standings: Vec::new(),
         };
     assert!(m
         .run(create("d".into(), "alice", serde_json::Value::Null))
@@ -11117,6 +11423,8 @@ fn deployment_changes_carry_their_managers_consent() {
         actor: "alice".into(),
         at: 10,
         consent,
+        serving: Vec::new(),
+        standings: Vec::new(),
     };
     let for_1 = json!({ "app": "notes", "package": "p", "version": "1.0.0" });
     let c = consent(&mut alice, &subject, "__offer_app", &for_1);
@@ -11127,6 +11435,7 @@ fn deployment_changes_carry_their_managers_consent() {
         app: "notes".into(),
         actor: "alice".into(),
         consent,
+        standings: Vec::new(),
     };
     let c = consent(
         &mut alice,
@@ -11152,6 +11461,7 @@ fn deployment_changes_carry_their_managers_consent() {
         actor: "alice".into(),
         at: 10,
         consent,
+        standings: Vec::new(),
     };
     assert!(m.run(offer_to("bob", Value::Null)).is_err(), "no consent");
     let by_bob = consent(&mut bob, &subject, "__offer_deployment", &to_bob);
@@ -11169,6 +11479,7 @@ fn deployment_changes_carry_their_managers_consent() {
         actor: actor.into(),
         at: 11,
         consent,
+        standings: Vec::new(),
     };
     let the_offer = json!({ "to": { "account": "bob" }, "offeredAt": 10 });
     assert!(m.run(accept("bob", Value::Null)).is_err(), "no consent");
@@ -11182,6 +11493,7 @@ fn deployment_changes_carry_their_managers_consent() {
         deployment: id.clone(),
         actor: actor.into(),
         consent,
+        standings: Vec::new(),
     };
     let c = consent(
         &mut bob,
@@ -11196,6 +11508,7 @@ fn deployment_changes_carry_their_managers_consent() {
             actor: "bob".into(),
             at: 12,
             consent: c,
+            standings: Vec::new(),
         })
         .unwrap();
     assert!(m.run(cancel("alice", Value::Null)).is_err(), "no consent");
@@ -11213,6 +11526,7 @@ fn deployment_changes_carry_their_managers_consent() {
             deployment: id.clone(),
             actor: "bob".into(),
             consent: c,
+            standings: Vec::new(),
         })
         .unwrap();
     assert!(m.state.deployments.is_empty());
@@ -11273,6 +11587,7 @@ fn set_secret(deployment: &str, name: &str, value: &str, actor: &str) -> SystemC
         at: 20,
         consent: serde_json::Value::Null,
         used: false,
+        standings: Vec::new(),
     }
 }
 
@@ -11298,6 +11613,7 @@ fn set_used_secret(deployment: &str, name: &str, value: &str, actor: &str) -> Sy
         at,
         consent,
         used: true,
+        standings: Vec::new(),
     }
 }
 
@@ -11307,6 +11623,7 @@ fn clear_secret(deployment: &str, name: &str, actor: &str) -> SystemCmd {
         name: name.into(),
         actor: actor.into(),
         consent: serde_json::Value::Null,
+        standings: Vec::new(),
     }
 }
 
@@ -11506,6 +11823,7 @@ fn deployment_secrets_carry_their_managers_consent() {
             at: 20,
             consent,
             used: false,
+            standings: Vec::new(),
         };
     let fp = |v: &str| crate::component::SecretValue(v.into()).fingerprint();
     let args = json!({ "name": "API_KEY", "fingerprint": fp("real") });
@@ -11537,6 +11855,7 @@ fn deployment_secrets_carry_their_managers_consent() {
         name: "API_KEY".into(),
         actor: "alice".into(),
         consent,
+        standings: Vec::new(),
     };
     let c = consent(
         &mut alice,
@@ -11685,6 +12004,8 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
             actor: "alice".into(),
             at: 10,
             consent: Value::Null,
+            serving: Vec::new(),
+            standings: Vec::new(),
         })
         .unwrap();
     let d = m.state.deployments["a"].clone();
@@ -11786,6 +12107,8 @@ fn a_member_of_its_offers_signer_reads_the_deployments_secret() {
             actor: "alice".into(),
             at: 10,
             consent: Value::Null,
+            serving: Vec::new(),
+            standings: Vec::new(),
         },
         set_secret("a", "PI_KEY", "devs-key", "alice"),
     ] {
@@ -11842,6 +12165,8 @@ fn a_used_release_its_owner_may_not_use_declares_no_deployment_secret() {
             actor: "alice".into(),
             at: 10,
             consent: Value::Null,
+            serving: Vec::new(),
+            standings: Vec::new(),
         })
         .unwrap();
     // pi, another publisher's, becomes private to an organization alice is not in.
@@ -12114,6 +12439,7 @@ fn the_payer_totals_always_equal_the_sum_over_the_apps() {
             consent: serde_json::Value::Null,
             owner_in_org: true,
             owner_in_team: true,
+            org: None,
         })
         .unwrap();
     assert_totals_are_sums(&m.state);
@@ -12152,6 +12478,7 @@ fn a_personal_app_moves_only_to_an_owner_whose_quota_holds_its_files() {
         consent: serde_json::Value::Null,
         owner_in_org: true,
         owner_in_team: true,
+        org: None,
     };
     let refused = m.run_unproven(transfer.clone()).unwrap_err();
     assert!(refused.is_quota(), "{refused}");
@@ -14778,6 +15105,7 @@ fn an_update_policy_is_an_owners_or_admins_and_bounded() {
             policy,
             actor: actor.into(),
             consent,
+            standing: None,
         }
     };
     let strict = UpgradePolicy {
@@ -14879,6 +15207,7 @@ fn a_red_update_needs_a_second_approver_where_the_policy_asks() {
         actor: actor.into(),
         at,
         consent: Value::Null,
+        standing: None,
     };
     // Without the policy, one approval, and a first approval has nothing to wait for.
     assert_eq!(
@@ -14895,6 +15224,7 @@ fn a_red_update_needs_a_second_approver_where_the_policy_asks() {
             }),
             actor: "eve".into(),
             consent: Value::Null,
+            standing: None,
         })
         .unwrap();
     // A green update still needs one.
@@ -15019,6 +15349,7 @@ fn a_first_approval_of_a_release_its_approver_may_not_use_is_refused() {
             }),
             actor: "eve".into(),
             consent: Value::Null,
+            standing: None,
         })
         .unwrap();
     if let Some(v) = m
@@ -15039,6 +15370,7 @@ fn a_first_approval_of_a_release_its_approver_may_not_use_is_refused() {
         actor: "cora".into(),
         at: 5,
         consent: Value::Null,
+        standing: None,
     };
     let mut old = SystemMachine {
         state: m.state.clone(),
@@ -15168,6 +15500,7 @@ fn automatic(m: &mut SystemMachine, hold: u32) {
             }),
             actor: "eve".into(),
             consent: Value::Null,
+            standing: None,
         })
         .unwrap();
 }
@@ -15390,6 +15723,7 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
         at,
         consent: Value::Null,
         release_installed: false,
+        standing: None,
     };
     let within = hold_over + UNDO_WINDOW_SECS;
     assert_eq!(
@@ -15593,6 +15927,7 @@ fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
         at: 60,
         consent: Value::Null,
         release_installed,
+        standing: None,
     };
     assert_eq!(
         undo(true).features(),
@@ -15642,6 +15977,7 @@ fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
         at: 60,
         consent: Value::Null,
         release_installed,
+        standing: None,
     };
     let _ok = m.run_unproven(seeded(true)).unwrap();
     let _ok = m
@@ -15833,6 +16169,7 @@ fn an_unclassified_move_is_approved_first_as_red_naming_what_the_log_lacks() {
         actor: actor.into(),
         at,
         consent: Value::Null,
+        standing: None,
     };
     let mut m = classified();
     let _ok = m
@@ -15845,6 +16182,7 @@ fn an_unclassified_move_is_approved_first_as_red_naming_what_the_log_lacks() {
             }),
             actor: "eve".into(),
             consent: Value::Null,
+            standing: None,
         })
         .unwrap();
     let empty = std::collections::BTreeMap::new();
@@ -16162,6 +16500,7 @@ fn only_a_units_run_keeps_member_targets() {
             consent: c,
             by_release: false,
             owner_approves: false,
+            published: None,
         })
         .unwrap();
     let upgrade = |app: &str| {
@@ -16409,6 +16748,7 @@ fn offer_deployment(deployment: &str, to: super::Deployer, actor: &str, at: u64)
         actor: actor.into(),
         at,
         consent: serde_json::Value::Null,
+        standings: Vec::new(),
     }
 }
 
@@ -16427,6 +16767,7 @@ fn accept_deployment(
         actor: actor.into(),
         at,
         consent: serde_json::Value::Null,
+        standings: Vec::new(),
     }
 }
 
@@ -16435,6 +16776,7 @@ fn cancel_transfer(deployment: &str, actor: &str) -> SystemCmd {
         deployment: deployment.into(),
         actor: actor.into(),
         consent: serde_json::Value::Null,
+        standings: Vec::new(),
     }
 }
 
@@ -16469,6 +16811,7 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
         actor: super::OPERATOR.into(),
         proof: None,
         consent: None,
+        standings: Vec::new(),
     };
     for who in [dave(), org()] {
         let _ok = m.run_unproven(grant(who)).unwrap();
@@ -17153,7 +17496,7 @@ fn a_team_row_grants_only_what_its_maker_holds_on_a_team_they_see() {
         .unwrap();
     assert!(m.state.orgs["org"].in_team("bob", "t"));
     assert!(
-        m.state.manages_apps("org", "bob", Some("t")),
+        m.state.manages_apps_self("org", "bob", Some("t")),
         "the old rule"
     );
 
@@ -17173,7 +17516,7 @@ fn a_team_row_grants_only_what_its_maker_holds_on_a_team_they_see() {
         "no row in a restricted team either"
     );
     assert!(!m.state.orgs["org"].in_team("bob", "t"));
-    assert!(!m.state.manages_apps("org", "bob", Some("t")));
+    assert!(!m.state.manages_apps_self("org", "bob", Some("t")));
 
     // Once the owner puts him in `t` holding MANAGE_MEMBERS there, he still
     // grants no bit he lacks organization-wide: not to his own row, not
@@ -17212,7 +17555,7 @@ fn a_team_row_grants_only_what_its_maker_holds_on_a_team_they_see() {
         ),
         super::CANNOT_GRANT_UNHELD
     );
-    assert!(!m.state.manages_apps("org", "bob", Some("t")));
+    assert!(!m.state.manages_apps_self("org", "bob", Some("t")));
     assert!(!m.state.orgs["org"].in_team("carol", "t"));
     // What he holds he hands on, and an unknown bit is refused to anyone.
     let _ok = m
@@ -17236,7 +17579,7 @@ fn a_team_row_grants_only_what_its_maker_holds_on_a_team_they_see() {
     let _ok = m
         .run(team_caps(&mut alice, "t", "carol", escalate, "alice"))
         .unwrap();
-    assert!(m.state.manages_apps("org", "carol", Some("t")));
+    assert!(m.state.manages_apps_self("org", "carol", Some("t")));
 }
 
 /// `bob`'s invite of `org` under `token`: `role`, `teams`, five uses.
@@ -17353,7 +17696,7 @@ fn an_organizations_backup_key_is_set_by_its_owner_and_admins() {
             .unwrap()
             .capabilities
             .insert("bob".into(), caps::MANAGE_APPLICATION);
-        assert!(m.state.manages_apps("org", "bob", None));
+        assert!(m.state.manages_apps_self("org", "bob", None));
         assert!(!m.state.approves_upgrades("org", "bob"));
     };
 
@@ -17426,7 +17769,7 @@ fn an_instance_invite_gives_nothing_once_its_creator_no_longer_manages_the_insta
             .unwrap()
             .members
             .insert("bob".into(), OrgRole::Member);
-        assert!(!m.state.manages_grants(&m.state.apps["oa"], "bob"));
+        assert!(!m.state.manages_grants_self(&m.state.apps["oa"], "bob"));
         m
     };
     let redeem = |token: &str, who: &str| SystemCmd::RedeemAppInvite {
@@ -17610,6 +17953,7 @@ fn an_undo_or_restore_into_another_package_forgets_the_instances_origins() {
             at: 20,
             consent: Value::Null,
             release_installed: true,
+            standing: None,
         })
         .unwrap();
     assert_eq!(m.state.origins_of_app("a").count(), 0);
@@ -17719,4 +18063,186 @@ fn one_orgs_instances_fill_only_their_share_of_origins() {
         m.state.apps.get_mut(&format!("app{i}")).unwrap().org = "elsewhere".into();
     }
     let _ok = m.run_unproven(add_app_origin()).unwrap();
+}
+
+/// A tenant group's log is not root's, so it holds no cluster version or rule
+/// marks of its own: `SyncTenantMarks` brings it to root's, the version only
+/// rising and an index mark starting at the entry that sets it; root refuses it
+/// ([design note](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md)).
+#[test]
+fn a_tenant_takes_roots_marks_from_the_entry_that_syncs_them() {
+    let mut root = SystemMachine::default();
+    root.state.cluster_version = Some("1.0.0".to_owned());
+    root.state.current_rules_from = Some(40);
+    root.state.expires_proofs = true;
+    let mut tenant = SystemMachine::new(
+        String::new(),
+        super::shard::ShardId::Tenant("acme".to_owned()),
+    );
+    let sync = super::tenant_marks_lag("acme", &tenant.state, &root.state)
+        .expect("a fresh tenant lags root");
+    tenant.index = 7;
+    tenant.run(sync).unwrap();
+    assert_eq!(tenant.state.cluster_version.as_deref(), Some("1.0.0"));
+    assert_eq!(tenant.state.current_rules_from, Some(7));
+    assert!(tenant.state.holds_current_rules(7));
+    assert!(tenant.state.expires_proofs);
+    assert!(tenant.state.session_proofs_from.is_none());
+    assert!(super::tenant_marks_lag("acme", &tenant.state, &root.state).is_none());
+
+    // A lower version never lowers it, and root does not take the command.
+    tenant
+        .run(SystemCmd::SyncTenantMarks {
+            org: "acme".into(),
+            cluster_version: Some("0.9.0".into()),
+            current_rules: false,
+            session_proofs: false,
+            attributes_by_release: false,
+            expires_proofs: false,
+            session: None,
+        })
+        .unwrap();
+    assert_eq!(tenant.state.cluster_version.as_deref(), Some("1.0.0"));
+    let mut lagging = SystemMachine::default();
+    let e = lagging
+        .run(SystemCmd::SyncTenantMarks {
+            org: "acme".into(),
+            cluster_version: Some("1.0.0".into()),
+            current_rules: false,
+            session_proofs: false,
+            attributes_by_release: false,
+            expires_proofs: false,
+            session: None,
+        })
+        .unwrap_err();
+    assert!(e.to_string().contains("tenant group"), "{e}");
+    assert!(lagging.state.cluster_version.is_none());
+}
+
+/// On an organization's own tenant group a governance command is judged by the
+/// organization's record there, never by the standing it carries: that standing was read
+/// at propose, and the tenant's record is at least as new (an admin demoted meanwhile
+/// is a member). Root, which holds no authoritative record, judges by the standing.
+#[test]
+fn a_carried_standing_is_ignored_on_the_organizations_own_tenant() {
+    let org = |role: &str| -> crate::types::Org {
+        serde_json::from_value(json!({
+            "orgId": "acme",
+            "name": "Acme",
+            "members": { "alice": role },
+            "teams": {},
+        }))
+        .unwrap()
+    };
+    let carried = org("admin");
+    let mut tenant = SystemMachine::new(
+        String::new(),
+        super::shard::ShardId::Tenant("acme".to_owned()),
+    );
+    let _prev = tenant.state.orgs.insert("acme".into(), org("member"));
+    let judged = tenant.state.org_judged("acme", Some(&carried)).unwrap();
+    assert_eq!(judged.role("alice"), Some(OrgRole::Member));
+    // Restored from a checkpoint, it still knows whose tenant it is.
+    let data = calimero_log::Machine::snapshot(&tenant).unwrap();
+    calimero_log::Machine::restore(&mut tenant, &data).unwrap();
+    let judged = tenant.state.org_judged("acme", Some(&carried)).unwrap();
+    assert_eq!(judged.role("alice"), Some(OrgRole::Member));
+
+    let mut root = SystemMachine::root(String::new());
+    let _prev = root.state.orgs.insert("acme".into(), org("member"));
+    let judged = root.state.org_judged("acme", Some(&carried)).unwrap();
+    assert_eq!(judged.role("alice"), Some(OrgRole::Admin));
+}
+
+/// Each audience reaches who it names and nobody else, judged against the
+/// state at delivery: someone who leaves after the event was sent no longer
+/// receives it.
+#[test]
+fn each_audience_reaches_only_who_it_names() {
+    let (mut m, _alice, _bob, _carol) = proven_cluster();
+    {
+        let org = m.state.orgs.get_mut("org").unwrap();
+        let _prev = org.members.insert("carol".into(), OrgRole::Admin);
+        let _prev = org.members.insert("dave".into(), OrgRole::Member);
+        let _prev = org
+            .teams
+            .get_mut("t")
+            .unwrap()
+            .members
+            .insert("bob".into(), true);
+    }
+    let app: AppRecord = serde_json::from_value(json!({
+        "appId": "shared", "name": "shared", "group": 5, "bundle": "b1", "owner": "alice",
+        "org": "org", "grants": [{ "kind": "org" }], "replicas": [1, 2, 3], "createdAt": 0
+    }))
+    .unwrap();
+    let audience = |v: Value| -> Audience { serde_json::from_value(v).unwrap() };
+    let who = |m: &SystemMachine, a: &Audience| -> Vec<&'static str> {
+        ["alice", "bob", "carol", "dave", "eve"]
+            .into_iter()
+            .filter(|x| m.state.receives_self(&app, a, Some("bob"), Some(x)))
+            .collect()
+    };
+
+    let caller = audience(json!({ "kind": "caller" }));
+    let accounts = audience(json!({ "kind": "accounts", "accounts": ["carol", "eve"] }));
+    let team = audience(json!({ "kind": "team", "team": "t" }));
+    let members = audience(json!({ "kind": "orgMembers", "org": "org" }));
+    let admins = audience(json!({ "kind": "orgAdmins", "org": "org" }));
+    let other_org = audience(json!({ "kind": "orgMembers", "org": p("alice") }));
+
+    assert_eq!(who(&m, &caller), ["bob"]);
+    assert_eq!(
+        who(&m, &accounts),
+        ["carol"],
+        "eve is named but not in the org"
+    );
+    assert_eq!(who(&m, &team), ["bob"]);
+    assert_eq!(who(&m, &members), ["alice", "bob", "carol", "dave"]);
+    assert_eq!(who(&m, &admins), ["alice", "carol"]);
+    assert!(who(&m, &other_org).is_empty(), "an org the app is not in");
+    for a in [&caller, &accounts, &team, &members, &admins] {
+        assert!(
+            !m.state.receives_self(&app, a, Some("bob"), None),
+            "no account"
+        );
+    }
+
+    // Membership is read at delivery, not when the event was sent.
+    {
+        let org = m.state.orgs.get_mut("org").unwrap();
+        let _gone = org.members.remove("bob");
+        let _prev = org.members.insert("carol".into(), OrgRole::Member);
+    }
+    assert!(who(&m, &caller).is_empty(), "the caller left");
+    assert!(who(&m, &team).is_empty(), "a team member who left the org");
+    assert_eq!(who(&m, &members), ["alice", "carol", "dave"]);
+    assert_eq!(who(&m, &admins), ["alice"], "carol was demoted");
+    assert!(who(&m, &accounts).contains(&"carol"));
+}
+
+/// A root write that changes no registry (a sign-up without an invite) keeps
+/// root's registries epoch, so `Node::sync_tenant` scans no tenant's replica
+/// again for it; one that may change a registry (a node registered) takes a
+/// new one. Design: <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>.
+#[test]
+fn only_a_write_that_may_change_a_registry_moves_the_registries_epoch() {
+    let mut m = SystemMachine::default();
+    let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
+    let before = m.state.clone();
+    let epoch = m.registries_epoch();
+    let _ok = m.run_authorized(account("alice")).unwrap();
+    assert_eq!(m.registries_epoch(), epoch, "a sign-up moved the epoch");
+    // What it kept the epoch for: no registry a tenant replicates changed.
+    assert!(
+        super::tenant_sync::root_diff(&before, &m.state, "elsewhere", &Default::default(), true)
+            .is_empty(),
+        "a sign-up without an invite changed a registry"
+    );
+    register(&mut m, 7, "replica");
+    assert_ne!(
+        m.registries_epoch(),
+        epoch,
+        "a node registered kept the epoch"
+    );
 }

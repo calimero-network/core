@@ -52,6 +52,10 @@ that implements it. A module's own detail is in its `//!` doc. Read
   read-index round (`Node::app_read_round`, `ReadRounds::round`), never one begun before they arrived.
 - **Access is judged fresh.** A credentialed or gated request reads the system state at a read
   index (`Node::sys_fresh`), so a removal committed on another node holds at once.
+- **One request per leader.** A follower asks a leader about every group it leads in one
+  `internal/read-index` (`Node::leader_index`, `node/read_index.rs`), and a leader shares one
+  confirmation among the peers asking (`led_read_index`); each index is still from a round begun
+  after the request arrived. A peer that answers `404` is asked group by group.
 - **Entry format** (`component::ENTRY_FORMAT`). An entry starting `{"v":N,` is format `N`; no
   marker is format 1. An entry this release cannot decode stops the group on that replica
   (`StateTx::fail`), never a partial or skipped apply. A release that raises the format writes it
@@ -97,7 +101,12 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `Area`: `fleet`, `packages`, `apps`, `compute`, `accounts`, `recovery`, `approvals`,
   `deployments`, `sign_up`, `orgs`, `updates`), `system/cluster_version.rs`,
   `system/routing.rs` (derived indexes for Raft admission), `proof.rs`, `membership.rs`,
-  `placement.rs`.
+  `placement.rs`. `system/shard.rs` is the sharding routing layer — `ShardId`, `Scope`,
+  `SystemCmd::scope()`, `shard_for`, `flipped` and the tenant and session group id ranges:
+  the system group is a root group, one tenant group per organization and
+  `SESSION_SHARDS` session groups, all on the system voters; `system/tenant_sync.rs` keeps
+  a tenant's replica of root's records and root's mirror of each tenant
+  ([design note](../../docs/design/system-group-sharding.md)).
 - **App groups**: `app.rs` (`AppMachine`), `component.rs` (entries and apply),
   `component/` (`action`, `blobs`, `runs`, `pipelines`, `proofs`, `step_cache`, `search`,
   `xcall`), `idempotency.rs`.
