@@ -923,7 +923,7 @@ impl Node {
                 .get(package)
                 .and_then(|p| p.versions.get(&version))
                 .filter(|v| via.sees_with(s, v, actor, &extra))
-                .map(|v| (v.app_parts().clone(), v.compute.clone()))
+                .map(|v| (v.app_parts().clone(), v.app_compute()))
         };
         let (services, compute) = match self.sys(seen) {
             Some(s) => s,

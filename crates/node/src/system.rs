@@ -699,6 +699,17 @@ impl PackageVersion {
         self.compute.get("").filter(|_| !self.pipelines_only())
     }
 
+    /// The compute components an app of the release runs its own compute in, by service: none
+    /// for a release that ships only pipelines, whose recorded part is no component.
+    #[must_use]
+    pub fn app_compute(&self) -> BTreeMap<String, String> {
+        if self.pipelines_only() {
+            BTreeMap::new()
+        } else {
+            self.compute.clone()
+        }
+    }
+
     /// Every WASM the release records under `package`, with the part of the release it is:
     /// each service, then each service's compute component.
     fn parts<'a>(&'a self, package: &'a str) -> impl Iterator<Item = (&'a str, PackageRef)> {

@@ -357,7 +357,7 @@ impl Node {
                 Some(v) => record.versions.get(v).filter(|r| usable(r)),
                 None => record.latest_where(usable),
             }?;
-            Some((release.version.clone(), release.compute.get("").cloned()?))
+            Some((release.version.clone(), release.own_compute().cloned()?))
         })?;
         let methods = self.caps_of_component(&compute).await.ok()?;
         Some(Module {

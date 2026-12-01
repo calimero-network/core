@@ -105,7 +105,7 @@ pub(crate) async fn offered_bundle(
                     let r = s
                         .offered_release(o)
                         .filter(|r| s.offer_serves_with(d, r, &serve))?;
-                    Some((o.version.clone(), r.app_parts().clone(), r.compute.clone()))
+                    Some((o.version.clone(), r.app_parts().clone(), r.app_compute()))
                 })
                 .collect();
             releases.sort_by(|a, b| a.0.cmp(&b.0));
@@ -850,7 +850,7 @@ fn chosen_parts(node: &Node, r: &PackageRef) -> Result<(String, Option<String>),
     let (services, compute) = node
         .sys(|s| {
             let v = s.packages.get(&r.package)?.versions.get(&r.version)?;
-            Some((v.app_parts().clone(), v.compute.clone()))
+            Some((v.app_parts().clone(), v.app_compute()))
         })
         .ok_or_else(|| ApiError::not_found("no such package version"))?;
     let key = r.service.as_deref().unwrap_or_default();

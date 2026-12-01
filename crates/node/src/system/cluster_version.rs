@@ -348,6 +348,10 @@ pub enum Feature {
     /// (`calimero_bundle::BundleStream`): an earlier release refuses the unknown field, so it
     /// could not decode the entry.
     SecretStreams,
+    /// `InstallPackage` of a release that ships only pipelines (`PackageVersion::pipelines_only`):
+    /// an earlier release would hold it as a compute component it cannot load, so its apps
+    /// could neither be created nor start a run.
+    PipelinesOnly,
 }
 
 /// Every feature, oldest first.
@@ -427,6 +431,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::SiteGrants,
     Feature::FrontendConnect,
     Feature::SecretStreams,
+    Feature::PipelinesOnly,
 ];
 
 impl Feature {
@@ -509,6 +514,7 @@ impl Feature {
             Self::SiteGrants => "siteGrants",
             Self::FrontendConnect => "frontendConnect",
             Self::SecretStreams => "secretStreams",
+            Self::PipelinesOnly => "pipelinesOnly",
         }
     }
 
@@ -615,7 +621,8 @@ impl Feature {
             | Self::PasskeyScopes
             | Self::SiteGrants
             | Self::FrontendConnect
-            | Self::SecretStreams => "1.0.0-rc.40",
+            | Self::SecretStreams
+            | Self::PipelinesOnly => "1.0.0-rc.40",
         }
     }
 }
@@ -1167,6 +1174,9 @@ impl SystemCmd {
                 }
                 if release.secrets.values().any(|s| s.stream.is_some()) {
                     f.push(Feature::SecretStreams);
+                }
+                if release.pipelines_only() {
+                    f.push(Feature::PipelinesOnly);
                 }
                 f
             }
@@ -1740,6 +1750,10 @@ mod tests {
             Feature::FrontendConnect => {
                 install(json!({ "frontendConnect": ["https://models.example.com"] }))
             }
+            Feature::PipelinesOnly => install(json!({
+                "components": "computeOnly", "compute": { "": "h" },
+                "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
+            })),
             Feature::Pipelines => install(json!({
                 "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
             })),
@@ -2470,7 +2484,8 @@ mod tests {
                 Feature::PasskeyScopes,
                 Feature::SiteGrants,
                 Feature::FrontendConnect,
-                Feature::SecretStreams
+                Feature::SecretStreams,
+                Feature::PipelinesOnly
             ]
         );
         for &feature in &rc40 {
