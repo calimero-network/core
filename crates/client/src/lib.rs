@@ -569,6 +569,11 @@ impl Client {
         route::value(&self.apps().pipelines_prepare(app).await?)
     }
 
+    /// Releases a prepared run that has not started, which frees its place and shreds its key.
+    pub async fn discard_pipeline_run(&self, app: &str, run: &str) -> Result<Value> {
+        route::value(&self.apps().pipelines_discard(app, run).await?)
+    }
+
     /// One pipeline run: its state and each step's status, runs, outputs and reason.
     pub async fn pipeline_run(&self, app: &str, run: &str) -> Result<Value> {
         route::value(&self.apps().pipelines_get(app, run).await?)

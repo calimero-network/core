@@ -805,12 +805,34 @@ export interface paths {
         put?: never;
         /**
          * Prepare a pipeline run
-         * @description The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+         * @description The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once and an account at most four.
          *
          *     **Who:** signed in (a session or an API key).
          */
         post: operations["pipelines_prepare"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/apps/{app}/pipeline-runs/prepare/{run}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Release a prepared pipeline run
+         * @description The account that prepared the run, before it starts: its place is freed and its key shredded. An app holds a few prepared runs at once, an account fewer.
+         *
+         *     **Who:** signed in (a session or an API key).
+         */
+        delete: operations["pipelines_discard"];
         options?: never;
         head?: never;
         patch?: never;
@@ -10729,6 +10751,83 @@ export interface operations {
             };
         };
     };
+    pipelines_discard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+                run: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description `BAD_RUN` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     pipelines_get: {
         parameters: {
             query?: never;
@@ -11365,7 +11464,7 @@ export interface operations {
                     "application/json": components["schemas"]["PipelineStarted"];
                 };
             };
-            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_INPUTS`; `BAD_MAX_COST`; `BAD_PARAMS`; `MAX_COST_REQUIRED` */
+            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_INPUTS`; `BAD_MAX_COST`; `BAD_PARAMS`; `BAD_RUN`; `MAX_COST_REQUIRED` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11401,7 +11500,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CLUSTER_NOT_UPGRADED`; `IDEMPOTENCY_KEY_REUSED`; `NO_PRICE_TABLE` */
+            /** @description `CLUSTER_NOT_UPGRADED`; `FEATURE_NOT_ACTIVE`; `IDEMPOTENCY_KEY_REUSED`; `NO_PRICE_TABLE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11410,7 +11509,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `INPUT_EXPIRED` */
+            /** @description `INPUT_EXPIRED`; `NOT_PREPARED` */
             410: {
                 headers: {
                     [name: string]: unknown;

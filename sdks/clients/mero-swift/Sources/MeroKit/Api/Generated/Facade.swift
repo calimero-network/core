@@ -817,6 +817,19 @@ extension CalimeroClient {
             }
         }
 
+        /// Release a prepared pipeline run: `DELETE /apps/{app}/pipeline-runs/prepare/{run}` (`pipelines_discard`).
+        ///
+        /// The account that prepared the run, before it starts: its place is freed and its key shredded. An app holds a few prepared runs at once, an account fewer.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func pipelinesDiscard(app: Swift.String, run: Swift.String) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.PipelinesDiscard.Input(path: .init(app: app, run: run))
+            return try await client.perform { api in
+                try await api.pipelinesDiscard(input).ok.body.json
+            }
+        }
+
         /// Estimate a pipeline run: `POST /apps/{app}/pipelines/{name}/estimate` (`pipelines_estimate_run`).
         ///
         /// The owner and the organization's members. Runs, fuel and cost of a run of a pipeline the app's release registers, for `inputs` (file ids, only counted) or `counts`, not both; numbers as decimal strings.
@@ -858,7 +871,7 @@ extension CalimeroClient {
 
         /// Prepare a pipeline run: `POST /apps/{app}/pipeline-runs/prepare` (`pipelines_prepare`).
         ///
-        /// The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+        /// The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once and an account at most four.
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult

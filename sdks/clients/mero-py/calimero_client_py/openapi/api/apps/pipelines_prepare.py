@@ -90,7 +90,8 @@ def sync_detailed(
 
      The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file
     upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A
-    run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+    run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once and
+    an account at most four.
 
     **Who:** signed in (a session or an API key).
 
@@ -125,7 +126,8 @@ def sync(
 
      The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file
     upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A
-    run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+    run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once and
+    an account at most four.
 
     **Who:** signed in (a session or an API key).
 
@@ -155,7 +157,8 @@ async def asyncio_detailed(
 
      The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file
     upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A
-    run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+    run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once and
+    an account at most four.
 
     **Who:** signed in (a session or an API key).
 
@@ -188,7 +191,8 @@ async def asyncio(
 
      The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file
     upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A
-    run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+    run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once and
+    an account at most four.
 
     **Who:** signed in (a session or an API key).
 

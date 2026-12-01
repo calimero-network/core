@@ -657,6 +657,21 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Release a prepared pipeline run.
+    ///
+    /// `DELETE /apps/{app}/pipeline-runs/prepare/{run}` (`pipelines_discard`). Who: signed in (a session or an API key).
+    pub async fn pipelines_discard(self, app: &str, run: &str) -> Result<Map<String, Value>> {
+        let req = Request::new(
+            Method::DELETE,
+            format!(
+                "apps/{}/pipeline-runs/prepare/{}",
+                route::segment(app),
+                route::segment(run)
+            ),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Estimate a pipeline run.
     ///
     /// `POST /apps/{app}/pipelines/{name}/estimate` (`pipelines_estimate_run`). Who: signed in (a session or an API key).

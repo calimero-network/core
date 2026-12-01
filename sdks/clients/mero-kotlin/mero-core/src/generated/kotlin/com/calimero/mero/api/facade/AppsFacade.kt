@@ -1140,6 +1140,23 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.pipelinesCancel(app = app, run = run)
 
     /**
+     * Release a prepared pipeline run
+     *
+     * The account that prepared the run, before it starts: its place is freed and its key shredded. An app holds a few prepared runs at once, an account fewer.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `DELETE /apps/{app}/pipeline-runs/prepare/{run}` (`pipelines_discard`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun pipelinesDiscard(
+        app: kotlin.String,
+        run: kotlin.String,
+    ): kotlinx.serialization.json.JsonObject =
+        api(null, null, emptySet()).apps.pipelinesDiscard(app = app, run = run)
+
+    /**
      * Estimate a pipeline run
      *
      * The owner and the organization's members. Runs, fuel and cost of a run of a pipeline the app's release registers, for `inputs` (file ids, only counted) or `counts`, not both; numbers as decimal strings.
@@ -1196,7 +1213,7 @@ class AppsFacade internal constructor(
     /**
      * Prepare a pipeline run
      *
-     * The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+     * The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once and an account at most four.
      *
      * **Who:** signed in (a session or an API key).
      *

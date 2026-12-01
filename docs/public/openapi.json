@@ -5746,7 +5746,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Prepare a pipeline run",
-        "description": "The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.\n\n**Who:** signed in (a session or an API key).",
+        "description": "The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once and an account at most four.\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
             "session": []
@@ -5860,6 +5860,140 @@
             },
             "x-calimero-codes": [
               "TOO_MANY_PREPARED_RUNS"
+            ]
+          }
+        }
+      }
+    },
+    "/apps/{app}/pipeline-runs/prepare/{run}": {
+      "delete": {
+        "operationId": "pipelines_discard",
+        "tags": [
+          "Apps"
+        ],
+        "x-calimero-group": "apps",
+        "summary": "Release a prepared pipeline run",
+        "description": "The account that prepared the run, before it starts: its place is freed and its key shredded. An app holds a few prepared runs at once, an account fewer.\n\n**Who:** signed in (a session or an API key).",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "x-calimero-who": "signed in (a session or an API key)",
+        "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_RUN`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_RUN"
+            ]
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND"
+            ]
+          },
+          "409": {
+            "description": "`FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FEATURE_NOT_ACTIVE"
+            ],
+            "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
+          },
+          "421": {
+            "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "WRONG_NODE"
             ]
           }
         }
@@ -7023,7 +7157,7 @@
             }
           },
           "400": {
-            "description": "`BAD_IDEMPOTENCY_KEY`; `BAD_INPUTS`; `BAD_MAX_COST`; `BAD_PARAMS`; `MAX_COST_REQUIRED`",
+            "description": "`BAD_IDEMPOTENCY_KEY`; `BAD_INPUTS`; `BAD_MAX_COST`; `BAD_PARAMS`; `BAD_RUN`; `MAX_COST_REQUIRED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -7036,6 +7170,7 @@
               "BAD_INPUTS",
               "BAD_MAX_COST",
               "BAD_PARAMS",
+              "BAD_RUN",
               "MAX_COST_REQUIRED"
             ]
           },
@@ -7080,7 +7215,7 @@
             ]
           },
           "409": {
-            "description": "`CLUSTER_NOT_UPGRADED`; `IDEMPOTENCY_KEY_REUSED`; `NO_PRICE_TABLE`",
+            "description": "`CLUSTER_NOT_UPGRADED`; `FEATURE_NOT_ACTIVE`; `IDEMPOTENCY_KEY_REUSED`; `NO_PRICE_TABLE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7090,12 +7225,18 @@
             },
             "x-calimero-codes": [
               "CLUSTER_NOT_UPGRADED",
+              "FEATURE_NOT_ACTIVE",
               "IDEMPOTENCY_KEY_REUSED",
               "NO_PRICE_TABLE"
-            ]
+            ],
+            "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
           },
           "410": {
-            "description": "`INPUT_EXPIRED`",
+            "description": "`INPUT_EXPIRED`; `NOT_PREPARED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -7104,7 +7245,8 @@
               }
             },
             "x-calimero-codes": [
-              "INPUT_EXPIRED"
+              "INPUT_EXPIRED",
+              "NOT_PREPARED"
             ]
           },
           "421": {

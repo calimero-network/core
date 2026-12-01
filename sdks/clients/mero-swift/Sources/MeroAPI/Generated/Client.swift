@@ -3264,7 +3264,7 @@ public struct Client: APIProtocol {
     }
     /// Prepare a pipeline run
     ///
-    /// The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+    /// The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once and an account at most four.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -3307,6 +3307,73 @@ public struct Client: APIProtocol {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
                             Components.Schemas.PipelinePrepared.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Release a prepared pipeline run
+    ///
+    /// The account that prepared the run, before it starts: its place is freed and its key shredded. An app holds a few prepared runs at once, an account fewer.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `DELETE /apps/{app}/pipeline-runs/prepare/{run}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/prepare/{run}/delete(pipelines_discard)`.
+    public func pipelinesDiscard(_ input: Operations.PipelinesDiscard.Input) async throws -> Operations.PipelinesDiscard.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.PipelinesDiscard.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/apps/{}/pipeline-runs/prepare/{}",
+                    parameters: [
+                        input.path.app,
+                        input.path.run
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .delete
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.PipelinesDiscard.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            OpenAPIRuntime.OpenAPIObjectContainer.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)

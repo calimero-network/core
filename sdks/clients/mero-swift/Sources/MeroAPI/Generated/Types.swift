@@ -414,13 +414,22 @@ public protocol APIProtocol: Sendable {
     func pipelinesList(_ input: Operations.PipelinesList.Input) async throws -> Operations.PipelinesList.Output
     /// Prepare a pipeline run
     ///
-    /// The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+    /// The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once and an account at most four.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
     /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/prepare`.
     /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/prepare/post(pipelines_prepare)`.
     func pipelinesPrepare(_ input: Operations.PipelinesPrepare.Input) async throws -> Operations.PipelinesPrepare.Output
+    /// Release a prepared pipeline run
+    ///
+    /// The account that prepared the run, before it starts: its place is freed and its key shredded. An app holds a few prepared runs at once, an account fewer.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `DELETE /apps/{app}/pipeline-runs/prepare/{run}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/prepare/{run}/delete(pipelines_discard)`.
+    func pipelinesDiscard(_ input: Operations.PipelinesDiscard.Input) async throws -> Operations.PipelinesDiscard.Output
     /// One pipeline run
     ///
     /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
@@ -2606,7 +2615,7 @@ extension APIProtocol {
     }
     /// Prepare a pipeline run
     ///
-    /// The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+    /// The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once and an account at most four.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2617,6 +2626,23 @@ extension APIProtocol {
         headers: Operations.PipelinesPrepare.Input.Headers = .init()
     ) async throws -> Operations.PipelinesPrepare.Output {
         try await pipelinesPrepare(Operations.PipelinesPrepare.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Release a prepared pipeline run
+    ///
+    /// The account that prepared the run, before it starts: its place is freed and its key shredded. An app holds a few prepared runs at once, an account fewer.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `DELETE /apps/{app}/pipeline-runs/prepare/{run}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/prepare/{run}/delete(pipelines_discard)`.
+    public func pipelinesDiscard(
+        path: Operations.PipelinesDiscard.Input.Path,
+        headers: Operations.PipelinesDiscard.Input.Headers = .init()
+    ) async throws -> Operations.PipelinesDiscard.Output {
+        try await pipelinesDiscard(Operations.PipelinesDiscard.Input(
             path: path,
             headers: headers
         ))
@@ -28302,7 +28328,7 @@ public enum Operations {
     }
     /// Prepare a pipeline run
     ///
-    /// The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+    /// The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once and an account at most four.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -28389,6 +28415,145 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.PipelinesPrepare.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Release a prepared pipeline run
+    ///
+    /// The account that prepared the run, before it starts: its place is freed and its key shredded. An app holds a few prepared runs at once, an account fewer.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `DELETE /apps/{app}/pipeline-runs/prepare/{run}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/prepare/{run}/delete(pipelines_discard)`.
+    public enum PipelinesDiscard {
+        public static let id: Swift.String = "pipelines_discard"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/prepare/{run}/DELETE/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/prepare/{run}/DELETE/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/prepare/{run}/DELETE/path/run`.
+                public var run: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - run:
+                public init(
+                    app: Swift.String,
+                    run: Swift.String
+                ) {
+                    self.app = app
+                    self.run = run
+                }
+            }
+            public var path: Operations.PipelinesDiscard.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/prepare/{run}/DELETE/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PipelinesDiscard.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PipelinesDiscard.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PipelinesDiscard.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.PipelinesDiscard.Input.Path,
+                headers: Operations.PipelinesDiscard.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/prepare/{run}/DELETE/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/prepare/{run}/DELETE/responses/200/content/application\/json`.
+                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PipelinesDiscard.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PipelinesDiscard.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/prepare/{run}/delete(pipelines_discard)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PipelinesDiscard.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PipelinesDiscard.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):

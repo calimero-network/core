@@ -540,6 +540,7 @@ from .pipeline_settings import PipelineSettings
 from .pipeline_settings_set import PipelineSettingsSet
 from .pipeline_started import PipelineStarted
 from .pipeline_validation import PipelineValidation
+from .pipelines_discard_response_200 import PipelinesDiscardResponse200
 from .pipelines_estimate_run_body import PipelinesEstimateRunBody
 from .pipelines_estimate_run_body_counts import PipelinesEstimateRunBodyCounts
 from .pipelines_estimate_run_body_inputs import PipelinesEstimateRunBodyInputs
@@ -1280,6 +1281,7 @@ __all__ = (
     "PipelineRunViewParams",
     "PipelineRunViewState",
     "PipelineRunViewSteps",
+    "PipelinesDiscardResponse200",
     "PipelinesEstimateRunBody",
     "PipelinesEstimateRunBodyCounts",
     "PipelinesEstimateRunBodyInputs",

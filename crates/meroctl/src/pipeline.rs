@@ -58,6 +58,12 @@ pub enum PipelineCmd {
         /// The app instance (alias or id).
         app: String,
     },
+    /// Release a run reserved with `pipeline prepare` before it starts; prints `{}`.
+    Discard {
+        /// The app instance (alias or id).
+        app: String,
+        run: String,
+    },
     /// Start a run of the pipeline `name`; prints `{ run }`, or with `--wait` the ended run.
     Run {
         /// The app instance (alias or id).
@@ -417,6 +423,11 @@ pub async fn run(cmd: PipelineCmd, env: &Env) -> eyre::Result<Value> {
         PipelineCmd::Prepare { app } => {
             env.client
                 .prepare_pipeline_run(&env.app(&app).await?)
+                .await?
+        }
+        PipelineCmd::Discard { app, run } => {
+            env.client
+                .discard_pipeline_run(&env.app(&app).await?, &run)
                 .await?
         }
         PipelineCmd::Estimate {

@@ -4910,6 +4910,82 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
+     * DELETE /apps/{app}/pipeline-runs/prepare/{run}
+     * Release a prepared pipeline run
+     * The account that prepared the run, before it starts: its place is freed and its key shredded. An app holds a few prepared runs at once, an account fewer.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param run 
+     * @return kotlinx.serialization.json.JsonObject
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun pipelinesDiscard(app: kotlin.String, run: kotlin.String) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = pipelinesDiscardWithHttpInfo(app = app, run = run)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * DELETE /apps/{app}/pipeline-runs/prepare/{run}
+     * Release a prepared pipeline run
+     * The account that prepared the run, before it starts: its place is freed and its key shredded. An app holds a few prepared runs at once, an account fewer.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param run 
+     * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun pipelinesDiscardWithHttpInfo(app: kotlin.String, run: kotlin.String) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = pipelinesDiscardRequestConfig(app = app, run = run)
+
+        return@withContext request<Unit, kotlinx.serialization.json.JsonObject>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation pipelinesDiscard
+     *
+     * @param app 
+     * @param run 
+     * @return RequestConfig
+     */
+    fun pipelinesDiscardRequestConfig(app: kotlin.String, run: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.DELETE,
+            path = "/apps/{app}/pipeline-runs/prepare/{run}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"run"+"}", encodeURIComponent(run.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
      * POST /apps/{app}/pipelines/{name}/estimate
      * Estimate a pipeline run
      * The owner and the organization&#39;s members. Runs, fuel and cost of a run of a pipeline the app&#39;s release registers, for &#x60;inputs&#x60; (file ids, only counted) or &#x60;counts&#x60;, not both; numbers as decimal strings.  **Who:** signed in (a session or an API key).
@@ -5149,7 +5225,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/pipeline-runs/prepare
      * Prepare a pipeline run
-     * The owner and the organization&#39;s members. Reserves a run: upload its inputs with &#x60;run&#x60; on a file upload, sealed under the run&#39;s own key from the first byte, then start it with &#x60;run&#x60; on the start. A run not started in &#x60;expiresInSecs&#x60; is dropped and its key shredded; an app holds a few at once.  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members. Reserves a run: upload its inputs with &#x60;run&#x60; on a file upload, sealed under the run&#39;s own key from the first byte, then start it with &#x60;run&#x60; on the start. A run not started in &#x60;expiresInSecs&#x60; is dropped and its key shredded; an app holds a few at once and an account at most four.  **Who:** signed in (a session or an API key).
      * @param app 
      * @return PipelinePrepared
      * @throws IllegalStateException If the request is not correctly configured
@@ -5181,7 +5257,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/pipeline-runs/prepare
      * Prepare a pipeline run
-     * The owner and the organization&#39;s members. Reserves a run: upload its inputs with &#x60;run&#x60; on a file upload, sealed under the run&#39;s own key from the first byte, then start it with &#x60;run&#x60; on the start. A run not started in &#x60;expiresInSecs&#x60; is dropped and its key shredded; an app holds a few at once.  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members. Reserves a run: upload its inputs with &#x60;run&#x60; on a file upload, sealed under the run&#39;s own key from the first byte, then start it with &#x60;run&#x60; on the start. A run not started in &#x60;expiresInSecs&#x60; is dropped and its key shredded; an app holds a few at once and an account at most four.  **Who:** signed in (a session or an API key).
      * @param app 
      * @return ApiResponse<PipelinePrepared?>
      * @throws IllegalStateException If the request is not correctly configured

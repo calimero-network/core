@@ -107,6 +107,7 @@ from .openapi.api.apps import files_upload as _files_upload
 from .openapi.api.apps import intents as _intents
 from .openapi.api.apps import pipeline_receipt_receipt as _pipeline_receipt_receipt
 from .openapi.api.apps import pipelines_cancel as _pipelines_cancel
+from .openapi.api.apps import pipelines_discard as _pipelines_discard
 from .openapi.api.apps import pipelines_estimate_run as _pipelines_estimate_run
 from .openapi.api.apps import pipelines_get as _pipelines_get
 from .openapi.api.apps import pipelines_list as _pipelines_list
@@ -646,6 +647,12 @@ _APP_PIPELINE_SETTINGS_SET = Operation(
 _PIPELINES_CANCEL = Operation(
     _pipelines_cancel,
     "pipelines_cancel",
+    body="none",
+    answer="json",
+)
+_PIPELINES_DISCARD = Operation(
+    _pipelines_discard,
+    "pipelines_discard",
     body="none",
     answer="json",
 )
@@ -1691,6 +1698,29 @@ class Apps(Group):
             None,
         )
 
+    def pipelines_discard(self, *, app, run):
+        """Release a prepared pipeline run (`DELETE /apps/{app}/pipeline-runs/prepare/{run}`, `pipelines_discard`).
+
+        The account that prepared the run, before it starts: its place is freed and its key shredded. An app holds a few prepared runs at once, an account fewer.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+            run: path
+
+        Returns: PipelinesDiscardResponse200
+        """
+        return self._run(
+            _PIPELINES_DISCARD,
+            (
+                app,
+                run,
+            ),
+            {},
+            None,
+        )
+
     def pipelines_estimate_run(
         self, *, app, name, inputs=UNSET, counts=UNSET, params=UNSET
     ):
@@ -1760,7 +1790,7 @@ class Apps(Group):
     def pipelines_prepare(self, *, app):
         """Prepare a pipeline run (`POST /apps/{app}/pipeline-runs/prepare`, `pipelines_prepare`).
 
-        The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+        The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once and an account at most four.
 
         **Who:** signed in (a session or an API key).
 

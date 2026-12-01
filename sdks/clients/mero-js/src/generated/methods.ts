@@ -333,6 +333,14 @@ export function createRoutes(api: RouteClient) {
       pipelinesCancel: (args: operations['pipelines_cancel']['parameters']['path'], options?: MethodOptions): Promise<operations['pipelines_cancel']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/apps/{app}/pipeline-runs/{run}/cancel","pathParams":["app","run"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_cancel']['responses'][200]['content']['application/json']>,
       /**
+       * Release a prepared pipeline run.
+       *
+       * `DELETE /apps/{app}/pipeline-runs/prepare/{run}` (`pipelines_discard`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      pipelinesDiscard: (args: operations['pipelines_discard']['parameters']['path'], options?: MethodOptions): Promise<operations['pipelines_discard']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"DELETE","path":"/apps/{app}/pipeline-runs/prepare/{run}","pathParams":["app","run"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_discard']['responses'][200]['content']['application/json']>,
+      /**
        * Estimate a pipeline run.
        *
        * `POST /apps/{app}/pipelines/{name}/estimate` (`pipelines_estimate_run`). **Who:** signed in (a session or an API key).
