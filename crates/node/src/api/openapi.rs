@@ -3283,7 +3283,7 @@ fn operations() -> Vec<Op> {
             .operator()
             .errors(&[(400, "BAD_ADDRESS"), (400, "BAD_POOL"), (400, "POOL_FOR_JOB_NODES"), (409, "ADDRESS_TAKEN"), (400, "NODE_HOLDS_CLUSTER")]),
         delete("/ops/nodes/{id}", "ops_remove_node", Ops, "Remove a node")
-            .about("One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group has not yet followed the system voters (a reconcile after the last membership change): nothing is removed, and the same request succeeds once they have, within a reconcile.")
+            .about("One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group still votes on the node or is led by it: from cluster version `1.0.0-rc.41` (`placedSystemGroups`) the first such answer drains the node (on the same signature, unspent) and each group's leader moves its vote off it; below it, the wait is for the groups to follow the system voters. Nothing is removed meanwhile, and the same signed request succeeds once no group needs the node, within a reconcile or two.")
             .proof_body()
             .ok("#NodeRemoved")
             .operator()

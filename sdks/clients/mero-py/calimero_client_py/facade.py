@@ -4679,7 +4679,7 @@ class Ops(Group):
     def remove_node(self, *, id, operator_proof=None):
         """Remove a node (`DELETE /ops/nodes/{id}`, `ops_remove_node`).
 
-        One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group has not yet followed the system voters (a reconcile after the last membership change): nothing is removed, and the same request succeeds once they have, within a reconcile.
+        One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group still votes on the node or is led by it: from cluster version `1.0.0-rc.41` (`placedSystemGroups`) the first such answer drains the node (on the same signature, unspent) and each group's leader moves its vote off it; below it, the wait is for the groups to follow the system voters. Nothing is removed meanwhile, and the same signed request succeeds once no group needs the node, within a reconcile or two.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
