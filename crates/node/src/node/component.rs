@@ -343,6 +343,7 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::ComputeAttempt(_)
         | ComponentCmd::PipelineStart(_)
         | ComponentCmd::PipelinePrepare(_)
+        | ComponentCmd::PipelineDiscard(_)
         | ComponentCmd::PipelineStep(_)
         | ComponentCmd::PipelineCancel(_)
         | ComponentCmd::Blob { .. }

@@ -1222,6 +1222,7 @@ impl Node {
                 key.to_vec()
             }),
             prepared,
+            uploader: None,
             inputs,
         })
     }

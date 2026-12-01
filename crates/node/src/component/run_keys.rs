@@ -26,6 +26,10 @@ use crate::types::Caller;
 pub const RUN_KEY_BYTES: usize = 32;
 /// Prepared runs an app holds at once.
 pub const MAX_PREPARED_RUNS: usize = 16;
+/// Prepared runs one uploader holds at once.
+pub const MAX_PREPARED_PER_UPLOADER: usize = 4;
+/// Why a start naming a prepared run is refused: it is not this caller's, or it started or expired.
+pub const NOT_PREPARED: &str = "the run is not prepared by this caller";
 /// How long a prepared run waits for its start: half the hour an upload nothing refers to is held,
 /// so a run that expires has its key shredded while its uploads still exist, as lost files.
 pub const PREPARED_RUN_TTL_MS: u64 = super::blobs::BLOB_IDLE_MS / 2;
@@ -120,6 +124,15 @@ fn caller_names(caller: &Caller) -> Vec<String> {
         .collect()
 }
 
+/// The release of a prepared run before its start, by the account that prepared it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardEntry {
+    pub id: String,
+    pub uploader: String,
+    pub ts_ms: u64,
+}
+
 /// What a pipeline run's start brings: its own key, and the inputs the leader wrapped under it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,6 +142,10 @@ pub struct RunKeyGrant {
     /// The start takes a prepared run's key instead of making one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prepared: bool,
+    /// The name the starting caller's uploads are recorded under, which a prepared run's start is
+    /// held to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploader: Option<String>,
     /// File id to the file's data key wrapped under `key`; a file moves only if nothing but
     /// pipeline runs refer to it ([`super::blobs::BlobTable::rescope`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -310,6 +327,16 @@ impl AppMachine {
             },
         );
         host_answer(index, true, "")
+    }
+
+    /// `pipelineDiscard`: release the prepared run `entry.id` before its time.
+    pub(super) fn apply_pipeline_discard(
+        &mut self,
+        _tx: &mut StateTx<'_>,
+        index: u64,
+        _entry: &DiscardEntry,
+    ) -> Applied {
+        host_answer(index, false, NOT_YOUR_PREPARED_RUN)
     }
 
     /// Shreds the key of every prepared run whose time came at `now_ms`.

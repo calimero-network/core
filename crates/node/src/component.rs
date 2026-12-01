@@ -756,6 +756,9 @@ pub enum ComponentCmd {
     /// A run reserved ahead, with the key its uploads are sealed under. The node's own command.
     #[serde(rename = "pipelinePrepare")]
     PipelinePrepare(Box<run_keys::PrepareEntry>),
+    /// A prepared run released before it started, by its preparer.
+    #[serde(rename = "pipelineDiscard")]
+    PipelineDiscard(Box<run_keys::DiscardEntry>),
     /// The leader's decision for one pending step of a pipeline run; the first one wins.
     #[serde(rename = "pipelineStep")]
     PipelineStep(Box<StepDecisionEntry>),
@@ -1587,6 +1590,7 @@ impl AppMachine {
             Ok(ComponentCmd::ComputeFinal(done)) => Some(done.ts_ms),
             Ok(ComponentCmd::PipelineStart(start)) => Some(start.ts_ms),
             Ok(ComponentCmd::PipelinePrepare(prepare)) => Some(prepare.ts_ms),
+            Ok(ComponentCmd::PipelineDiscard(discard)) => Some(discard.ts_ms),
             Ok(ComponentCmd::PipelineStep(step)) => Some(step.ts_ms),
             Ok(ComponentCmd::PipelineCancel(cancel)) => Some(cancel.ts_ms),
             Ok(
@@ -1791,6 +1795,9 @@ impl AppMachine {
             Ok(ComponentCmd::PipelineStart(start)) => self.apply_pipeline_start(tx, index, &start),
             Ok(ComponentCmd::PipelinePrepare(prepare)) => {
                 self.apply_pipeline_prepare(tx, index, &prepare)
+            }
+            Ok(ComponentCmd::PipelineDiscard(discard)) => {
+                self.apply_pipeline_discard(tx, index, &discard)
             }
             Ok(ComponentCmd::PipelineStep(step)) => self.apply_pipeline_step(tx, index, &step),
             Ok(ComponentCmd::PipelineCancel(cancel)) => {

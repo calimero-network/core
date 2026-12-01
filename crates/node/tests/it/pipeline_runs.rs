@@ -4754,7 +4754,7 @@ async fn a_backup_taken_after_the_upload_and_before_the_start_cannot_read_the_in
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_unstarted_prepared_run_expires_and_its_input_is_lost_not_missing() {
+async fn an_unstarted_prepared_run_expires_and_cannot_start() {
     let rig = Rig::start(&[JOB_A]).await;
     let (status, prepared) = prepare(&rig, &rig.alice).await;
     assert_eq!(status, 200, "{prepared}");
@@ -4787,12 +4787,17 @@ async fn an_unstarted_prepared_run_expires_and_its_input_is_lost_not_missing() {
         "the file outlives the prepared run by more than the steps taken"
     );
     let e = rig.alice.export_file(&rig.app, &file).await.unwrap_err();
-    assert_eq!(e.code(), Some("FILE_LOST"), "{e}");
+    assert_eq!(
+        e.code(),
+        Some("NOT_FOUND"),
+        "an upload into a run is held: {e}"
+    );
     let (status, started) = start_prepared(&rig, &rig.alice, &run, &file).await;
-    assert_ne!(
-        status, 200,
+    assert_eq!(
+        status, 410,
         "an expired prepared run cannot start: {started}"
     );
+    assert_eq!(started["code"], "NOT_PREPARED", "{started}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -4807,12 +4812,145 @@ async fn another_caller_cannot_upload_into_or_start_someone_elses_prepared_run()
     let file = up["file"]["id"].as_str().unwrap().to_owned();
 
     let (status, refused) = upload_into(&rig, &bob, &run, &vec![6u8; 4096]).await;
-    assert_ne!(
-        status, 200,
+    assert_eq!(
+        status, 404,
         "bob uploaded into alice's prepared run: {refused}"
     );
     let (status, refused) = start_prepared(&rig, &bob, &run, &file).await;
-    assert_ne!(status, 200, "bob started alice's prepared run: {refused}");
+    assert_eq!(status, 410, "bob started alice's prepared run: {refused}");
+    assert_eq!(refused["code"], "NOT_PREPARED", "{refused}");
     let (status, started) = start_prepared(&rig, &rig.alice, &run, &file).await;
     assert_eq!(status, 200, "alice still can: {started}");
+}
+
+/// `who` releases the prepared run `run`.
+async fn discard_prepared(rig: &Rig, who: &Client, run: &str) -> (u16, Value) {
+    let req = Request::new(
+        Method::DELETE,
+        format!("apps/{}/pipeline-runs/prepare/{run}", rig.app),
+    );
+    answer(rig, who, req).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn another_member_cannot_list_export_or_name_a_prepared_upload() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let bob = member(&mut rig, 1, "bob").await;
+    let (status, prepared) = prepare(&rig, &rig.alice).await;
+    assert_eq!(status, 200, "{prepared}");
+    let run = prepared["run"].as_str().unwrap().to_owned();
+    let (status, up) = upload_into(&rig, &rig.alice, &run, &vec![5u8; 4096]).await;
+    assert_eq!(status, 200, "{up}");
+    let file = up["file"]["id"].as_str().unwrap().to_owned();
+
+    let listed = bob.apps().files_list(&rig.app).await.unwrap();
+    assert!(
+        !wire(listed).to_string().contains(&file),
+        "bob lists alice's prepared upload"
+    );
+    assert!(
+        bob.export_file(&rig.app, &file).await.is_err(),
+        "bob exports it"
+    );
+    let req = Request::new(
+        Method::POST,
+        format!("apps/{}/pipelines/chain/runs", rig.app),
+    )
+    .json(json!({ "inputs": { "docs": [file] }, "params": {} }));
+    let (status, named) = answer(&rig, &bob, req).await;
+    assert_eq!(
+        status, 410,
+        "bob names it as an input of a run of his own: {named}"
+    );
+
+    let (status, started) = start_prepared(&rig, &rig.alice, &run, &file).await;
+    assert_eq!(status, 200, "its uploader still starts over it: {started}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_uploader_holds_four_prepared_runs_and_releases_one_to_make_room() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let bob = member(&mut rig, 1, "bob").await;
+    let mut runs = Vec::new();
+    for _ in 0..4 {
+        let (status, prepared) = prepare(&rig, &rig.alice).await;
+        assert_eq!(status, 200, "{prepared}");
+        runs.push(prepared["run"].as_str().unwrap().to_owned());
+    }
+    let (status, over) = prepare(&rig, &rig.alice).await;
+    assert_eq!(status, 429, "{over}");
+    assert_eq!(over["code"], "TOO_MANY_PREPARED_RUNS", "{over}");
+    let (status, other) = prepare(&rig, &bob).await;
+    assert_eq!(status, 200, "another uploader has room: {other}");
+
+    let (status, refused) = discard_prepared(&rig, &bob, &runs[0]).await;
+    assert_eq!(status, 404, "bob released alice's run: {refused}");
+    let (status, released) = discard_prepared(&rig, &rig.alice, &runs[0]).await;
+    assert_eq!(status, 200, "{released}");
+    let (status, again) = prepare(&rig, &rig.alice).await;
+    assert_eq!(status, 200, "a released run makes room: {again}");
+    let (status, gone) = discard_prepared(&rig, &rig.alice, &runs[0]).await;
+    assert_eq!(status, 404, "a run releases once: {gone}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_start_naming_a_run_that_is_not_prepared_is_refused_with_its_own_code() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&vec![5u8; 4096]).await;
+    let (status, body) = start_prepared(&rig, &rig.alice, "never-prepared", &file).await;
+    assert_eq!(status, 410, "{body}");
+    assert_eq!(body["code"], "NOT_PREPARED", "{body}");
+    let (status, body) = start_prepared(&rig, &rig.alice, "not.a.run", &file).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["code"], "BAD_RUN", "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_plain_upload_ignores_query_parameters_it_does_not_know() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let req = Request::new(Method::POST, format!("apps/{}/files", rig.app))
+        .query("unrelated", "1")
+        .bytes("application/octet-stream", vec![5u8; 4096]);
+    let (status, up) = answer(&rig, &rig.alice, req).await;
+    assert_eq!(status, 200, "{up}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upload_session_for_a_prepared_run_takes_its_parts_and_starts() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let (status, prepared) = prepare(&rig, &rig.alice).await;
+    assert_eq!(status, 200, "{prepared}");
+    let run = prepared["run"].as_str().unwrap().to_owned();
+    let begin = Request::new(Method::POST, format!("apps/{}/files/uploads", rig.app))
+        .json(json!({ "size": 4096, "run": run }));
+    let (status, begun) = answer(&rig, &rig.alice, begin).await;
+    assert_eq!(status, 200, "{begun}");
+    let upload = begun["uploadId"].as_str().unwrap().to_owned();
+    let part = Request::new(
+        Method::PUT,
+        format!("apps/{}/files/uploads/{upload}/parts/0", rig.app),
+    )
+    .bytes("application/octet-stream", vec![5u8; 4096]);
+    let (status, taken) = answer(&rig, &rig.alice, part).await;
+    assert_eq!(status, 200, "{taken}");
+    let complete = Request::new(
+        Method::POST,
+        format!("apps/{}/files/uploads/{upload}/complete", rig.app),
+    )
+    .json(json!({}));
+    let (status, done) = answer(&rig, &rig.alice, complete).await;
+    assert_eq!(status, 200, "{done}");
+    let file = done["file"]["id"].as_str().unwrap().to_owned();
+
+    let leader = rig.leader();
+    let _written = leader.backup().await.unwrap();
+    let dir = leader.config.backup_dir.clone().unwrap();
+    let (blobs, keyed) = backed_up_blobs(leader, &dir, &rig.app);
+    assert!(!keyed, "a run key is in the backup");
+    let seal = blobs[&file].file.as_ref().expect("a sealed file");
+    assert_eq!(seal.scope.as_deref(), Some(run.as_str()));
+    let (status, started) = start_prepared(&rig, &rig.alice, &run, &file).await;
+    assert_eq!(status, 200, "{started}");
+    let finished = rig.ended(&run).await;
+    assert_eq!(finished["state"], "succeeded", "{finished}");
 }
