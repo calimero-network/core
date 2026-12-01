@@ -3158,11 +3158,7 @@ mod tests {
         let who = |r: &Rig, n: u8| r.machine.file_uploader(&FileMark::fixture_id(n));
         assert_eq!(who(&r, 1), Some("bob".to_owned()));
         let again = r.apply(3, &file_by(1, 6, None, Some("cy")));
-        assert_eq!(
-            again.status,
-            Status::AppError,
-            "the same id is the same file"
-        );
+        assert_eq!(again.status, Status::Ok, "the same bytes are the same file");
         assert_eq!(who(&r, 1), Some("bob".to_owned()));
         let _a = r.apply(4, &file_by(2, 7, None, None));
         assert_eq!(who(&r, 2), None);
@@ -3190,7 +3186,7 @@ mod tests {
     }
 
     #[test]
-    fn an_uploaded_file_is_held_idle_and_a_second_under_its_id_is_refused() {
+    fn an_uploaded_file_is_held_idle_and_a_second_under_its_id_is_held_again() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
         let up = r.apply(2, &file_cmd(1, 5, Some("node:k")));
@@ -3205,10 +3201,14 @@ mod tests {
             .component_replay(&Caller::System, "node:k")
             .unwrap();
         assert_eq!(kept.result["mark"]["id"], json!(fid(1)));
+        // The same bytes uploaded again are that file, held idle from the second upload.
         assert_eq!(
             r.apply(3, &file_cmd(1, 6, Some("node:k2"))).status,
-            Status::AppError
+            Status::Ok
         );
+        let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
+        assert!((record.refs, record.idle_since_ms) == (0, 6));
+        assert_eq!(held(&r), [fid(1)]);
     }
 
     #[test]
