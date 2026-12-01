@@ -2531,6 +2531,7 @@ fn a_setting_outside_one_to_ninety_days_changes_nothing() {
 fn grant(key: u8, inputs: &[(u8, u8)]) -> crate::component::run_keys::RunKeyGrant {
     crate::component::run_keys::RunKeyGrant {
         key: crate::component::run_keys::SecretKey::new(vec![key; 32]),
+        prepared: false,
         inputs: inputs
             .iter()
             .map(|(file, wrap)| (fid(*file), Bytes(vec![*wrap; 60])))

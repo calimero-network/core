@@ -415,7 +415,7 @@ pub struct CallRequest {
 /// request: they change what the app is (its bundle, its blob marks), so
 /// authority over them is the API's (`run_upgrade`, the blob routes), never
 /// the app's or a caller's.
-pub const HOST_METHODS: [&str; 9] = [
+pub const HOST_METHODS: [&str; 10] = [
     "__upgrade",
     "__blob",
     "__blob_forget",
