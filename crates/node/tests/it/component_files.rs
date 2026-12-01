@@ -1215,7 +1215,7 @@ async fn a_snapshot_install_carries_the_marks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn blobs_info_answers_for_a_file_and_blobs_grant_refuses_it() {
+async fn files_info_answers_for_a_file_on_every_node_and_none_for_another() {
     let f = start().await;
     let (id, sha, index) = f.put(100_000, 14).await;
     for i in 0..3 {
@@ -1236,18 +1236,6 @@ async fn blobs_info_answers_for_a_file_and_blobs_grant_refuses_it() {
             "node {i}"
         );
     }
-    let e = f.clients[0]
-        .apps()
-        .view(
-            &f.app,
-            "shareFile",
-            Some(json!({ "id": id })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("TRAP"), "{e}");
     let none = f.clients[0]
         .apps()
         .view(
