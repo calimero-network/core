@@ -10,4 +10,4 @@ organization) dropped 1.0.0-rc.33's, rc.34's and rc.35's. The first release afte
 here; a release that is itself the cutover writes data this tree reads, so it
 records one too.
 
-Held now: none. 1.0.0-rc.40 is itself the cutover, so it records the next one.
+Held now: 1.0.0-rc.40.

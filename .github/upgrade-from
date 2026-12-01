@@ -11,7 +11,4 @@
 # cutover: replace the version line with `hard-cutover: <PR> <why>` in that PR, title
 # it with `!`, and add it to mdma's release_compat CUTOVERS. The job then
 # reports the cutover instead of running, until the next release puts a version back.
-hard-cutover: 5357 SetEgress (the egress switch) is an ungated system command a node of 1.0.0-rc.35 cannot decode: clusters are recreated, not rolled
-hard-cutover: 5352 a release's secrets are credential bindings (one host, one header or body field, attached by the node); manifests and InstallPackage records in the earlier {{secret:NAME}} shape are not read
-hard-cutover: 5583 the system group is sharded (root, a tenant group per organization, session groups) and the single-group path is gone: an earlier release's one system log is not split, and its nodes cannot apply the new groups' commands
-hard-cutover: 5685 every stored value is CBOR (store format 4, snapshot format 3, app entry format 2) and no JSON row, entry or snapshot is read, backups included: clusters are recreated, not rolled
+1.0.0-rc.40
