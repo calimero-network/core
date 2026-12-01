@@ -307,6 +307,10 @@ from .egress_view_off_by import EgressViewOffBy
 from .error import Error
 from .feature_not_active import FeatureNotActive
 from .file_export import FileExport
+from .file_exports import FileExports
+from .file_exports_exports_item import FileExportsExportsItem
+from .file_exports_grants_type_0 import FileExportsGrantsType0
+from .file_grants_set_body import FileGrantsSetBody
 from .file_list import FileList
 from .file_stored import FileStored
 from .file_view import FileView
@@ -1067,6 +1071,10 @@ __all__ = (
     "Error",
     "FeatureNotActive",
     "FileExport",
+    "FileExports",
+    "FileExportsExportsItem",
+    "FileExportsGrantsType0",
+    "FileGrantsSetBody",
     "FileList",
     "FileStored",
     "FileView",

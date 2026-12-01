@@ -328,6 +328,39 @@ impl Apps<'_> {
         route::bytes(self.client.transport(), req).await
     }
 
+    /// An app's export log.
+    ///
+    /// `GET /apps/{app}/files/exports` (`file_grants_exports`). Who: signed in (a session or an API key).
+    pub async fn file_grants_exports(self, app: &str) -> Result<FileExports> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/files/exports", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Turn an app's file grants off or on.
+    ///
+    /// `POST /apps/{app}/files/grants` (`file_grants_set`). Who: signed in (a session or an API key).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn file_grants_set(
+        self,
+        app: &str,
+        off: bool,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Logged> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "off", &off)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("apps/{}/files/grants", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
     /// One file.
     ///
     /// `GET /apps/{app}/files/{id}` (`file_info`). Who: signed in (a session or an API key).

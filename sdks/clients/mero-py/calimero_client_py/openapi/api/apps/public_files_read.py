@@ -82,9 +82,10 @@ def sync_detailed(
     `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served
     in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a
     browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any
-    other file, an app whose release no longer declares public files, or a file made private again is
-    `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE`
-    below cluster version 1.0.0-rc.40.
+    other file, an app whose release no longer declares public files, a file made private again, or any
+    file while the app's owner turned its file grants off is `404`. Each node counts the reads it serves
+    per file and logs them in the app's export log once a minute. At most 600 reads a minute per app per
+    node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
 
     **Who:** anyone.
 
@@ -125,9 +126,10 @@ def sync(
     `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served
     in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a
     browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any
-    other file, an app whose release no longer declares public files, or a file made private again is
-    `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE`
-    below cluster version 1.0.0-rc.40.
+    other file, an app whose release no longer declares public files, a file made private again, or any
+    file while the app's owner turned its file grants off is `404`. Each node counts the reads it serves
+    per file and logs them in the app's export log once a minute. At most 600 reads a minute per app per
+    node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
 
     **Who:** anyone.
 
@@ -163,9 +165,10 @@ async def asyncio_detailed(
     `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served
     in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a
     browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any
-    other file, an app whose release no longer declares public files, or a file made private again is
-    `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE`
-    below cluster version 1.0.0-rc.40.
+    other file, an app whose release no longer declares public files, a file made private again, or any
+    file while the app's owner turned its file grants off is `404`. Each node counts the reads it serves
+    per file and logs them in the app's export log once a minute. At most 600 reads a minute per app per
+    node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
 
     **Who:** anyone.
 
@@ -204,9 +207,10 @@ async def asyncio(
     `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served
     in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a
     browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any
-    other file, an app whose release no longer declares public files, or a file made private again is
-    `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE`
-    below cluster version 1.0.0-rc.40.
+    other file, an app whose release no longer declares public files, a file made private again, or any
+    file while the app's owner turned its file grants off is `404`. Each node counts the reads it serves
+    per file and logs them in the app's export log once a minute. At most 600 reads a minute per app per
+    node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
 
     **Who:** anyone.
 

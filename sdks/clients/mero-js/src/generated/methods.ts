@@ -165,6 +165,23 @@ export function createRoutes(api: RouteClient) {
       exportsSegment: (args: operations['exports_segment']['parameters']['path'] & NonNullable<operations['exports_segment']['parameters']['query']>, options?: MethodOptions): Promise<Blob> =>
         route(api, {"method":"GET","path":"/apps/{app}/files/{id}/segments/{k}","pathParams":["app","id","k"],"query":["grant"],"body":"none","optionalBody":false,"reply":"bytes"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
       /**
+       * An app's export log.
+       *
+       * `GET /apps/{app}/files/exports` (`file_grants_exports`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      fileGrantsExports: (args: operations['file_grants_exports']['parameters']['path'], options?: MethodOptions): Promise<operations['file_grants_exports']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/files/exports","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['file_grants_exports']['responses'][200]['content']['application/json']>,
+      /**
+       * Turn an app's file grants off or on.
+       *
+       * `POST /apps/{app}/files/grants` (`file_grants_set`). **Who:** signed in (a session or an API key).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      fileGrantsSet: (args: operations['file_grants_set']['parameters']['path'] & operations['file_grants_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['file_grants_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/apps/{app}/files/grants","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['file_grants_set']['responses'][200]['content']['application/json']>,
+      /**
        * One file.
        *
        * `GET /apps/{app}/files/{id}` (`file_info`). **Who:** signed in (a session or an API key).

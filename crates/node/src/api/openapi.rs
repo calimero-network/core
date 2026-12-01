@@ -1248,6 +1248,12 @@ fn components() -> Vec<Component> {
         )
         .of::<super::public_files::PublicFiles>(),
         component(
+            "FileExports",
+            "`GET /apps/{app}/files/exports`: the owner's switch of the app's file grants (none while never set: on) and its export log, oldest first: each export with a grant (`by` its holder, `count` 1) and each node's public reads of one file over a minute (`by` `public`).",
+            "{ grants: { off: bool, by: string, atMs: uint } | null, exports: { seq: uint, id: string, by: string, count: uint, firstMs: uint, atMs: uint }[] }",
+        )
+        .of::<super::file_grants::FileExports>(),
+        component(
             "Logged",
             "A change logged on the app: the index of its entry.",
             "{ index: uint }",
@@ -2870,12 +2876,12 @@ fn operations() -> Vec<Op> {
             .ok("#FileView")
             .errors(&[(404, "NOT_FOUND")]),
         post("/apps/{app}/files/{id}/export", "exports::export", SignedIn, "A file's record, to export it")
-            .about("The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.")
+            .about("The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold, or any grant while the app's owner turned its file grants off (`POST .../files/grants`), is `404`, and below cluster version 1.0.0-rc.40 `409 FEATURE_NOT_ACTIVE`. Each export with a grant is logged in the app's export log before the record is answered (`GET .../files/exports`); one the log cannot take is `503`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.")
             .query::<super::exports::ExportGrant>("{ grant?: string }")
             .ok("#FileExport")
-            .errors(&[(400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (429, "TOO_MANY_EXPORTS")]),
+            .errors(&[(400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (429, "TOO_MANY_EXPORTS"), (503, "UNAVAILABLE")]),
         get("/apps/{app}/files/{id}/public", "public_files::read", Anyone, "Read a public file")
-            .about("The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.")
+            .about("The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, a file made private again, or any file while the app's owner turned its file grants off is `404`. Each node counts the reads it serves per file and logs them in the app's export log once a minute. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.")
             .any_bytes("the file's bytes, with its content type")
             .errors(&[(404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (429, "TOO_MANY_READS")]),
         post("/apps/{app}/files/{id}/public", "public_files::approve", SignedIn, "Approve a public file")
@@ -2891,6 +2897,16 @@ fn operations() -> Vec<Op> {
         get("/apps/{app}/files/public", "public_files::list", SignedIn, "An app's public files")
             .about("Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.")
             .ok("#PublicFiles")
+            .errors(&[(403, "FORBIDDEN"), (409, "FEATURE_NOT_ACTIVE")]),
+        post("/apps/{app}/files/grants", "file_grants::set", SignedIn, "Turn an app's file grants off or on")
+            .about("`{ off: true }` turns the app's file grants off: no export grant one of its runs made is honoured (`404`, as a grant that does not hold) and no approved public file is served (`404`) until `{ off: false }` turns them on again; the owner's and the organization's members' own exports go on. The app's owner or an admin of its organization, with a passkey over `{ off }` either way (`412` first; the retry carries `confirm`). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.")
+            .json::<super::file_grants::GrantsBody>("{ off: bool, confirm?: #Confirm }")
+            .ok("#Logged")
+            .errors(&[(403, "FORBIDDEN"), (409, "FEATURE_NOT_ACTIVE")])
+            .step_up(),
+        get("/apps/{app}/files/exports", "file_grants::exports", SignedIn, "An app's export log")
+            .about("The owner's switch of the app's file grants and its export log, the last 1000 rows: every export with a grant, logged before the file's record is answered, and the public reads each node served, counted per file and logged once a minute. The app's owner or an admin of its organization. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.")
+            .ok("#FileExports")
             .errors(&[(403, "FORBIDDEN"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/apps/{app}/files/{id}/segments/{k}", "exports::segment", SignedIn, "One segment of a file")
             .about("Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).")
@@ -3952,6 +3968,7 @@ mod tests {
         ("restore::", include_str!("restore.rs")),
         ("exports::", include_str!("exports.rs")),
         ("public_files::", include_str!("public_files.rs")),
+        ("file_grants::", include_str!("file_grants.rs")),
         ("pipelines::", include_str!("pipelines.rs")),
         ("pipeline_events::", include_str!("pipeline_events.rs")),
         ("pipeline_receipt::", include_str!("pipeline_receipt.rs")),

@@ -69,6 +69,8 @@ import com.calimero.mero.api.models.EgressSet
 import com.calimero.mero.api.models.EgressView
 import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.FileExport
+import com.calimero.mero.api.models.FileExports
+import com.calimero.mero.api.models.FileGrantsSetRequest
 import com.calimero.mero.api.models.FileList
 import com.calimero.mero.api.models.FileStored
 import com.calimero.mero.api.models.FileView
@@ -4052,7 +4054,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/files/{id}/export
      * A file&#39;s record, to export it
-     * The owner and the organization&#39;s members, 30 a minute per account; or, with &#x60;grant&#x60;, an export grant one of the app&#39;s runs made (&#x60;runs.grant-export&#x60;, a release declaring &#x60;files.grants &#x3D; export&#x60;) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is &#x60;404&#x60;, and below cluster version 1.0.0-rc.40 &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Answers the file&#39;s size, SHA-256 and &#x60;segments&#x60; (each one&#39;s hash, hex); the client then fetches each segment from &#x60;segments/{k}&#x60; and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members, 30 a minute per account; or, with &#x60;grant&#x60;, an export grant one of the app&#39;s runs made (&#x60;runs.grant-export&#x60;, a release declaring &#x60;files.grants &#x3D; export&#x60;) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold, or any grant while the app&#39;s owner turned its file grants off (&#x60;POST .../files/grants&#x60;), is &#x60;404&#x60;, and below cluster version 1.0.0-rc.40 &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Each export with a grant is logged in the app&#39;s export log before the record is answered (&#x60;GET .../files/exports&#x60;); one the log cannot take is &#x60;503&#x60;. Answers the file&#39;s size, SHA-256 and &#x60;segments&#x60; (each one&#39;s hash, hex); the client then fetches each segment from &#x60;segments/{k}&#x60; and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param id 
      * @param grant  (optional)
@@ -4086,7 +4088,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/files/{id}/export
      * A file&#39;s record, to export it
-     * The owner and the organization&#39;s members, 30 a minute per account; or, with &#x60;grant&#x60;, an export grant one of the app&#39;s runs made (&#x60;runs.grant-export&#x60;, a release declaring &#x60;files.grants &#x3D; export&#x60;) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is &#x60;404&#x60;, and below cluster version 1.0.0-rc.40 &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Answers the file&#39;s size, SHA-256 and &#x60;segments&#x60; (each one&#39;s hash, hex); the client then fetches each segment from &#x60;segments/{k}&#x60; and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members, 30 a minute per account; or, with &#x60;grant&#x60;, an export grant one of the app&#39;s runs made (&#x60;runs.grant-export&#x60;, a release declaring &#x60;files.grants &#x3D; export&#x60;) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold, or any grant while the app&#39;s owner turned its file grants off (&#x60;POST .../files/grants&#x60;), is &#x60;404&#x60;, and below cluster version 1.0.0-rc.40 &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Each export with a grant is logged in the app&#39;s export log before the record is answered (&#x60;GET .../files/exports&#x60;); one the log cannot take is &#x60;503&#x60;. Answers the file&#39;s size, SHA-256 and &#x60;segments&#x60; (each one&#39;s hash, hex); the client then fetches each segment from &#x60;segments/{k}&#x60; and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param id 
      * @param grant  (optional)
@@ -4213,6 +4215,156 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
         return RequestConfig(
             method = RequestMethod.GET,
             path = "/apps/{app}/files/{id}/segments/{k}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"id"+"}", encodeURIComponent(id.toString())).replace("{"+"k"+"}", encodeURIComponent(k.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /apps/{app}/files/exports
+     * An app&#39;s export log
+     * The owner&#39;s switch of the app&#39;s file grants and its export log, the last 1000 rows: every export with a grant, logged before the file&#39;s record is answered, and the public reads each node served, counted per file and logged once a minute. The app&#39;s owner or an admin of its organization. &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.40.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @return FileExports
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun fileGrantsExports(app: kotlin.String) : FileExports = withContext(Dispatchers.IO) {
+        val localVarResponse = fileGrantsExportsWithHttpInfo(app = app)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as FileExports
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /apps/{app}/files/exports
+     * An app&#39;s export log
+     * The owner&#39;s switch of the app&#39;s file grants and its export log, the last 1000 rows: every export with a grant, logged before the file&#39;s record is answered, and the public reads each node served, counted per file and logged once a minute. The app&#39;s owner or an admin of its organization. &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.40.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @return ApiResponse<FileExports?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun fileGrantsExportsWithHttpInfo(app: kotlin.String) : ApiResponse<FileExports?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = fileGrantsExportsRequestConfig(app = app)
+
+        return@withContext request<Unit, FileExports>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation fileGrantsExports
+     *
+     * @param app 
+     * @return RequestConfig
+     */
+    fun fileGrantsExportsRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/apps/{app}/files/exports".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /apps/{app}/files/grants
+     * Turn an app&#39;s file grants off or on
+     * &#x60;{ off: true }&#x60; turns the app&#39;s file grants off: no export grant one of its runs made is honoured (&#x60;404&#x60;, as a grant that does not hold) and no approved public file is served (&#x60;404&#x60;) until &#x60;{ off: false }&#x60; turns them on again; the owner&#39;s and the organization&#39;s members&#39; own exports go on. The app&#39;s owner or an admin of its organization, with a passkey over &#x60;{ off }&#x60; either way (&#x60;412&#x60; first; the retry carries &#x60;confirm&#x60;). &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.40.  **Who:** signed in (a session or an API key). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param fileGrantsSetRequest 
+     * @return Logged
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun fileGrantsSet(app: kotlin.String, fileGrantsSetRequest: FileGrantsSetRequest) : Logged = withContext(Dispatchers.IO) {
+        val localVarResponse = fileGrantsSetWithHttpInfo(app = app, fileGrantsSetRequest = fileGrantsSetRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as Logged
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /apps/{app}/files/grants
+     * Turn an app&#39;s file grants off or on
+     * &#x60;{ off: true }&#x60; turns the app&#39;s file grants off: no export grant one of its runs made is honoured (&#x60;404&#x60;, as a grant that does not hold) and no approved public file is served (&#x60;404&#x60;) until &#x60;{ off: false }&#x60; turns them on again; the owner&#39;s and the organization&#39;s members&#39; own exports go on. The app&#39;s owner or an admin of its organization, with a passkey over &#x60;{ off }&#x60; either way (&#x60;412&#x60; first; the retry carries &#x60;confirm&#x60;). &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.40.  **Who:** signed in (a session or an API key). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param fileGrantsSetRequest 
+     * @return ApiResponse<Logged?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun fileGrantsSetWithHttpInfo(app: kotlin.String, fileGrantsSetRequest: FileGrantsSetRequest) : ApiResponse<Logged?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = fileGrantsSetRequestConfig(app = app, fileGrantsSetRequest = fileGrantsSetRequest)
+
+        return@withContext request<FileGrantsSetRequest, Logged>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation fileGrantsSet
+     *
+     * @param app 
+     * @param fileGrantsSetRequest 
+     * @return RequestConfig
+     */
+    fun fileGrantsSetRequestConfig(app: kotlin.String, fileGrantsSetRequest: FileGrantsSetRequest) : RequestConfig<FileGrantsSetRequest> {
+        val localVariableBody = fileGrantsSetRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/apps/{app}/files/grants".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
@@ -5685,7 +5837,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/files/{id}/public
      * Read a public file
-     * The file&#39;s bytes, with its content type (&#x60;application/octet-stream&#x60; for none), for anyone: a file one of the app&#39;s runs asked to make public (&#x60;runs.request-public&#x60;, a release declaring &#x60;files.grants&#x60; &#x60;public&#x60;) and the app&#39;s owner or an admin of its organization approved. Also served in the clear (a &#x60;GET&#x60; or &#x60;HEAD&#x60; outside the sealed channel, &#x60;Access-Control-Allow-Origin: *&#x60;), so a browser&#39;s &#x60;&lt;img&gt;&#x60; reads it; sandboxed by &#x60;Content-Security-Policy&#x60; and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is &#x60;404&#x60;. At most 600 reads a minute per app per node (&#x60;429 TOO_MANY_READS&#x60;); &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.40.  **Who:** anyone.
+     * The file&#39;s bytes, with its content type (&#x60;application/octet-stream&#x60; for none), for anyone: a file one of the app&#39;s runs asked to make public (&#x60;runs.request-public&#x60;, a release declaring &#x60;files.grants&#x60; &#x60;public&#x60;) and the app&#39;s owner or an admin of its organization approved. Also served in the clear (a &#x60;GET&#x60; or &#x60;HEAD&#x60; outside the sealed channel, &#x60;Access-Control-Allow-Origin: *&#x60;), so a browser&#39;s &#x60;&lt;img&gt;&#x60; reads it; sandboxed by &#x60;Content-Security-Policy&#x60; and cached at most 60 s. Any other file, an app whose release no longer declares public files, a file made private again, or any file while the app&#39;s owner turned its file grants off is &#x60;404&#x60;. Each node counts the reads it serves per file and logs them in the app&#39;s export log once a minute. At most 600 reads a minute per app per node (&#x60;429 TOO_MANY_READS&#x60;); &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.40.  **Who:** anyone.
      * @param app 
      * @param id 
      * @return kotlin.ByteArray
@@ -5718,7 +5870,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/files/{id}/public
      * Read a public file
-     * The file&#39;s bytes, with its content type (&#x60;application/octet-stream&#x60; for none), for anyone: a file one of the app&#39;s runs asked to make public (&#x60;runs.request-public&#x60;, a release declaring &#x60;files.grants&#x60; &#x60;public&#x60;) and the app&#39;s owner or an admin of its organization approved. Also served in the clear (a &#x60;GET&#x60; or &#x60;HEAD&#x60; outside the sealed channel, &#x60;Access-Control-Allow-Origin: *&#x60;), so a browser&#39;s &#x60;&lt;img&gt;&#x60; reads it; sandboxed by &#x60;Content-Security-Policy&#x60; and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is &#x60;404&#x60;. At most 600 reads a minute per app per node (&#x60;429 TOO_MANY_READS&#x60;); &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.40.  **Who:** anyone.
+     * The file&#39;s bytes, with its content type (&#x60;application/octet-stream&#x60; for none), for anyone: a file one of the app&#39;s runs asked to make public (&#x60;runs.request-public&#x60;, a release declaring &#x60;files.grants&#x60; &#x60;public&#x60;) and the app&#39;s owner or an admin of its organization approved. Also served in the clear (a &#x60;GET&#x60; or &#x60;HEAD&#x60; outside the sealed channel, &#x60;Access-Control-Allow-Origin: *&#x60;), so a browser&#39;s &#x60;&lt;img&gt;&#x60; reads it; sandboxed by &#x60;Content-Security-Policy&#x60; and cached at most 60 s. Any other file, an app whose release no longer declares public files, a file made private again, or any file while the app&#39;s owner turned its file grants off is &#x60;404&#x60;. Each node counts the reads it serves per file and logs them in the app&#39;s export log once a minute. At most 600 reads a minute per app per node (&#x60;429 TOO_MANY_READS&#x60;); &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.40.  **Who:** anyone.
      * @param app 
      * @param id 
      * @return ApiResponse<kotlin.ByteArray?>

@@ -2420,6 +2420,42 @@ pub struct PublicFiles {
     pub extra: Map<String, Value>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FileExportsGrants {
+    pub off: bool,
+    pub by: String,
+    #[serde(rename = "atMs")]
+    pub at_ms: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FileExportsExportsItem {
+    pub seq: u64,
+    pub id: String,
+    pub by: String,
+    pub count: u64,
+    #[serde(rename = "firstMs")]
+    pub first_ms: u64,
+    #[serde(rename = "atMs")]
+    pub at_ms: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /apps/{app}/files/exports`: the owner's switch of the app's file grants (none while never set: on) and its export log, oldest first: each export with a grant (`by` its holder, `count` 1) and each node's public reads of one file over a minute (`by` `public`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FileExports {
+    pub grants: Option<FileExportsGrants>,
+    pub exports: Vec<FileExportsExportsItem>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// A change logged on the app: the index of its entry.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Logged {

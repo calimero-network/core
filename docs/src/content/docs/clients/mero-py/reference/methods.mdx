@@ -46,6 +46,8 @@ Generated from core's `docs/public/openapi.json`.
 | `egress(app)` | `GET /apps/{app}/egress` | Where an app's unit may send data |
 | `exports_export(app, id, grant=…)` | `POST /apps/{app}/files/{id}/export` | A file's record, to export it. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `429 TOO_MANY_EXPORTS` |
 | `exports_segment(app, id, k, grant=…)` | `GET /apps/{app}/files/{id}/segments/{k}` | One segment of a file. *Refusals:* `404 NO_SUCH_SEGMENT` |
+| `file_grants_exports(app)` | `GET /apps/{app}/files/exports` | An app's export log. *Refusals:* `409 FEATURE_NOT_ACTIVE` |
+| `file_grants_set(app, off, confirm=None)` | `POST /apps/{app}/files/grants` | Turn an app's file grants off or on. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE` |
 | `file_info(app, id)` | `GET /apps/{app}/files/{id}` | One file |
 | `files_list(app)` | `GET /apps/{app}/files` | List an app's files |
 | `files_upload(app, body)` | `POST /apps/{app}/files` | Upload a file. *Refusals:* `400 BAD_CONTENT_TYPE`, `429 KEY_UPLOAD_LIMIT`, `429 QUOTA_EXCEEDED` |
