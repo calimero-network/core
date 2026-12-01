@@ -1505,7 +1505,12 @@ async fn restoring_a_pipelines_only_app_is_answered_not_crashed() {
 
 /// The compute fixture's package shipping `recipes` (file name, YAML source), declared in the
 /// signed manifest as `recipes`; `tamper` replaces the bytes of the first recipe after signing.
-fn mpk_with_recipes(version: &str, recipes: &[(&str, &str)], tamper: Option<&str>) -> Vec<u8> {
+fn mpk_with_recipes(
+    version: &str,
+    recipes: &[(&str, &[u8])],
+    tamper: Option<&str>,
+    with_compute: bool,
+) -> Vec<u8> {
     let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
     let job = common::components("fixture-compute")
         .compute
@@ -1518,22 +1523,24 @@ fn mpk_with_recipes(version: &str, recipes: &[(&str, &str)], tamper: Option<&str
         "appVersion": version,
         "signerId": calimero_bundle::derive_signer_id_did_key(key.verifying_key().as_bytes()),
         "minRuntimeVersion": "0.1.0",
-        "compute": artifact("compute.wasm", &job),
-        "recipes": recipes.iter().map(|(n, y)| artifact(n, y.as_bytes())).collect::<Vec<_>>(),
+        "recipes": recipes.iter().map(|(n, y)| artifact(n, y)).collect::<Vec<_>>(),
     });
+    if with_compute {
+        manifest["compute"] = artifact("compute.wasm", &job);
+    }
     calimero_bundle::sign_manifest_json(&mut manifest, &key).unwrap();
     let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
         Vec::new(),
         flate2::Compression::default(),
     ));
-    let mut entries = vec![
-        ("manifest.json", serde_json::to_vec(&manifest).unwrap()),
-        ("compute.wasm", job),
-    ];
+    let mut entries = vec![("manifest.json", serde_json::to_vec(&manifest).unwrap())];
+    if with_compute {
+        entries.push(("compute.wasm", job));
+    }
     for (i, (name, yaml)) in recipes.iter().enumerate() {
         let bytes = match (i, tamper) {
             (0, Some(other)) => other.as_bytes().to_vec(),
-            _ => yaml.as_bytes().to_vec(),
+            _ => yaml.to_vec(),
         };
         entries.push((*name, bytes));
     }
@@ -1568,7 +1575,12 @@ async fn a_release_with_recipes_installs_though_a_recipe_names_an_uninstalled_mo
     let _installed = owner
         .packages()
         .upload(
-            mpk_with_recipes("1.0.0", &[("recipes/digest-docs.yaml", RECIPE)], None),
+            mpk_with_recipes(
+                "1.0.0",
+                &[("recipes/digest-docs.yaml", RECIPE.as_bytes())],
+                None,
+                true,
+            ),
             Some(&home_org(&owner).await),
         )
         .await
@@ -1590,8 +1602,9 @@ async fn a_release_whose_recipe_differs_from_its_signed_hash_is_refused() {
         .upload(
             mpk_with_recipes(
                 "1.0.0",
-                &[("recipes/digest-docs.yaml", RECIPE)],
+                &[("recipes/digest-docs.yaml", RECIPE.as_bytes())],
                 Some("name: swapped\n"),
+                true,
             ),
             Some(&home_org(&owner).await),
         )
@@ -1599,6 +1612,77 @@ async fn a_release_whose_recipe_differs_from_its_signed_hash_is_refused() {
         .unwrap_err();
     assert_eq!(e.code(), Some("BAD_PACKAGE"), "{e}");
     assert_eq!(release_recipes(&owner, "1.0.0").await.0, 404);
+}
+
+async fn upload_recipes(
+    owner: &Client,
+    recipes: &[(&str, &[u8])],
+    with_compute: bool,
+) -> Result<Value, Box<calimero_client::Error>> {
+    owner
+        .packages()
+        .upload(
+            mpk_with_recipes("1.0.0", recipes, None, with_compute),
+            Some(&home_org(owner).await),
+        )
+        .await
+        .map(wire)
+        .map_err(Box::new)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_with_a_recipe_that_is_not_text_is_refused() {
+    let (_c, owner, _pk) = compute_cluster().await;
+    let e = upload_recipes(
+        &owner,
+        &[("recipes/bin.yaml", &[0xff, 0xfe, 0x00][..])],
+        true,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code(), Some("BAD_PACKAGE"), "{e}");
+    assert_eq!(release_recipes(&owner, "1.0.0").await.0, 404);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_package_of_only_recipes_is_refused() {
+    let (_c, owner, _pk) = compute_cluster().await;
+    let e = upload_recipes(&owner, &[("recipes/a.yaml", RECIPE.as_bytes())], false)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("BAD_PACKAGE"), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_account_outside_the_releases_organization_does_not_see_its_recipes() {
+    let (c, owner, _pk) = compute_cluster().await;
+    let _installed = upload_recipes(&owner, &[("recipes/a.yaml", RECIPE.as_bytes())], true)
+        .await
+        .unwrap();
+    assert_eq!(release_recipes(&owner, "1.0.0").await.0, 200);
+    let (stranger, _spk) = signed_up(&c, 1, "stranger").await;
+    let (status, _) = release_recipes(&stranger, "1.0.0").await;
+    assert_eq!(status, 404);
+}
+
+/// The listing is written once, at install: a node that has lost the `.mpk` everywhere still
+/// answers it, and a request does not fetch or verify the package again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn recipes_are_read_from_what_install_kept_not_from_the_package() {
+    let (c, owner, _pk) = compute_cluster().await;
+    let _installed = upload_recipes(&owner, &[("recipes/a.yaml", RECIPE.as_bytes())], true)
+        .await
+        .unwrap();
+    let mpk = {
+        let node = &c.nodes[0].as_ref().unwrap().node;
+        node.sys(|s| s.packages["com.test.recipes"].versions["1.0.0"].mpk.clone())
+    };
+    for n in c.nodes.iter().flatten() {
+        let _ = n.node.engine.delete_blob(&mpk);
+    }
+    let (status, listed) = release_recipes(&owner, "1.0.0").await;
+    assert_eq!(status, 200, "{listed}");
+    assert_eq!(listed["a"]["source"], RECIPE);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

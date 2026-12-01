@@ -203,3 +203,13 @@ fn the_maximum_recipes_are_taken_and_one_more_is_refused() {
     let err = refused(manifest(named(MAX_RECIPES_PER_PACKAGE + 1)), &tar_files);
     assert!(err.contains("recipes"), "{err}");
 }
+
+/// A node before recipes reads the manifest as JSON it does not know a field of: the signature
+/// covers the field and verifies, and the field is ignored.
+#[test]
+fn a_manifest_with_a_field_this_build_does_not_know_still_verifies() {
+    let mut m = manifest(Vec::new());
+    m["notYetInvented"] = serde_json::json!([{ "path": "x", "hash": "00", "size": 1 }]);
+    let data = bundle(m, &[("compute.wasm", b"job")]);
+    assert!(open(data).unwrap().contents().is_ok());
+}
