@@ -7966,6 +7966,16 @@ fn registering_a_draining_node_again_ends_the_drain() {
     assert!(m.state.draining_nodes.is_empty());
 }
 
+/// A node an app keeps a replica on is not drained, as it would not be removed.
+#[test]
+fn a_node_an_app_keeps_a_replica_on_is_not_drained() {
+    let (mut m, ..) = proven_cluster();
+    let proof = signed("cluster", "__remove_node", &json!({ "id": 1 }));
+    let refused = m.run(SystemCmd::DrainNode { id: 1, proof }).unwrap_err();
+    assert!(refused.message().contains("replica"), "{refused:?}");
+    assert!(m.state.draining_nodes.is_empty());
+}
+
 /// A move is signed once, over its target: the union step applies with
 /// the signature and leaves it unspent, the target spends it, and the
 /// union replayed after the move is refused.

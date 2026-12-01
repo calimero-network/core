@@ -4879,7 +4879,9 @@ impl Node {
     /// the voter change, as `follow_system_voters` changes them.
     async fn tend_placed_voters(&self, g: &Group<SystemMachine>) {
         let st = g.status();
-        if !st.is_leader {
+        // A leader that voted itself out leads only until the group elects another: it changes
+        // nothing more (openraft takes a membership change from a group's voting leader only).
+        if !st.is_leader || !st.voters.contains(&self.config.node_id) {
             return;
         }
         let mut keep: Vec<NodeId> = self.sys(|s| {
@@ -4972,6 +4974,10 @@ impl Node {
     /// group was not placed on is one too.
     async fn add_system_learners(&self, g: &Group<SystemMachine>) {
         let st = g.status();
+        // Only the group's voting leader changes its members (see `tend_placed_voters`).
+        if !st.is_leader || !st.voters.contains(&self.config.node_id) {
+            return;
+        }
         let joining: Vec<(NodeId, String)> = self
             .system_members()
             .into_iter()

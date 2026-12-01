@@ -252,10 +252,15 @@ fn remove_node(state: &mut SystemState, id: u64) -> Result<Value, Rejection> {
     Ok(Value::Null)
 }
 
-/// Mark a registered node draining (`DrainNode`); marking it again changes nothing.
+/// Mark a registered node draining (`DrainNode`); marking it again changes nothing. Refused,
+/// as its removal would be, while an app keeps a replica on it: a node is drained only on its
+/// way out, so never one that cannot go yet.
 fn drain_node(state: &mut SystemState, id: u64) -> Result<Value, Rejection> {
     if !state.nodes.contains_key(&id) {
         return Err(NO_SUCH_NODE);
+    }
+    if state.apps.values().any(|app| app.replicas.contains(&id)) {
+        return Err(NODE_KEEPS_A_REPLICA);
     }
     let _new = state.draining_nodes.insert(id);
     Ok(Value::Null)
