@@ -98,6 +98,7 @@ fn release_of(
         lineage: None,
         services: None,
         pipelines: Vec::new(),
+        recipes: Vec::new(),
         signature: None,
     };
     let mut manifest = serde_json::to_value(&manifest).unwrap();
@@ -2278,7 +2279,7 @@ async fn an_approval_on_a_node_that_cannot_catch_up_is_refused() {
             .system
             .raft()
             .trigger()
-            .elect()
+            .elect(false)
             .await;
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }

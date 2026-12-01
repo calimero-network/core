@@ -235,6 +235,7 @@ from .openapi.api.packages import package_get as _package_get
 from .openapi.api.packages import package_install as _package_install
 from .openapi.api.packages import package_list as _package_list
 from .openapi.api.packages import package_pipelines as _package_pipelines
+from .openapi.api.packages import package_recipes as _package_recipes
 from .openapi.api.packages import package_uninstall as _package_uninstall
 from .openapi.api.packages import package_upload as _package_upload
 from .openapi.api.packages import (
@@ -4678,7 +4679,7 @@ class Ops(Group):
     def remove_node(self, *, id, operator_proof=None):
         """Remove a node (`DELETE /ops/nodes/{id}`, `ops_remove_node`).
 
-        One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group has not yet followed the system voters (a reconcile after the last membership change): nothing is removed, and the same request succeeds once they have, within a reconcile.
+        One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group still votes on the node or is led by it: from cluster version `1.0.0-rc.41` (`placedSystemGroups`) the first such answer drains the node (on the same signature, unspent) and each group's leader moves its vote off it; below it, the wait is for the groups to follow the system voters. Nothing is removed meanwhile, and the same signed request succeeds once no group needs the node, within a reconcile or two.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -6205,6 +6206,12 @@ _PACKAGE_PIPELINES = Operation(
     body="none",
     answer="json",
 )
+_PACKAGE_RECIPES = Operation(
+    _package_recipes,
+    "package_recipes",
+    body="none",
+    answer="json",
+)
 _PACKAGE_UNINSTALL = Operation(
     _package_uninstall,
     "package_uninstall",
@@ -6404,6 +6411,29 @@ class Packages(Group):
         """
         return self._run(
             _PACKAGE_PIPELINES,
+            (
+                package,
+                version,
+            ),
+            {},
+            None,
+        )
+
+    def recipes(self, *, package, version):
+        """A release's recipes (`GET /packages/{package}/{version}/recipes`, `package_recipes`).
+
+        The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            package: path
+            version: path
+
+        Returns: ReleaseRecipes
+        """
+        return self._run(
+            _PACKAGE_RECIPES,
             (
                 package,
                 version,

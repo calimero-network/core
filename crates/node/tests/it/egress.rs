@@ -13,7 +13,7 @@ use calimero_identity::testing::SoftAuthenticator;
 use reqwest::Method;
 use serde_json::{json, Value};
 
-use crate::component_cluster::{eventually, mpk_declaring};
+use crate::component_cluster::{eventually, mpk_bound, mpk_declaring};
 use crate::consent_page::{origin, Page};
 use crate::harness::{home_org, kv_wasm, signed_up, typed, wire, Cluster, ORIGIN};
 
@@ -50,6 +50,13 @@ fn echo_service() -> Option<std::sync::Arc<calimero_outbound::OutboundService>> 
 /// A cluster whose operator allows the echo host, and Alice with a release of [`PACKAGE`]
 /// that declares it, installed for her organization.
 async fn outbound_cluster() -> (Cluster, Client, SoftAuthenticator) {
+    outbound_cluster_binding(None).await
+}
+
+/// [`outbound_cluster`], its release binding the key as `secrets` say.
+async fn outbound_cluster_binding(
+    secrets: Option<std::collections::BTreeMap<String, calimero_bundle::BundleSecret>>,
+) -> (Cluster, Client, SoftAuthenticator) {
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
     let service = echo_service();
     let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
@@ -58,7 +65,15 @@ async fn outbound_cluster() -> (Cluster, Client, SoftAuthenticator) {
     let _ = alice
         .packages()
         .upload(
-            mpk_declaring(PACKAGE, "0.1.0", &kv_wasm(), &publisher, &[PREFIX]),
+            mpk_bound(
+                PACKAGE,
+                "0.1.0",
+                &kv_wasm(),
+                &publisher,
+                &[PREFIX],
+                secrets,
+                Value::Null,
+            ),
             Some(&org),
         )
         .await
@@ -69,7 +84,14 @@ async fn outbound_cluster() -> (Cluster, Client, SoftAuthenticator) {
 /// [`outbound_cluster`] with Alice's instance of the release, its key set, with the prefix
 /// approved by her organization.
 pub(crate) async fn approved_app() -> (Cluster, Client, SoftAuthenticator, String, String) {
-    let (c, alice, mut pk) = outbound_cluster().await;
+    approved_app_binding(None).await
+}
+
+/// [`approved_app`], its release binding the key as `secrets` say.
+pub(crate) async fn approved_app_binding(
+    secrets: Option<std::collections::BTreeMap<String, calimero_bundle::BundleSecret>>,
+) -> (Cluster, Client, SoftAuthenticator, String, String) {
+    let (c, alice, mut pk) = outbound_cluster_binding(secrets).await;
     let org = home_org(&alice).await;
     let app = alice
         .apps()

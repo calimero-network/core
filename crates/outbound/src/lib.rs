@@ -488,6 +488,13 @@ pub trait Transport: Send + Sync + fmt::Debug {
     }
 }
 
+/// Where a run's streamed answers go as the node reads them: the text at each binding's
+/// declared pointer, redacted, in the pieces the redaction releases.
+pub trait TextSink: Send + Sync + fmt::Debug {
+    /// The next piece of text.
+    fn text(&self, text: &str);
+}
+
 /// Where a streamed response goes as it arrives.
 pub trait ResponseSink {
     /// The status, and whether the body is `text/event-stream`; before any chunk.
@@ -636,6 +643,7 @@ impl OutboundService {
             Arc::default(),
             Arc::default(),
             Duration::from_millis(TIMEOUT_MS),
+            None,
         )
     }
 
@@ -643,7 +651,8 @@ impl OutboundService {
     /// transport: a refused or malformed request left nothing and counts
     /// nothing. The node meters an app's outbound requests with it. Every
     /// request the run hands it, sent or refused, is recorded in `audit` under
-    /// `context` (the node's per-instance outbound audit). Each waits at most `timeout`.
+    /// `context` (the node's per-instance outbound audit). Each waits at most `timeout`, and
+    /// the redacted text of each streamed answer goes to `texts` as it is read.
     #[must_use]
     #[allow(
         clippy::too_many_arguments,
@@ -658,6 +667,7 @@ impl OutboundService {
         sent: Arc<AtomicU64>,
         audit: Arc<OutboundAudit>,
         timeout: Duration,
+        texts: Option<Arc<dyn TextSink>>,
     ) -> Option<Arc<dyn OutboundHost>> {
         let declared: BTreeSet<String> = declared
             .into_iter()
@@ -675,6 +685,7 @@ impl OutboundService {
             sent,
             audit,
             timeout,
+            texts,
         }))
     }
 
@@ -1037,6 +1048,8 @@ struct RunOutbound {
     /// The node's outbound audit, recorded under `context`.
     audit: Arc<OutboundAudit>,
     timeout: Duration,
+    /// Where the run's streamed text goes as it is read.
+    texts: Option<Arc<dyn TextSink>>,
 }
 
 impl OutboundHost for RunOutbound {
@@ -1084,14 +1097,7 @@ impl OutboundHost for RunOutbound {
                 }
             };
         entry.secrets = audit::secret_names(&prepared.attached);
-        let answer = self.service.transmit(
-            &self.app,
-            &self.context,
-            &self.sent,
-            &self.declared,
-            &prepared,
-            started,
-        );
+        let answer = self.service.transmit(self, &prepared, started);
         match answer {
             Ok((status, body)) => {
                 // The size the run gets: `transmit` already redacted the body.
@@ -1116,16 +1122,25 @@ impl OutboundService {
     /// the answer: every request ends here.
     fn transmit(
         &self,
-        app: &AppIdentity,
-        context: &str,
-        sent: &AtomicU64,
-        declared: &BTreeSet<String>,
+        run: &RunOutbound,
         prepared: &Prepared,
         started: Instant,
     ) -> Result<(u16, Vec<u8>), String> {
+        let RunOutbound {
+            app,
+            context,
+            sent,
+            declared,
+            texts,
+            ..
+        } = run;
         let _before = sent.fetch_add(1, Ordering::Relaxed);
         let answer = if prepared.stream {
-            let mut streamed = Streamed::new(&prepared.redactor, prepared.text.as_deref());
+            let mut streamed = Streamed::new(
+                &prepared.redactor,
+                prepared.text.as_deref(),
+                texts.as_deref(),
+            );
             self.transport
                 .send_streamed(prepared, &mut streamed)
                 .and_then(|()| streamed.finish())
