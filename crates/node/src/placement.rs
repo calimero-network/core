@@ -8,7 +8,7 @@
 //! are apart: a node in a named zone is preferred over a second zoneless one.
 //! A cluster with no zones at all is therefore placed by load alone, as before.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use calimero_log::NodeId;
 
@@ -24,11 +24,13 @@ pub struct Candidate<'a> {
 }
 
 /// Picks `count` replicas among `allowed` (the registered nodes on a release
-/// the app's owner approved), from the zones and loads `state` records.
+/// the app's owner approved), from the zones and loads `state` records. A node being drained
+/// for its removal (`SystemState::draining_nodes`) is never picked.
 #[must_use]
 pub fn replicas(state: &SystemState, allowed: &[NodeId], count: usize) -> Vec<NodeId> {
     let candidates: Vec<Candidate<'_>> = allowed
         .iter()
+        .filter(|id| !state.draining_nodes.contains(id))
         .filter_map(|id| {
             Some(Candidate {
                 id: *id,
@@ -74,6 +76,59 @@ pub fn choose(candidates: &[Candidate<'_>], count: usize) -> Vec<NodeId> {
         }
     }
     picked.sort_unstable();
+    picked
+}
+
+/// How many voters a tenant or session group is placed on, as an app's replicas and the
+/// system group are: three survive one lost voter.
+pub const FAMILY_VOTERS: usize = 3;
+
+/// The voters a tenant or session group `group` is placed on, besides `keeping` (the voters it
+/// keeps, none for a new group): `count` of `members` (the system group's members, which host
+/// every such group) that are registered replica nodes, not draining and not kept already.
+///
+/// Zones first, as [`choose`] places an app (a zone a kept voter covers counts as covered),
+/// then the fewest groups voted in (`load`, each node's count of tenant and session groups it
+/// votes in), ties by lower id. For a new group the picks are rotated by `group`
+/// ([`order_for_leader`]), so the first, which founds the group and so first leads it,
+/// round-robins across the fleet
+/// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
+#[must_use]
+pub fn family_voters(
+    state: &SystemState,
+    members: &[NodeId],
+    keeping: &[NodeId],
+    load: &BTreeMap<NodeId, usize>,
+    count: usize,
+    group: u64,
+) -> Vec<NodeId> {
+    let eligible =
+        |id: &NodeId| state.replica_node(id).is_some() && !state.draining_nodes.contains(id);
+    let zone = |id: &NodeId| state.replica_node(id).map_or("", |n| n.zone.as_str());
+    let covered: BTreeSet<&str> = keeping.iter().map(zone).collect();
+    let candidates: Vec<Candidate<'_>> = members
+        .iter()
+        .filter(|id| eligible(id) && !keeping.contains(id))
+        .map(|id| Candidate {
+            id: *id,
+            zone: zone(id),
+            load: load.get(id).copied().unwrap_or(0),
+        })
+        .collect();
+    // Zones the kept voters do not cover come first; within them and then the rest, `choose`.
+    let (fresh, seen): (Vec<Candidate<'_>>, Vec<Candidate<'_>>) = candidates
+        .into_iter()
+        .partition(|c| !covered.contains(c.zone));
+    let mut picked = choose(&fresh, count);
+    if picked.len() < count {
+        let rest = choose(&seen, count - picked.len());
+        picked.extend(rest);
+    }
+    if keeping.is_empty() {
+        order_for_leader(&mut picked, group);
+    } else {
+        picked.sort_unstable();
+    }
     picked
 }
 
@@ -133,6 +188,90 @@ mod tests {
         let mut none: Vec<u64> = vec![];
         order_for_leader(&mut none, 7);
         assert!(none.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod family_tests {
+    use std::collections::BTreeMap;
+
+    use super::family_voters;
+    use crate::system::SystemState;
+    use crate::types::{NodeRecord, NodeRole};
+
+    /// A state with these nodes: (id, zone, role).
+    fn state(nodes: &[(u64, &str, NodeRole)]) -> SystemState {
+        let mut s = SystemState::default();
+        for &(id, zone, role) in nodes {
+            let _prev = s.nodes.insert(
+                id,
+                NodeRecord {
+                    id,
+                    addr: format!("http://n{id}"),
+                    zone: zone.into(),
+                    role,
+                    pool: String::new(),
+                },
+            );
+        }
+        s
+    }
+
+    const R: NodeRole = NodeRole::Replica;
+
+    #[test]
+    fn a_new_group_spreads_over_zones_then_the_least_loaded() {
+        let s = state(&[
+            (1, "a", R),
+            (2, "a", R),
+            (3, "b", R),
+            (4, "c", R),
+            (5, "c", R),
+        ]);
+        let load = BTreeMap::from([(1, 0), (2, 0), (3, 5), (4, 1), (5, 0)]);
+        let mut picked = family_voters(&s, &[1, 2, 3, 4, 5], &[], &load, 3, 0);
+        picked.sort_unstable();
+        // One of each zone, the least loaded in each: 1 (a), 3 (b), 5 (c).
+        assert_eq!(picked, vec![1, 3, 5]);
+    }
+
+    #[test]
+    fn job_draining_and_non_member_nodes_are_never_picked() {
+        let mut s = state(&[
+            (1, "", R),
+            (2, "", NodeRole::Job),
+            (3, "", R),
+            (4, "", R),
+            (5, "", R),
+        ]);
+        let _new = s.draining_nodes.insert(3);
+        let mut picked = family_voters(&s, &[1, 2, 3, 4], &[], &BTreeMap::new(), 3, 0);
+        picked.sort_unstable();
+        // 2 is a job node, 3 drains, 5 is no member of the system group.
+        assert_eq!(picked, vec![1, 4]);
+    }
+
+    #[test]
+    fn the_founder_round_robins_by_group() {
+        let s = state(&[(1, "", R), (2, "", R), (3, "", R)]);
+        let first = |g| family_voters(&s, &[1, 2, 3], &[], &BTreeMap::new(), 3, g)[0];
+        assert_eq!((first(0), first(1), first(2), first(3)), (1, 2, 3, 1));
+    }
+
+    #[test]
+    fn a_replacement_goes_to_a_zone_the_kept_voters_do_not_cover() {
+        let s = state(&[
+            (1, "a", R),
+            (2, "b", R),
+            (3, "a", R),
+            (4, "c", R),
+            (5, "b", R),
+        ]);
+        // Keeping 1 (a) and 2 (b): the third voter is 4, the only node of zone c, although
+        // 3 and 5 carry less load.
+        let load = BTreeMap::from([(3, 0), (4, 9), (5, 0)]);
+        let picked = family_voters(&s, &[1, 2, 3, 4, 5], &[1, 2], &load, 1, 7);
+        assert_eq!(picked, vec![4]);
     }
 }
 
@@ -217,5 +356,8 @@ mod set_tests {
             );
         }
         assert_eq!(replicas(&state, &[1, 2, 3], 3), vec![1, 3]);
+        // Nor a node being drained for its removal.
+        let _new = state.draining_nodes.insert(3);
+        assert_eq!(replicas(&state, &[1, 2, 3], 3), vec![1]);
     }
 }
