@@ -476,9 +476,18 @@ impl Node {
             }
             let Some(bytes) = bytes else {
                 only_compute = true;
-                let job = job.ok_or_else(|| {
-                    ApiError::bad_request("BAD_PACKAGE", "the package ships no WASM")
-                })?;
+                let Some(job) = job else {
+                    if files.is_empty() {
+                        return Err(ApiError::bad_request(
+                            "BAD_PACKAGE",
+                            "the package ships no WASM",
+                        ));
+                    }
+                    // Only pipelines: the release's one part is its `.mpk`, which holds no WASM.
+                    service_pipelines = (files, None);
+                    let _prev = compute.insert(service, mpk_hash.clone());
+                    continue;
+                };
                 let job_hash = hex::encode(calimero_identity::sha256(&job));
                 let (prepared, job) = self
                     .compile(Engine::Compute, actor, &job_hash, job)
@@ -639,6 +648,11 @@ impl Node {
                 installers: BTreeSet::new(),
                 upgrades,
                 lineage: manifest.lineage.unwrap_or_default(),
+                frontend_connect: manifest
+                    .frontend
+                    .as_ref()
+                    .map(|f| f.connect.clone())
+                    .unwrap_or_default(),
                 file_grants: manifest.files.map(|f| f.grants),
                 components: if only_compute {
                     Components::ComputeOnly
@@ -910,7 +924,7 @@ impl Node {
                 .get(package)
                 .and_then(|p| p.versions.get(&version))
                 .filter(|v| via.sees_with(s, v, actor, &extra))
-                .map(|v| (v.app_parts().clone(), v.compute.clone()))
+                .map(|v| (v.app_parts().clone(), v.app_compute()))
         };
         let (services, compute) = match self.sys(seen) {
             Some(s) => s,

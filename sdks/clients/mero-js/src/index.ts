@@ -20,11 +20,18 @@ export * from './routes/index.js';
 // attested, sealed channel, with the session, step-up and error mapping.
 export {
   DEFAULT_RETRY,
+  LEADER_HEADER,
+  MAX_FOLLOWED_METHODS,
+  MAX_LEADER_HINTS,
+  PROBE_EVERY,
   NodeTransport,
   directoryTransport,
+  LeaderRoute,
+  leaderCall,
   newIdempotencyKey,
   queryString,
   refusal,
+  resendable,
   retryDelayMs,
   routePath,
   sseFrames,
@@ -54,7 +61,9 @@ export type { HolderKeyStoreOptions, HolderProof, SessionHolder } from './runtim
 // (`KvClient`; its argument, answer and error types under `Kv`).
 export { Calimero } from './products/calimero.js';
 export type { CalimeroEnv } from './products/calimero.js';
+/** @deprecated Use `kv` from `@calimero-network/confidential-kv`. */
 export { KvClient } from './products/kv/client.js';
+/** @deprecated Use the types of `@calimero-network/confidential-kv`. */
 export * as Kv from './products/kv/client.js';
 
 // Sealed transport: requests encrypted end to end to a TEE node's attested key,

@@ -9,6 +9,7 @@ refused without `CALIMERO_ALLOW_UNATTESTED=1`.
 import pytest
 
 import calimero_client_py.client as client_module
+import calimero_client_py.products.calimero as products
 from calimero_client_py import Calimero, Client, CloudError
 from calimero_client_py.products.kv.client import KvClient
 
@@ -21,6 +22,18 @@ DEV = {
     "CALIMERO_API_KEY": "cal_test",
     "CALIMERO_KV_STORE": "kv-1",
 }
+
+
+def test_kv_warns_once_and_still_works(monkeypatch):
+    monkeypatch.setattr(products, "_kv_warned", False)
+    calimero = Calimero(object(), "kv-1")
+    with pytest.warns(DeprecationWarning, match="calimero_confidential_kv") as seen:
+        assert isinstance(calimero.kv(), KvClient)
+        calimero.kv("kv-2")
+    assert len(seen) == 1
+    assert seen[0].filename == __file__
+
+
 CLUSTER = {
     "CALIMERO_CLUSTER": "eu-shared-1",
     "CALIMERO_MIN_RELEASE": "2.3.109",

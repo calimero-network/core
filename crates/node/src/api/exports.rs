@@ -5,8 +5,9 @@
 //! The owner and the organization's members export any file; anyone else only with an export
 //! grant one of the app's runs made for them (`?grant=`,
 //! [Export grants](https://calimero-network.github.io/core/protocol/blobs/#export-grants)).
+//! `POST /apps/{app}/pipeline-runs/{run}/export` does so for every file a run made.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -16,10 +17,14 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use calimero_sealed::server::LowOrder;
 use calimero_sealed::wrap::{wrap_export, ExportWrap};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
 use super::files::{files_gate_p, reach_file, reach_segment};
-use super::{gate, parse_blob_id, ApiResult};
+use super::pipeline_receipt::ended_run;
+use super::pipelines::component_app;
+use super::{gate, may_handle_files, parse_blob_id, ApiResult};
+use crate::component::StepState;
 use crate::error::ApiError;
 use crate::files::{export_grant_holds, unwrap_key};
 use crate::node::Node;
@@ -29,6 +34,7 @@ use crate::types::{AppRecord, Caller, Executor};
 const MAX_EXPORTS_PER_MINUTE: f64 = 30.0; // exports one account may ask of one node per minute
 const MAX_GRANT_EXPORTS_PER_MINUTE: f64 = 300.0; // exports one app's grants may ask of one node per minute
 const MAX_TRACKED_ACCOUNTS: usize = 4096; // accounts and apps whose bucket is kept at once
+const RUN_EXPORT_READS: usize = 16; // file records one run export asks the leader for at once
 
 const TOO_MANY_EXPORTS: &str = "TOO_MANY_EXPORTS";
 const BAD_RECIPIENT: &str = "BAD_RECIPIENT";
@@ -158,6 +164,54 @@ async fn sealed_file(
     }
 }
 
+/// Takes one export from `account`'s budget, else `429 TOO_MANY_EXPORTS`.
+fn spend_export(node: &Node, account: &str) -> Result<(), ApiError> {
+    if node.export_limits.take(account, MAX_EXPORTS_PER_MINUTE) {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        429,
+        TOO_MANY_EXPORTS,
+        "too many exports; try again in a minute",
+    ))
+}
+
+/// What an export answers for `app`'s sealed file `raw`, its data key wrapped to `recipient`.
+async fn wrapped_file(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    raw: [u8; 32],
+    recipient: &[u8; 32],
+) -> Result<FileExport, ApiError> {
+    let (size, seal) = sealed_file(node, app, &raw).await?;
+    let opening = node
+        .wrap_key_of(&app.app_id, &seal)
+        .ok_or_else(|| ApiError::new(410, FILE_LOST, crate::component::blobs::LOST_IN_RESTORE))?;
+    let data_key = unwrap_key(&opening, &app.app_id, &seal.wrapped_key.0)
+        .map_err(|e| ApiError::internal(&e.to_string()))?;
+    let file_id = hex::encode(raw);
+    let wrap = ExportWrap {
+        app_id: &app.app_id,
+        file_id: &file_id,
+    };
+    let (ephemeral, wrapped) = wrap_export(recipient, &wrap, &data_key).map_err(|e| {
+        if e.downcast_ref::<LowOrder>().is_some() {
+            ApiError::bad_request(BAD_RECIPIENT, "the recipient is not a usable X25519 key")
+        } else {
+            ApiError::internal(&e.to_string())
+        }
+    })?;
+    Ok(FileExport {
+        app: app.app_id.clone(),
+        id: file_id,
+        size,
+        sha256: hex::encode(&seal.sha256.0),
+        segments: seal.segments,
+        ephemeral: hex::encode(ephemeral),
+        wrapped: hex::encode(wrapped),
+    })
+}
+
 /// Wrap the file's data key to `recipient`; answer what the client needs to fetch and open it.
 pub async fn export(
     State(node): State<Arc<Node>>,
@@ -183,39 +237,68 @@ pub async fn export(
         None => {
             let (app, account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
             reach_file(&node, &app, &p, &raw).await?;
-            if !node.export_limits.take(&account, MAX_EXPORTS_PER_MINUTE) {
-                return Err(too_many_exports());
-            }
+            spend_export(&node, &account)?;
             app
         }
     };
-    let (size, seal) = sealed_file(&node, &app, &raw).await?;
-    let opening = node
-        .wrap_key_of(&app.app_id, &seal)
-        .ok_or_else(|| ApiError::new(410, FILE_LOST, crate::component::blobs::LOST_IN_RESTORE))?;
-    let data_key = unwrap_key(&opening, &app.app_id, &seal.wrapped_key.0)
-        .map_err(|e| ApiError::internal(&e.to_string()))?;
-    let file_id = hex::encode(raw);
-    let wrap = ExportWrap {
-        app_id: &app.app_id,
-        file_id: &file_id,
+    Ok(Json(wrapped_file(&node, &app, raw, &recipient).await?))
+}
+
+/// Every file an ended pipeline run's steps made, each as [`export`] answers it, all for one
+/// export of the caller's budget.
+pub async fn export_run(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path((app_id, run)): Path<(String, String)>,
+    Json(body): Json<ExportBody>,
+) -> ApiResult<Json<PipelineRunExport>> {
+    let app_id = node.canonical_app_id(&app_id);
+    let app = component_app(&node, &app_id).await?;
+    // Reading a run takes `*`, so an API key scoped to files alone gets no run's outputs.
+    let p = gate(&node, &headers, &app, "*", false).await?;
+    let handles = |a: &&str| node.sys(|s| may_handle_files(s, &app, Some(a)));
+    let Some(account) = p.caller.account().filter(handles).map(str::to_owned) else {
+        return Err(ApiError::forbidden(
+            "only those who handle the app's files export a run's outputs",
+        ));
     };
-    let (ephemeral, wrapped) = wrap_export(&recipient, &wrap, &data_key).map_err(|e| {
-        if e.downcast_ref::<LowOrder>().is_some() {
-            ApiError::bad_request(BAD_RECIPIENT, "the recipient is not a usable X25519 key")
-        } else {
-            ApiError::internal(&e.to_string())
+    let recipient = recipient_key(&body.recipient)?;
+    spend_export(&node, &account)?;
+    let source = ended_run(&node, &app_id, &run, &p, false).await?;
+    let ids: BTreeSet<String> = match &source.run.final_steps {
+        // A run that holds its other files hands out only the finals it counted.
+        Some(_) => source.run.final_files.keys().cloned().collect(),
+        None => (source.run.steps.values())
+            .flat_map(StepState::outputs)
+            .map(|o| o.id.clone())
+            .collect(),
+    };
+    let (node, app) = (&*node, &app);
+    let ids: Vec<String> = ids.into_iter().collect();
+    let results: Vec<_> = futures_util::stream::iter(ids.clone())
+        .map(|id| async move { wrapped_file(node, app, parse_blob_id(&id)?, &recipient).await })
+        .buffered(RUN_EXPORT_READS)
+        .collect()
+        .await;
+    let (files, missing) = sort_exports(&ids, results)?;
+    Ok(Json(PipelineRunExport { files, missing }))
+}
+
+/// The files of `results` (one per id of `ids`, in order), and the ids of those that are gone;
+/// any other refusal fails the export.
+fn sort_exports(
+    ids: &[String],
+    results: Vec<Result<FileExport, ApiError>>,
+) -> Result<(Vec<FileExport>, Vec<String>), ApiError> {
+    let (mut files, mut missing) = (Vec::new(), Vec::new());
+    for (id, result) in ids.iter().zip(results) {
+        match result {
+            Ok(file) => files.push(file),
+            Err(e) if e.status == 404 => missing.push(id.clone()),
+            Err(e) => return Err(e),
         }
-    })?;
-    Ok(Json(FileExport {
-        app: app.app_id,
-        id: file_id,
-        size,
-        sha256: hex::encode(&seal.sha256.0),
-        segments: seal.segments,
-        ephemeral: hex::encode(ephemeral),
-        wrapped: hex::encode(wrapped),
-    }))
+    }
+    Ok((files, missing))
 }
 
 /// Segment `k` of a sealed file's ciphertext, raw: from this node's store, else a replica's.
@@ -257,9 +340,53 @@ pub struct FileExport {
     wrapped: String,
 }
 
+/// What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files the run's final steps
+/// made, and the ids of those the app no longer holds.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PipelineRunExport {
+    files: Vec<FileExport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    missing: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn exported(id: &str) -> FileExport {
+        FileExport {
+            app: "app".into(),
+            id: id.into(),
+            size: 1,
+            sha256: String::new(),
+            segments: Vec::new(),
+            ephemeral: String::new(),
+            wrapped: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_gone_file_is_listed_and_the_rest_are_exported() {
+        let ids = ["a", "b", "c"].map(String::from);
+        let results = vec![
+            Ok(exported("a")),
+            Err(ApiError::not_found("no such file in this app")),
+            Ok(exported("c")),
+        ];
+        let (files, missing) = sort_exports(&ids, results).unwrap();
+        assert_eq!(
+            files.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["a", "c"]
+        );
+        assert_eq!(missing, ["b"]);
+    }
+
+    #[test]
+    fn any_other_error_fails_the_export() {
+        let ids = ["a", "b"].map(String::from);
+        let results = vec![Ok(exported("a")), Err(ApiError::unavailable("no leader"))];
+        assert_eq!(sort_exports(&ids, results).unwrap_err().status, 503);
+    }
 
     #[test]
     fn an_account_gets_its_exports_and_no_more_and_others_are_not_affected() {

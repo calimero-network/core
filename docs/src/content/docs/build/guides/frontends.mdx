@@ -29,7 +29,7 @@ The node serves each file with a fixed content security policy:
 ```
 default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:;
 media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none';
-form-action 'self'; frame-ancestors 'self'; connect-src 'self' <the cluster's API origins> <the attestation mirror>
+form-action 'self'; frame-ancestors 'self'; connect-src 'self' <the attestation mirror> <the cluster's API origins> <your release's frontend-connect origins>
 ```
 
 So the build must:
@@ -38,6 +38,28 @@ So the build must:
   origin; the page reaches only the cluster's API (and the attestation mirror
   mero-js reads release measurements and Intel's collateral from). Audio and
   video play from the page's own files, `blob:` and `data:` URLs.
+- **declare any other origin it connects to.** A page that must `fetch` from
+  another origin (a model hub, a public API) lists it in its crate's
+  `[package.metadata.calimero]`, and `meroctl app pack` signs it into the
+  manifest's `frontend.connect`:
+
+  ```toml
+  frontend-connect = ["https://api.example.com", "https://*.cdn.example.com"]
+  ```
+
+  Each is `https://` and a lowercase DNS name, its leftmost label optionally
+  `*` (every subdomain), with no port, path or IP address; at most 16. The node
+  records them when it installs the release and adds them to that release's
+  `connect-src` only. A release that declares any installs once the cluster
+  version is 1.0.0-rc.40 or later. They are shown before install with the
+  release's other destinations, and an update that adds one is red, so it never
+  applies without a person's approval. Only connections are widened: scripts,
+  styles and fonts still come from the bundle.
+
+  A page is served per release, before anyone signs in, so these origins are not
+  under an organization's outbound approvals or its egress switch: turning
+  egress off stops the app's own requests, and the app's egress summary names
+  the origins its page can still reach.
 - **run no inline script.** Inline styles are allowed, inline `<script>` and
   `on*=` handlers are not.
 - **use relative URLs.** The page is served under `/{version}/`, so an

@@ -1282,7 +1282,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/passkey/login/begin
      * Start a sign-in
-     * A WebAuthn challenge for any passkey of the cluster. &#x60;origin&#x60; is an app frontend&#39;s registered origin, whose rp-id the ceremony then uses. &#x60;holderKey&#x60; (base64url of an uncompressed P-256 public point, a browser&#39;s non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key&#39;s &#x60;holderProof&#x60; and lives 7 days rather than 30. &#x60;options&#x60; are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn&#39;s.  **Who:** anyone.
+     * A WebAuthn challenge for any passkey of the cluster. &#x60;origin&#x60; is an app frontend&#39;s registered origin, whose rp-id the ceremony then uses. &#x60;holderKey&#x60; (base64url of an uncompressed P-256 public point, a browser&#39;s non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key&#39;s &#x60;holderProof&#x60; and lives 7 days rather than 30. &#x60;then&#x60; names outbound approvals the same passkey makes with the sign-in (in &#x60;org&#x60;, or in a new organization &#x60;newOrg&#x60; the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. &#x60;options&#x60; are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn&#39;s.  **Who:** anyone.
      * @param loginBeginRequest May be absent. (optional)
      * @return PasskeyChallenge
      * @throws IllegalStateException If the request is not correctly configured
@@ -1314,7 +1314,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/passkey/login/begin
      * Start a sign-in
-     * A WebAuthn challenge for any passkey of the cluster. &#x60;origin&#x60; is an app frontend&#39;s registered origin, whose rp-id the ceremony then uses. &#x60;holderKey&#x60; (base64url of an uncompressed P-256 public point, a browser&#39;s non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key&#39;s &#x60;holderProof&#x60; and lives 7 days rather than 30. &#x60;options&#x60; are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn&#39;s.  **Who:** anyone.
+     * A WebAuthn challenge for any passkey of the cluster. &#x60;origin&#x60; is an app frontend&#39;s registered origin, whose rp-id the ceremony then uses. &#x60;holderKey&#x60; (base64url of an uncompressed P-256 public point, a browser&#39;s non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key&#39;s &#x60;holderProof&#x60; and lives 7 days rather than 30. &#x60;then&#x60; names outbound approvals the same passkey makes with the sign-in (in &#x60;org&#x60;, or in a new organization &#x60;newOrg&#x60; the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. &#x60;options&#x60; are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn&#39;s.  **Who:** anyone.
      * @param loginBeginRequest May be absent. (optional)
      * @return ApiResponse<PasskeyChallenge?>
      * @throws IllegalStateException If the request is not correctly configured

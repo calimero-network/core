@@ -548,10 +548,18 @@ async fn sign_out_everywhere_is_not_answered_while_a_session_group_has_not_taken
     for d in &dirs {
         calimero_log::testing::hold_apply(d, held);
     }
+    let asked = std::time::Instant::now();
     let out = alice.auth().logout_all().await;
+    let took = asked.elapsed();
     for d in &dirs {
         calimero_log::testing::release_apply(d, held);
     }
     let err = out.expect_err("a session group that did not revoke must not be answered as done");
     assert_eq!(err.code(), Some("UNAVAILABLE"), "{err}");
+    // One write's waits share one deadline: bringing the held group's replica up to root's
+    // marks, then proposing to it, used to wait `SYSTEM_WRITE_TIMEOUT` each, so the answer
+    // came after about twice it whenever root's marks had moved (a cluster raising its
+    // version as it starts), past the test runner's limit on a loaded machine.
+    let bound = calimero_node::node::SYSTEM_WRITE_TIMEOUT + std::time::Duration::from_secs(5);
+    assert!(took < bound, "answered after {took:?}, past {bound:?}");
 }

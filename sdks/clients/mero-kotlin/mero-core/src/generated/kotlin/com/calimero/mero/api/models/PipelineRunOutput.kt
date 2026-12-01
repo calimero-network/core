@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A file a pipeline step made: its size and hash only to those who handle the app's files.
+ * A file a pipeline step made or a run took in: its size and hash only to those who handle the app's files.
  *
  * @param id 
  * @param propertySize 

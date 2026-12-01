@@ -50,7 +50,7 @@ pub fn segments_of_row(row: &calimero_log::PortableRow) -> EyreResult<Vec<String
         calimero_log::PortableRow::Hidden { tag, key, value }
             if *tag == rows::CBLOB && key.len() == 32 =>
         {
-            let record = serde_json::from_slice::<BlobRecord>(value)
+            let record = crate::stored::read::<BlobRecord>(value)
                 .map_err(|e| eyre::eyre!("blob record {} does not read: {e}", hex::encode(key)))?;
             Ok(record
                 .file
@@ -79,7 +79,7 @@ pub fn rewrap_row(
     if tag != rows::CBLOB || key.len() != 32 || old == new {
         return Ok(calimero_log::PortableRow::Hidden { tag, key, value });
     }
-    let mut record: BlobRecord = serde_json::from_slice(&value)?;
+    let mut record: BlobRecord = crate::stored::read(&value)?;
     let Some(file) = record.file.as_mut().filter(|f| f.scope.is_none()) else {
         return Ok(calimero_log::PortableRow::Hidden { tag, key, value });
     };
@@ -88,7 +88,7 @@ pub fn rewrap_row(
     Ok(calimero_log::PortableRow::Hidden {
         tag,
         key,
-        value: serde_json::to_vec(&record)?,
+        value: crate::stored::row(&record)?,
     })
 }
 
@@ -434,7 +434,7 @@ mod segment_tests {
         let row = calimero_log::PortableRow::Hidden {
             tag: rows::CBLOB,
             key: vec![1; 32],
-            value: serde_json::to_vec(&plain).unwrap(),
+            value: crate::stored::row(&plain).unwrap(),
         };
         assert_eq!(segments_of_row(&row).unwrap(), Vec::<String>::new());
     }
@@ -463,7 +463,7 @@ mod segment_tests {
         calimero_log::PortableRow::Hidden {
             tag: rows::CBLOB,
             key: vec![1; 32],
-            value: serde_json::to_vec(&record).unwrap(),
+            value: crate::stored::row(&record).unwrap(),
         }
     }
 

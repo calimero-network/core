@@ -74,6 +74,12 @@ struct KeyArg<'a> {
 #[derive(serde::Serialize)]
 struct NoArgs {}
 
+/// `{ method }`, as `relayStart` sends it.
+#[derive(serde::Serialize)]
+struct MethodArg<'a> {
+    method: &'a str,
+}
+
 /// Who called and through which app, as the cluster tests compare it: `account:<id>`,
 /// `key:<id>` or `app:<id>`, then ` via:<app>` when another app called as the person
 /// (`env::via`).
@@ -108,6 +114,15 @@ struct RunArg<'a> {
 struct SetArgs<'a> {
     key: &'a str,
     value: &'a str,
+}
+
+/// `stream`'s arguments, as `startStream` passes them.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StreamArgs<'a> {
+    prompt: &'a str,
+    chunk: u32,
+    pace_ms: u32,
 }
 
 /// A file as `file` lists it (the size as a decimal string).
@@ -691,8 +706,82 @@ impl Kv {
         Ok(())
     }
 
-    /// An action that fails at once with an app error.
+    /// `enrich` with a 120 s budget, which its request to the echo host gets too.
+    #[app::action(wall_secs = 120)]
+    pub fn long_enrich(ctx: &mut ActionCtx, key: String) -> app::Result<()> {
+        let request = Request::get("https://echo.outbound.test/v1/long");
+        let response = ctx.fetch(&request)?;
+        let summary = format!("{} {}", response.status, response.text());
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &key,
+                value: &summary,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Asks app `app`, through a delivered xcall, to start its action `method`.
+    pub fn relay_start(&mut self, app: String, method: String) -> app::Result<()> {
+        env::xcall(&app, "startFromApp", &MethodArg { method: &method })?;
+        Ok(())
+    }
+
+    /// A delivery that starts this app's action `method`, as the sending app.
+    #[app::allow(app = "*")]
+    pub fn start_from_app(&mut self, method: String) -> app::Result<String> {
+        env::start_action(&method, &NoArgs {})
+    }
+
+    /// Starts the `stream` action for `prompt`, echoed back `chunk` characters an event,
+    /// `pace_ms` apart; returns its key.
+    pub fn start_stream(
+        &mut self,
+        prompt: String,
+        chunk: u32,
+        pace_ms: u32,
+    ) -> app::Result<String> {
+        env::start_action(
+            "stream",
+            &StreamArgs {
+                prompt: &prompt,
+                chunk,
+                pace_ms,
+            },
+        )
+    }
+
+    /// An action: asks the echo host for a streamed answer, which echoes the request body
+    /// back as events, and writes the answer under the action's key through `applyEnrichment`.
     #[app::action]
+    pub fn stream(
+        ctx: &mut ActionCtx,
+        prompt: String,
+        chunk: u32,
+        pace_ms: u32,
+    ) -> app::Result<()> {
+        let body = serde_json::json!({ "prompt": prompt });
+        let request = Request::post(
+            format!("https://echo.outbound.test/v1/stream?chunk={chunk}&pace_ms={pace_ms}"),
+            body.to_string(),
+        )
+        .header("content-type", "application/json")
+        .header("calimero-stream", "sse");
+        let answer = ctx.fetch(&request)?.text();
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &ctx.key(),
+                value: &answer,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// An action that fails at once with an app error. Another app's delivery may start it.
+    #[app::action]
+    #[app::allow(app = "*")]
     pub fn explode(_ctx: &mut ActionCtx) -> app::Result<()> {
         app::bail!(Error::BeatFailed)
     }
@@ -727,7 +816,9 @@ impl Kv {
         Ok(self.enrichments.get(&key)?)
     }
 
-    /// The platform's report of an action that failed for good.
+    /// The platform's report of an action that failed for good, as its starter (another app,
+    /// for one a delivery started), recorded with who that was.
+    #[app::allow(app = "*")]
     pub fn on_action_failed(
         &mut self,
         action_id: String,
@@ -735,7 +826,7 @@ impl Kv {
         reason: String,
     ) -> app::Result<()> {
         self.action_failures
-            .insert(&method, &format!("{action_id}|{reason}"))?;
+            .insert(&method, &format!("{action_id}|{reason}|{}", who()))?;
         Ok(())
     }
 
@@ -766,8 +857,8 @@ impl Kv {
         Ok(found.items.into_iter().map(|f| f.record.id).collect())
     }
 
-    /// The value of `key`, or `null`.
-    #[app::view]
+    /// The value of `key`, or `null`. Watches of it run at most every 250 ms.
+    #[app::view(subscribable(interval = "250ms"))]
     pub fn get(&self, key: String) -> app::Result<Option<String>> {
         Ok(self.entries.get(&key)?.map(|e| e.value))
     }
@@ -782,10 +873,34 @@ impl Kv {
     }
 
     /// Every entry (up to 1000).
-    #[app::view]
+    #[app::view(subscribable)]
     pub fn entries(&self) -> app::Result<std::collections::BTreeMap<String, String>> {
         let page = self.entries.scan(FindOpts::default().limit(LIST_LIMIT))?;
         Ok(page.items.into_iter().map(|e| (e.key, e.value)).collect())
+    }
+
+    /// How many of the keys `p0` .. `p<n-1>` are set: `n` point reads, so a watch past the
+    /// node's read-set cap is refused.
+    #[app::view(subscribable)]
+    pub fn probe(&self, n: u32) -> app::Result<u32> {
+        let mut found = 0;
+        for i in 0..n {
+            if self.entries.get(&format!("p{i}"))?.is_some() {
+                found += 1;
+            }
+        }
+        Ok(found)
+    }
+
+    /// The caller's role in the app's org (`env::org_role`), or `null`: a view that reads
+    /// the directory, which a system change (a promotion, a removal) changes.
+    #[app::view(subscribable)]
+    pub fn my_role(&self) -> app::Result<Option<String>> {
+        let account = match env::caller() {
+            env::Caller::Account(a) | env::Caller::ApiKey { account: a, .. } => a,
+            _ => return Ok(None),
+        };
+        Ok(env::org_role(&account).map(|r| format!("{r:?}").to_lowercase()))
     }
 
     /// How many keys there are.

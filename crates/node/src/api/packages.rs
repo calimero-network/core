@@ -688,7 +688,7 @@ pub(super) struct PackageList {
 }
 
 /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release,
-/// its signer, outbound prefixes, secrets, `uses` and ABI, as the consent page shows each side
+/// its signer, outbound prefixes, the origins its page may connect to, secrets, `uses` and ABI, as the consent page shows each side
 /// of an upgrade), and where an instance of it could send data (`null`: a member release is
 /// not installed here).
 #[derive(Debug, Serialize, Deserialize)]
@@ -704,6 +704,9 @@ pub(super) struct CapabilityCard {
     name: Option<String>,
     author: Option<String>,
     outbound: Vec<String>,
+    /// Left out when the release's page connects nowhere else, as a node before it sends it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    connect: Vec<String>,
     secret_bindings: Vec<String>,
     secrets: Value,
     uses: Value,

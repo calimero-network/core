@@ -31,22 +31,27 @@ import kotlinx.serialization.Contextual
 /**
  * 
  *
- * @param id 
- * @param propertySize 
- * @param sha256 
+ * @param stream 
+ * @param view 
+ * @param args Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+ * @param intervalMs 
  */
 @Serializable
 
-data class PipelineRunViewInputFilesValue (
+data class WatchAddRequest (
 
-    @SerialName(value = "id")
-    val id: kotlin.String,
+    @SerialName(value = "stream")
+    val stream: kotlin.String,
 
-    @SerialName(value = "size")
-    val propertySize: kotlin.Long,
+    @SerialName(value = "view")
+    val view: kotlin.String,
 
-    @SerialName(value = "sha256")
-    val sha256: kotlin.String
+    /* Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+    @Contextual @SerialName(value = "args")
+    val args: kotlinx.serialization.json.JsonElement? = null,
+
+    @SerialName(value = "intervalMs")
+    val intervalMs: kotlin.Long? = null
 
 ) {
 

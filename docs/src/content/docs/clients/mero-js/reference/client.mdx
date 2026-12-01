@@ -17,6 +17,7 @@ await CalimeroClient.connect({
   fetch?: typeof fetch,
   retry?: { retries?: number; baseDelayMs?: number; maxDelayMs?: number },
   random?: () => number,   // for the weighted order; default Math.random
+  followLeaders?: boolean, // send calls to the app's leader while that is faster; default false
 }) // throws DirectoryError (reason 'unreachable' | 'not-found' | 'bad-response' | 'empty')
 
 // The cluster that serves the page: its /.well-known/calimero.json names the
@@ -26,7 +27,7 @@ await CalimeroClient.connectHere({
   fallback?: { cluster, environment?, directory?, zone? } | { baseUrl, nodes? },
   origin?: string,         // default location.origin
   href?: string,           // default location.href, for ?deployment=
-  fetch?, retry?, random?,
+  fetch?, retry?, random?, followLeaders?,
 }) // throws when no manifest and no fallback, or on a Calimero Cloud app host whose manifest cannot be read
 
 cloudEnvironment(hostname?) // 'production' | 'staging' | null, from the hostname alone (default location.hostname)
@@ -38,8 +39,18 @@ new CalimeroClient({
   policy: NodePolicy,     // which nodes to trust; see Trust and the sealed channel
   fetch?: typeof fetch,    // carries attestation and envelopes; default the global fetch
   retry?: { retries?: number; baseDelayMs?: number; maxDelayMs?: number }, // default 6, 200 ms, 2 s
+  followLeaders?: boolean, // send calls to the app's leader while that is faster; default false
 })
 ```
+
+With `followLeaders`, a call a node that does not lead the app forwards names the leader
+(`x-calimero-leader`), and the client may send that method's next calls there, attested under the
+same `policy`, sparing the forward
+([Clients are sent to the leader](/protocol/write-path/#clients-are-sent-to-the-leader)).
+It does so only while that answers faster than through the node in use: the client measures both
+ways per app (`LeaderRoute`), so a page far from the leader keeps its nearby node. Views always go to
+the node in use. A leader that cannot be reached or answers `421` is forgotten, and a call with its
+idempotency key goes to the node in use. `client.transport.leaderOf(app)` is the app's route now.
 
 `client.nodeUrl` is the node in use and `client.nodes` every node the client
 may move to.

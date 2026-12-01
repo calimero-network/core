@@ -357,7 +357,7 @@ async fn a_sign_in_begun_on_one_node_finishes_on_another() {
     let begin = c
         .client(0)
         .auth()
-        .login_begin(None, None)
+        .login_begin(None, None, None)
         .await
         .map(wire)
         .unwrap();
@@ -1016,6 +1016,7 @@ fn mpk_full(
         frontend: (!frontend.is_empty()).then(|| calimero_bundle::BundleFrontend {
             entry: frontend[0].0.to_owned(),
             files: frontend.iter().map(|(p, b)| artifact(p, b)).collect(),
+            connect: Vec::new(),
         }),
         frontend_aliases: Vec::new(),
         upgrades,
@@ -1794,8 +1795,20 @@ async fn a_reused_refresh_token_revokes_the_session_on_a_lagging_node() {
         thief.use_session(stolen).await;
         let e = thief.refresh().await.unwrap_err().to_string();
         assert!(e.contains("already used"), "round {round}: {e}");
-        let e = owner.auth().me().await.unwrap_err().to_string();
-        assert!(e.starts_with("401"), "round {round}: {e}");
+        // The owner's node, with no wait to catch up, answers 401 once it applied the revocation.
+        let owner = &owner;
+        harness::poll::eventually(
+            harness::poll::EVENTUALLY,
+            &format!("round {round}: the owner's session ends"),
+            || async move {
+                match owner.auth().me().await {
+                    Ok(_) => Err("still signed in".to_owned()),
+                    Err(e) if e.to_string().starts_with("401") => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                }
+            },
+        )
+        .await;
     }
 }
 
@@ -3728,27 +3741,10 @@ async fn app_frontends_are_served_and_their_sessions_are_bound() {
         .map(|k| (k.key_id, k.key))
         .is_err());
 
-    // The same person on the cluster's own origin is not bound.
-    let carol_home = c.client(2);
+    // A passkey made on the frontend is the frontend's: the cluster's own origin refuses it.
     let mut home_key = SoftAuthenticator::with_key(&there_key, "localhost", ORIGIN);
-    let _s = carol_home.sign_in(&mut home_key).await.unwrap();
-    let _ = carol_home
-        .apps()
-        .call(
-            &other,
-            "set",
-            Some(json!({ "key": "k", "value": "v" })),
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-    assert!(carol_home
-        .auth()
-        .apikey_create(typed(json!({ "label": "k" })), Some(&mut home_key))
-        .await
-        .map(|k| (k.key_id, k.key))
-        .is_ok());
+    let e = c.client(2).sign_in(&mut home_key).await.unwrap_err();
+    assert_eq!(crate::package_origins::status(&e), 401, "{e}");
 }
 
 /// A session opened on a package's frontend manages nothing of the account:
@@ -5213,6 +5209,40 @@ async fn an_empty_ops_token_opens_nothing() {
         anyone.use_api_key("").await;
         let e = anyone.ops().status().await.unwrap_err();
         assert!(e.to_string().starts_with("403"), "{e}");
+    }
+}
+
+/// `/ops/status` says whether outbound HTTPS is on, so an operator sees a node
+/// started without `[outbound]`; it counts the allowed hosts and never names them or a secret.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ops_status_reports_outbound_as_counts() {
+    let on = |hosts: &[&str]| {
+        let settings = calimero_outbound::OutboundSettings {
+            enabled: true,
+            hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
+            ..calimero_outbound::OutboundSettings::default()
+        };
+        calimero_outbound::OutboundService::from_settings(&settings).unwrap()
+    };
+    for (service, want) in [
+        (
+            None,
+            json!({ "enabled": false, "anyHost": false, "hosts": 0 }),
+        ),
+        (
+            on(&["*"]),
+            json!({ "enabled": true, "anyHost": true, "hosts": 0 }),
+        ),
+        (
+            on(&["api.example.com", "hooks.example.org"]),
+            json!({ "enabled": true, "anyHost": false, "hosts": 2 }),
+        ),
+    ] {
+        let c = Cluster::start_with(1, |cfg| cfg.outbound.clone_from(&service)).await;
+        let ops = c.client(0);
+        ops.use_api_key("ops-secret").await;
+        let status = ops.ops().status().await.map(wire).unwrap();
+        assert_eq!(status["outbound"], want);
     }
 }
 

@@ -17,6 +17,10 @@ pub const MAX_COMPUTE_FUEL: u64 = 1_000_000_000_000;
 pub const MAX_COMPUTE_MEMORY_MIB: u32 = 4_096;
 /// Most wall time a compute method may declare.
 pub const MAX_COMPUTE_WALL_SECS: u32 = 900;
+/// An action's wall time when it declares none.
+pub const DEFAULT_ACTION_WALL_SECS: u32 = 10;
+/// Most wall time an action may declare.
+pub const MAX_ACTION_WALL_SECS: u32 = 300;
 
 /// What a method is for; timers are the only methods with an interval.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,7 +30,10 @@ pub enum MethodKind {
     View,
     Timer,
     /// Runs outside the log on the leader, with outbound HTTP; started, never called.
-    Action,
+    /// `wall_secs` is its declared budget, its outbound requests' too.
+    Action {
+        wall_secs: u32,
+    },
     /// Runs on a job node under these caps; only the node starts it.
     Compute(ComputeCaps),
 }
@@ -60,7 +67,17 @@ pub struct MethodAbi {
     pub action_only: bool,
     /// Receives a compute run's outcome; only the node invokes it.
     pub compute_result: bool,
+    /// A view clients may watch for its answer to change; views only.
+    pub subscribable: bool,
+    /// The most often a watch of it is sent a new answer (`watchIntervalMs`), set by the
+    /// app; subscribable views only, [`MIN_WATCH_INTERVAL`] to [`MAX_WATCH_INTERVAL`].
+    pub watch_interval: Option<Duration>,
 }
+
+/// The fastest watch interval an app may set.
+pub const MIN_WATCH_INTERVAL: Duration = Duration::from_millis(250);
+/// The slowest watch interval an app may set.
+pub const MAX_WATCH_INTERVAL: Duration = Duration::from_millis(10_000);
 
 impl MethodAbi {
     /// Whether a delivered xcall from `app` may run it.
@@ -128,7 +145,9 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
         Some("call") => MethodKind::Call,
         Some("view") => MethodKind::View,
         Some("timer") => MethodKind::Timer,
-        Some("action") => MethodKind::Action,
+        Some("action") => MethodKind::Action {
+            wall_secs: action_wall_secs(fields, name)?,
+        },
         Some("compute") => MethodKind::Compute(compute_caps(fields, name)?),
         other => return Err(bad(format!("{name}: unknown kind {other:?}"))),
     };
@@ -139,12 +158,35 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
         }
         Some(other) => return Err(bad(format!("{name}: bad every {other}"))),
     };
+    if !matches!(kind, MethodKind::Action { .. }) && fields.contains_key("action") {
+        return Err(bad(format!("{name}: `action` is only for actions")));
+    }
     if !matches!(kind, MethodKind::Compute(_)) && fields.contains_key("compute") {
         return Err(bad(format!(
             "{name}: `compute` is only for compute methods"
         )));
     }
     let compute_result = flag(fields, "computeResult", name)?;
+    let subscribable = flag(fields, "subscribable", name)?;
+    if subscribable && kind != MethodKind::View {
+        return Err(bad(format!("{name}: `subscribable` is only for views")));
+    }
+    let watch_interval = match fields.get("watchIntervalMs") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let ms = v
+                .as_u64()
+                .map(Duration::from_millis)
+                .filter(|d| (MIN_WATCH_INTERVAL..=MAX_WATCH_INTERVAL).contains(d))
+                .ok_or_else(|| bad(format!("{name}: watchIntervalMs {v} is not 250 to 10000")))?;
+            if !subscribable {
+                return Err(bad(format!(
+                    "{name}: `watchIntervalMs` is only for subscribable views"
+                )));
+            }
+            Some(ms)
+        }
+    };
     if compute_result && kind != MethodKind::Call {
         return Err(bad(format!(
             "{name}: `computeResult` is only for call methods"
@@ -176,6 +218,8 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
             Some(other) => return Err(bad(format!("{name}: allowApps is not a list: {other}"))),
         },
         compute_result,
+        subscribable,
+        watch_interval,
     })
 }
 
@@ -235,6 +279,23 @@ fn compute_caps(fields: &Map<String, Value>, name: &str) -> Result<ComputeCaps, 
         wall_secs: u32::try_from(wall_secs).unwrap_or(u32::MAX),
         result,
     })
+}
+
+/// The `action` object of an action: `wallSecs` in `1..=MAX_ACTION_WALL_SECS`, default 10.
+fn action_wall_secs(fields: &Map<String, Value>, name: &str) -> Result<u32, PrepareError> {
+    let Some(action) = fields.get("action") else {
+        return Ok(DEFAULT_ACTION_WALL_SECS);
+    };
+    object(action, name)?
+        .get("wallSecs")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|v| (1..=MAX_ACTION_WALL_SECS).contains(v))
+        .ok_or_else(|| {
+            bad(format!(
+                "{name}: action.wallSecs is not an integer in 1..={MAX_ACTION_WALL_SECS}"
+            ))
+        })
 }
 
 /// A compute method's `result` names a `computeResult` method of the same ABI.

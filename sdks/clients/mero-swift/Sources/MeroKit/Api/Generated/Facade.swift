@@ -14,6 +14,19 @@ extension CalimeroClient {
     public struct Apps: Sendable {
         let client: CalimeroClient
 
+        /// An action's live answer as server-sent events: `GET /apps/{app}/actions/{id}/stream` (`actions_stream`).
+        ///
+        /// The redacted text of each streamed answer the action reads (an outbound request with `calimero-stream: sse`, at the JSON Pointer its credential's binding declares as `stream.text`), as the node reads it: for the account that started the action only, from any node; anyone else gets the `404` of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, `end` with `failed: "stream too large"`; the app's answer stays whole), and 60 s after the end.
+        ///
+        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+        @discardableResult
+        public func actionsStream(app: Swift.String, id: Swift.String) async throws -> HTTPBody {
+            let input = Operations.ActionsStream.Input(path: .init(app: app, id: id))
+            return try await client.perform { api in
+                try await api.actionsStream(input).ok.body.textEventStream
+            }
+        }
+
         /// An app's ABI: `GET /apps/{app}/abi` (`app_abi`).
         ///
         /// The ABI its bundle embeds: methods, events, errors and state. `abi` is the bundle's own document, free-form here: its format is the ABI's, not this API's.
@@ -120,7 +133,7 @@ extension CalimeroClient {
 
         /// Where an app's unit may send data: `GET /apps/{app}/egress` (`app_egress`).
         ///
-        /// For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster.
+        /// For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster, naming the origins its page can still connect to (`frontend.connect`), which the switch does not cover.
         ///
         /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
         @discardableResult
@@ -691,12 +704,12 @@ extension CalimeroClient {
 
         /// An app's events as server-sent events: `GET /apps/{app}/events` (`events`).
         ///
-        /// Committed events from index `from`, then live ones, each to its audience.
+        /// Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
         ///
         /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
         @discardableResult
-        public func events(app: Swift.String, from: Swift.Int64? = nil) async throws -> HTTPBody {
-            let input = Operations.Events.Input(path: .init(app: app), query: .init(from: from))
+        public func events(app: Swift.String, from: Swift.Int64? = nil, watch: Swift.Bool? = nil, stream: Swift.String? = nil, last: Swift.Int64? = nil) async throws -> HTTPBody {
+            let input = Operations.Events.Input(path: .init(app: app), query: .init(from: from, watch: watch, stream: stream, last: last))
             return try await client.perform { api in
                 try await api.events(input).ok.body.textEventStream
             }
@@ -712,6 +725,19 @@ extension CalimeroClient {
             let input = Operations.ExportsExport.Input(path: .init(app: app, id: id), query: .init(grant: grant), body: .json(.init(recipient: recipient)))
             return try await client.perform { api in
                 try await api.exportsExport(input).ok.body.json
+            }
+        }
+
+        /// Export a pipeline run's outputs: `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`).
+        ///
+        /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func exportsExportRun(app: Swift.String, run: Swift.String, recipient: Swift.String) async throws -> Components.Schemas.PipelineRunExport {
+            let input = Operations.ExportsExportRun.Input(path: .init(app: app, run: run), body: .json(.init(recipient: recipient)))
+            return try await client.perform { api in
+                try await api.exportsExportRun(input).ok.body.json
             }
         }
 
@@ -1046,6 +1072,32 @@ extension CalimeroClient {
                 try await api.views(input).ok.body.json
             }
         }
+
+        /// Watch a subscribable view: `POST /apps/{app}/watches` (`watch_add`).
+        ///
+        /// Runs `view` (a view the app's ABI marks `subscribable`) as the caller, with `/views`' gate, records what it read and keeps it on `stream` (a watch stream of `/events?watch=true`): the stream then carries this watch's new answer, `sub`, when an entry that writes what it read (or, for a view that read the directory or the clock, a system change) changes it. `index` is the app's last entry in the state it read and `answer` its answer. The view runs again at most once per the interval its app sets (`watchIntervalMs` in the ABI, default 1000); `intervalMs` can only lengthen it, up to 10000. A stream holds at most 64 watches and a node 2,048; `args` is at most 4 KiB.
+        ///
+        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+        @discardableResult
+        public func watchAdd(app: Swift.String, stream: Swift.String, view: Swift.String, args: OpenAPIRuntime.OpenAPIValueContainer? = nil, intervalMs: Swift.Int64? = nil) async throws -> Components.Schemas.WatchAdded {
+            let input = Operations.WatchAdd.Input(path: .init(app: app), body: .json(.init(stream: stream, view: view, args: args, intervalMs: intervalMs)))
+            return try await client.perform { api in
+                try await api.watchAdd(input).ok.body.json
+            }
+        }
+
+        /// Stop watching a view: `DELETE /apps/{app}/watches/{sub}` (`watch_remove`).
+        ///
+        /// Forgets watch `sub`, which the caller holds.
+        ///
+        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+        @discardableResult
+        public func watchRemove(app: Swift.String, sub: Swift.String) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.WatchRemove.Input(path: .init(app: app, sub: sub))
+            return try await client.perform { api in
+                try await api.watchRemove(input).ok.body.json
+            }
+        }
     }
 }
 
@@ -1255,12 +1307,12 @@ extension CalimeroClient {
 
         /// Start a sign-in: `POST /auth/passkey/login/begin` (`login_begin`).
         ///
-        /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+        /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
         ///
         /// **Who:** anyone.
         @discardableResult
-        public func loginBegin(origin: Swift.String? = nil, holderKey: Swift.String? = nil) async throws -> Components.Schemas.PasskeyChallenge {
-            let input = Operations.LoginBegin.Input(body: .json(.init(origin: origin, holderKey: holderKey)))
+        public func loginBegin(origin: Swift.String? = nil, holderKey: Swift.String? = nil, then: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayload? = nil) async throws -> Components.Schemas.PasskeyChallenge {
+            let input = Operations.LoginBegin.Input(body: .json(.init(origin: origin, holderKey: holderKey, then: then)))
             return try await client.perform { api in
                 try await api.loginBegin(input).ok.body.json
             }
