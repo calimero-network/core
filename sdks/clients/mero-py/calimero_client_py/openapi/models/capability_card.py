@@ -6,8 +6,10 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
 from typing import cast
 from typing import cast, Union
+from typing import Union
 
 if TYPE_CHECKING:
     from ..models.capability_card_members_type_0 import CapabilityCardMembersType0
@@ -19,8 +21,8 @@ T = TypeVar("T", bound="CapabilityCard")
 @_attrs_define
 class CapabilityCard:
     """`GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound
-    prefixes, secrets, `uses` and ABI, as the consent page shows each side of an upgrade), and where an instance of it
-    could send data (`null`: a member release is not installed here).
+    prefixes, the origins its page may connect to (`connect`), secrets, `uses` and ABI, as the consent page shows each
+    side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
 
         Attributes:
             package (str):
@@ -39,6 +41,7 @@ class CapabilityCard:
             abi (Any): Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             destinations (Union[None, list[str]]):
             members (Union['CapabilityCardMembersType0', None]):
+            connect (Union[Unset, list[str]]):
     """
 
     package: str
@@ -57,6 +60,7 @@ class CapabilityCard:
     abi: Any
     destinations: Union[None, list[str]]
     members: Union["CapabilityCardMembersType0", None]
+    connect: Union[Unset, list[str]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -106,6 +110,10 @@ class CapabilityCard:
         else:
             members = self.members
 
+        connect: Union[Unset, list[str]] = UNSET
+        if not isinstance(self.connect, Unset):
+            connect = self.connect
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -128,6 +136,8 @@ class CapabilityCard:
                 "members": members,
             }
         )
+        if connect is not UNSET:
+            field_dict["connect"] = connect
 
         return field_dict
 
@@ -209,6 +219,8 @@ class CapabilityCard:
 
         members = _parse_members(d.pop("members"))
 
+        connect = cast(list[str], d.pop("connect", UNSET))
+
         capability_card = cls(
             package=package,
             version=version,
@@ -226,6 +238,7 @@ class CapabilityCard:
             abi=abi,
             destinations=destinations,
             members=members,
+            connect=connect,
         )
 
         capability_card.additional_properties = d

@@ -50,7 +50,7 @@ pub(crate) async fn set_release_approval(
     // capability was revoked or who left is refused at once; `apply` asks
     // again.
     if let crate::system::ReleaseScope::Org { org } = &scope {
-        node.sys_fresh_from(p.sys_index).await;
+        crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
         let (member, approves) = node.sys_with_org(org, |s, o| {
             (
                 o.is_some_and(|o| o.role(&account).is_some()),
@@ -154,20 +154,12 @@ pub(crate) async fn set_outbound_approval(
     body: OutboundApprovalBody,
 ) -> ApiResult {
     let account = p.account()?;
-    // Apply approves the prefixes of the newest release the caller reads: with none, it is
-    // answered before the passkey, as for a package that is not installed.
-    node.sys_fresh_from(p.sys_index).await;
-    if outbound_release_fresh(node, &body.package, &account).is_none() {
-        return Err(ApiError::not_found("no such package"));
-    }
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    outbound_approvable(node, &scope, &body.package, &account)?;
     let subject = match &scope {
         crate::system::ReleaseScope::Org { org } => format!("org:{org}"),
         crate::system::ReleaseScope::Cluster => "cluster".to_owned(),
     };
-    owner_holds(node, |g| g.outbound, "outbound approvals")?;
-    if let crate::system::ReleaseScope::Org { org } = &scope {
-        refuse_egress_off(node, org)?;
-    }
     let consent = consent(
         node,
         p,
@@ -181,20 +173,7 @@ pub(crate) async fn set_outbound_approval(
         body.confirm,
     )
     .await?;
-    // The actor's standing in the scope's organization and in every organization
-    // the package's releases serve, which decide the release it reads.
-    let mut orgs = node.sys(|s| s.release_serving_orgs(&body.package));
-    if let crate::system::ReleaseScope::Org { org } = &scope {
-        let _new = orgs.insert(org.clone());
-    }
-    let me = [account.as_str()];
-    let standings = futures_util::future::join_all(orgs.iter().map(|o| node.standing(o, &me)))
-        .await
-        .into_iter()
-        .flatten()
-        .map(|b| *b)
-        .collect();
-    let reads_version = outbound_release_fresh(node, &body.package, &account).map(|v| v.version);
+    let (standings, reads_version) = outbound_judgment(node, &scope, &body.package, &account).await;
     Ok(Json(
         node.sys_write(&SystemCmd::SetOutboundApproval {
             scope,
@@ -205,6 +184,96 @@ pub(crate) async fn set_outbound_approval(
             consent,
             standings,
             reads_version,
+            at_sign_in: None,
+        })
+        .await?,
+    ))
+}
+
+/// The actor's standing in the scope's organization and in every organization the package's
+/// releases serve, read from their shards, and the release it reads: what apply judges it by.
+async fn outbound_judgment(
+    node: &Node,
+    scope: &crate::system::ReleaseScope,
+    package: &str,
+    account: &str,
+) -> (Vec<crate::types::Org>, Option<String>) {
+    let mut orgs = node.sys(|s| s.release_serving_orgs(package));
+    if let crate::system::ReleaseScope::Org { org } = scope {
+        let _new = orgs.insert(org.clone());
+    }
+    let me = [account];
+    let standings = futures_util::future::join_all(orgs.iter().map(|o| node.standing(o, &me)))
+        .await
+        .into_iter()
+        .flatten()
+        .map(|b| *b)
+        .collect();
+    let reads_version = outbound_release_fresh(node, package, account).map(|v| v.version);
+    (standings, reads_version)
+}
+
+/// What an outbound approval is refused for before any passkey: a package with no release
+/// `account` reads (apply approves the newest one's prefixes), governance, egress off.
+fn outbound_approvable(
+    node: &Node,
+    scope: &crate::system::ReleaseScope,
+    package: &str,
+    account: &str,
+) -> Result<(), ApiError> {
+    if outbound_release_fresh(node, package, account).is_none() {
+        return Err(ApiError::not_found("no such package"));
+    }
+    owner_holds(node, |g| g.outbound, "outbound approvals")?;
+    if let crate::system::ReleaseScope::Org { org } = scope {
+        refuse_egress_off(node, org)?;
+    }
+    Ok(())
+}
+
+/// Follow-up `at` of a sign-in whose passkey approved it (`consent`): the organization made
+/// first for `newOrg`, then the approval, judged as `POST /orgs/{org}/outbound` judges it.
+pub(crate) async fn approve_at_sign_in(
+    node: &Node,
+    account: &str,
+    follow_up: crate::types::SignInFollowUp,
+    consent: &Value,
+    at: usize,
+) -> ApiResult {
+    let crate::types::SignInFollowUp::ApproveOutbound {
+        org,
+        new_org,
+        package,
+        prefixes,
+        replace,
+    } = follow_up;
+    if let Some(name) = new_org {
+        let _made = super::orgs::create_org(
+            node,
+            Some(org.clone()),
+            account.to_owned(),
+            name,
+            None,
+            None,
+            None,
+        )
+        .await?;
+    }
+    let _fresh = node.sys_fresh().await;
+    let scope = crate::system::ReleaseScope::Org { org };
+    outbound_approvable(node, &scope, &package, account)?;
+    let (standings, reads_version) = outbound_judgment(node, &scope, &package, account).await;
+    Ok(Json(
+        node.sys_write(&SystemCmd::SetOutboundApproval {
+            scope,
+            package,
+            selection: calimero_primitives::outbound::OutboundSelection::Prefixes(prefixes),
+            replace,
+            actor: account.to_owned(),
+            consent: consent.clone(),
+            standings,
+            reads_version,
+            at_sign_in: Some(at),
         })
         .await?,
     ))
@@ -273,7 +342,7 @@ pub(crate) async fn set_egress(
     body: EgressBody,
 ) -> ApiResult {
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let (member, admin, app_in_org) = node.sys_with_org(&org, |s, o| {
         (
             o.is_some_and(|o| o.role(&account).is_some()),
@@ -344,7 +413,7 @@ pub(super) async fn app_set_egress(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let app_id = node.canonical_app_id(&app_id);
     let org_rec = node
         .sys(|s| s.apps.get(&app_id).map(|a| a.org.clone()))
@@ -524,6 +593,7 @@ async fn ops_outbound(
             consent,
             standings: Vec::new(),
             reads_version: None,
+            at_sign_in: None,
         })
         .await?,
     ))

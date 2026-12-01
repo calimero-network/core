@@ -756,3 +756,18 @@ not_covered("Apps", "A pinned instance (`lineage: pinned`, `AppRecord::lineage`)
             "forward order",
             "no release before 1.0.0-rc.39 installs a pinning release (`Feature::PinnedLineage`), so the old build "
             "seeds none; `tests/it/lineage.rs` covers the refusals end to end and `system/tests.rs` the rule at apply")
+
+not_covered("Apps", "An action's declared wall clock (`#[app::action(wall_secs = N)]`, the ABI's `action.wallSecs`), "
+            "its outbound requests' timeout and the runner's caps on running actions (`MAX_RUNNING_PER_OWNER`, `MAX_RUNNING_LONG`, `MAX_ACTION_SECS_PER_OWNER_HOUR`)",
+            "the budget is read from the signed ABI at each run, the caps are the leader's in-memory counts, and a "
+            "pending action's row keeps its shape, so nothing new is stored. The published kv fixture the old release "
+            "seeds with has no such action, and a release `merod` has no echo host to run one against. "
+            "`actions_run_on_the_leader_and_reach_only_declared_approved_hosts` (`component_cluster.rs`) covers it on "
+            "one build")
+
+not_covered("Apps", "An action started by a delivered xcall (`env::start_action` in `XcallDeliver`), run as the "
+            "sending app",
+            "the delivery's entry and the pending action's row are the shapes a call writes, so nothing new is "
+            "stored; the published kv fixture the old release seeds with has no method that starts an action from a "
+            "delivery. `a_delivered_xcall_starts_an_action_whose_failure_its_target_hears` (`component_cluster.rs`) "
+            "covers it on one build")

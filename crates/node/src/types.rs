@@ -128,6 +128,11 @@ pub enum Grant {
     /// account: those come in only through a public link, which admits the holders of its
     /// token and only to public methods.
     Anyone,
+    /// The sessions opened under one of the instance's own origin registrations
+    /// (`Feature::SiteGrants`), while it holds: a property of the session, not the account,
+    /// so it admits no account ([`crate::system::SystemState::may_reach`]); judged by
+    /// [`crate::system::SystemState::site_reaches`].
+    Site,
     /// A public link (`Feature::PublicLinks`): the holders of its token call the instance's
     /// `#[app::public]` methods as anonymous visitors (`Caller::Visitor`), nothing else. It
     /// admits no account ([`crate::system::SystemState::may_reach`]); visitors are judged by
@@ -249,6 +254,12 @@ impl Access {
     #[must_use]
     pub fn anyone(&self) -> bool {
         self.0.contains(&Grant::Anyone)
+    }
+
+    /// Whether it admits its own site's sessions ([`Grant::Site`]).
+    #[must_use]
+    pub fn site(&self) -> bool {
+        self.0.contains(&Grant::Site)
     }
 
     /// Whether it names `account`.
@@ -889,6 +900,10 @@ pub struct Account {
     /// write as they did.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub passkey_times: std::collections::BTreeMap<String, PasskeyTimes>,
+    /// The site each passkey made on a package's frontend was registered on, by credential id
+    /// (`Feature::PasskeyScopes`): `origin:..`, `deployment:..` or `package:..` (`api::AppOrigin`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub passkey_sites: std::collections::BTreeMap<String, String>,
 }
 
 /// How many activity entries (`system::SystemState::activity`) an account keeps: the oldest goes
@@ -1081,6 +1096,26 @@ pub struct SignedFollowUp {
     pub app: AppId,
     pub method: String,
     pub args_hash: String,
+}
+
+/// A step-up a sign-in's passkey approves with it (`then` in `session / __sign_in`), logged
+/// as its own command carrying the sign-in's consent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum SignInFollowUp {
+    /// `SetOutboundApproval` of exactly `prefixes` on `org`; `new_org` names the organization
+    /// the sign-in creates under that id.
+    #[serde(rename_all = "camelCase")]
+    ApproveOutbound {
+        #[serde(default)]
+        org: OrgId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_org: Option<String>,
+        package: String,
+        prefixes: Vec<String>,
+        #[serde(default)]
+        replace: bool,
+    },
 }
 
 /// What an upgrade key ([`ApiKeyRecord::upgrades`]) may do: upgrade `app`

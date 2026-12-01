@@ -299,6 +299,30 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Export a pipeline run's outputs.
+    ///
+    /// `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`). Who: signed in (a session or an API key).
+    pub async fn exports_export_run(
+        self,
+        app: &str,
+        run: &str,
+        recipient: &str,
+    ) -> Result<PipelineRunExport> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "recipient", &recipient)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/pipeline-runs/{}/export",
+                route::segment(app),
+                route::segment(run)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// One segment of a sealed file.
     ///
     /// `GET /apps/{app}/files/{id}/segments/{k}` (`exports_segment`). Who: signed in (a session or an API key).
@@ -1291,6 +1315,46 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, true).await
     }
 
+    /// Watch a subscribable view.
+    ///
+    /// `POST /apps/{app}/watches` (`watch_add`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
+    pub async fn watch_add(
+        self,
+        app: &str,
+        stream: &str,
+        view: &str,
+        args: Option<Value>,
+        interval_ms: Option<u64>,
+    ) -> Result<WatchAdded> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "stream", &stream)?;
+        route::put(&mut fields, "view", &view)?;
+        route::put_some(&mut fields, "args", args)?;
+        route::put_some(&mut fields, "intervalMs", interval_ms)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("apps/{}/watches", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Stop watching a view.
+    ///
+    /// `DELETE /apps/{app}/watches/{sub}` (`watch_remove`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
+    pub async fn watch_remove(self, app: &str, sub: &str) -> Result<Map<String, Value>> {
+        let req = Request::new(
+            Method::DELETE,
+            format!(
+                "apps/{}/watches/{}",
+                route::segment(app),
+                route::segment(sub)
+            ),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// An app's cross-app calls.
     ///
     /// `GET /apps/{app}/xcalls` (`app_xcalls`). Who: signed in (a session or an API key).
@@ -1531,10 +1595,12 @@ impl Auth<'_> {
         self,
         origin: Option<&str>,
         holder_key: Option<&str>,
+        then: Option<Vec<LoginBeginRequestThenItem>>,
     ) -> Result<PasskeyChallenge> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "origin", origin)?;
         route::put_some(&mut fields, "holderKey", holder_key)?;
+        route::put_some(&mut fields, "then", then)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/passkey/login/begin").json(body);
         route::json(self.client.transport(), req, None, None, false).await

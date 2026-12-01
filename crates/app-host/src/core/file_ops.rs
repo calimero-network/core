@@ -11,6 +11,7 @@ use crate::files::{
     RUN_PUBLISHED_TOO_MUCH, RUN_WROTE_TOO_MUCH,
 };
 use crate::fuel::{per_byte, FUEL_HOST_CALL};
+use crate::read_set::ReadSet;
 use crate::types::{HostDenied, InvocationKind};
 
 /// A file writer handed to the guest; the WIT `writer` resource maps onto it.
@@ -321,6 +322,7 @@ impl HostCore {
     }
 
     pub fn files_info(&self, id: &str) -> Result<Option<FileInfo>, HostDenied> {
+        self.note(ReadSet::blobs);
         self.burn(per_byte(id.len()));
         self.may_read_files("files.info", Some(id))?;
         Ok(self.file_info(id))
@@ -329,6 +331,7 @@ impl HostCore {
     /// Who uploaded the sealed file `id`: none for a file a run made or one the app does not
     /// hold. App world only: a compute run does not see it.
     pub fn files_uploader(&self, id: &str) -> Result<Option<String>, HostDenied> {
+        self.note(ReadSet::blobs);
         if self.is_compute() {
             return Err(self.denied("runs.uploader"));
         }

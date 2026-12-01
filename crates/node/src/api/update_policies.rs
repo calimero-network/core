@@ -78,7 +78,7 @@ async fn org_policy(
     let p = person(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     if !node.sys_with_org(&org, |_, o| o.and_then(|o| o.role(&account)).is_some()) {
         return Err(ApiError::not_found("no such organization"));
     }
@@ -96,7 +96,7 @@ async fn org_policy_set(
     Json(body): Json<UpgradePolicyBody>,
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     set_upgrade_policy(&node, &p, &org, None, body.policy, body.confirm).await
 }
 
@@ -318,7 +318,7 @@ async fn org_updates(
 ) -> ApiResult<Json<OrgUpdates>> {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     approver_of(&node, &org, &account)?;
     let after = q.after.unwrap_or_default();
     let mut apps: Vec<crate::types::AppRecord> = node.sys(|s| {

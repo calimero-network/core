@@ -217,7 +217,7 @@ It cannot carry `confirm`, `public` or `allow(action)`.
     { from: 0, to: 1, label: 'call watch { domain }' },
     { from: 1, to: 2, label: 'entry: writes + action a.T.S.0 pending' },
     { from: 1, to: 0, label: 'result: "a.T.S.0"', dashed: true },
-    { from: 1, to: 3, label: 'run enrich as the starter (10 s budget)' },
+    { from: 1, to: 3, label: 'run enrich as the starter (its declared budget, 10 s by default)' },
     { from: 3, to: 1, label: 'ctx.view("industry")' },
     { from: 3, to: 4, label: 'ctx.fetch (outbound gate attaches bound secrets)' },
     { from: 4, to: 3, label: 'response', dashed: true },
@@ -230,10 +230,15 @@ It cannot carry `confirm`, `public` or `allow(action)`.
 Three ways, each logged as a start in an entry, so an action is never lost to
 a leader change:
 
-- **From a call or a timer:** `env::start_action("enrich", &args)` returns the
+- **From a call, a timer or a delivered xcall:** `env::start_action("enrich", &args)` returns the
   action's key, `a.<term>.<seq>.<n>`.
   The start is kept only if the run succeeds: a call that fails starts nothing.
   A run may start at most 100 actions (`StartAction` error past that).
+  An action a delivery starts runs as the delivery's caller: the sending app (or the person
+  it served), so the action, the `allow(action)` methods it calls and `onActionFailed`
+  each name that app in `#[app::allow(app = ..)]`.
+  One started as the sending app counts against that app's owner in the limits below, so a
+  sender cannot use up its target's share; one started as a person counts against yours.
 - **From a client:** calling the action method itself through `/intents`
   (`client.apps.call` in mero-js) logs the start and answers
   `{ "actionId": "a.…" }` as the result.
@@ -279,7 +284,14 @@ resumes every action that has not ended, with the same key.
 
 - A run that times out is retried with backoff (1 s, doubling), up to 5
   attempts in all.
+  An action that declares more than 10 s (`#[app::action(wall_secs = N)]`) is not:
+  the remote side may already have charged for a request the node gave up on, so the
+  action fails at once and your `onActionFailed` decides whether to start it again.
 - An app error, a trap or out-of-fuel ends it at once, as failed.
+- An action that declares more than 10 s fails unrun once its owner's long actions
+  have run 1800 s in the last hour on that node (waiting included).
+  Its reason is JSON whose `kind` is `QuotaExceeded`, so `onActionFailed` can match it
+  and start the action again later.
   So does a method the app's current release no longer has.
 - A retried action's `ctx.call`s replay instead of applying twice: each call's
   log key is derived from the action's key, the method, a hash of the
@@ -302,11 +314,12 @@ When an action fails for good, the node does two things for its starter:
 | --- | --- |
 | Timer interval | `<n>s`, `<n>m` or `<n>h`, `n > 0` |
 | A tick's budget | 2 s wall clock, a call's fuel and memory |
-| An action run's budget | 10 s wall clock, a call's fuel and memory |
-| Attempts per action | 5 (timeouts only) |
+| An action run's budget | 10 s wall clock, or what `#[app::action(wall_secs = N)]` declares (1 to 300 s); a call's fuel and memory. Its HTTP requests wait as long |
+| Attempts per action | 5 (timeouts only); 1 for an action that declares more than 10 s |
 | Actions one run may start | 100 |
 | Pending actions per app | 1,000 |
-| Actions one node runs at once, across its apps | 8 |
+| Actions one node runs at once, across its apps | 8: at most 2 of one owner's apps, however many instances, and 4 that declare more than 10 s |
+| Long actions' wall clock per owner | 1800 s per rolling hour on a node, waiting included |
 | `ctx.call`s per action run | 1,000 |
 | HTTP requests per run (action, call or tick) | 8, request bodies up to 1 MiB (`MAX_HTTP_REQUESTS`, `MAX_HTTP_BODY_BYTES`) |
 | One response in a call or tick (`env::fetch`) | awaited at most 1.5 s, inside the 2 s budget |
@@ -327,8 +340,8 @@ the slot at the harness clock, `t.advance(ms)` moves the clock,
 `t.mock_http(host, handler)` answers an action's requests, and
 `t.run_started_actions()` runs every action started so far, each as its
 starter (`t.as_(a).action(method, args)` starts and runs one at once).
-Retries, the replay of sub-call keys and the 10 s budget are the node's, not
-the harness's.
+Retries and the replay of sub-call keys are the node's, not the harness's; the
+harness runs an action within the wall clock it declares.
 
 ```rust
 use calimero_sdk::testing::{Failure, HttpResponse, Org, TestApp};

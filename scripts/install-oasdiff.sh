@@ -22,7 +22,7 @@ esac
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-curl -fsSL -o "$tmp/oasdiff.tar.gz" \
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$tmp/oasdiff.tar.gz" \
   "https://github.com/oasdiff/oasdiff/releases/download/v${VERSION}/oasdiff_${VERSION}_${asset}.tar.gz"
 if command -v sha256sum >/dev/null; then
   echo "${sha}  $tmp/oasdiff.tar.gz" | sha256sum -c - >/dev/null

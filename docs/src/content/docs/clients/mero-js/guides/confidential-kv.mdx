@@ -18,12 +18,16 @@ CALIMERO_MIN_RELEASE=2.3.109      # the oldest mero-tee release to trust
 The console's Connect tab shows the first three for a new key.
 
 ```ts
+import { kv } from '@calimero-network/confidential-kv';
 import { Calimero } from '@calimero-network/mero-js';
 
-const kv = (await Calimero.fromEnv()).kv();
-await kv.set({ bucket: 'default', key: 'flags/beta', value: JSON.stringify({ enabled: true }) });
-const entry = await kv.get({ bucket: 'default', key: 'flags/beta' }); // { value, version, ... } or null
+const store = kv(await Calimero.fromEnv());
+await store.set({ bucket: 'default', key: 'flags/beta', value: JSON.stringify({ enabled: true }) });
+const entry = await store.get({ bucket: 'default', key: 'flags/beta' }); // { value, version, ... } or null
 ```
+
+The KV client ships as `@calimero-network/confidential-kv`.
+`Calimero.fromEnv().kv()` still works but is deprecated: it warns once per process and will be removed in a later release.
 
 `fromEnv(env)` reads `env` instead of `process.env`.
 

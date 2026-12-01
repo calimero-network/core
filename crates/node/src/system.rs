@@ -27,6 +27,7 @@ mod apps;
 pub mod cluster_version;
 mod compute;
 mod deployments;
+pub mod effects;
 mod fleet;
 mod orgs;
 mod packages;
@@ -55,7 +56,7 @@ pub use orgs::{
     InviteRedeemed, OrgCreated, OrgDeleted, OrgRenamed, OrgSettingsSet, TeamCreated, TeamDeleted,
 };
 pub use packages::{PublisherBound, Uninstalled};
-pub use prejudge::prejudge;
+pub use prejudge::{prejudge, refused_without_role};
 pub use recovery::{RecoveryFinished, RecoveryStarted};
 
 /// What `ScopeApps` answers: the organization's mode after, and each package's app team.
@@ -633,6 +634,11 @@ pub struct PackageVersion {
     /// only from `Feature::PinnedLineage`.
     #[serde(default, skip_serializing_if = "calimero_bundle::Lineage::is_free")]
     pub lineage: calimero_bundle::Lineage,
+    /// The origins its served page may also connect to, from its signed manifest
+    /// (`frontend.connect`); left out when empty. A release that declares any is installed
+    /// only from `Feature::FrontendConnect`, so every node's update check counts them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frontend_connect: Vec<String>,
     /// The oldest runtime its signed manifest says it runs on
     /// (`minRuntimeVersion`), kept so placement and the reports judge it
     /// without the `.mpk` ([`crate::runtime`]). Absent in releases recorded
@@ -1224,6 +1230,10 @@ pub struct SliceAccount {
     pub name: String,
     pub created_at: u64,
     pub passkeys: Vec<Credential>,
+    /// The account's [`Account::passkey_sites`] (`Feature::PasskeyScopes`). Absent: a slice
+    /// written before they were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkey_sites: Option<BTreeMap<String, String>>,
 }
 
 /// One app an `ImportHolder` brings back: the replicas its new group gets
@@ -4433,6 +4443,7 @@ impl SystemState {
                 name: a.name.clone(),
                 created_at: a.created_at,
                 passkeys: a.passkeys.clone(),
+                passkey_sites: Some(a.passkey_sites.clone()),
             })
             .collect();
         let hashes: BTreeSet<&String> = apps
@@ -6157,11 +6168,12 @@ impl SystemState {
             .ok_or("no such organization")?;
         let mut named: BTreeSet<&str> = BTreeSet::new();
         let mut teams: BTreeSet<&str> = BTreeSet::new();
-        let (mut whole, mut anyone) = (false, false);
+        let (mut whole, mut anyone, mut site) = (false, false, false);
         for g in grants {
             let fresh = match g {
                 Grant::Org => !std::mem::replace(&mut whole, true),
                 Grant::Anyone => !std::mem::replace(&mut anyone, true),
+                Grant::Site => !std::mem::replace(&mut site, true),
                 Grant::Link(_) => {
                     return Err("a public link is made with its own consent, not as a grant".into());
                 }
@@ -6235,8 +6247,8 @@ impl SystemState {
             Grant::Team { team } => o.in_team(a, team),
             Grant::Account { account, .. } => account == a && in_app_team(),
             Grant::Anyone => true,
-            // A link admits its visitors, never an account.
-            Grant::Link(_) => false,
+            // A site admits its sessions, and a link its visitors: never an account.
+            Grant::Site | Grant::Link(_) => false,
         })
     }
 
@@ -6261,9 +6273,20 @@ impl SystemState {
         account: Option<&str>,
         org: Option<&Org>,
     ) -> bool {
-        if !self.may_reach(app, account, org) {
-            return false;
-        }
+        self.may_reach(app, account, org) && self.hears(app, audience, emitter, account, org)
+    }
+
+    /// [`Self::receives`] for an `account` already judged to reach `app` (a site's session,
+    /// which no grant to its account admits): whether it is in `audience`.
+    #[must_use]
+    pub fn hears(
+        &self,
+        app: &AppRecord,
+        audience: &Audience,
+        emitter: Option<&str>,
+        account: Option<&str>,
+        org: Option<&Org>,
+    ) -> bool {
         // Every audience below names the app's own organization, which comes
         // from its shard; an event cannot address another organization's roster.
         let org = |id: &str| (app.org == id).then_some(org).flatten();
@@ -7032,7 +7055,11 @@ pub struct RefreshGrant {
 /// the passkey is asked, so it names no account: the passkey that signs it
 /// names the account, and must be the one the record names.
 #[must_use]
-pub fn sign_in_args(hash: &str, record: &RefreshRecord) -> Value {
+pub fn sign_in_args(
+    hash: &str,
+    record: &RefreshRecord,
+    then: &[crate::types::SignInFollowUp],
+) -> Value {
     let mut args = json!({
         "refresh": hash,
         "key": record.key,
@@ -7043,6 +7070,10 @@ pub fn sign_in_args(hash: &str, record: &RefreshRecord) -> Value {
     // signed in the bytes it was before.
     if let Some(holder) = &record.holder {
         args["holder"] = json!(holder);
+    }
+    // Likewise the step-ups the same passkey approves with it.
+    if !then.is_empty() {
+        args["then"] = json!(then);
     }
     args
 }
@@ -8028,6 +8059,10 @@ pub enum SystemCmd {
         record: RefreshRecord,
         #[serde(default)]
         consent: Value,
+        /// The step-ups the sign-in's passkey approved with it, each logged on its own with
+        /// this consent ([`cluster_version::Feature::SignInApprovals`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        then: Vec<crate::types::SignInFollowUp>,
     },
     /// A refresh token exchanged for the next: signed with the old token's
     /// key ([`crate::proof::refresh_use_message`]), which only its holder has.
@@ -8637,6 +8672,10 @@ pub enum SystemCmd {
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reads_version: Option<String>,
+        /// Its place in the `then` of the sign-in whose consent it carries, instead of a
+        /// consent of its own ([`cluster_version::Feature::SignInApprovals`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_sign_in: Option<usize>,
     },
     /// Turn egress off (`egress: false`) or back on for every app of an organization, or
     /// with `app` for that instance alone ([`crate::types::Org::egress_off`],
@@ -9428,6 +9467,8 @@ pub struct SystemMachine {
     /// once root's registries may have moved. Local to this process, never
     /// logged or snapshotted: apply reads nothing from it.
     registries_epoch: u64,
+    /// What each applied entry may change for live views ([`effects`]), while anyone watches.
+    pub effects: effects::EffectsTx,
     /// Unit tests only: a machine made with `default()` applies every shard's
     /// commands, so one machine exercises every area's rules; one made with
     /// [`Self::new`] checks its role as a node's does.
@@ -9766,6 +9807,22 @@ fn recovery_key_of(public_key: String, at: u64) -> Result<crate::types::OrgRecov
     })
 }
 
+/// A system command as the bytes it is logged as: CBOR (`crate::stored::entry`).
+///
+/// # Errors
+/// What its `Serialize` refuses (nothing a command holds: no NaN).
+pub fn encode_cmd(cmd: &SystemCmd) -> Result<Vec<u8>, calimero_cbor::Error> {
+    crate::stored::entry(cmd)
+}
+
+/// A system log entry's command.
+///
+/// # Errors
+/// When it is not a command this release decodes.
+pub fn decode_cmd(bytes: &[u8]) -> Result<SystemCmd, calimero_cbor::Error> {
+    crate::stored::read(bytes)
+}
+
 impl Machine for SystemMachine {
     const IN_MEMORY: bool = true;
 
@@ -9778,11 +9835,22 @@ impl Machine for SystemMachine {
         self.index = index;
         // Whatever the entry changes, what was derived from the state goes.
         self.routing.forget();
-        match serde_json::from_slice::<SystemCmd>(command) {
-            Ok(cmd) => match self.run(cmd) {
-                Ok(v) => ok(v),
-                Err(e) => err(&e),
-            },
+        match decode_cmd(command) {
+            Ok(cmd) => {
+                let effect = match &cmd {
+                    SystemCmd::MirrorTenant { org, records, .. } => {
+                        effects::mirror_effect(&self.state, org, records)
+                    }
+                    _ => effects::effect_of(&cmd),
+                };
+                match self.run(cmd) {
+                    Ok(v) => {
+                        self.effects.send(index, effect);
+                        ok(v)
+                    }
+                    Err(e) => err(&e),
+                }
+            }
             Err(e) => {
                 // A feature gate keeps every entry within what each node
                 // applies (`cluster_version`): one that does not decode here
@@ -9790,10 +9858,10 @@ impl Machine for SystemMachine {
                 // joined on an older one). Skipping it would leave this node
                 // serving a state the others no longer have (a revoked key
                 // still working here), so the group stops on it instead.
-                // Named, never quoted: serde_json's words quote the entry (a name, an
+                // Named, never quoted: a decoder's words can quote the entry (a name, an
                 // email), and the operator reads this line and the stop reason.
                 let n = crate::metrics::undecodable_entry(crate::metrics::LogKind::System);
-                let named = crate::log_safe::serde(&e);
+                let named = crate::log_safe::cbor(&e);
                 error!(index, error_kind = %named, undecodable = n,
                     "a system entry this node cannot decode: the system group stops here; run a release that reads it");
                 state.fail(format_args!(
@@ -9807,7 +9875,7 @@ impl Machine for SystemMachine {
     fn snapshot(&self) -> eyre::Result<Vec<u8>> {
         // Never an empty snapshot: restoring one fails on the node that receives it,
         // far from here, with nothing logged where it happened.
-        let bytes = serde_json::to_vec(&self.state)
+        let bytes = crate::stored::row(&self.state)
             .map_err(|e| eyre::eyre!("the system state does not serialize: {e}"))?;
         crate::metrics::system_state_bytes(bytes.len());
         Ok(bytes)
@@ -9818,12 +9886,13 @@ impl Machine for SystemMachine {
         self.state = if data.is_empty() {
             SystemState::default()
         } else {
-            serde_json::from_slice(data)?
+            crate::stored::read(data)?
         };
         self.state.own_org = self.role.tenant_org();
         crate::metrics::system_state_bytes(data.len());
         self.routing.forget();
         self.registries_epoch = next_registries_epoch();
+        self.effects.send(self.index, effects::SysEffect::All);
         Ok(())
     }
 }

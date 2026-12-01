@@ -52,10 +52,22 @@ that implements it. A module's own detail is in its `//!` doc. Read
   read-index round (`Node::app_read_round`, `ReadRounds::round`), never one begun before they arrived.
 - **Access is judged fresh.** A credentialed or gated request reads the system state at a read
   index (`Node::sys_fresh`), so a removal committed on another node holds at once.
-- **Entry format** (`component::ENTRY_FORMAT`). An entry starting `{"v":N,` is format `N`; no
-  marker is format 1. An entry this release cannot decode stops the group on that replica
-  (`StateTx::fail`), never a partial or skipped apply. A release that raises the format writes it
-  only once every replica of the group reads it.
+- **One request per leader.** A follower asks a leader about every group it leads in one
+  `internal/read-index` (`Node::leader_index`, `node/read_index.rs`), and a leader shares one
+  confirmation among the peers asking (`led_read_index`); each index is still from a round begun
+  after the request arrived. A peer that answers `404` is asked group by group.
+- **Entry format** (`component::ENTRY_FORMAT`, 2). An app entry is its format as one byte (a
+  CBOR integer below 24), then the command as CBOR (`component::encode_entry`,
+  `decode_entry`); a JSON entry (format 1, `{` first) is from before the cutover. An entry this
+  release cannot decode, or of another format, stops the group on that replica
+  (`StateTx::fail`), never a partial or skipped apply. A release that raises the format writes
+  it only once every replica of the group reads it, or declares a cutover.
+- **Everything stored is CBOR** (`stored.rs`, through `calimero-cbor`): `stored::row` for a row
+  a replica writes on its own (an app's head and events, idempotency, blob, run, proof and
+  pipeline records, the system state's checkpoint), deterministic so replicas hold the same
+  bytes; `stored::entry` for a log entry (app and system: `system::encode_cmd`,
+  `decode_cmd`), its maps in their own order. The HTTP API, peer RPCs and apply's answers stay
+  JSON. A decode error is logged by kind (`log_safe::cbor`), never its words.
 - **Stored formats** are `calimero-log`'s (`STORE_FORMAT`, `SNAPSHOT_FORMAT`); a change raises
   the version and keeps a reader for the old one.
 - **Feature gates** (`system/cluster_version.rs`). An entry shape an older release cannot apply
@@ -112,7 +124,15 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **HTTP API**: `api.rs` (router, `principal`, `gate`, shared helpers), `api/<area>.rs` (one per
   area, each with its `routes()`), `api/openapi.rs` (`docs/public/openapi.json`),
   `error.rs`, `metrics.rs`, `consent_page.rs` and `consent_page/`, `app_host.rs` (frontends),
-  `origins.rs`, `presence.rs`.
+  `origins.rs`, `presence.rs`, `watch.rs` with `api/watches.rs` (live views: watch streams
+  on `/apps/{app}/events?watch=true`, each watch's read set checked against every applied
+  diff through `AppMachine::changes_tx`, and a view that read the directory
+  re-run only on an applied system entry that may change a fact it read (`system/effects.rs` classifies each command; an unclassified one touches every such view), a clock reader on every app entry and a blob reader on a blob change; watches of the same view, arguments and caller share one run per state, at most `MAX_CONCURRENT_RERUNS` at once and `MAX_RERUNS_PER_SEC` a second, past which a watch waits a longer interval; the holder is judged on each system entry that is not a token refresh and
+  before each frame; the new answer is pushed as `view-result` (first change at once, then
+  at most once per the watch's interval (the view's `watchIntervalMs`, default 1 s; a
+  client's `intervalMs` can only lengthen it, `watch::interval_of`), skipped when its hash
+  is unchanged, a bare
+  `view-changed` over `MAX_PUSHED_ANSWER_BYTES`)).
 - **Packages and releases**: `packages.rs`, `packages/pipelines.rs`, `runtime.rs`,
   `node/runtime.rs`, `report.rs`, `egress.rs`.
 - **Upgrades**: `node/cluster_version.rs`, `node/auto_updates.rs`, `node/restore_points.rs`,

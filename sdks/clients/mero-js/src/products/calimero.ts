@@ -7,6 +7,10 @@ import { CLOUD_ENVIRONMENTS, type CloudEnvironment } from '../runtime/directory.
 import { cloudCollateralUrl } from '../sealed/release.js';
 import { KvClient } from './kv/client.js';
 
+const KV_DEPRECATION =
+  "calimero.kv() is deprecated: use kv(await Calimero.fromEnv()) from '@calimero-network/confidential-kv' instead";
+let kvWarned = false;
+
 /** The environment `fromEnv` reads, `process.env` by default. */
 export type CalimeroEnv = Record<string, string | undefined>;
 
@@ -33,8 +37,15 @@ export class Calimero {
     return new Calimero(client, env.CALIMERO_KV_STORE || undefined);
   }
 
-  /** The Confidential KV `store` (its app id; default `CALIMERO_KV_STORE`). */
+  /**
+   * The Confidential KV `store` (its app id; default `CALIMERO_KV_STORE`).
+   * @deprecated Use `kv(await Calimero.fromEnv())` from `@calimero-network/confidential-kv`.
+   */
   kv(store = this.store): KvClient<CalimeroClient> {
+    if (!kvWarned) {
+      kvWarned = true;
+      console.warn(KV_DEPRECATION);
+    }
     if (!store) throw new Error('CALIMERO_KV_STORE is not set: set it to the store\'s app id, or pass one to kv()');
     return new KvClient(this.client, store);
   }

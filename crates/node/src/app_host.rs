@@ -73,7 +73,7 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use calimero_bundle::{mime_type, FRONTEND_ROOT};
+use calimero_bundle::{is_connect_origin, mime_type, FRONTEND_ROOT};
 use tokio::sync::Semaphore;
 
 use crate::node::Node;
@@ -113,9 +113,17 @@ fn attestation_mirror(host: &str) -> &'static str {
 }
 
 /// A served page's content security policy: it talks to its own origin, its
-/// attestation `mirror` and the cluster's nodes (`api_origins`), and nothing else.
-fn page_csp(mirror: &str, api_origins: &[String]) -> String {
-    format!("{CSP_HEAD} {mirror} {}", api_origins.join(" "))
+/// attestation `mirror`, the cluster's nodes (`api_origins`) and the origins its
+/// release recorded from `frontend.connect` (`connect`), and nothing else. A
+/// declared origin is written only if [`is_connect_origin`] still holds, so
+/// nothing but an origin ever reaches the header, whatever a manifest said.
+fn page_csp(mirror: &str, api_origins: &[String], connect: &[String]) -> String {
+    let mut csp = format!("{CSP_HEAD} {mirror} {}", api_origins.join(" "));
+    for origin in connect.iter().filter(|o| is_connect_origin(o)) {
+        csp.push(' ');
+        csp.push_str(origin);
+    }
+    csp
 }
 const IMMUTABLE: &str = "public, max-age=31536000, immutable"; // a file's URL names its release
 const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
@@ -371,13 +379,19 @@ impl Node {
     /// What a `Host` header (`name[:port]`) under the apps domain serves.
     #[must_use]
     pub fn app_host_site(&self, host: &str) -> Option<Site> {
+        self.sys(|s| self.app_host_site_in(s, host))
+    }
+
+    /// [`Self::app_host_site`] on the state `s`.
+    #[must_use]
+    pub fn app_host_site_in(&self, s: &crate::system::SystemState, host: &str) -> Option<Site> {
         let domain = self.config.apps_domain.as_deref()?;
         let (name, _port) = host_parts(host);
         let label = name.strip_suffix(domain)?.strip_suffix('.')?;
         if label.len() != 52 || label.contains('.') {
             return None;
         }
-        self.sys(|s| {
+        {
             let cluster = self.config.cluster.as_str();
             if let Some(p) = s
                 .packages
@@ -397,7 +411,7 @@ impl Node {
                 package: deployment_package(d)?.to_owned(),
                 deployment: Some(d.id.clone()),
             })
-        })
+        }
     }
 
     /// What a `Host` header names when it is a custom domain: the package
@@ -447,6 +461,14 @@ impl Node {
     /// `https`, or `http` on a `localhost` apps domain.
     #[must_use]
     pub fn app_origin_package(&self, origin: &str) -> Option<String> {
+        self.sys(|s| self.app_origin_site_in(s, origin))
+            .map(|s| s.package)
+    }
+
+    /// What the frontend origin `origin` serves on the state `s`, as
+    /// [`Self::app_origin_package`] reads it.
+    #[must_use]
+    pub fn app_origin_site_in(&self, s: &crate::system::SystemState, origin: &str) -> Option<Site> {
         let domain = self.config.apps_domain.as_deref()?;
         let local = domain == "localhost" || domain.ends_with(".localhost");
         let host = origin
@@ -455,7 +477,7 @@ impl Node {
         if host.contains('/') {
             return None;
         }
-        self.app_host_package(host)
+        self.app_host_site_in(s, host)
     }
 
     /// `package@version`'s frontend, verified; `None` when it ships none.
@@ -683,6 +705,17 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
     if !versions.iter().any(|v| v == version) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    // The origins the installed release recorded from its signed manifest
+    // (`PackageVersion::frontend_connect`), the same list every node's update check reads.
+    let connect = node
+        .sys(|s| {
+            s.packages
+                .get(package)?
+                .versions
+                .get(version)
+                .map(|v| v.frontend_connect.clone())
+        })
+        .unwrap_or_default();
     let frontend = match node.frontend(package, version).await {
         Ok(Some(f)) => f,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
@@ -702,7 +735,7 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or_default();
-    let csp = page_csp(attestation_mirror(host), &node.api_origins());
+    let csp = page_csp(attestation_mirror(host), &node.api_origins(), &connect);
     let mut resp = if req.method() == Method::HEAD {
         Response::new(Body::empty())
     } else {
@@ -881,7 +914,7 @@ mod tests {
             "https://n1.example.com".to_owned(),
             "https://n2.example.com".to_owned(),
         ];
-        let csp = page_csp(ATTESTATION_MIRROR, &origins);
+        let csp = page_csp(ATTESTATION_MIRROR, &origins, &[]);
         let connect = csp
             .split(';')
             .map(str::trim)
@@ -907,13 +940,54 @@ mod tests {
     /// the browser falls back to `default-src 'self'` and refuses both.
     #[test]
     fn a_served_page_may_play_media_it_holds() {
-        let csp = page_csp(ATTESTATION_MIRROR, &[]);
+        let csp = page_csp(ATTESTATION_MIRROR, &[], &[]);
         let media = csp
             .split(';')
             .map(str::trim)
             .find(|d| d.starts_with("media-src "))
             .expect("a media-src directive");
         assert_eq!(media, "media-src 'self' data: blob:", "{csp}");
+    }
+
+    /// A release's page reaches the origins its signed manifest declares
+    /// (`frontend.connect`), after the cluster's, and only well-formed ones: a
+    /// value that is not an origin never reaches the header, so it cannot add a
+    /// directive.
+    #[test]
+    fn a_page_connects_to_what_its_release_declares_and_nothing_else() {
+        let declared = vec![
+            "https://models.example.com".to_owned(),
+            "https://*.cdn.example.net".to_owned(),
+            "https://evil.example; script-src *".to_owned(),
+        ];
+        let csp = page_csp(
+            ATTESTATION_MIRROR,
+            &["https://n1.example.com".to_owned()],
+            &declared,
+        );
+        let connect = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("connect-src "))
+            .expect("a connect-src directive");
+        assert_eq!(
+            connect.split_whitespace().skip(1).collect::<Vec<_>>(),
+            [
+                "'self'",
+                ATTESTATION_MIRROR,
+                "https://n1.example.com",
+                "https://models.example.com",
+                "https://*.cdn.example.net"
+            ],
+            "{csp}"
+        );
+        assert!(!csp.contains("evil"), "{csp}");
+        assert_eq!(csp.matches("script-src").count(), 1, "{csp}");
+        // A release that declares nothing is served exactly as before.
+        assert_eq!(
+            page_csp(ATTESTATION_MIRROR, &[], &[]),
+            format!("{CSP_HEAD} {ATTESTATION_MIRROR} ")
+        );
     }
 
     /// mero-js on a page under staging's apps domain fetches staging's mirror

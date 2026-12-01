@@ -645,6 +645,11 @@ async fn a_forwarded_call_that_cannot_store_its_files_is_attempted_once() {
     assert_eq!(f.node(leader).file_pushes(), pushes + 1);
 }
 
+/// State padding just under the run's 1 MiB of writes (room left for the run's other small
+/// writes): the run passes its cap, and its entry, which adds the call's fields, the outcome's
+/// and any file marks to what it wrote, does not fit the log's 1 MiB.
+const PAD: u32 = 1024 * 1024 - 200;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_entry_replaced_as_too_large_stores_no_files() {
     let f = start().await;
@@ -655,7 +660,7 @@ async fn an_entry_replaced_as_too_large_stores_no_files() {
         .call(
             &f.app,
             "putPadded",
-            Some(json!({ "len": "100000", "seed": "2", "pad": 800 * 1024 })),
+            Some(json!({ "len": "100000", "seed": "2", "pad": PAD })),
             None,
             None,
         )
@@ -675,7 +680,7 @@ async fn a_dropped_reference_in_an_entry_replaced_as_too_large_keeps_the_file() 
         .call(
             &f.app,
             "forgetPadded",
-            Some(json!({ "id": id, "pad": 800 * 1024 })),
+            Some(json!({ "id": id, "pad": PAD })),
             None,
             None,
         )

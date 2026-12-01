@@ -157,6 +157,14 @@ export function createRoutes(api: RouteClient) {
       exportsExport: (args: operations['exports_export']['parameters']['path'] & operations['exports_export']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['exports_export']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/apps/{app}/files/{id}/export","pathParams":["app","id"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['exports_export']['responses'][200]['content']['application/json']>,
       /**
+       * Export a pipeline run's outputs.
+       *
+       * `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      exportsExportRun: (args: operations['exports_export_run']['parameters']['path'] & operations['exports_export_run']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['exports_export_run']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/apps/{app}/pipeline-runs/{run}/export","pathParams":["app","run"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['exports_export_run']['responses'][200]['content']['application/json']>,
+      /**
        * One segment of a sealed file.
        *
        * `GET /apps/{app}/files/{id}/segments/{k}` (`exports_segment`). **Who:** signed in (a session or an API key).
@@ -651,6 +659,22 @@ export function createRoutes(api: RouteClient) {
        */
       view: (args: operations['views']['parameters']['path'] & operations['views']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['views']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/apps/{app}/views","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['views']['responses'][200]['content']['application/json']>,
+      /**
+       * Watch a subscribable view.
+       *
+       * `POST /apps/{app}/watches` (`watch_add`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      watchAdd: (args: operations['watch_add']['parameters']['path'] & operations['watch_add']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['watch_add']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/apps/{app}/watches","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['watch_add']['responses'][200]['content']['application/json']>,
+      /**
+       * Stop watching a view.
+       *
+       * `DELETE /apps/{app}/watches/{sub}` (`watch_remove`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      watchRemove: (args: operations['watch_remove']['parameters']['path'], options?: MethodOptions): Promise<operations['watch_remove']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"DELETE","path":"/apps/{app}/watches/{sub}","pathParams":["app","sub"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['watch_remove']['responses'][200]['content']['application/json']>,
       /**
        * An app's cross-app calls.
        *

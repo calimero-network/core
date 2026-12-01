@@ -55,7 +55,7 @@ target depends on the crate):
 - **Every 32-byte id renders and parses as 64 hex**, and refuses base58 (`tests/encoding.rs`, a loop over the id types). Hex digits are a subset of base58's alphabet, so a parser taking both would decode some strings to the wrong id instead of failing. A new id type goes into that loop.
 - **`Hash` caches no string**: `Display` encodes on demand, keeping the struct 32 bytes and `Copy`.
 - **`ApplicationId::for_bundle(package, signer_id)`** is `Hash::hash_borsh(&(package, signer_id))` (feature `borsh`): the id is stable across versions of one package and key.
-- **Outbound limits are the wire's** (`MAX_REQUEST_BODY` 64 KiB, `MAX_URL` 2048, `MAX_HEADERS` 8, `MAX_HEADER_BYTES` 1024, `MAX_RESPONSE_BODY` 1 MiB, `TIMEOUT_MS` 10 s); a longer response is refused, never truncated. `OutboundRefusal::word` is stable: the outbound crate writes it (`NOT_APPROVED`, `AWAITING_APPROVAL`) and apps match on it.
+- **Outbound limits are the wire's** (`MAX_REQUEST_BODY` 256 KiB, `MAX_URL` 2048, `MAX_HEADERS` 8, `MAX_HEADER_BYTES` 1024, `MAX_RESPONSE_BODY` 1 MiB, `TIMEOUT_MS` 10 s unless the run gives its own: an action's declared wall clock); a longer response is refused, never truncated. `OutboundRefusal::word` is stable: the outbound crate writes it (`NOT_APPROVED`, `AWAITING_APPROVAL`) and apps match on it.
 - **`loggable_url`** drops userinfo, the query (marked `?[redacted]`) and the fragment: use it for every URL logged at `info` and above.
 
 Part of [crates/](../AGENTS.md).

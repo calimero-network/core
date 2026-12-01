@@ -159,7 +159,7 @@ public protocol APIProtocol: Sendable {
     func appUndelegate(_ input: Operations.AppUndelegate.Input) async throws -> Operations.AppUndelegate.Output
     /// Where an app's unit may send data
     ///
-    /// For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster.
+    /// For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster, naming the origins its page can still connect to (`frontend.connect`), which the switch does not cover.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -177,7 +177,7 @@ public protocol APIProtocol: Sendable {
     func appSetEgress(_ input: Operations.AppSetEgress.Input) async throws -> Operations.AppSetEgress.Output
     /// An app's events as server-sent events
     ///
-    /// Committed events from index `from`, then live ones, each to its audience.
+    /// Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -439,6 +439,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /apps/{app}/pipeline-runs/{run}/events`.
     /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/events/get(pipeline_events_events)`.
     func pipelineEventsEvents(_ input: Operations.PipelineEventsEvents.Input) async throws -> Operations.PipelineEventsEvents.Output
+    /// Export a pipeline run's outputs
+    ///
+    /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/{run}/export`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)`.
+    func exportsExportRun(_ input: Operations.ExportsExportRun.Input) async throws -> Operations.ExportsExportRun.Output
     /// A pipeline run's receipt
     ///
     /// The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
@@ -707,6 +716,24 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /apps/{app}/views`.
     /// - Remark: Generated from `#/paths//apps/{app}/views/post(views)`.
     func views(_ input: Operations.Views.Input) async throws -> Operations.Views.Output
+    /// Watch a subscribable view
+    ///
+    /// Runs `view` (a view the app's ABI marks `subscribable`) as the caller, with `/views`' gate, records what it read and keeps it on `stream` (a watch stream of `/events?watch=true`): the stream then carries this watch's new answer, `sub`, when an entry that writes what it read (or, for a view that read the directory or the clock, a system change) changes it. `index` is the app's last entry in the state it read and `answer` its answer. The view runs again at most once per the interval its app sets (`watchIntervalMs` in the ABI, default 1000); `intervalMs` can only lengthen it, up to 10000. A stream holds at most 64 watches and a node 2,048; `args` is at most 4 KiB.
+    ///
+    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/watches`.
+    /// - Remark: Generated from `#/paths//apps/{app}/watches/post(watch_add)`.
+    func watchAdd(_ input: Operations.WatchAdd.Input) async throws -> Operations.WatchAdd.Output
+    /// Stop watching a view
+    ///
+    /// Forgets watch `sub`, which the caller holds.
+    ///
+    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+    ///
+    /// - Remark: HTTP `DELETE /apps/{app}/watches/{sub}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/watches/{sub}/delete(watch_remove)`.
+    func watchRemove(_ input: Operations.WatchRemove.Input) async throws -> Operations.WatchRemove.Output
     /// An app's cross-app calls
     ///
     /// The owner or an organization admin: how many calls wait in its outbox for delivery (`pending`, a count), and its dead letters, oldest first (`atMs`: the entry time it was dead-lettered at, Unix milliseconds).
@@ -848,7 +875,7 @@ public protocol APIProtocol: Sendable {
     func me(_ input: Operations.Me.Input) async throws -> Operations.Me.Output
     /// Start a sign-in
     ///
-    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -2074,7 +2101,7 @@ extension APIProtocol {
     }
     /// Where an app's unit may send data
     ///
-    /// For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster.
+    /// For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster, naming the origins its page can still connect to (`frontend.connect`), which the switch does not cover.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -2110,7 +2137,7 @@ extension APIProtocol {
     }
     /// An app's events as server-sent events
     ///
-    /// Committed events from index `from`, then live ones, each to its audience.
+    /// Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -2642,6 +2669,25 @@ extension APIProtocol {
         try await pipelineEventsEvents(Operations.PipelineEventsEvents.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Export a pipeline run's outputs
+    ///
+    /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/{run}/export`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)`.
+    public func exportsExportRun(
+        path: Operations.ExportsExportRun.Input.Path,
+        headers: Operations.ExportsExportRun.Input.Headers = .init(),
+        body: Operations.ExportsExportRun.Input.Body
+    ) async throws -> Operations.ExportsExportRun.Output {
+        try await exportsExportRun(Operations.ExportsExportRun.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
     /// A pipeline run's receipt
@@ -3186,6 +3232,42 @@ extension APIProtocol {
             body: body
         ))
     }
+    /// Watch a subscribable view
+    ///
+    /// Runs `view` (a view the app's ABI marks `subscribable`) as the caller, with `/views`' gate, records what it read and keeps it on `stream` (a watch stream of `/events?watch=true`): the stream then carries this watch's new answer, `sub`, when an entry that writes what it read (or, for a view that read the directory or the clock, a system change) changes it. `index` is the app's last entry in the state it read and `answer` its answer. The view runs again at most once per the interval its app sets (`watchIntervalMs` in the ABI, default 1000); `intervalMs` can only lengthen it, up to 10000. A stream holds at most 64 watches and a node 2,048; `args` is at most 4 KiB.
+    ///
+    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/watches`.
+    /// - Remark: Generated from `#/paths//apps/{app}/watches/post(watch_add)`.
+    public func watchAdd(
+        path: Operations.WatchAdd.Input.Path,
+        headers: Operations.WatchAdd.Input.Headers = .init(),
+        body: Operations.WatchAdd.Input.Body
+    ) async throws -> Operations.WatchAdd.Output {
+        try await watchAdd(Operations.WatchAdd.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Stop watching a view
+    ///
+    /// Forgets watch `sub`, which the caller holds.
+    ///
+    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+    ///
+    /// - Remark: HTTP `DELETE /apps/{app}/watches/{sub}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/watches/{sub}/delete(watch_remove)`.
+    public func watchRemove(
+        path: Operations.WatchRemove.Input.Path,
+        headers: Operations.WatchRemove.Input.Headers = .init()
+    ) async throws -> Operations.WatchRemove.Output {
+        try await watchRemove(Operations.WatchRemove.Input(
+            path: path,
+            headers: headers
+        ))
+    }
     /// An app's cross-app calls
     ///
     /// The owner or an organization admin: how many calls wait in its outbox for delivery (`pending`, a count), and its dead letters, oldest first (`atMs`: the entry time it was dead-lettered at, Unix milliseconds).
@@ -3431,7 +3513,7 @@ extension APIProtocol {
     }
     /// Start a sign-in
     ///
-    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -7406,7 +7488,7 @@ public enum Components {
                 case next
             }
         }
-        /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, secrets, `uses` and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+        /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses` and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
         ///
         /// - Remark: Generated from `#/components/schemas/CapabilityCard`.
         public struct CapabilityCard: Codable, Hashable, Sendable {
@@ -7430,6 +7512,8 @@ public enum Components {
             public var author: Swift.String?
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/outbound`.
             public var outbound: [Swift.String]
+            /// - Remark: Generated from `#/components/schemas/CapabilityCard/connect`.
+            public var connect: [Swift.String]?
             /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             ///
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/secrets`.
@@ -7479,6 +7563,7 @@ public enum Components {
             ///   - name:
             ///   - author:
             ///   - outbound:
+            ///   - connect:
             ///   - secrets: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             ///   - secretBindings:
             ///   - uses: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
@@ -7496,6 +7581,7 @@ public enum Components {
                 name: Swift.String? = nil,
                 author: Swift.String? = nil,
                 outbound: [Swift.String],
+                connect: [Swift.String]? = nil,
                 secrets: OpenAPIRuntime.OpenAPIValueContainer,
                 secretBindings: [Swift.String],
                 uses: OpenAPIRuntime.OpenAPIValueContainer,
@@ -7513,6 +7599,7 @@ public enum Components {
                 self.name = name
                 self.author = author
                 self.outbound = outbound
+                self.connect = connect
                 self.secrets = secrets
                 self.secretBindings = secretBindings
                 self.uses = uses
@@ -7531,6 +7618,7 @@ public enum Components {
                 case name
                 case author
                 case outbound
+                case connect
                 case secrets
                 case secretBindings
                 case uses
@@ -8064,6 +8152,31 @@ public enum Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case run
+            }
+        }
+        /// What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files of the run's final steps, each as a file export answers it, and the ids of those the app no longer holds (`missing`).
+        ///
+        /// - Remark: Generated from `#/components/schemas/PipelineRunExport`.
+        public struct PipelineRunExport: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PipelineRunExport/files`.
+            public var files: [Components.Schemas.FileExport]
+            /// - Remark: Generated from `#/components/schemas/PipelineRunExport/missing`.
+            public var missing: [Swift.String]?
+            /// Creates a new `PipelineRunExport`.
+            ///
+            /// - Parameters:
+            ///   - files:
+            ///   - missing:
+            public init(
+                files: [Components.Schemas.FileExport],
+                missing: [Swift.String]? = nil
+            ) {
+                self.files = files
+                self.missing = missing
+            }
+            public enum CodingKeys: String, CodingKey {
+                case files
+                case missing
             }
         }
         /// `GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.
@@ -9782,6 +9895,39 @@ public enum Components {
                 case index
                 case result
                 case receipt
+            }
+        }
+        /// `POST /apps/{app}/watches`: the watch's id, which the stream's frames name, the app's last entry in the state the view read (a `last` to resume from) and the view's answer.
+        ///
+        /// - Remark: Generated from `#/components/schemas/WatchAdded`.
+        public struct WatchAdded: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/WatchAdded/sub`.
+            public var sub: Swift.String
+            /// - Remark: Generated from `#/components/schemas/WatchAdded/index`.
+            public var index: Swift.Int64
+            /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+            ///
+            /// - Remark: Generated from `#/components/schemas/WatchAdded/answer`.
+            public var answer: OpenAPIRuntime.OpenAPIValueContainer
+            /// Creates a new `WatchAdded`.
+            ///
+            /// - Parameters:
+            ///   - sub:
+            ///   - index:
+            ///   - answer: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+            public init(
+                sub: Swift.String,
+                index: Swift.Int64,
+                answer: OpenAPIRuntime.OpenAPIValueContainer
+            ) {
+                self.sub = sub
+                self.index = index
+                self.answer = answer
+            }
+            public enum CodingKeys: String, CodingKey {
+                case sub
+                case index
+                case answer
             }
         }
         /// `GET /apps/{app}/xcalls`: messages waiting, and those never delivered.
@@ -13388,7 +13534,7 @@ public enum Components {
                 case clientDataJson
             }
         }
-        /// A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`.
+        /// A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`. `then`: what each step-up a sign-in approved with it answered, in order.
         ///
         /// - Remark: Generated from `#/components/schemas/Session`.
         public struct Session: Codable, Hashable, Sendable {
@@ -13400,6 +13546,49 @@ public enum Components {
             public var expiresAt: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/Session/refreshToken`.
             public var refreshToken: Swift.String
+            /// - Remark: Generated from `#/components/schemas/Session/ThenPayload`.
+            public struct ThenPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/Session/ThenPayload/index`.
+                public var index: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/Session/ThenPayload/org`.
+                public var org: Swift.String
+                /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                ///
+                /// - Remark: Generated from `#/components/schemas/Session/ThenPayload/result`.
+                public var result: OpenAPIRuntime.OpenAPIValueContainer?
+                /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                ///
+                /// - Remark: Generated from `#/components/schemas/Session/ThenPayload/error`.
+                public var error: OpenAPIRuntime.OpenAPIValueContainer?
+                /// Creates a new `ThenPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - index:
+                ///   - org:
+                ///   - result: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                ///   - error: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                public init(
+                    index: Swift.Int64,
+                    org: Swift.String,
+                    result: OpenAPIRuntime.OpenAPIValueContainer? = nil,
+                    error: OpenAPIRuntime.OpenAPIValueContainer? = nil
+                ) {
+                    self.index = index
+                    self.org = org
+                    self.result = result
+                    self.error = error
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case index
+                    case org
+                    case result
+                    case error
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/Session/then`.
+            public typealias ThenPayload = [Components.Schemas.Session.ThenPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/Session/then`.
+            public var then: Components.Schemas.Session.ThenPayload?
             /// Creates a new `Session`.
             ///
             /// - Parameters:
@@ -13407,22 +13596,26 @@ public enum Components {
             ///   - sessionToken:
             ///   - expiresAt:
             ///   - refreshToken:
+            ///   - then:
             public init(
                 accountId: Swift.String,
                 sessionToken: Swift.String,
                 expiresAt: Swift.Int64,
-                refreshToken: Swift.String
+                refreshToken: Swift.String,
+                then: Components.Schemas.Session.ThenPayload? = nil
             ) {
                 self.accountId = accountId
                 self.sessionToken = sessionToken
                 self.expiresAt = expiresAt
                 self.refreshToken = refreshToken
+                self.then = then
             }
             public enum CodingKeys: String, CodingKey {
                 case accountId
                 case sessionToken
                 case expiresAt
                 case refreshToken
+                case then
             }
         }
         /// A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X25519 public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers.
@@ -13559,7 +13752,7 @@ public enum Components {
                 case signature
             }
         }
-        /// One way into an instance; an instance's `grants` are a list of them, and none is its owner alone. `org`: every member of its organization (not beside a team grant); `team`: members of that team; `account`: one person, a member of the organization (a named member) or not (a guest, admitted only while the instance's release says `guests: allowed` and its organization's `allowGuests` is on), with an optional `scope` the app defines and reads for its caller (opaque JSON, at most 256 bytes; the platform admits, the app scopes); `anyone`: any signed-in account, a member or not; never a caller without an account, who comes in only through a public link; `link`: a public link, whose token's holders call the instance's public methods as anonymous visitors (its key, never a token; made and revoked on `/apps/{app}/public-links` only, shown to whoever may change the instance's access, and kept as they are by `POST /apps/{app}/access`). At most 16 teams and 1000 accounts.
+        /// One way into an instance; an instance's `grants` are a list of them, and none is its owner alone. `org`: every member of its organization (not beside a team grant); `team`: members of that team; `account`: one person, a member of the organization (a named member) or not (a guest, admitted only while the instance's release says `guests: allowed` and its organization's `allowGuests` is on), with an optional `scope` the app defines and reads for its caller (opaque JSON, at most 256 bytes; the platform admits, the app scopes); `anyone`: any signed-in account, a member or not; never a caller without an account, who comes in only through a public link; `site`: the sessions opened on one of the instance's own registered origins (`/apps/{app}/origins`), while that registration holds, never a session of the cluster's own page or of another instance's origin (once per list; needs cluster version `siteGrants`); `link`: a public link, whose token's holders call the instance's public methods as anonymous visitors (its key, never a token; made and revoked on `/apps/{app}/public-links` only, shown to whoever may change the instance's access, and kept as they are by `POST /apps/{app}/access`). At most 16 teams and 1000 accounts.
         ///
         /// - Remark: Generated from `#/components/schemas/Grant`.
         @frozen public enum Grant: Codable, Hashable, Sendable {
@@ -13571,6 +13764,8 @@ public enum Components {
             case link(Components.Schemas.GrantLink)
             /// - Remark: Generated from `#/components/schemas/Grant/GrantOrg`.
             case org(Components.Schemas.GrantOrg)
+            /// - Remark: Generated from `#/components/schemas/Grant/GrantSite`.
+            case site(Components.Schemas.GrantSite)
             /// - Remark: Generated from `#/components/schemas/Grant/GrantTeam`.
             case team(Components.Schemas.GrantTeam)
             public enum CodingKeys: String, CodingKey {
@@ -13591,6 +13786,8 @@ public enum Components {
                     self = .link(try .init(from: decoder))
                 case "org":
                     self = .org(try .init(from: decoder))
+                case "site":
+                    self = .site(try .init(from: decoder))
                 case "team":
                     self = .team(try .init(from: decoder))
                 default:
@@ -13610,6 +13807,8 @@ public enum Components {
                 case let .link(value):
                     try value.encode(to: encoder)
                 case let .org(value):
+                    try value.encode(to: encoder)
+                case let .site(value):
                     try value.encode(to: encoder)
                 case let .team(value):
                     try value.encode(to: encoder)
@@ -19188,6 +19387,25 @@ public enum Components {
                 case kind
             }
         }
+        /// - Remark: Generated from `#/components/schemas/GrantSite`.
+        public struct GrantSite: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/GrantSite/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case site = "site"
+            }
+            /// - Remark: Generated from `#/components/schemas/GrantSite/kind`.
+            public var kind: Components.Schemas.GrantSite.KindPayload
+            /// Creates a new `GrantSite`.
+            ///
+            /// - Parameters:
+            ///   - kind:
+            public init(kind: Components.Schemas.GrantSite.KindPayload) {
+                self.kind = kind
+            }
+            public enum CodingKeys: String, CodingKey {
+                case kind
+            }
+        }
         /// - Remark: Generated from `#/components/schemas/GrantLink`.
         public struct GrantLink: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/GrantLink/kind`.
@@ -23680,7 +23898,7 @@ public enum Operations {
     }
     /// Where an app's unit may send data
     ///
-    /// For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster.
+    /// For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster, naming the origins its page can still connect to (`frontend.connect`), which the switch does not cover.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -23991,7 +24209,7 @@ public enum Operations {
     }
     /// An app's events as server-sent events
     ///
-    /// Committed events from index `from`, then live ones, each to its audience.
+    /// Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -24017,12 +24235,29 @@ public enum Operations {
             public struct Query: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/apps/{app}/events/GET/query/from`.
                 public var from: Swift.Int64?
+                /// - Remark: Generated from `#/paths/apps/{app}/events/GET/query/watch`.
+                public var watch: Swift.Bool?
+                /// - Remark: Generated from `#/paths/apps/{app}/events/GET/query/stream`.
+                public var stream: Swift.String?
+                /// - Remark: Generated from `#/paths/apps/{app}/events/GET/query/last`.
+                public var last: Swift.Int64?
                 /// Creates a new `Query`.
                 ///
                 /// - Parameters:
                 ///   - from:
-                public init(from: Swift.Int64? = nil) {
+                ///   - watch:
+                ///   - stream:
+                ///   - last:
+                public init(
+                    from: Swift.Int64? = nil,
+                    watch: Swift.Bool? = nil,
+                    stream: Swift.String? = nil,
+                    last: Swift.Int64? = nil
+                ) {
                     self.from = from
+                    self.watch = watch
+                    self.stream = stream
+                    self.last = last
                 }
             }
             public var query: Operations.Events.Input.Query
@@ -24083,7 +24318,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// Server-sent events: each committed event the caller is in the audience of.
+            /// Server-sent events: each committed event the caller is in the audience of, or a watch stream's notices.
             ///
             /// - Remark: Generated from `#/paths//apps/{app}/events/get(events)/responses/200`.
             ///
@@ -28631,6 +28866,179 @@ public enum Operations {
             public static var allCases: [Self] {
                 [
                     .textEventStream
+                ]
+            }
+        }
+    }
+    /// Export a pipeline run's outputs
+    ///
+    /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/{run}/export`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)`.
+    public enum ExportsExportRun {
+        public static let id: Swift.String = "exports_export_run"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/path/run`.
+                public var run: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - run:
+                public init(
+                    app: Swift.String,
+                    run: Swift.String
+                ) {
+                    self.app = app
+                    self.run = run
+                }
+            }
+            public var path: Operations.ExportsExportRun.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportsExportRun.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportsExportRun.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ExportsExportRun.Input.Headers
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody/json/recipient`.
+                    public var recipient: Swift.String
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - recipient:
+                    public init(recipient: Swift.String) {
+                        self.recipient = recipient
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case recipient
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.recipient = try container.decode(
+                            Swift.String.self,
+                            forKey: .recipient
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "recipient"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody/content/application\/json`.
+                case json(Operations.ExportsExportRun.Input.Body.JsonPayload)
+            }
+            public var body: Operations.ExportsExportRun.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.ExportsExportRun.Input.Path,
+                headers: Operations.ExportsExportRun.Input.Headers = .init(),
+                body: Operations.ExportsExportRun.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PipelineRunExport)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PipelineRunExport {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ExportsExportRun.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ExportsExportRun.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ExportsExportRun.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ExportsExportRun.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
                 ]
             }
         }
@@ -33416,6 +33824,348 @@ public enum Operations {
             }
         }
     }
+    /// Watch a subscribable view
+    ///
+    /// Runs `view` (a view the app's ABI marks `subscribable`) as the caller, with `/views`' gate, records what it read and keeps it on `stream` (a watch stream of `/events?watch=true`): the stream then carries this watch's new answer, `sub`, when an entry that writes what it read (or, for a view that read the directory or the clock, a system change) changes it. `index` is the app's last entry in the state it read and `answer` its answer. The view runs again at most once per the interval its app sets (`watchIntervalMs` in the ABI, default 1000); `intervalMs` can only lengthen it, up to 10000. A stream holds at most 64 watches and a node 2,048; `args` is at most 4 KiB.
+    ///
+    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/watches`.
+    /// - Remark: Generated from `#/paths//apps/{app}/watches/post(watch_add)`.
+    public enum WatchAdd {
+        public static let id: Swift.String = "watch_add"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/watches/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/watches/POST/path/app`.
+                public var app: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                public init(app: Swift.String) {
+                    self.app = app
+                }
+            }
+            public var path: Operations.WatchAdd.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/watches/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.WatchAdd.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.WatchAdd.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.WatchAdd.Input.Headers
+            /// - Remark: Generated from `#/paths/apps/{app}/watches/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/watches/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/watches/POST/requestBody/json/stream`.
+                    public var stream: Swift.String
+                    /// - Remark: Generated from `#/paths/apps/{app}/watches/POST/requestBody/json/view`.
+                    public var view: Swift.String
+                    /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                    ///
+                    /// - Remark: Generated from `#/paths/apps/{app}/watches/POST/requestBody/json/args`.
+                    public var args: OpenAPIRuntime.OpenAPIValueContainer?
+                    /// - Remark: Generated from `#/paths/apps/{app}/watches/POST/requestBody/json/intervalMs`.
+                    public var intervalMs: Swift.Int64?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - stream:
+                    ///   - view:
+                    ///   - args: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                    ///   - intervalMs:
+                    public init(
+                        stream: Swift.String,
+                        view: Swift.String,
+                        args: OpenAPIRuntime.OpenAPIValueContainer? = nil,
+                        intervalMs: Swift.Int64? = nil
+                    ) {
+                        self.stream = stream
+                        self.view = view
+                        self.args = args
+                        self.intervalMs = intervalMs
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case stream
+                        case view
+                        case args
+                        case intervalMs
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.stream = try container.decode(
+                            Swift.String.self,
+                            forKey: .stream
+                        )
+                        self.view = try container.decode(
+                            Swift.String.self,
+                            forKey: .view
+                        )
+                        self.args = try container.decodeIfPresent(
+                            OpenAPIRuntime.OpenAPIValueContainer.self,
+                            forKey: .args
+                        )
+                        self.intervalMs = try container.decodeIfPresent(
+                            Swift.Int64.self,
+                            forKey: .intervalMs
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "stream",
+                            "view",
+                            "args",
+                            "intervalMs"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/apps/{app}/watches/POST/requestBody/content/application\/json`.
+                case json(Operations.WatchAdd.Input.Body.JsonPayload)
+            }
+            public var body: Operations.WatchAdd.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.WatchAdd.Input.Path,
+                headers: Operations.WatchAdd.Input.Headers = .init(),
+                body: Operations.WatchAdd.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/watches/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/watches/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.WatchAdded)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.WatchAdded {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.WatchAdd.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.WatchAdd.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/watches/post(watch_add)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.WatchAdd.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.WatchAdd.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Stop watching a view
+    ///
+    /// Forgets watch `sub`, which the caller holds.
+    ///
+    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+    ///
+    /// - Remark: HTTP `DELETE /apps/{app}/watches/{sub}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/watches/{sub}/delete(watch_remove)`.
+    public enum WatchRemove {
+        public static let id: Swift.String = "watch_remove"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/watches/{sub}/DELETE/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/watches/{sub}/DELETE/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/watches/{sub}/DELETE/path/sub`.
+                public var sub: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - sub:
+                public init(
+                    app: Swift.String,
+                    sub: Swift.String
+                ) {
+                    self.app = app
+                    self.sub = sub
+                }
+            }
+            public var path: Operations.WatchRemove.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/watches/{sub}/DELETE/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.WatchRemove.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.WatchRemove.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.WatchRemove.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.WatchRemove.Input.Path,
+                headers: Operations.WatchRemove.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/watches/{sub}/DELETE/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/watches/{sub}/DELETE/responses/200/content/application\/json`.
+                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.WatchRemove.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.WatchRemove.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/watches/{sub}/delete(watch_remove)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.WatchRemove.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.WatchRemove.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// An app's cross-app calls
     ///
     /// The owner or an organization admin: how many calls wait in its outbox for delivery (`pending`, a count), and its dead letters, oldest first (`atMs`: the entry time it was dead-lettered at, Unix milliseconds).
@@ -35756,7 +36506,7 @@ public enum Operations {
     }
     /// Start a sign-in
     ///
-    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -35785,21 +36535,85 @@ public enum Operations {
                     public var origin: Swift.String?
                     /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/holderKey`.
                     public var holderKey: Swift.String?
+                    /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload`.
+                    public struct ThenPayloadPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound`.
+                        public struct ApproveOutboundPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound/org`.
+                            public var org: Swift.String?
+                            /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound/newOrg`.
+                            public var newOrg: Swift.String?
+                            /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound/package`.
+                            public var package: Swift.String
+                            /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound/prefixes`.
+                            public var prefixes: [Swift.String]
+                            /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound/replace`.
+                            public var replace: Swift.Bool?
+                            /// Creates a new `ApproveOutboundPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - org:
+                            ///   - newOrg:
+                            ///   - package:
+                            ///   - prefixes:
+                            ///   - replace:
+                            public init(
+                                org: Swift.String? = nil,
+                                newOrg: Swift.String? = nil,
+                                package: Swift.String,
+                                prefixes: [Swift.String],
+                                replace: Swift.Bool? = nil
+                            ) {
+                                self.org = org
+                                self.newOrg = newOrg
+                                self.package = package
+                                self.prefixes = prefixes
+                                self.replace = replace
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case org
+                                case newOrg
+                                case package
+                                case prefixes
+                                case replace
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound`.
+                        public var approveOutbound: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayloadPayload.ApproveOutboundPayload
+                        /// Creates a new `ThenPayloadPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - approveOutbound:
+                        public init(approveOutbound: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayloadPayload.ApproveOutboundPayload) {
+                            self.approveOutbound = approveOutbound
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case approveOutbound
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/then`.
+                    public typealias ThenPayload = [Operations.LoginBegin.Input.Body.JsonPayload.ThenPayloadPayload]
+                    /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/then`.
+                    public var then: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayload?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - origin:
                     ///   - holderKey:
+                    ///   - then:
                     public init(
                         origin: Swift.String? = nil,
-                        holderKey: Swift.String? = nil
+                        holderKey: Swift.String? = nil,
+                        then: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayload? = nil
                     ) {
                         self.origin = origin
                         self.holderKey = holderKey
+                        self.then = then
                     }
                     public enum CodingKeys: String, CodingKey {
                         case origin
                         case holderKey
+                        case then
                     }
                 }
                 /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/content/application\/json`.

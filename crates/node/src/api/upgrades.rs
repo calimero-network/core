@@ -300,7 +300,7 @@ pub(crate) async fn upgrade_app(
     // judged the same, as its account.
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     owner_holds(node, |g| g.app_upgrades, "app upgrades")?;
     let owner_approves = owner_approves(node).await;
     if let Some(e) = node.sys(|s| upgrade_refusal(s, &app, &account, owner_approves)) {
@@ -377,7 +377,7 @@ pub(crate) async fn upgrade_app(
         })
     };
     if !may() {
-        let _caught_up = node.sys_fresh().await;
+        crate::node::require_caught_up(node.sys_fresh().await)?;
         if !may() {
             return Err(crate::node::not_a_deployer());
         }
@@ -819,7 +819,7 @@ async fn take_restore_point(
     }
     let app = node.app(app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     if compute_only || app.bundle == bundle {
         return Ok(Some(crate::types::TakenRestorePoint::default()));
     }
@@ -1310,7 +1310,7 @@ async fn publisher_upgrade(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     owner_holds(&node, |g| g.app_upgrades, "app upgrades")?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let publishes = node.sys_with_org(&org, |s, o| {
         o.is_some_and(|o| o.role(&account).is_some())
             && s.packages
@@ -1396,7 +1396,7 @@ async fn ops_org_upgrade(
 ) -> ApiResult {
     operator(&node, &headers)?;
     operator_holds(&node, |g| g.app_upgrades, "app upgrades")?;
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     if !node.sys(|s| s.orgs.contains_key(&org)) {
         return Err(ApiError::not_found("no such organization"));
     }
@@ -1560,11 +1560,11 @@ async fn ops_upgrade(
     // The release the operator installed a moment ago may have committed on
     // the system leader but not applied here yet: read fresh, or it is
     // answered `NOT_INSTALLED`.
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     let current = node.release_of_app(&app);
     let target = match (body.bundle, body.version) {
         (Some(b), _) => {
@@ -1701,7 +1701,7 @@ pub(crate) async fn unit_plan(
     owner_holds(node, |g| g.app_upgrades, "app upgrades")?;
     let app = node.app(app_id).await?;
     // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
     if app.links.is_empty() {
         return Err(ApiError::bad_request(
             "NOT_A_UNIT",
@@ -2298,8 +2298,7 @@ pub(super) async fn readable_app(
     if let Some(p) = &p {
         p.within(node, &app)?;
     }
-    let account = p.as_ref().and_then(|p| p.caller.account());
-    if !reaches(node, &app, account) {
+    if !principal_reaches(node, &app, p.as_ref()) {
         return Err(ApiError::not_found("no such app"));
     }
     Ok((app, p))
@@ -2323,12 +2322,16 @@ async fn app_egress(
         .map_or_else(crate::egress::UnitEgress::default, crate::egress::describe);
     // The egress switch, over the destinations: off, none of them is reached.
     let off = node.sys(|s| s.egress_off(&app));
+    let page = node
+        .release_of_app(&app)
+        .map(|r| r.version.frontend_connect)
+        .unwrap_or_default();
     Ok(Json(EgressView {
         unit: described,
         app: app.app_id.clone(),
         egress: if off.is_some() { "off" } else { "on" }.to_owned(),
         off_by: off.map(|by| by.wire().to_owned()),
-        summary: off.map(|_| crate::egress::NO_EGRESS.to_owned()),
+        summary: off.map(|_| crate::egress::no_egress(&page)),
     }))
 }
 

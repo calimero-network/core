@@ -1143,8 +1143,14 @@ session groups' entries, summed:
 - **What would close the kept gap at lease 0:** fewer session groups (rounds
   scale with groups, not sessions), or one read-index round over every group a
   node leads. The first is built: `SESSION_SHARDS` is 4, at which a kept
-  refresh ran at 6,319/s against 4,330/s at 16 (its rustdoc); the second is
-  not. The bench runs all three nodes on one machine, so the groups' heartbeats
+  refresh ran at 6,319/s against 4,330/s at 16 (its rustdoc). The second is
+  built in part: a follower asks a leader about every group it leads in one
+  request (`internal/read-index`, `Node::leader_index`), and a leader shares
+  one confirmation among the peers asking (`led_read_index`). Each group's
+  leader still confirms that group with its own heartbeat round. Kept
+  refreshes went from 5,653–6,106/s to 7,612–7,783/s on a 4-vCPU container
+  ([Testing](../src/content/docs/contribute/testing.mdx), "Read-index
+  requests per leader"). The bench runs all three nodes on one machine, so the groups' heartbeats
   share its CPU. Separate machines need the
   multi-node measurement before the flip.
 

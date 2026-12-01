@@ -169,7 +169,7 @@ class AppsFacade internal constructor(
     /**
      * Where an app's unit may send data
      *
-     * For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster.
+     * For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster, naming the origins its page can still connect to (`frontend.connect`), which the switch does not cover.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -966,7 +966,7 @@ class AppsFacade internal constructor(
     /**
      * An app's events as server-sent events
      *
-     * Committed events from index `from`, then live ones, each to its audience.
+     * Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -977,8 +977,11 @@ class AppsFacade internal constructor(
     suspend fun events(
         app: kotlin.String,
         from: kotlin.Long? = null,
+        watch: kotlin.Boolean? = null,
+        stream: kotlin.String? = null,
+        last: kotlin.Long? = null,
     ): kotlin.String =
-        api(null, null, emptySet()).apps.events(app = app, from = from)
+        api(null, null, emptySet()).apps.events(app = app, from = from, watch = watch, stream = stream, last = last)
 
     /**
      * Export a sealed file's key
@@ -997,6 +1000,24 @@ class AppsFacade internal constructor(
         recipient: kotlin.String,
     ): FileExport =
         api(null, null, emptySet()).apps.exportsExport(app = app, id = id, exportsExportRequest = ExportsExportRequest(recipient = recipient))
+
+    /**
+     * Export a pipeline run's outputs
+     *
+     * The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun exportsExportRun(
+        app: kotlin.String,
+        run: kotlin.String,
+        recipient: kotlin.String,
+    ): PipelineRunExport =
+        api(null, null, emptySet()).apps.exportsExportRun(app = app, run = run, exportsExportRunRequest = ExportsExportRunRequest(recipient = recipient))
 
     /**
      * One segment of a sealed file
@@ -1459,4 +1480,41 @@ class AppsFacade internal constructor(
         minIndex: kotlin.Long? = null,
     ): ViewResult =
         api(null, null, emptySet()).apps.views(app = app, viewsRequest = ViewsRequest(method = method, args = args, consistency = consistency, minIndex = minIndex))
+
+    /**
+     * Watch a subscribable view
+     *
+     * Runs `view` (a view the app's ABI marks `subscribable`) as the caller, with `/views`' gate, records what it read and keeps it on `stream` (a watch stream of `/events?watch=true`): the stream then carries this watch's new answer, `sub`, when an entry that writes what it read (or, for a view that read the directory or the clock, a system change) changes it. `index` is the app's last entry in the state it read and `answer` its answer. The view runs again at most once per the interval its app sets (`watchIntervalMs` in the ABI, default 1000); `intervalMs` can only lengthen it, up to 10000. A stream holds at most 64 watches and a node 2,048; `args` is at most 4 KiB.
+     *
+     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+     *
+     * `POST /apps/{app}/watches` (`watch_add`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun watchAdd(
+        app: kotlin.String,
+        stream: kotlin.String,
+        view: kotlin.String,
+        args: kotlinx.serialization.json.JsonElement? = null,
+        intervalMs: kotlin.Long? = null,
+    ): WatchAdded =
+        api(null, null, emptySet()).apps.watchAdd(app = app, watchAddRequest = WatchAddRequest(stream = stream, view = view, args = args, intervalMs = intervalMs))
+
+    /**
+     * Stop watching a view
+     *
+     * Forgets watch `sub`, which the caller holds.
+     *
+     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+     *
+     * `DELETE /apps/{app}/watches/{sub}` (`watch_remove`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun watchRemove(
+        app: kotlin.String,
+        sub: kotlin.String,
+    ): kotlinx.serialization.json.JsonObject =
+        api(null, null, emptySet()).apps.watchRemove(app = app, sub = sub)
 }
