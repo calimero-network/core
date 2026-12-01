@@ -6,8 +6,10 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
 from typing import cast
 from typing import cast, Union
+from typing import Union
 
 if TYPE_CHECKING:
     from ..models.group_status import GroupStatus
@@ -40,7 +42,7 @@ class OpsStatus:
             apps (int):
             accounts (int):
             rollback (Union['RollbackStatus', None]):
-            outbound (OpsStatusOutbound):
+            outbound (Union[Unset, OpsStatusOutbound]):
     """
 
     node: int
@@ -51,7 +53,7 @@ class OpsStatus:
     apps: int
     accounts: int
     rollback: Union["RollbackStatus", None]
-    outbound: "OpsStatusOutbound"
+    outbound: Union[Unset, "OpsStatusOutbound"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -88,7 +90,9 @@ class OpsStatus:
         else:
             rollback = self.rollback
 
-        outbound = self.outbound.to_dict()
+        outbound: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.outbound, Unset):
+            outbound = self.outbound.to_dict()
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -102,9 +106,10 @@ class OpsStatus:
                 "apps": apps,
                 "accounts": accounts,
                 "rollback": rollback,
-                "outbound": outbound,
             }
         )
+        if outbound is not UNSET:
+            field_dict["outbound"] = outbound
 
         return field_dict
 
@@ -157,7 +162,12 @@ class OpsStatus:
 
         rollback = _parse_rollback(d.pop("rollback"))
 
-        outbound = OpsStatusOutbound.from_dict(d.pop("outbound"))
+        _outbound = d.pop("outbound", UNSET)
+        outbound: Union[Unset, OpsStatusOutbound]
+        if isinstance(_outbound, Unset):
+            outbound = UNSET
+        else:
+            outbound = OpsStatusOutbound.from_dict(_outbound)
 
         ops_status = cls(
             node=node,

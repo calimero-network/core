@@ -30974,8 +30974,7 @@
           "nodes",
           "apps",
           "accounts",
-          "rollback",
-          "outbound"
+          "rollback"
         ],
         "description": "`GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret."
       },
