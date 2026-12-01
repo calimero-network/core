@@ -108,13 +108,7 @@ pub fn operator_sign(message: &[u8]) -> Vec<u8> {
         .to_vec()
 }
 
-pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+pub use crate::harness::free_port;
 
 pub struct Cluster {
     pub nodes: Vec<Option<Running>>,
@@ -284,16 +278,18 @@ impl Cluster {
         config.bootstrap = false;
         configure(&mut config);
         // The stopped node's tasks may hold its log open for a moment.
+        let mut last = None;
         for _ in 0..50 {
             match run(config.clone()).await {
                 Ok(r) => {
                     self.nodes[i] = Some(r);
                     return;
                 }
-                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+                Err(e) => last = Some(e),
             }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        panic!("node {i} did not restart");
+        panic!("node {i} did not restart: {:#}", last.unwrap());
     }
 
     pub fn app_leader(&self, app: &str) -> Option<usize> {
@@ -607,4 +603,16 @@ pub fn typed<T: serde::Serialize + serde::de::DeserializeOwned>(body: serde_json
         "the request type drops part of {body}"
     );
     typed
+}
+
+#[test]
+fn a_free_port_is_below_the_range_the_os_gives_outgoing_connections() {
+    for _ in 0..50 {
+        let port = crate::harness::free_port();
+        assert!(
+            (crate::harness::PORTS_FROM..32_768).contains(&port),
+            "{port}"
+        );
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+    }
 }
