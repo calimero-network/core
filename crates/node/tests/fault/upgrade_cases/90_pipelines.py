@@ -43,6 +43,14 @@ def _price(w):
         signed_ops(w, "POST", "ops/prices", {"table": PRICES})
 
 
+def _check_rerun(run, what):
+    """A re-run of the same inputs: the final step (`all`) is answered from the step cache; the fan-out's
+    outputs are intermediate, never cached across runs, so `each` runs again."""
+    steps = run["summary"]["steps"]
+    check(steps["all"]["cached"] and not steps["each"]["cached"],
+          f"{what}: the final step comes from the cache and the fan-out runs again: {run['summary']}")
+
+
 def _summary(view):
     return {"state": view["state"],
             "steps": {n: {k: s[k] for k in ("status", "runs", "cached")} | {"outputs": [o["id"] for o in s["outputs"]]}
@@ -61,11 +69,11 @@ class Pipelines(DeepCase):
     verifies = ("the finished run's state, step states, runs and outputs; its receipt verifies against its outputs "
                 "on the old release, and on the new one still verifies when the old release logged job evidence (1.0.0-rc.26 on) "
                 "and is otherwise refused for its jobs; "
-                "its outputs download byte for byte; the re-run's steps came from the step cache; a stranger is "
+                "its outputs download byte for byte; the re-run's final step came from the step cache and its fan-out ran again; a stranger is "
                 "refused starting a run, the receipt and the events; the run left in flight is still running "
                 "mid-roll, then ends succeeded on the new release with each item run once, its outputs byte for "
                 "byte and its receipt verifying; on the new release a run over a new file completes and a re-run "
-                "is still answered from the cache; a retry of the run seeded on the old release, whose inputs the old "
+                "still answers its final step from the cache; a retry of the run seeded on the old release, whose inputs the old "
                 "release holds until its record is dropped, and of the run made on the new one, whose inputs it holds for "
                 "24 hours, both succeed; the app's result retention reads 7 days, is set to 30 by its owner, refused for "
                 "91 days and for a stranger; the run made on the new release wraps its inputs and intermediates under its own "
@@ -151,7 +159,7 @@ class Pipelines(DeepCase):
         first, rerun = s["runs"][0], s["runs"][1]
         reused = len(s["runs"]) > 2  # the new release's runs reused its inputs and cached outputs
         check(not any(st["cached"] for st in first["summary"]["steps"].values()), "the first run ran its steps")
-        check(all(st["cached"] for st in rerun["summary"]["steps"].values()), f"the re-run answered from the cache: {rerun['summary']}")
+        _check_rerun(rerun, "the re-run")
         if w.phase == "mixed":  # the app's attested nodes are changing; the receipt is only fetched
             check(pax.cli("cloud", "compute", "pipeline", "receipt", s["app"], first["id"]).get("signature"), "a signed receipt")
         elif w.phase == "seed":
@@ -191,7 +199,7 @@ class Pipelines(DeepCase):
         self._upload(pax, s, 20, 90_000)
         self._start(pax, s, [0, 1, 2])
         self._start(pax, s, [6])
-        check(all(st["cached"] for st in s["runs"][2]["summary"]["steps"].values()), "the cache survived the roll")
+        _check_rerun(s["runs"][2], "the cache survived the roll")
         check(not any(st["cached"] for st in s["runs"][3]["summary"]["steps"].values()), "a new file ran its steps")
         got = pax.cli("cloud", "compute", "pipeline", "receipt", s["app"], s["runs"][3]["id"], "--verify")
         check(got["verified"] is True, f"the receipt of the run on the new release: {got}")

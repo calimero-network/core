@@ -165,12 +165,14 @@ def prove(ctl, mpk, version, args, wd):
         def rerun():
             again_run, again = run_pipeline(ctl, app, ids, args)
             need(again["state"] == "succeeded", f"state {again['state']}")
-            need(all(s["cached"] for s in again["steps"].values()), f"not cached: {again['steps']}")
+            # Only a step whose outputs leave the run is cached: the fan-out's are intermediate, so it runs again.
+            need(again["steps"]["all"]["cached"], f"the final step did not come from the cache: {again['steps']}")
+            need(not again["steps"]["each"]["cached"], f"an intermediate step came from the cache: {again['steps']}")
             ctl("cloud", "compute", "pipeline", "download", app, again_run, "--out", str(wd / "again"))
             need(hashlib.sha256((wd / "again" / "all-0.bin").read_bytes()).hexdigest() == first_digest,
                  "the cached collect output differs from the first run's")
 
-        step("a re-run is answered from the step cache", rerun)
+        step("a re-run answers its final step from the step cache and recomputes the fan-out", rerun)
     return app
 
 
