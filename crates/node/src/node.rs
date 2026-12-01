@@ -659,6 +659,10 @@ pub struct Node {
     /// When this node first found each system-family group it hosts unformed
     /// (`Node::initialize_on_system_voters`, `founding_grace`).
     founding_seen: Mutex<HashMap<GroupId, tokio::time::Instant>>,
+    /// Held while this node places a new tenant or session group and records it
+    /// (`FoundGroup`), so the groups it founds in one reconcile each count the ones before
+    /// in their load rather than all picking the same voters.
+    placing: tokio::sync::Mutex<()>,
     /// On the founder of a cluster founded again from its backups: each
     /// organization's pending invites and used proofs from its tenant group's
     /// backup, written back (`RestoreTenant`) once its tenant group is seeded.
@@ -1399,6 +1403,7 @@ impl Node {
             tenant_reads: Mutex::default(),
             leader_indexes: read_index::LeaderIndexes::default(),
             founding_seen: Mutex::default(),
+            placing: tokio::sync::Mutex::new(()),
             inflight,
             apps: RwLock::new(HashMap::new()),
             wasm,
@@ -2417,6 +2422,39 @@ impl Node {
             .collect()
     }
 
+    /// Test hook: the voters of organization `org`'s tenant group, as this node's replica shows
+    /// them, sorted (`None` when this node does not host it).
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn tenant_voters(&self, org: &str) -> Option<Vec<NodeId>> {
+        self.hosted_tenant(org).map(|g| {
+            let mut v = g.status().voters;
+            v.sort_unstable();
+            v
+        })
+    }
+
+    /// Test hook: the status of organization `org`'s tenant group on this node.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn tenant_status(&self, org: &str) -> Option<calimero_log::Status> {
+        self.hosted_tenant(org).map(|g| g.status())
+    }
+
+    /// Test hook: the voters of every session group this node hosts, by shard, sorted.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn session_voters(&self) -> Vec<(u32, Vec<NodeId>)> {
+        self.hosted_sessions_by_shard()
+            .into_iter()
+            .map(|(k, g)| {
+                let mut v = g.status().voters;
+                v.sort_unstable();
+                (k, v)
+            })
+            .collect()
+    }
+
     /// Test hook: whether this node hosts organization `org`'s tenant group.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -2508,13 +2546,19 @@ impl Node {
             return;
         }
         let me = self.config.node_id;
-        // Founded by the voter at `group % voters`, which becomes its first leader: the
-        // groups' leadership (and their write load) spreads over the voters from the start,
-        // since leadership cannot be handed over later (`calimero_log::Group::transfer_leader`
-        // has no transfer). Once a group has waited `founding_grace` unformed (its founder is
-        // down), any of the voters founds it instead.
+        // Placed across the fleet once the cluster version brings it, else on the system voters.
+        let placed = self.places_family_groups();
+        // Founded by its first placed voter (`placement::family_voters` rotates the founder by
+        // group id), or below the feature by the voter at `group % voters`; either becomes its
+        // first leader, so the groups' leadership (and their write load) spreads from the
+        // start. Once a group has waited `founding_grace` unformed (its founder is down), any
+        // of the voters founds it instead.
         let prefers = |voters: &[NodeId]| {
-            voters.get(usize::try_from(group).unwrap_or(0) % voters.len().max(1)) == Some(&me)
+            if placed {
+                voters.first() == Some(&me)
+            } else {
+                voters.get(usize::try_from(group).unwrap_or(0) % voters.len().max(1)) == Some(&me)
+            }
         };
         let waited = {
             let mut seen = self
@@ -2529,10 +2573,21 @@ impl Node {
         // The membership is root's first `FoundGroup` for the group: every node that founds
         // it uses those voters, so two founders make one group (openraft takes the same
         // membership initialized on several nodes as one), never two.
+        // One placement at a time on this node: each counts the ones recorded before it.
+        let _placing = if placed {
+            Some(self.placing.lock().await)
+        } else {
+            None
+        };
         let mut recorded = self.sys(|s| s.founding.get(&group).cloned());
         if recorded.is_none() {
-            let mut members = self.system.status().voters;
-            members.sort_unstable();
+            let members = if placed {
+                self.placed_voters(group)
+            } else {
+                let mut members = self.system.status().voters;
+                members.sort_unstable();
+                members
+            };
             if !(prefers(&members) || waited) || members.is_empty() {
                 return;
             }
@@ -2609,7 +2664,7 @@ impl Node {
         if let Some(cmd) = lag {
             self.write_tenant(g, &format!("session:{k}"), &cmd).await;
         }
-        self.follow_system_voters(g).await;
+        self.tend_family_voters(g).await;
         self.add_system_learners(g).await;
         // Spread leadership only over a membership that has settled on the
         // system voters: handing a group to a voter on its way out (removed, or
@@ -3071,7 +3126,7 @@ impl Node {
             ids(&status.learners),
         );
         if status.is_leader {
-            let metrics = self.system.raft().metrics().borrow().clone();
+            let metrics = self.system.metrics();
             let last = metrics.last_log_index.unwrap_or(0);
             let behind: Vec<NodeId> = metrics
                 .replication
@@ -3999,7 +4054,7 @@ impl Node {
         let Some(me) = self.this.lock().ok().and_then(|w| w.upgrade()) else {
             return;
         };
-        let metrics = self.system.raft().metrics().borrow().clone();
+        let metrics = self.system.metrics();
         let last = metrics.last_log_index.unwrap_or(0);
         let matched: BTreeMap<NodeId, u64> = metrics
             .replication
@@ -4345,7 +4400,10 @@ impl Node {
                 .filter(|g| g.status().is_leader)
                 .cloned()
                 .collect();
-            if !self.system.status().voters.contains(&self.config.node_id) {
+            // Placed groups are tended by `tend_tenant` on every member, which leads or not.
+            if !self.places_family_groups()
+                && !self.system.status().voters.contains(&self.config.node_id)
+            {
                 futures_util::future::join_all(led.iter().map(|g| self.follow_system_voters(g)))
                     .await;
             }
@@ -4456,7 +4514,7 @@ impl Node {
             // Backstop of the write path: the replica of root's
             // registries and root's mirror of the tenant, each brought
             // level when a write did not (a node that failed between).
-            self.follow_system_voters(&g).await;
+            self.tend_family_voters(&g).await;
             self.add_system_learners(&g).await;
             let soon = tokio::time::Instant::now() + Duration::from_secs(1);
             let _through = self
@@ -4725,6 +4783,170 @@ impl Node {
             .find_map(|g| g.read_local(|m, _| m.state.apps.get(app_id).cloned()))
     }
 
+    /// Whether tenant and session groups are placed across the fleet: the logged cluster version
+    /// brings `PlacedSystemGroups`
+    /// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
+    /// Below it they are founded on, and follow, the system voters.
+    pub(crate) fn places_family_groups(&self) -> bool {
+        self.sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::PlacedSystemGroups))
+    }
+
+    /// The system group's members, voters and learners: the nodes that host every tenant and
+    /// session group, so the ones such a group can be placed on.
+    fn system_members(&self) -> Vec<NodeId> {
+        let st = self.system.status();
+        st.voters.into_iter().chain(st.learners).collect()
+    }
+
+    /// Every tenant and session group this node hosts (a system member hosts them all).
+    fn family_groups(&self) -> Vec<Arc<Group<SystemMachine>>> {
+        let mut groups: Vec<Arc<Group<SystemMachine>>> = self
+            .tenants
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        groups.extend(self.hosted_sessions());
+        groups
+    }
+
+    /// How many tenant and session groups each node votes in, as this node's replicas of them
+    /// show: every system member hosts them all, so any one sees the whole fleet's load.
+    fn family_load(&self) -> BTreeMap<NodeId, usize> {
+        let mut load = BTreeMap::new();
+        let mut counted = std::collections::BTreeSet::new();
+        for g in self.family_groups() {
+            let voters = g.status().voters;
+            if !voters.is_empty() {
+                let _new = counted.insert(g.id());
+            }
+            for v in voters {
+                *load.entry(v).or_default() += 1;
+            }
+        }
+        // Groups placed but not formed yet (or not yet formed here) count by the voters root
+        // recorded for them, so a group placed a moment ago weighs on the next one.
+        let founding = self.sys(|s| s.founding.clone());
+        for (group, voters) in founding {
+            if !counted.contains(&group) {
+                for v in voters {
+                    *load.entry(v).or_default() += 1;
+                }
+            }
+        }
+        load
+    }
+
+    /// The voters a new tenant or session group `group` is founded with
+    /// (`placement::family_voters`), its founder first.
+    fn placed_voters(&self, group: GroupId) -> Vec<NodeId> {
+        let members = self.system_members();
+        let load = self.family_load();
+        self.sys(|s| {
+            crate::placement::family_voters(
+                s,
+                &members,
+                &[],
+                &load,
+                crate::placement::FAMILY_VOTERS,
+                group,
+            )
+        })
+    }
+
+    /// The tenant and session groups that count node `id` among their voters, or that it still
+    /// leads, as this node's replicas show: a node is removed only once there are none
+    /// (`DELETE /ops/nodes/{id}`, which drains it first). A leader that voted itself out leads
+    /// until the group elects another; removed before then, its messages would be refused and
+    /// the group would wait an election timeout for a leader, its writes failing meanwhile.
+    pub(crate) fn family_groups_voting_on(&self, id: NodeId) -> Vec<GroupId> {
+        self.family_groups()
+            .iter()
+            .filter(|g| {
+                let st = g.status();
+                st.voters.contains(&id) || st.leader == Some(id)
+            })
+            .map(|g| g.id())
+            .collect()
+    }
+
+    /// Keep tenant or session group `g`'s voters, on its leader: from `PlacedSystemGroups` on,
+    /// the ones it has ([`Node::tend_placed_voters`]); below it, the system group's
+    /// ([`Node::follow_system_voters`]).
+    async fn tend_family_voters(&self, g: &Group<SystemMachine>) {
+        if self.places_family_groups() {
+            self.tend_placed_voters(g).await;
+        } else {
+            self.follow_system_voters(g).await;
+        }
+    }
+
+    /// Keep placed group `g`'s voters on its leader: every voter that is a registered replica
+    /// node and not draining stays (at most `placement::FAMILY_VOTERS` of them: this leader,
+    /// then the least loaded), one that is not is replaced, and a group with fewer is topped
+    /// up as nodes join, each new voter chosen by
+    /// `placement::family_voters` (zones the kept voters do not cover first, then the least
+    /// loaded). A voter that is down but registered stays, as an app's replica does: three
+    /// voters keep their quorum through one failure, and only a removal moves one. The new
+    /// voters join as learners first (every system member is one already) and are caught up by
+    /// the voter change, as `follow_system_voters` changes them.
+    async fn tend_placed_voters(&self, g: &Group<SystemMachine>) {
+        let st = g.status();
+        // A leader that voted itself out leads only until the group elects another: it changes
+        // nothing more (openraft takes a membership change from a group's voting leader only).
+        if !st.is_leader || !st.voters.contains(&self.config.node_id) {
+            return;
+        }
+        let mut keep: Vec<NodeId> = self.sys(|s| {
+            st.voters
+                .iter()
+                .copied()
+                .filter(|v| s.replica_node(v).is_some() && !s.draining_nodes.contains(v))
+                .collect()
+        });
+        let load = self.family_load();
+        // A group founded on more voters (the system voters of a larger system group, as the
+        // session groups are, founded with the cluster) keeps three: this leader, then the
+        // least loaded.
+        if keep.len() > crate::placement::FAMILY_VOTERS {
+            let me = self.config.node_id;
+            keep.sort_by_key(|v| (*v != me, load.get(v).copied().unwrap_or(0), *v));
+            keep.truncate(crate::placement::FAMILY_VOTERS);
+        }
+        let need = crate::placement::FAMILY_VOTERS.saturating_sub(keep.len());
+        if keep.len() == st.voters.len() && need == 0 {
+            return;
+        }
+        let members = self.system_members();
+        let added =
+            self.sys(|s| crate::placement::family_voters(s, &members, &keep, &load, need, g.id()));
+        let want: std::collections::BTreeSet<NodeId> = keep.iter().chain(&added).copied().collect();
+        let have: std::collections::BTreeSet<NodeId> = st.voters.iter().copied().collect();
+        // Never to no voters, and only for a change: a group whose voters all drain with no
+        // node to take them keeps them until one joins.
+        if want.is_empty() || want == have {
+            return;
+        }
+        let joining: Vec<(NodeId, String)> = added
+            .iter()
+            .filter(|id| !st.learners.contains(id))
+            .filter_map(|id| self.sys(|s| s.nodes.get(id).map(|n| (*id, n.addr.clone()))))
+            .collect();
+        let joined = futures_util::future::join_all(
+            joining
+                .into_iter()
+                .map(|(id, addr)| g.add_learner(id, addr)),
+        )
+        .await;
+        if joined.iter().any(Result::is_err) {
+            return;
+        }
+        if let Err(e) = g.change_voters(want).await {
+            debug!(error = %e, "placed group voters not yet changed");
+        }
+    }
+
     /// Keep tenant group `g`'s voters the system group's: a tenant group is
     /// placed on the system voters (and admitted by that list, `admit_raft`), so
     /// as nodes join or leave the system group its leader adds them (as
@@ -4759,15 +4981,19 @@ impl Node {
         }
     }
 
-    /// Add the system group's learners (members that do not vote) to tenant or
-    /// session group `g` as learners, so every node reads an organization's
-    /// records and every session's state from its own group, not root's copy.
+    /// Add the system group's members that do not vote in tenant or session group `g` to it as
+    /// learners, so every node reads an organization's records and every session's state from
+    /// its own group, not root's copy. Below `PlacedSystemGroups` those are the system group's
+    /// learners (its voters vote in every such group); once groups are placed, a system voter a
+    /// group was not placed on is one too.
     async fn add_system_learners(&self, g: &Group<SystemMachine>) {
         let st = g.status();
+        // Only the group's voting leader changes its members (see `tend_placed_voters`).
+        if !st.is_leader || !st.voters.contains(&self.config.node_id) {
+            return;
+        }
         let joining: Vec<(NodeId, String)> = self
-            .system
-            .status()
-            .learners
+            .system_members()
             .into_iter()
             .filter(|id| !st.voters.contains(id) && !st.learners.contains(id))
             .filter_map(|id| self.sys(|s| s.nodes.get(&id).map(|n| (id, n.addr.clone()))))

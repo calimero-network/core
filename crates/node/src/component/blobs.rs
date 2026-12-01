@@ -290,7 +290,7 @@ impl BlobTable {
 
     /// A person set the app's file grants on or off.
     pub fn set_grants(&mut self, tx: &mut StateTx<'_>, switch: GrantsSwitch) {
-        match serde_json::to_vec(&switch) {
+        match crate::stored::row(&switch) {
             Ok(v) => tx.put_hidden(rows::CBLOB, GRANTS_KEY, &v),
             Err(e) => tx.fail(e),
         }
@@ -301,7 +301,7 @@ impl BlobTable {
     /// [`MAX_EXPORT_LOG`].
     pub fn log_export(&mut self, tx: &mut StateTx<'_>, mut row: ExportRow) {
         row.seq = self.exports.back().map_or(1, |r| r.seq + 1);
-        match serde_json::to_vec(&row) {
+        match crate::stored::row(&row) {
             Ok(v) => tx.put_hidden(rows::CBLOB, &export_key(row.seq), &v),
             Err(e) => tx.fail(e),
         }
@@ -369,12 +369,12 @@ impl BlobTable {
             }
             if k == GRANTS_KEY {
                 grants = Some(
-                    serde_json::from_slice(v)
+                    crate::stored::read(v)
                         .map_err(|e| eyre::eyre!("the file grants switch is unreadable: {e}"))?,
                 );
             }
             if k.len() == EXPORT_KEY.len() + 8 && k.starts_with(EXPORT_KEY) {
-                let row = serde_json::from_slice::<ExportRow>(v)
+                let row = crate::stored::read::<ExportRow>(v)
                     .map_err(|e| eyre::eyre!("an export log row is unreadable: {e}"))?;
                 let _prev = exports.insert(row.seq, row);
             }
