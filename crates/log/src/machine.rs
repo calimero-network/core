@@ -37,7 +37,7 @@ use crate::types::{
 };
 
 /// A group's snapshot as openraft hands it around: the file and the id its frames are
-/// sealed under ([`frame_aad`]), which travels with the file to a node that installs it.
+/// sealed under (`frame_aad`), which travels with the file to a node that installs it.
 #[derive(Debug)]
 pub struct SnapshotFile {
     pub(crate) id: String,
