@@ -2741,6 +2741,23 @@ fn an_input_the_app_stored_a_reference_to_survives_the_scope_and_stays_the_apps(
     );
 }
 
+/// A file is named by its bytes: the same bytes uploaded again are the app's own file from then
+/// on, backed up as any other, and no longer go with the run.
+#[test]
+fn the_same_bytes_uploaded_again_make_a_run_scoped_file_the_apps() {
+    let mut w = World::new();
+    let _a = granted_start(&mut w, "first", &["a"], &grant(&[INPUT]));
+    assert_eq!(scope_of(&w, INPUT).as_deref(), Some("first"));
+    let a = w.push(&ComponentCmd::File {
+        mark: mark(INPUT),
+        ts_ms: 7,
+        key: None,
+        uploader: None,
+    });
+    assert_eq!(a.status, Status::Ok, "{a:?}");
+    assert_eq!(scope_of(&w, INPUT), None);
+}
+
 #[test]
 fn a_file_entry_cannot_claim_a_run_scope() {
     let mut w = World::new();
