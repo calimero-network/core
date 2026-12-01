@@ -85,7 +85,8 @@ jobs:
     needs: changed
     if: needs.changed.outputs.targets != '[]' && needs.changed.outputs.targets != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # A cold build (no cache yet, or a new FUZZ_TOOLCHAIN) takes up to an hour.
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
