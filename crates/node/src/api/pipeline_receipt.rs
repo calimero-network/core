@@ -170,6 +170,12 @@ pub(super) async fn ended_run(
     if !p.runs_pipeline(&source.run.pipeline) {
         return Err(ApiError::not_found("no such pipeline run"));
     }
+    let (started_by, readers) = (&source.run.caller, &source.run.readers);
+    if !reads(node, app, &reader(p), started_by, readers) {
+        return Err(ApiError::forbidden(
+            "only a run's starter, its organization's owners and those granted it read its receipt or export its files",
+        ));
+    }
     if source.run.state == PipelineState::Running {
         return Err(ApiError::new(
             409,
@@ -203,12 +209,6 @@ pub(super) async fn receipt(
     let p = pipeline_gate(&node, &headers, &app, false).await?;
     let evidence = version == RECEIPT_VERSION_JOBS;
     let source = ended_run(&node, &app, &run, &p, evidence).await?;
-    let (started_by, readers) = (&source.run.caller, &source.run.readers);
-    if !reads(&node, &app, &reader(&p), started_by, readers) {
-        return Err(ApiError::forbidden(
-            "only a run's starter, its organization's owners and those granted it read its receipt",
-        ));
-    }
     let receipt = build_receipt(
         version,
         &hex::encode(node.cluster_identity()),
