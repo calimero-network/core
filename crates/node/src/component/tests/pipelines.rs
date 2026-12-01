@@ -2990,15 +2990,15 @@ fn only_the_preparer_starts_a_prepared_run_and_never_without_its_key() {
 fn a_prepared_id_is_taken_once_and_an_app_holds_a_few() {
     use crate::component::run_keys::MAX_PREPARED_RUNS;
     let mut w = World::new();
-    assert_eq!(prepare_run(&mut w, "p1", "a", 5).status, Status::Ok);
-    assert_eq!(why(&prepare_run(&mut w, "p1", "a", 5)), KNOWN);
+    assert_eq!(prepare_run(&mut w, "p1", "u0", 5).status, Status::Ok);
+    assert_eq!(why(&prepare_run(&mut w, "p1", "u0", 5)), KNOWN);
     for n in 1..MAX_PREPARED_RUNS {
-        let a = prepare_run(&mut w, &format!("q{n}"), "a", 5);
+        let a = prepare_run(&mut w, &format!("q{n}"), &format!("u{n}"), 5);
         assert_eq!(a.status, Status::Ok, "{a:?}");
     }
-    let full = prepare_run(&mut w, "one-too-many", "a", 5);
+    let full = prepare_run(&mut w, "one-too-many", "late", 5);
     assert_eq!(why(&full), crate::component::run_keys::TOO_MANY_PREPARED);
-    assert_eq!(why(&prepare_run(&mut w, "bad.id", "a", 5)), BAD_START);
+    assert_eq!(why(&prepare_run(&mut w, "bad.id", "u0", 5)), BAD_START);
 }
 
 #[test]

@@ -4794,7 +4794,7 @@ async fn an_unstarted_prepared_run_expires_and_cannot_start() {
         status, 410,
         "an expired prepared run cannot start: {started}"
     );
-    assert_eq!(started["code"], "NOT_PREPARED", "{started}");
+    assert_eq!(started["error"], "NOT_PREPARED", "{started}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -4815,7 +4815,7 @@ async fn another_caller_cannot_upload_into_or_start_someone_elses_prepared_run()
     );
     let (status, refused) = start_prepared(&rig, &bob, &run, &file).await;
     assert_eq!(status, 410, "bob started alice's prepared run: {refused}");
-    assert_eq!(refused["code"], "NOT_PREPARED", "{refused}");
+    assert_eq!(refused["error"], "NOT_PREPARED", "{refused}");
     let (status, started) = start_prepared(&rig, &rig.alice, &run, &file).await;
     assert_eq!(status, 200, "alice still can: {started}");
 }
@@ -4876,7 +4876,7 @@ async fn an_uploader_holds_four_prepared_runs_and_releases_one_to_make_room() {
     }
     let (status, over) = prepare(&rig, &rig.alice).await;
     assert_eq!(status, 429, "{over}");
-    assert_eq!(over["code"], "TOO_MANY_PREPARED_RUNS", "{over}");
+    assert_eq!(over["error"], "TOO_MANY_PREPARED_RUNS", "{over}");
     let (status, other) = prepare(&rig, &bob).await;
     assert_eq!(status, 200, "another uploader has room: {other}");
 
@@ -4896,10 +4896,10 @@ async fn a_start_naming_a_run_that_is_not_prepared_is_refused_with_its_own_code(
     let file = rig.upload(&vec![5u8; 4096]).await;
     let (status, body) = start_prepared(&rig, &rig.alice, "never-prepared", &file).await;
     assert_eq!(status, 410, "{body}");
-    assert_eq!(body["code"], "NOT_PREPARED", "{body}");
+    assert_eq!(body["error"], "NOT_PREPARED", "{body}");
     let (status, body) = start_prepared(&rig, &rig.alice, "not.a.run", &file).await;
     assert_eq!(status, 400, "{body}");
-    assert_eq!(body["code"], "BAD_RUN", "{body}");
+    assert_eq!(body["error"], "BAD_RUN", "{body}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -4965,7 +4965,7 @@ async fn a_prepared_run_that_started_cannot_start_again() {
     assert_eq!(status, 200, "{started}");
     let (status, again) = start_prepared(&rig, &rig.alice, &run, &file).await;
     assert_eq!(status, 410, "{again}");
-    assert_eq!(again["code"], "NOT_PREPARED", "{again}");
+    assert_eq!(again["error"], "NOT_PREPARED", "{again}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
