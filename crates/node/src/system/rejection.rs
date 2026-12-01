@@ -105,7 +105,7 @@ pub enum RejectionKind {
 
 impl RejectionKind {
     /// Every kind, for reading one back from its code.
-    pub const ALL: [Self; 43] = [
+    pub const ALL: &[Self] = &[
         Self::Rejected,
         Self::QuotaExceeded,
         Self::ReleaseDeadline,
@@ -250,7 +250,7 @@ impl RejectionKind {
     /// The kind `code` names; `None` for a code no kind has.
     #[must_use]
     pub fn from_code(code: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|k| k.code() == code)
+        Self::ALL.iter().copied().find(|k| k.code() == code)
     }
 }
 
@@ -417,7 +417,7 @@ mod tests {
     /// Each kind reads back from its own code, and no two kinds share one.
     #[test]
     fn every_kind_reads_back_from_its_code() {
-        for kind in RejectionKind::ALL {
+        for &kind in RejectionKind::ALL {
             assert_eq!(RejectionKind::from_code(kind.code()), Some(kind));
         }
         assert_eq!(RejectionKind::from_code("NO_SUCH_CODE"), None);

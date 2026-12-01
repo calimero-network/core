@@ -334,6 +334,8 @@ from .grant_type_3 import GrantType3
 from .grant_type_3_kind import GrantType3Kind
 from .grant_type_4 import GrantType4
 from .grant_type_4_kind import GrantType4Kind
+from .grant_type_5 import GrantType5
+from .grant_type_5_kind import GrantType5Kind
 from .group_status import GroupStatus
 from .health import Health
 from .holder_recovered import HolderRecovered
@@ -417,6 +419,7 @@ from .ops_sign_up_invite_create_body import OpsSignUpInviteCreateBody
 from .ops_sign_up_set_body import OpsSignUpSetBody
 from .ops_status import OpsStatus
 from .ops_status_groups_item import OpsStatusGroupsItem
+from .ops_status_outbound import OpsStatusOutbound
 from .ops_upgrade_body import OpsUpgradeBody
 from .org import Org
 from .org_all_apps_response_200 import OrgAllAppsResponse200
@@ -1102,6 +1105,8 @@ __all__ = (
     "GrantType3Kind",
     "GrantType4",
     "GrantType4Kind",
+    "GrantType5",
+    "GrantType5Kind",
     "GroupStatus",
     "Health",
     "HolderRecovered",
@@ -1181,6 +1186,7 @@ __all__ = (
     "OpsSignUpSetBody",
     "OpsStatus",
     "OpsStatusGroupsItem",
+    "OpsStatusOutbound",
     "OpsUpgradeBody",
     "Org",
     "OrgAllAppsResponse200",

@@ -54,7 +54,9 @@ export type { HolderKeyStoreOptions, HolderProof, SessionHolder } from './runtim
 // (`KvClient`; its argument, answer and error types under `Kv`).
 export { Calimero } from './products/calimero.js';
 export type { CalimeroEnv } from './products/calimero.js';
+/** @deprecated Use `kv` from `@calimero-network/confidential-kv`. */
 export { KvClient } from './products/kv/client.js';
+/** @deprecated Use the types of `@calimero-network/confidential-kv`. */
 export * as Kv from './products/kv/client.js';
 
 // Sealed transport: requests encrypted end to end to a TEE node's attested key,

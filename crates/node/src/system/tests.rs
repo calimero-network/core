@@ -18246,3 +18246,197 @@ fn only_a_write_that_may_change_a_registry_moves_the_registries_epoch() {
         "a node registered kept the epoch"
     );
 }
+
+/// A passkey removed takes its site with it: the credential id, used again, is the cluster's own.
+#[test]
+fn a_removed_passkey_forgets_its_site() {
+    let mut m = instance_of_a_shared_bundle();
+    let rp = calimero_identity::RelyingParty {
+        id: "notes.example.com".into(),
+        origins: vec![NOTES.into()],
+        require_uv: false,
+    };
+    let mut creds = Vec::new();
+    for _ in 0..2 {
+        let challenge = calimero_identity::random::<32>();
+        let mut pk = Soft::new("notes.example.com", NOTES);
+        creds.push(
+            calimero_identity::verify_registration(&rp, &challenge, &pk.register(&challenge))
+                .unwrap(),
+        );
+    }
+    let alice = m.state.accounts.get_mut("alice").unwrap();
+    for c in &creds {
+        alice.passkeys.push(c.clone());
+        let _prev = alice.passkey_sites.insert(c.id.clone(), NOTES.into());
+        let _prev = m.state.credentials.insert(c.id.clone(), "alice".into());
+    }
+    let _ok = m
+        .run_unproven(SystemCmd::RemovePasskey {
+            account: "alice".into(),
+            credential_id: creds[0].id.clone(),
+            now: 1,
+            consent: Value::Null,
+        })
+        .unwrap();
+    let left: Vec<&String> = m.state.accounts["alice"].passkey_sites.keys().collect();
+    assert_eq!(left, [&creds[1].id]);
+}
+
+/// An import keeps each passkey's site as its slice carries it, and names the accounts whose
+/// sites this cluster does not hold. A slice written before they were kept brings its passkeys
+/// as they were, whatever origins the cluster holds.
+#[test]
+fn an_import_carries_its_passkeys_sites() {
+    use super::{BackupHolder, ImportedApp};
+    let old = lineage_fixture();
+    let holder = BackupHolder::Org("org".into());
+    let mut slice = old.state.holder_slice(&holder);
+    let rp = calimero_identity::RelyingParty {
+        id: "notes.example.com".into(),
+        origins: vec![NOTES.into()],
+        require_uv: false,
+    };
+    let challenge = calimero_identity::random::<32>();
+    let mut pk = Soft::new("notes.example.com", NOTES);
+    let cred =
+        calimero_identity::verify_registration(&rp, &challenge, &pk.register(&challenge)).unwrap();
+    let account = slice
+        .accounts
+        .first_mut()
+        .expect("the slice carries its people");
+    account.passkeys.push(cred.clone());
+    let site_name = format!("origin:r:{NOTES}");
+    account.passkey_sites = Some(std::collections::BTreeMap::from([(
+        cred.id.clone(),
+        site_name.clone(),
+    )]));
+    let id = account.account_id.clone();
+    let mut legacy = slice.clone();
+    legacy.accounts[0].passkey_sites = None;
+    let import = |slice: &super::HolderSlice| SystemCmd::ImportHolder {
+        holder: holder.clone(),
+        slice: Box::new(slice.clone()),
+        slice_sha256: "cd".repeat(32),
+        public_key: "ef".repeat(32),
+        seed: 1,
+        apps: vec![ImportedApp {
+            app_id: "kv".into(),
+            replicas: vec![1],
+            source: crate::types::RestoreSource {
+                name: "app-kv.rbak".into(),
+                sha256: "ab".repeat(32),
+                index: 9,
+            },
+        }],
+        at: 7,
+        proof: Value::Null,
+    };
+    let site = crate::origins::PackageOrigin {
+        package: "q".into(),
+        rp_id: "notes.example.com".into(),
+        added_by: "alice".into(),
+        added_at: 1,
+        served: false,
+        app: None,
+        registration: "r".into(),
+    };
+    let locked = json!([{ "account": id, "locked": 1, "kinds": ["origin"] }]);
+    for (slice, origins, want, answer) in [
+        (&slice, false, Some(site_name.as_str()), Some(&locked)),
+        (&slice, true, Some(site_name.as_str()), None),
+        (&legacy, false, None, None),
+        (&legacy, true, None, None),
+    ] {
+        let mut m = SystemMachine::default();
+        let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
+        register(&mut m, 1, "replica");
+        m.state.cluster_version = Some(
+            super::cluster_version::Feature::PasskeyScopes
+                .since()
+                .to_owned(),
+        );
+        if origins {
+            let _prev = m.state.package_origins.insert(NOTES.into(), site.clone());
+        }
+        let done = m.run_unproven(import(slice)).unwrap();
+        let kept = m.state.accounts[&id].passkey_sites.get(&cred.id);
+        assert_eq!(kept.map(String::as_str), want, "origins: {origins}");
+        assert_eq!(done.get("lockedPasskeys"), answer, "origins: {origins}");
+    }
+}
+
+/// A site grant admits the sessions opened under one of its own instance's origin
+/// registrations while it holds: no account, no package's own origin, no other instance's.
+#[test]
+fn a_site_grant_admits_its_own_instances_site_sessions_only() {
+    use crate::origins::SiteSession;
+    use crate::types::{Access, Grant};
+
+    let mut m = instance_of_a_shared_bundle();
+    let _ok = m.run_unproven(add_app_origin()).unwrap();
+    let mut other = m.state.apps["a"].clone();
+    other.app_id = "b".into();
+    other.access = Access::new(vec![Grant::Site]);
+    let _prev = m.state.apps.insert("b".into(), other);
+    let site = SiteSession {
+        origin: NOTES.into(),
+        package: Some("q".into()),
+        registration: "r".into(),
+    };
+    let reaches =
+        |m: &SystemMachine, site: &SiteSession| m.state.site_reaches(&m.state.apps["a"], site);
+    assert!(!reaches(&m, &site), "not granted yet");
+
+    m.state.apps.get_mut("a").unwrap().access = Access::new(vec![Grant::Site]);
+    assert!(reaches(&m, &site));
+    assert!(
+        !m.state.may_reach_self(&m.state.apps["a"], Some("bob")),
+        "no account"
+    );
+    assert!(
+        !m.state.site_reaches(&m.state.apps["b"], &site),
+        "another instance's"
+    );
+    for stale in [
+        SiteSession {
+            registration: "r2".into(),
+            ..site.clone()
+        },
+        SiteSession {
+            package: Some("p".into()),
+            ..site.clone()
+        },
+        SiteSession {
+            package: None,
+            ..site.clone()
+        },
+    ] {
+        assert!(!reaches(&m, &stale), "{stale:?}");
+    }
+
+    let _ok = m
+        .run_unproven(SystemCmd::RemoveAppOrigin {
+            app_id: "a".into(),
+            origin: NOTES.into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+        })
+        .unwrap();
+    assert!(!reaches(&m, &site), "the origin removed");
+}
+
+/// A grant list names its site grant once, as it does `anyone`.
+#[test]
+fn a_site_grant_is_listed_once() {
+    use crate::types::Grant;
+
+    let m = instance_of_a_shared_bundle();
+    let org = m.state.apps["a"].org.clone();
+    assert!(m.state.check_grants(&org, None, &[Grant::Site]).is_ok());
+    let refused = m
+        .state
+        .check_grants(&org, None, &[Grant::Site, Grant::Site])
+        .unwrap_err();
+    assert!(refused.message().contains("twice"), "{refused}");
+}

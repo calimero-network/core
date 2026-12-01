@@ -57,6 +57,7 @@ pub use component::ComputeLimits;
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
 
+use component::NoOutbound;
 pub use component::{
     app_refusal, args_bytes, args_too_large, due_slot, timeout_error, Clock, BAD_BUNDLE, JOB_POLL,
     MAX_ARGS_BYTES, NOT_REACHED, TIMER_POLL, USAGE_REFRESH,
@@ -411,13 +412,17 @@ pub struct CallRequest {
     /// `internal/call`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain_budget: Option<u32>,
+    /// The origin registration the caller's session was opened under (`Principal::site`):
+    /// the leader judges the instance's site grant on it again. Set only by the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<crate::origins::SiteSession>,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
 /// request: they change what the app is (its bundle, its blob marks), so
 /// authority over them is the API's (`run_upgrade`, the blob routes), never
 /// the app's or a caller's.
-pub const HOST_METHODS: [&str; 9] = [
+pub const HOST_METHODS: &[&str] = &[
     "__upgrade",
     "__blob",
     "__blob_forget",
@@ -462,6 +467,7 @@ impl CallRequest {
             via: None,
             sys_index: None,
             chain_budget: None,
+            site: None,
         }
     }
 
@@ -2639,6 +2645,15 @@ impl Node {
             .sum()
     }
 
+    /// Test hook: the last entry of organization `org`'s tenant group's log on this node
+    /// (`None` when this node does not host it): where that organization's writes go.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn tenant_last_log(&self, org: &str) -> Option<u64> {
+        self.hosted_tenant(org)
+            .map(|g| g.status().last_log.unwrap_or(0))
+    }
+
     /// Test hook: the organization app `app` belongs to as organization
     /// `org`'s tenant group holds it on this node — `None` when this node does
     /// not host that tenant or the tenant does not hold the app.
@@ -2760,6 +2775,14 @@ impl Node {
                 return Ok(false);
             }
         }
+        // A command only a role in the organization may make, from an actor who holds none
+        // there, is refused on the organization's own records before the tenant's replica of
+        // root is synced: that sync is a log entry, which a refused write must not cost.
+        if let crate::system::shard::ShardId::Tenant(org) = &routed {
+            if let Some(refusal) = self.refused_without_role(org, cmd).await {
+                return Err(rejected(refusal));
+            }
+        }
         let synced = !keeps_shards_in_step(cmd)
             && matches!(
                 routed,
@@ -2815,6 +2838,25 @@ impl Node {
             return Ok(synced);
         }
         judge().map(|()| synced).map_err(rejected)
+    }
+
+    /// [`crate::system::refused_without_role`] on organization `org`'s tenant group: judged on
+    /// this replica, and again once it applied a read index of the group begun after the call,
+    /// since a role granted through another node a moment ago may not have applied here yet.
+    /// `None` when the tenant lets it through, or this replica could not catch up (the command
+    /// then takes the usual path, and `apply` judges it).
+    async fn refused_without_role(
+        &self,
+        org: &str,
+        cmd: &SystemCmd,
+    ) -> Option<crate::system::Rejection> {
+        let g = self.hosted_tenant(org)?;
+        let judge = || g.read_local(|m, _| crate::system::refused_without_role(m, cmd));
+        judge()?;
+        if !self.tenant_group_fresh(org).await {
+            return None;
+        }
+        judge()
     }
 
     /// [`Node::sys_write`] past the gate: only for `SetClusterVersion`, which
@@ -4821,9 +4863,9 @@ impl Node {
         Err(ApiError::unavailable("no peer holds the bundle"))
     }
 
-    /// The outbound client for a writing run of `app_id` on `bundle`: `None`
-    /// when the operator turned outbound off, or the bundle is no signed
-    /// release declaring a prefix. A declared prefix not approved for the app
+    /// The outbound client for a writing run of `app_id` on `bundle`, or why it has none:
+    /// the operator turned outbound off, the bundle is no signed release, or its release
+    /// declares no prefix. A declared prefix not approved for the app
     /// still gets a client, whose refusal (`AWAITING_APPROVAL`, `NOT_APPROVED`)
     /// the app can show. Every client asks the egress switch before each request
     /// (`SystemState::egress_off`) and refuses with `EGRESS_OFF` while it is off.
@@ -4835,8 +4877,12 @@ impl Node {
         sent: Arc<std::sync::atomic::AtomicU64>,
         own: &crate::component::InstanceSecrets,
         timeout: Duration,
-    ) -> Option<Arc<dyn calimero_outbound::OutboundHost>> {
-        let service = self.config.outbound.as_ref()?;
+    ) -> Result<Arc<dyn calimero_outbound::OutboundHost>, NoOutbound> {
+        let service = self
+            .config
+            .outbound
+            .as_ref()
+            .ok_or(NoOutbound::NotEnabled)?;
         // The release the app runs, when its record names one for this bundle: releases may
         // share a WASM, and each declares its own prefixes and secrets. Else (a record from
         // before, or a run on a bundle the record has moved past) the bundle's release.
@@ -4844,50 +4890,55 @@ impl Node {
         let release = record
             .filter(|a| a.bundle == bundle)
             .and_then(|a| self.release_of_app(&a))
-            .or_else(|| self.release_of(bundle))?;
-        let (identity, approval) = self.sys(|s| {
-            let signer = s.packages.get(&release.at.package)?.signer_id.clone();
-            let approval = s.apps.get(app_id).and_then(|app| {
-                s.outbound_approval(app, &signer)
-                    .map(|a| calimero_outbound::Approval {
-                        prefixes: a.prefixes.clone(),
-                        reviewed: a.reviewed.clone(),
-                    })
-            });
-            Some((
-                calimero_outbound::AppIdentity {
-                    package: release.at.package.clone(),
-                    signer,
-                    // The credentials the release binds: the outbound gate attaches each
-                    // to its host's requests itself; a release binding none sends none.
-                    secrets: release.version.secrets.clone(),
-                    // The owner's own values, then the deployment's (read from this
-                    // node's system state at run time), for names the release still
-                    // binds; the deployment's only for a release of a package it
-                    // offers, whatever the record says the instance runs.
-                    own: crate::component::run_secrets(
-                        own,
-                        s.deployment_secrets_of(app_id, &release.at.package),
-                        &release.version.secrets,
-                    ),
-                },
+            .or_else(|| self.release_of(bundle))
+            .ok_or(NoOutbound::NoSignedRelease)?;
+        let (identity, approval) = self
+            .sys(|s| {
+                let signer = s.packages.get(&release.at.package)?.signer_id.clone();
+                let approval = s.apps.get(app_id).and_then(|app| {
+                    s.outbound_approval(app, &signer)
+                        .map(|a| calimero_outbound::Approval {
+                            prefixes: a.prefixes.clone(),
+                            reviewed: a.reviewed.clone(),
+                        })
+                });
+                Some((
+                    calimero_outbound::AppIdentity {
+                        package: release.at.package.clone(),
+                        signer,
+                        // The credentials the release binds: the outbound gate attaches each
+                        // to its host's requests itself; a release binding none sends none.
+                        secrets: release.version.secrets.clone(),
+                        // The owner's own values, then the deployment's (read from this
+                        // node's system state at run time), for names the release still
+                        // binds; the deployment's only for a release of a package it
+                        // offers, whatever the record says the instance runs.
+                        own: crate::component::run_secrets(
+                            own,
+                            s.deployment_secrets_of(app_id, &release.at.package),
+                            &release.version.secrets,
+                        ),
+                    },
+                    approval,
+                ))
+            })
+            .ok_or(NoOutbound::NoSignedRelease)?;
+        let gate = service
+            .for_run_counted(
+                identity,
+                release.version.outbound.clone(),
                 approval,
-            ))
-        })?;
-        let gate = service.for_run_counted(
-            identity,
-            release.version.outbound.clone(),
-            approval,
-            app_id.to_owned(),
-            sent,
-            Arc::clone(&self.outbound_audit),
-            timeout,
-        )?;
+                app_id.to_owned(),
+                sent,
+                Arc::clone(&self.outbound_audit),
+                timeout,
+            )
+            .ok_or(NoOutbound::NoPrefix)?;
         // The egress switch, asked before each request on this node's system state, so one
         // turned off refuses the next request of a run already going, over every approval.
         let system = Arc::clone(&self.system);
         let app = app_id.to_owned();
-        Some(calimero_outbound::egress_gated(
+        Ok(calimero_outbound::egress_gated(
             gate,
             Arc::new(move || {
                 system.read_local(|m, _| {

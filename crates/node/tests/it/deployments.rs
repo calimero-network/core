@@ -1286,6 +1286,14 @@ async fn each_deployment_serves_its_frontend_on_its_own_host() {
         )
         .await
         .unwrap();
+    // Its passkey is the deployment's: another deployment's host of the same package, or the
+    // package's own host, refuses it.
+    for host in [&beta_host, &package_host] {
+        let mut there =
+            SoftAuthenticator::with_key(&again_pk, "localhost", &format!("http://{host}:{port}"));
+        let e = c.client(0).sign_in(&mut there).await.unwrap_err();
+        assert_eq!(crate::package_origins::status(&e), 401, "{host}: {e}");
+    }
     // CORS admits the deployment's host as an origin.
     let pre = reqwest::Client::new()
         .request(reqwest::Method::OPTIONS, format!("{}/health", c.urls[0]))
@@ -1300,6 +1308,29 @@ async fn each_deployment_serves_its_frontend_on_its_own_host() {
             .map(|v| v.to_str().unwrap().to_owned()),
         Some(origin.clone())
     );
+
+    // A passkey made on beta's host is beta's while beta serves that package: beta serving
+    // another package is another site.
+    let beta_origin = format!("http://{beta_host}:{port}");
+    let mut erin_pk = SoftAuthenticator::new("localhost", &beta_origin);
+    let _s = c.client(2).sign_up(&mut erin_pk, "erin").await.unwrap();
+    let _ok = alice
+        .deployments()
+        .withdraw(&beta, "site", Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let _ok = offer(
+        &alice,
+        &mut alice_pk,
+        &beta,
+        "other",
+        "com.test.other",
+        "1.0.0",
+    )
+    .await
+    .unwrap();
+    let e = c.client(0).sign_in(&mut erin_pk).await.unwrap_err();
+    assert_eq!(crate::package_origins::status(&e), 401, "{e}");
 }
 
 /// Every redirect a frontend host answers keeps the request's query: an

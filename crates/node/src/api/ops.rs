@@ -114,6 +114,16 @@ async fn ops_status(
         accounts: accounts as u64,
         // This node's rollback counter (`rollback::Status`); null: unprotected.
         rollback: node.checkpoints.as_ref().and_then(|c| c.status()),
+        outbound: Some(
+            node.config
+                .outbound
+                .as_deref()
+                .map_or_else(OutboundStatus::default, |o| OutboundStatus {
+                    enabled: true,
+                    any_host: o.any_host(),
+                    hosts: o.host_count() as u64,
+                }),
+        ),
     }))
 }
 
@@ -944,7 +954,8 @@ pub(super) enum JobNodeVerdict {
 }
 
 /// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app
-/// groups it hosts, the registered nodes, counts, and its rollback counter (`null`: unprotected).
+/// groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected)
+/// and its outbound service (absent on a node of an earlier release).
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OpsStatus {
     node: u64,
@@ -955,6 +966,18 @@ pub(super) struct OpsStatus {
     apps: u64,
     accounts: u64,
     rollback: Option<crate::rollback::Status>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outbound: Option<OutboundStatus>,
+}
+
+/// This node's outbound HTTPS service (`[outbound]`): on or off and how many hosts it allows,
+/// never which hosts or any secret.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OutboundStatus {
+    enabled: bool,
+    any_host: bool,
+    hosts: u64,
 }
 
 /// An app group this node hosts, and its status here.

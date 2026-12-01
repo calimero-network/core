@@ -200,12 +200,16 @@ A service reaches a Confidential KV store from its environment
 import json
 
 from calimero_client_py import Calimero
+from calimero_confidential_kv import kv
 
-kv = Calimero.from_env().kv()
-kv.set("default", "flags/beta", json.dumps({"enabled": True}))
+store = kv(Calimero.from_env())
+store.set("default", "flags/beta", json.dumps({"enabled": True}))
 ```
 
-`kv()` is a `KvClient` generated from the store's ABI. Every variable is in the
+The KV client now ships as `calimero-confidential-kv`.
+`Calimero.from_env().kv()` still works but is deprecated: it warns once per process and will be removed in a later release.
+
+The client is generated from the store's ABI. Every variable is in the
 [Confidential KV guide](https://calimero-network.github.io/core/clients/mero-py/guides/confidential-kv/).
 
 ## Development

@@ -260,7 +260,7 @@ App instances (v1's contexts).
 | `instance alias get [ALIAS]` | `GET /auth/aliases/{alias}` | Resolve an alias (default `default`). |
 | `instance alias list` (`ls`) | `GET /auth/aliases` | This account's aliases. |
 | `instance use INSTANCE` | `PUT /auth/aliases/default` | Make an instance the default (the alias `default`). |
-| `instance access INSTANCE [--grant GRANT]...` | `POST /apps/{app}/access` | Replace the instance's grants: each `--grant` is `org`, `team:TEAM`, `account:ID` (a member or a guest), `account:ID=SCOPE` (with the app's JSON scope) or `anyone` (any signed-in account; nobody signed out). No `--grant`: only its owner. |
+| `instance access INSTANCE [--grant GRANT]...` | `POST /apps/{app}/access` | Replace the instance's grants: each `--grant` is `org`, `team:TEAM`, `account:ID` (a member or a guest), `account:ID=SCOPE` (with the app's JSON scope) `anyone` (any signed-in account; nobody signed out) or `site` (sessions opened on the instance's own registered origins). No `--grant`: only its owner. |
 | `instance metadata INSTANCE JSON` | `POST /apps/{app}/metadata` | Set the instance's metadata; `null` clears it. |
 | `instance storage INSTANCE` | `GET /apps/{app}/storage` | Keys, bytes and blobs the instance holds. |
 | `instance outbound-log INSTANCE` | `GET /apps/{app}/outbound-log` | Its recent outbound HTTPS requests, newest first: host, path (no query), status or failure, secret names, sizes; never a value or body. Its owner and its organization's admins only. |

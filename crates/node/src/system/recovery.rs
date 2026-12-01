@@ -793,7 +793,33 @@ fn import_holder(
         set_by: OPERATOR.to_owned(),
     };
     let _prev = state.backup_keys.insert(holder.key(), key);
-    Ok(json!({ "apps": groups }))
+    let mut answer = json!({ "apps": groups });
+    let locked = locked_passkeys(state, &incoming);
+    if !locked.is_empty() {
+        answer["lockedPasskeys"] = json!(locked);
+    }
+    Ok(answer)
+}
+
+/// The accounts `incoming` brought whose recorded passkey sites this cluster does not hold (a
+/// site's registration or deployment is never carried over): those keys sign in nowhere here.
+fn locked_passkeys(state: &SystemState, incoming: &[&SliceAccount]) -> Vec<Value> {
+    let live = state.live_sites();
+    incoming
+        .iter()
+        .filter_map(|a| {
+            let gone: Vec<&String> = state
+                .accounts
+                .get(&a.account_id)?
+                .passkey_sites
+                .values()
+                .filter(|site| !live.contains(*site))
+                .collect();
+            let kinds: BTreeSet<&str> = gone.iter().filter_map(|s| s.split(':').next()).collect();
+            (!gone.is_empty())
+                .then(|| json!({ "account": a.account_id, "locked": gone.len(), "kinds": kinds }))
+        })
+        .collect()
 }
 
 /// Whether `record`'s release ships its bundle and compute part as this cluster will hold its
@@ -975,6 +1001,19 @@ fn check_imported_apps(
     Ok(())
 }
 
+/// The site each of `imported`'s passkeys was registered on, as its slice carries it. A slice
+/// from before they were kept names none: it carries no origin a site's passkey is told by.
+fn imported_sites(imported: &SliceAccount) -> BTreeMap<String, String> {
+    let Some(known) = &imported.passkey_sites else {
+        return BTreeMap::new();
+    };
+    imported
+        .passkeys
+        .iter()
+        .filter_map(|c| Some((c.id.clone(), known.get(&c.id)?.clone())))
+        .collect()
+}
+
 /// The slice's accounts this cluster did not hold, with their passkeys.
 fn add_imported_accounts(state: &mut SystemState, incoming: &[&SliceAccount]) {
     for imported in incoming {
@@ -986,6 +1025,7 @@ fn add_imported_accounts(state: &mut SystemState, incoming: &[&SliceAccount]) {
             passkey_labels: BTreeMap::new(),
             aliases: BTreeMap::new(),
             passkey_times: BTreeMap::new(),
+            passkey_sites: imported_sites(imported),
         };
         for credential in &imported.passkeys {
             let _prev = state

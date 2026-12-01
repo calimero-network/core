@@ -55,7 +55,7 @@ pub use orgs::{
     InviteRedeemed, OrgCreated, OrgDeleted, OrgRenamed, OrgSettingsSet, TeamCreated, TeamDeleted,
 };
 pub use packages::{PublisherBound, Uninstalled};
-pub use prejudge::prejudge;
+pub use prejudge::{prejudge, refused_without_role};
 pub use recovery::{RecoveryFinished, RecoveryStarted};
 
 /// What `ScopeApps` answers: the organization's mode after, and each package's app team.
@@ -1224,6 +1224,10 @@ pub struct SliceAccount {
     pub name: String,
     pub created_at: u64,
     pub passkeys: Vec<Credential>,
+    /// The account's [`Account::passkey_sites`] (`Feature::PasskeyScopes`). Absent: a slice
+    /// written before they were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkey_sites: Option<BTreeMap<String, String>>,
 }
 
 /// One app an `ImportHolder` brings back: the replicas its new group gets
@@ -4433,6 +4437,7 @@ impl SystemState {
                 name: a.name.clone(),
                 created_at: a.created_at,
                 passkeys: a.passkeys.clone(),
+                passkey_sites: Some(a.passkey_sites.clone()),
             })
             .collect();
         let hashes: BTreeSet<&String> = apps
@@ -6157,11 +6162,12 @@ impl SystemState {
             .ok_or("no such organization")?;
         let mut named: BTreeSet<&str> = BTreeSet::new();
         let mut teams: BTreeSet<&str> = BTreeSet::new();
-        let (mut whole, mut anyone) = (false, false);
+        let (mut whole, mut anyone, mut site) = (false, false, false);
         for g in grants {
             let fresh = match g {
                 Grant::Org => !std::mem::replace(&mut whole, true),
                 Grant::Anyone => !std::mem::replace(&mut anyone, true),
+                Grant::Site => !std::mem::replace(&mut site, true),
                 Grant::Link(_) => {
                     return Err("a public link is made with its own consent, not as a grant".into());
                 }
@@ -6235,8 +6241,8 @@ impl SystemState {
             Grant::Team { team } => o.in_team(a, team),
             Grant::Account { account, .. } => account == a && in_app_team(),
             Grant::Anyone => true,
-            // A link admits its visitors, never an account.
-            Grant::Link(_) => false,
+            // A site admits its sessions, and a link its visitors: never an account.
+            Grant::Site | Grant::Link(_) => false,
         })
     }
 
@@ -6261,9 +6267,20 @@ impl SystemState {
         account: Option<&str>,
         org: Option<&Org>,
     ) -> bool {
-        if !self.may_reach(app, account, org) {
-            return false;
-        }
+        self.may_reach(app, account, org) && self.hears(app, audience, emitter, account, org)
+    }
+
+    /// [`Self::receives`] for an `account` already judged to reach `app` (a site's session,
+    /// which no grant to its account admits): whether it is in `audience`.
+    #[must_use]
+    pub fn hears(
+        &self,
+        app: &AppRecord,
+        audience: &Audience,
+        emitter: Option<&str>,
+        account: Option<&str>,
+        org: Option<&Org>,
+    ) -> bool {
         // Every audience below names the app's own organization, which comes
         // from its shard; an event cannot address another organization's roster.
         let org = |id: &str| (app.org == id).then_some(org).flatten();
