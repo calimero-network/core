@@ -733,6 +733,8 @@ mod tests {
             refs: 1,
             idle_since_ms: 0,
             file: file.then(|| FileSeal {
+                content_type: None,
+                public: None,
                 sha256: Bytes(vec![9; 32]),
                 segments: vec![hex::encode([7; 32])],
                 output: false,

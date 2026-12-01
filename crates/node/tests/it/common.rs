@@ -465,7 +465,7 @@ pub fn mpk_granting_exports(
     key: &ed25519_dalek::SigningKey,
 ) -> Vec<u8> {
     let files = calimero_bundle::BundleFiles {
-        grants: calimero_bundle::FileGrants::Export,
+        grants: vec![calimero_bundle::FileGrants::Export],
     };
     mpk_build(
         package,

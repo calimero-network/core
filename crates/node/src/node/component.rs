@@ -3952,6 +3952,7 @@ mod tests {
         use crate::component::{FileMark, FinalEntry, FinalOutcome};
         use crate::job_wire::ReportUsage;
         let file = |size| FileMark {
+            content_type: None,
             id: "ab".repeat(32),
             size,
             sha256: calimero_log::Bytes(vec![1; 32]),
@@ -3988,6 +3989,7 @@ mod tests {
         use crate::component::{FileMark, FinalEntry, FinalOutcome};
         use crate::job_wire::ReportUsage;
         let file = |i: usize| FileMark {
+            content_type: None,
             id: format!("{i:064x}"),
             size: 10,
             sha256: calimero_log::Bytes(vec![1; 32]),

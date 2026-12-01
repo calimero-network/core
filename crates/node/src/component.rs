@@ -236,6 +236,7 @@ impl FileMark {
     /// A well-formed mark of one segment `[n; 32]`, with its real id.
     pub(crate) fn fixture(n: u8, size: u64) -> Self {
         Self {
+            content_type: None,
             id: hex::encode(Self::fixture_id(n)),
             size,
             sha256: Bytes(vec![n + 1; 32]),
@@ -2277,6 +2278,7 @@ mod tests {
             host::HttpExchange::record(&request, &response)
         };
         let ok = host::Outcome {
+            public_changes: Vec::new(),
             status: host::Status::Ok,
             result: br#"{"id":"7","n":[1,2.5,"\u00e9"]}"#.to_vec(),
             diff: vec![
@@ -2542,6 +2544,7 @@ mod tests {
             body: br#"{"success":true}"#.to_vec(),
         });
         let out = Outcome::from_host(host::Outcome {
+            public_changes: Vec::new(),
             status: host::Status::AppError {
                 code: "No".into(),
                 message: "{}".into(),
@@ -2574,6 +2577,7 @@ mod tests {
     #[test]
     fn the_outcome_of_a_run_carries_its_new_files_as_marks_and_only_when_ok() {
         let run = |status| host::Outcome {
+            public_changes: Vec::new(),
             status,
             result: Vec::new(),
             diff: Vec::new(),
@@ -2586,6 +2590,7 @@ mod tests {
             compute_cancels: Vec::new(),
             published: Vec::new(),
             new_files: vec![host::NewFile {
+                content_type: None,
                 id: fid(1),
                 size: 5,
                 sha256: vec![1; 32],
@@ -2614,6 +2619,7 @@ mod tests {
     fn a_runs_log_lines_never_reach_its_entry() {
         const LINE: &str = "user typed: my secret diagnosis";
         let run = |status| host::Outcome {
+            public_changes: Vec::new(),
             status,
             result: b"null".to_vec(),
             diff: Vec::new(),

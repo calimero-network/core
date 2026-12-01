@@ -1595,6 +1595,7 @@ mod tests {
         let done = writer.finish().unwrap();
         segments.push(done.last.bytes);
         let mark = FileMark {
+            content_type: None,
             id: hex::encode(done.id),
             size: done.size,
             sha256: calimero_log::Bytes(done.sha256.to_vec()),
@@ -1606,6 +1607,8 @@ mod tests {
     fn read_all(segments: Vec<Vec<u8>>, mark: &FileMark) -> Result<Vec<u8>, ReadError> {
         let permit = || Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
         let seal = FileSeal {
+            content_type: None,
+            public: None,
             sha256: mark.sha256.clone(),
             segments: mark.segments.clone(),
             output: false,
