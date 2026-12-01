@@ -2,7 +2,7 @@
 //! ([Actions](https://calimero-network.github.io/core/protocol/execution/#actions-component-apps)).
 //!
 //! - **Started**: a client's call of an `#[app::action]` method, or `start-action`
-//!   in a call or a timer, puts the action on the entry's outcome (`Outcome::actions`); when
+//!   in a call, a timer or a delivered xcall, puts the action on the entry's outcome (`Outcome::actions`); when
 //!   the entry applies, the action is recorded as pending (host rows `rows::CACT ‖ id`,
 //!   `ActionsHead::pending`), with its caller and start time.
 //! - **Run**: the app's leader runs pending actions in a bounded worker pool
@@ -252,6 +252,16 @@ impl Runner {
     }
 }
 
+/// The app whose owner an action counts against: the sending app for one an xcall started as
+/// that app, so a sender cannot spend its target's share; else the action's own app.
+#[must_use]
+pub fn charged_app<'a>(app_id: &'a str, record: &'a ActionRecord) -> &'a str {
+    match &record.caller {
+        Caller::App { app } => app,
+        _ => app_id,
+    }
+}
+
 /// Whether bucket `m` is in the hour up to `minute`.
 fn in_window(m: u64, minute: u64) -> bool {
     m + BUDGET_WINDOW_MINUTES > minute
@@ -419,5 +429,26 @@ mod tests {
             .spent
             .values()
             .all(|q| q.len() as u64 <= BUDGET_WINDOW_MINUTES));
+    }
+
+    #[test]
+    fn an_action_a_delivery_started_counts_against_the_sender() {
+        let record = |caller: Caller| ActionRecord {
+            id: "a.1.2.0".to_owned(),
+            method: "explode".to_owned(),
+            args: Value::Null,
+            caller,
+            started_ms: 0,
+            attempts: 0,
+        };
+        let sent = record(Caller::App {
+            app: "sender".to_owned(),
+        });
+        assert_eq!(charged_app("target", &sent), "sender");
+        let own = record(Caller::Account {
+            account: "alice".to_owned(),
+        });
+        assert_eq!(charged_app("target", &own), "target");
+        assert_eq!(charged_app("target", &record(Caller::System)), "target");
     }
 }

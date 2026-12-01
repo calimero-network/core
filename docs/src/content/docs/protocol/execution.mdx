@@ -232,12 +232,13 @@ method that runs outside the log, on the app's leader. A call can also make reco
 (below), never a view.
 
 - **Start**. A client calls the action's method through `/intents`, or a
-  call or timer runs `env::start_action(method, &args)`. Either way an entry
+  call, timer or delivered xcall runs `env::start_action(method, &args)`. Either way an entry
   logs that it started, under a key (`a.<term>.<seq>.<n>`), and the answer is
   `{ "actionId" }`.
 - **Run**. The leader runs pending actions in a bounded pool (8 at once, at most 2
   of one owner's apps however many instances it has, and at most 4 long ones that
-  declare more than 10 s, so short ones always keep a worker), with the starter as caller, within the wall clock the action
+  declare more than 10 s, so short ones always keep a worker; an action an xcall
+  started as the sending app counts against that app's owner), with the starter as caller, within the wall clock the action
   declares (`"action": { "wallSecs": N }` in the ABI, 1 to 300 s, 10 s by
   default); its HTTP requests wait as long. An action has no storage. It reads
   with `ctx.view`, writes with `ctx.call`, and sends HTTP with `ctx.fetch`

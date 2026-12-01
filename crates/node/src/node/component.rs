@@ -2719,7 +2719,7 @@ impl Node {
         };
         let pending = g.read_local(|m, _| m.pending_actions());
         let now = self.clock.now_ms();
-        let owner = self.meter(app_id, &prepared.hash).billed.developer;
+        let own = self.meter(app_id, &prepared.hash).billed.developer;
         for record in pending {
             let key = (app_id.to_owned(), record.id.clone());
             let waiting = self
@@ -2731,6 +2731,10 @@ impl Node {
                 continue;
             }
             let wall_secs = action_wall_secs(prepared, &record.method);
+            let owner = match crate::component::action::charged_app(app_id, &record) {
+                app if app == app_id => own.clone(),
+                sender => self.meter(sender, &prepared.hash).billed.developer,
+            };
             let admitted = self.actions_running.lock().map_or(Admit::Wait, |mut r| {
                 r.admit(key.clone(), &owner, wall_secs.unwrap_or_default(), now)
             });

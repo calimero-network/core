@@ -488,6 +488,44 @@ fn same_seed_same_randomness() {
     assert_ne!(a, b, "views draw from the node's CSPRNG, not the seed");
 }
 
+/// A logged run starts actions: a call, a timer tick or a delivered xcall, each with its own
+/// unique ids. A view, an action, init or a migration does not.
+#[test]
+fn logged_runs_start_actions_and_others_do_not() {
+    let state = base(&[]);
+    for kind in [
+        InvocationKind::Call,
+        InvocationKind::Timer,
+        InvocationKind::XcallDeliver,
+    ] {
+        let run = Invocation {
+            timer: (kind == InvocationKind::Timer).then_some(TimerCtx {
+                scheduled_ms: 1_000,
+                previous_ms: None,
+            }),
+            ..inv(kind)
+        };
+        let mut host = core_for(&state, &run);
+        assert_eq!(
+            host.start_action("enrich", b"{}"),
+            Ok(Ok("a.3.42.0".to_owned())),
+            "{kind:?}"
+        );
+    }
+    for kind in [
+        InvocationKind::View,
+        InvocationKind::Action,
+        InvocationKind::Init,
+        InvocationKind::Migrate,
+    ] {
+        let mut host = core_for(&state, &inv(kind));
+        assert!(
+            matches!(host.start_action("enrich", b"{}"), Err(HostDenied(_))),
+            "{kind:?}"
+        );
+    }
+}
+
 #[test]
 fn clocks_are_the_entry_timestamp() {
     let state = base(&[]);

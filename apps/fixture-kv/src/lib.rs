@@ -74,6 +74,12 @@ struct KeyArg<'a> {
 #[derive(serde::Serialize)]
 struct NoArgs {}
 
+/// `{ method }`, as `relayStart` sends it.
+#[derive(serde::Serialize)]
+struct MethodArg<'a> {
+    method: &'a str,
+}
+
 /// Who called and through which app, as the cluster tests compare it: `account:<id>`,
 /// `key:<id>` or `app:<id>`, then ` via:<app>` when another app called as the person
 /// (`env::via`).
@@ -707,8 +713,21 @@ impl Kv {
         Ok(())
     }
 
-    /// An action that fails at once with an app error.
+    /// Asks app `app`, through a delivered xcall, to start its action `method`.
+    pub fn relay_start(&mut self, app: String, method: String) -> app::Result<()> {
+        env::xcall(&app, "startFromApp", &MethodArg { method: &method })?;
+        Ok(())
+    }
+
+    /// A delivery that starts this app's action `method`, as the sending app.
+    #[app::allow(app = "*")]
+    pub fn start_from_app(&mut self, method: String) -> app::Result<String> {
+        env::start_action(&method, &NoArgs {})
+    }
+
+    /// An action that fails at once with an app error. Another app's delivery may start it.
     #[app::action]
+    #[app::allow(app = "*")]
     pub fn explode(_ctx: &mut ActionCtx) -> app::Result<()> {
         app::bail!(Error::BeatFailed)
     }
@@ -743,7 +762,9 @@ impl Kv {
         Ok(self.enrichments.get(&key)?)
     }
 
-    /// The platform's report of an action that failed for good.
+    /// The platform's report of an action that failed for good, as its starter (another app,
+    /// for one a delivery started), recorded with who that was.
+    #[app::allow(app = "*")]
     pub fn on_action_failed(
         &mut self,
         action_id: String,
@@ -751,7 +772,7 @@ impl Kv {
         reason: String,
     ) -> app::Result<()> {
         self.action_failures
-            .insert(&method, &format!("{action_id}|{reason}"))?;
+            .insert(&method, &format!("{action_id}|{reason}|{}", who()))?;
         Ok(())
     }
 

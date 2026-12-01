@@ -799,7 +799,7 @@ impl HostCore {
         Ok(id)
     }
 
-    /// Starts a durable action: calls and timers only. The action is queued on the
+    /// Starts a durable action: logged runs only (calls, timers, deliveries). The action is queued on the
     /// outcome, logged as started with the entry only if the run ends `Ok`, and run by the
     /// leader's runner after. Its key (`a.<term>.<seq>.<n>`, from the run's unique ids) is
     /// returned. More than [`MAX_STARTED_ACTIONS`] is the WIT result's error.
@@ -809,7 +809,10 @@ impl HostCore {
         args: &[u8],
     ) -> Result<Result<String, String>, HostDenied> {
         self.burn_bytes(method.len().saturating_add(args.len()));
-        if !matches!(self.inv.kind, InvocationKind::Call | InvocationKind::Timer) {
+        if !matches!(
+            self.inv.kind,
+            InvocationKind::Call | InvocationKind::Timer | InvocationKind::XcallDeliver
+        ) {
             return Err(self.denied("start_action"));
         }
         if self.started.len() >= MAX_STARTED_ACTIONS {
