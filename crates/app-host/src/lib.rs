@@ -16,6 +16,7 @@ mod entry;
 mod files;
 mod fuel;
 mod overlay;
+mod read_set;
 mod runs;
 mod search;
 mod state;
@@ -24,8 +25,9 @@ mod types;
 mod xcall;
 
 pub use abi::{
-    Abi, ComputeCaps, MethodAbi, MethodKind, MAX_COMPUTE_FUEL, MAX_COMPUTE_MEMORY_MIB,
-    MAX_COMPUTE_WALL_SECS, SUPPORTED_ABI_VERSIONS,
+    Abi, ComputeCaps, MethodAbi, MethodKind, DEFAULT_ACTION_WALL_SECS, MAX_ACTION_WALL_SECS,
+    MAX_COMPUTE_FUEL, MAX_COMPUTE_MEMORY_MIB, MAX_COMPUTE_WALL_SECS, MAX_WATCH_INTERVAL,
+    MIN_WATCH_INTERVAL, SUPPORTED_ABI_VERSIONS,
 };
 pub use action::{
     subcall_key, ActionHost, ActionStart, HttpExchange, HttpHost, HttpRequest, HttpResponse,
@@ -59,6 +61,10 @@ pub use fuel::{
     FUEL_PER_SEARCH_HIT, FUEL_PER_SEARCH_MATCH, FUEL_SEARCH_QUERY, FUEL_STATE_ACCESS,
     MAX_SEARCHES_PER_RUN, SEARCH_TOO_MANY,
 };
+pub use read_set::{
+    ReadSet, SystemRead, MAX_READ_SET_BYTES, MAX_READ_SET_KEYS, MAX_READ_SET_RANGES,
+    MAX_SYSTEM_READS,
+};
 pub use runs::{
     ActiveRun, NoRuns, RunInput, Runs, StartedRun, MAX_ACTIVE_RUNS, MAX_COMPUTE_ARGS_BYTES,
     MAX_PIPELINE_RUN_INPUTS, MAX_RUN_INPUTS, MAX_RUN_INPUT_BYTES, MAX_STARTS_PER_RUN,
@@ -74,8 +80,7 @@ pub use state::{stored_key, KeyValue, StateView, GENERATION};
 pub use types::{
     Audience, BlobInfo, Budget, Caller, ComputeCtx, Directory, Event, HostDenied,
     InvalidInvocation, Invocation, InvocationKind, OrgRole, Outcome, Status, TimerCtx, TrapKind,
-    Usage, Write, Xcall, ACTION_WALL_CLOCK, CALL_WALL_CLOCK, DEFAULT_FUEL, DEFAULT_MEMORY_PAGES,
-    WALL_CLOCK_EXCEEDED,
+    Usage, Write, Xcall, CALL_WALL_CLOCK, DEFAULT_FUEL, DEFAULT_MEMORY_PAGES, WALL_CLOCK_EXCEEDED,
 };
 pub use xcall::{
     sync_xcall_key, SyncXcall, XcallHost, XcallKind, XcallRequest, MAX_SYNC_XCALLS,

@@ -23,7 +23,7 @@ use calimero_app_host::{
     TimerCtx, Usage,
 };
 use calimero_app_host::{entry_bytes, EntryIds, EntryOf, ENTRY_TOO_LARGE, MAX_ENTRY_BYTES};
-use calimero_app_host::{ActionHost, ActionStart, HttpHost};
+use calimero_app_host::{ActionHost, ActionStart, HttpHost, DEFAULT_ACTION_WALL_SECS};
 use calimero_primitives::search::{SearchMode as IndexMode, SearchOrder, SearchRequest};
 use calimero_search::records::{record_prefix, TableSearch, GENERATION_PREFIX};
 use serde_json::Value;
@@ -860,8 +860,8 @@ impl TestApp {
     }
 
     /// Runs `method` as an action for `caller`, with key `key`: no state access,
-    /// views and calls on this harness as `caller`, HTTP through `mock_http`. Retries and
-    /// the 10 s budget are the node's.
+    /// views and calls on this harness as `caller`, HTTP through `mock_http`, within the
+    /// wall clock it declares. Retries are the node's.
     fn action_as(
         &mut self,
         caller: HostCaller,
@@ -881,6 +881,10 @@ impl TestApp {
             timer: None,
             compute: None,
         };
+        let budget = match self.prepared.abi.methods.get(method).map(|m| &m.kind) {
+            Some(MethodKind::Action { wall_secs }) => Budget::action(*wall_secs),
+            _ => Budget::action(DEFAULT_ACTION_WALL_SECS),
+        };
         let (engine, prepared) = (self.engine, self.prepared.clone());
         let http = Arc::new(HarnessHttp(self.http.clone()));
         let apps = Arc::new(HarnessApps::new(self.apps.clone(), None));
@@ -899,7 +903,7 @@ impl TestApp {
                 host.with_action(runner)
                     .with_http(http)
                     .with_xcall_host(apps),
-                Budget::action(),
+                budget,
             ),
             Err(e) => {
                 *self = take_back(lent);
@@ -916,7 +920,7 @@ impl TestApp {
             .abi
             .methods
             .get(method)
-            .is_some_and(|m| m.kind == MethodKind::Action)
+            .is_some_and(|m| matches!(m.kind, MethodKind::Action { .. }))
     }
 
     /// Log the start of action `method` as a call would: its key, queued for
@@ -1011,30 +1015,18 @@ impl TestApp {
     /// Never in practice: encoding byte strings cannot fail.
     #[must_use]
     pub fn export_state(&self) -> Vec<u8> {
-        let mut entries: Vec<(Vec<u8>, ciborium::Value)> = self
+        let map = self
             .state
             .iter()
             .map(|(k, v)| {
-                let mut enc = Vec::new();
-                // SAFETY: writing a byte string to a Vec cannot fail.
-                ciborium::into_writer(&ciborium::Value::Bytes(k.clone()), &mut enc)
-                    .expect("encode key");
-                (enc, ciborium::Value::Bytes(v.clone()))
+                (
+                    calimero_cbor::Value::Bytes(k.clone()),
+                    calimero_cbor::Value::Bytes(v.clone()),
+                )
             })
             .collect();
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        let map = entries
-            .into_iter()
-            .map(|(enc, v)| {
-                // SAFETY: `enc` was produced by the encoder above.
-                let key: ciborium::Value = ciborium::from_reader(enc.as_slice()).expect("key");
-                (key, v)
-            })
-            .collect();
-        let mut out = Vec::new();
-        // SAFETY: writing to a Vec cannot fail.
-        ciborium::into_writer(&ciborium::Value::Map(map), &mut out).expect("encode state");
-        out
+        // SAFETY: a map of byte strings always encodes; the encoder sorts it by encoded keys.
+        calimero_cbor::to_vec(&calimero_cbor::Value::Map(map)).expect("encode state")
     }
 
     fn next_seed(&mut self) -> [u8; 32] {
@@ -1278,7 +1270,7 @@ impl TestApp {
         else {
             return refuse("UnknownMethod");
         };
-        let starts_action = m.kind == MethodKind::Action && !view && !self.in_action;
+        let starts_action = matches!(m.kind, MethodKind::Action { .. }) && !view && !self.in_action;
         if (!matches!(m.kind, MethodKind::Call | MethodKind::View) && !starts_action)
             || m.compute_result
         {

@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from ..models.app_lineage import AppLineage
     from ..models.upgrade import Upgrade
     from ..models.grant_type_2 import GrantType2
+    from ..models.grant_type_5 import GrantType5
     from ..models.package_ref import PackageRef
     from ..models.app_attached import AppAttached
     from ..models.grant_type_4 import GrantType4
@@ -48,7 +49,7 @@ class App:
             bundle (str):
             owner (str):
             org (Union[None, str]):
-            grants (list[Union['GrantType0', 'GrantType1', 'GrantType2', 'GrantType3', 'GrantType4']]):
+            grants (list[Union['GrantType0', 'GrantType1', 'GrantType2', 'GrantType3', 'GrantType4', 'GrantType5']]):
             confirm_methods (list[str]):
             replicas (list[int]):
             created_at (int):
@@ -87,7 +88,14 @@ class App:
     owner: str
     org: Union[None, str]
     grants: list[
-        Union["GrantType0", "GrantType1", "GrantType2", "GrantType3", "GrantType4"]
+        Union[
+            "GrantType0",
+            "GrantType1",
+            "GrantType2",
+            "GrantType3",
+            "GrantType4",
+            "GrantType5",
+        ]
     ]
     confirm_methods: list[str]
     replicas: list[int]
@@ -117,6 +125,7 @@ class App:
         from ..models.app_lineage import AppLineage
         from ..models.upgrade import Upgrade
         from ..models.grant_type_2 import GrantType2
+        from ..models.grant_type_5 import GrantType5
         from ..models.package_ref import PackageRef
         from ..models.app_attached import AppAttached
         from ..models.grant_type_4 import GrantType4
@@ -146,6 +155,8 @@ class App:
             elif isinstance(grants_item_data, GrantType2):
                 grants_item = grants_item_data.to_dict()
             elif isinstance(grants_item_data, GrantType3):
+                grants_item = grants_item_data.to_dict()
+            elif isinstance(grants_item_data, GrantType4):
                 grants_item = grants_item_data.to_dict()
             else:
                 grants_item = grants_item_data.to_dict()
@@ -262,6 +273,7 @@ class App:
         from ..models.app_lineage import AppLineage
         from ..models.upgrade import Upgrade
         from ..models.grant_type_2 import GrantType2
+        from ..models.grant_type_5 import GrantType5
         from ..models.package_ref import PackageRef
         from ..models.app_attached import AppAttached
         from ..models.grant_type_4 import GrantType4
@@ -293,7 +305,12 @@ class App:
             def _parse_grants_item(
                 data: object,
             ) -> Union[
-                "GrantType0", "GrantType1", "GrantType2", "GrantType3", "GrantType4"
+                "GrantType0",
+                "GrantType1",
+                "GrantType2",
+                "GrantType3",
+                "GrantType4",
+                "GrantType5",
             ]:
                 try:
                     if not isinstance(data, dict):
@@ -327,11 +344,19 @@ class App:
                     return componentsschemas_grant_type_3
                 except:  # noqa: E722
                     pass
+                try:
+                    if not isinstance(data, dict):
+                        raise TypeError()
+                    componentsschemas_grant_type_4 = GrantType4.from_dict(data)
+
+                    return componentsschemas_grant_type_4
+                except:  # noqa: E722
+                    pass
                 if not isinstance(data, dict):
                     raise TypeError()
-                componentsschemas_grant_type_4 = GrantType4.from_dict(data)
+                componentsschemas_grant_type_5 = GrantType5.from_dict(data)
 
-                return componentsschemas_grant_type_4
+                return componentsschemas_grant_type_5
 
             grants_item = _parse_grants_item(grants_item_data)
 

@@ -39,3 +39,34 @@ pub fn prejudge(m: &SystemMachine, cmd: &SystemCmd) -> Result<(), Rejection> {
         _ => Ok(()),
     }
 }
+
+/// What [`prejudge`] refuses of a command whose actor has nothing in the organization's own
+/// records to act on: an organization command only a role there may make, from an actor holding
+/// none (`orgs::role_bound`), or an instance command from an actor who cannot reach the instance
+/// whatever root's records say (`apps::named_nowhere`). Judged on those records alone
+/// (`orgs::prejudge`, `apps::prejudge`), which the organization's tenant group holds, so it needs
+/// no sync of the tenant's replica of root first: that sync is a log entry, which a refused write
+/// must not cost. `None` for any other command or actor, and for one those records let through;
+/// [`prejudge`] judges them once the tenant is synced. A refusal here is one `run` makes too: the
+/// actor may not make the command whatever its proof says.
+#[must_use]
+pub fn refused_without_role(m: &SystemMachine, cmd: &SystemCmd) -> Option<Rejection> {
+    let s = &m.state;
+    let nothing_to_act_on = match cmd.area() {
+        Area::Orgs => orgs::role_bound(cmd)
+            .is_some_and(|(org, actor)| !s.orgs.get(org).is_some_and(|o| o.role(actor).is_some())),
+        Area::Apps => apps::named_nowhere(s, cmd),
+        _ => false,
+    };
+    if !nothing_to_act_on {
+        return None;
+    }
+    let mut cmd = cmd.clone();
+    if s.holds_current_rules(m.index.saturating_add(1)) {
+        cmd.hold_to_current_rules();
+    }
+    match cmd.area() {
+        Area::Orgs => orgs::prejudge(s, &cmd).err(),
+        _ => apps::prejudge(s, &cmd).err(),
+    }
+}

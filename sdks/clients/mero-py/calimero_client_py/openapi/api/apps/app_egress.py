@@ -82,7 +82,8 @@ def sync_detailed(
     own destinations. A development bundle declares none. `egress`: `off` while its organization
     (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are
     absent while it is on), when none of the destinations is reached and `summary` says the app cannot
-    send data outside the cluster.
+    send data outside the cluster, naming the origins its page can still connect to
+    (`frontend.connect`), which the switch does not cover.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -124,7 +125,8 @@ def sync(
     own destinations. A development bundle declares none. `egress`: `off` while its organization
     (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are
     absent while it is on), when none of the destinations is reached and `summary` says the app cannot
-    send data outside the cluster.
+    send data outside the cluster, naming the origins its page can still connect to
+    (`frontend.connect`), which the switch does not cover.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -161,7 +163,8 @@ async def asyncio_detailed(
     own destinations. A development bundle declares none. `egress`: `off` while its organization
     (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are
     absent while it is on), when none of the destinations is reached and `summary` says the app cannot
-    send data outside the cluster.
+    send data outside the cluster, naming the origins its page can still connect to
+    (`frontend.connect`), which the switch does not cover.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -201,7 +204,8 @@ async def asyncio(
     own destinations. A development bundle declares none. `egress`: `off` while its organization
     (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are
     absent while it is on), when none of the destinations is reached and `summary` says the app cannot
-    send data outside the cluster.
+    send data outside the cluster, naming the origins its page can still connect to
+    (`frontend.connect`), which the switch does not cover.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 

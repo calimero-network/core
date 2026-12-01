@@ -232,11 +232,15 @@ method that runs outside the log, on the app's leader. A call can also make reco
 (below), never a view.
 
 - **Start**. A client calls the action's method through `/intents`, or a
-  call or timer runs `env::start_action(method, &args)`. Either way an entry
+  call, timer or delivered xcall runs `env::start_action(method, &args)`. Either way an entry
   logs that it started, under a key (`a.<term>.<seq>.<n>`), and the answer is
   `{ "actionId" }`.
-- **Run**. The leader runs pending actions in a bounded pool, with a 10 s
-  budget and the starter as caller. An action has no storage. It reads
+- **Run**. The leader runs pending actions in a bounded pool (8 at once, at most 2
+  of one owner's apps however many instances it has, and at most 4 long ones that
+  declare more than 10 s, so short ones always keep a worker; an action an xcall
+  started as the sending app counts against that app's owner), with the starter as caller, within the wall clock the action
+  declares (`"action": { "wallSecs": N }` in the ABI, 1 to 300 s, 10 s by
+  default); its HTTP requests wait as long. An action has no storage. It reads
   with `ctx.view`, writes with `ctx.call`, and sends HTTP with `ctx.fetch`
   over `wasi:http`. Each `ctx.call` is its own log entry under a key derived
   from the action's key, the method, the arguments' hash and an occurrence
@@ -253,10 +257,30 @@ method that runs outside the log, on the app's leader. A call can also make reco
   ([Secrets](/protocol/secrets/)). Bodies are bounded in-memory buffers, so a guest
   cannot block a node thread.
 - **End**. Success, or an app error, a fault or out-of-fuel, ends the
-  action at once. A timeout is retried with backoff, 5 attempts in all. The
-  end is logged. A failure sends an `ActionFailed { actionId, method, reason }`
+  action at once. A timeout is retried with backoff, 5 attempts in all, unless
+  the action declared more than 10 s: the far side may already have charged for a
+  request the node gave up on, so it fails at once. A long action also fails
+  unrun once its owner's long actions have run 1800 s in the last hour on the
+  leader, waiting included; its reason is JSON with `kind: "QuotaExceeded"`.
+  The end is logged. A failure sends an `ActionFailed { actionId, method, reason }`
   event to the starter and runs the app's `onActionFailed` as the starter. A
   new leader resumes every action that has not ended, with the same key.
+
+### Watching an action
+
+An action whose request asks for a streamed answer (the header `calimero-stream: sse`, its credential's binding declaring the text's JSON Pointer as `stream.text`; see [Streamed answers](/build/guides/outbound/#streamed-answers)) can be watched as the answer arrives.
+`GET /apps/{app}/actions/{id}/stream` sends server-sent events:
+
+| Event | Data | When |
+| --- | --- | --- |
+| `delta` | `{ text }` | The text at the declared pointer, as the redaction releases it. |
+| `reset` | `{}` | A retry began: what came before is void. |
+| `end` | `{ failed }` | The action ended: `null`, or why it failed. The action's result stays the source of truth. |
+
+- **Who.** Only the account that started the action, on any credential of that account. Anyone else, a member of the app's organization or another account's API key, gets the `404` of an action that does not exist. The credential is judged again while the stream runs, so a revoked key or an ended session stops it within a second.
+- **What.** Only redacted text: the one redaction that runs across the events releases each piece once no later piece can complete a secret in it, so a key split across events never reaches a subscriber. Several requests in one attempt add to the same stream.
+- **Where.** On the node running the action, in memory only: nothing is logged, stored or replicated. Another node forwards the subscription to the app's leader. A subscriber first gets everything sent so far.
+- **Bounds.** 1 MiB of text per action, 64 MiB and 256 streams per node. Past a byte cap the stream ends with `end { failed: "stream too large" }`; the app's answer stays whole. An ended stream stays 60 s for late subscribers. When the action moves to another leader its streams close without an `end`, and the subscriber opens them again: a retry's stream on the new leader begins with `reset`.
 
 ## Outbound HTTP from component calls
 
@@ -334,7 +358,7 @@ decimal strings on the wire.
 Only the leader runs, so the clock, randomness, outbound responses and search
 answers cannot make replicas disagree. Runs are still bounded and
 transactional: a call or view gets 200 000 000 fuel, 64 MiB of memory and 2 s
-of wall clock, an action 10 s, and one run writes at most 10 000 keys and
+of wall clock, an action 10 s or what it declares (up to 300 s), and one run writes at most 10 000 keys and
 1 MiB ([Limits](/protocol/limits/#execution-limits)); a trap or an app error
 leaves an empty diff. Fuel pays for host work too, always: every host call, and
 each storage access, range batch, search and byte a call is handed or moves,
@@ -465,12 +489,13 @@ Code: `component/action.rs`.
 
 - `abi_check` lets an account or API key start one; the outcome carries `ActionOut { id: a.<term>.<seq>.0 }`.
 - Apply records it pending (`rows::CACT ‖ id`, `ActionsHead::pending`, at most `MAX_PENDING_ACTIONS`) with the starter's `Caller` and the entry time.
-- `Node::run_actions` runs pending ones from the leader's timer poll, at most `MAX_ACTION_WORKERS` at once (the `action_slots` semaphore).
-- `attempt_action` runs on a blocking thread with `kind = action`, `Budget::action` and a monotonic clock from the start.
+- `Node::run_actions` runs pending ones from the leader's timer poll, at most `MAX_ACTION_WORKERS` at once (the `action_slots` semaphore) and, through `action::Runner::admit`, `MAX_RUNNING_PER_OWNER` of one owner's apps (the developer usage is billed to), `MAX_RUNNING_LONG` long ones, and an owner's long actions only while their wall clock in the last hour on this node is under `MAX_ACTION_SECS_PER_OWNER_HOUR`.
+- `attempt_action` runs on a blocking thread with `kind = action`, `Budget::action(wall_secs)` from `MethodKind::Action`, the same timeout for its outbound requests, and a monotonic clock from the start.
 - `NodeAction` serves `view` (`Node::view`, strong, with `ViewRequest::action`) and `call` (`call_component` with the key derived from the action's key, method, arguments and occurrence and `CallRequest::action`); the action's key in either is what alone reaches `allow(action)` methods, and only the node's action runner sets it.
-- The end is `componentActionEnd`; a timeout retries (`action_retry`, `retry_after_ms`) until `MAX_ATTEMPTS`.
+- The end is `componentActionEnd`; a timeout retries (`action_retry`, `retry_after_ms`) until `MAX_ATTEMPTS`, except for an action that declared more than `DEFAULT_ACTION_WALL_SECS` (`action::attempt_end`).
 - `ActionFailed` is an event with an `Accounts` audience.
 - An end another leader logged first changes nothing.
+- `ActionStreams` (`action_streams.rs`) keeps each action's stream by `(app, id)`: `attempt_action` opens it with `begin` (a retry's buffer starts with `reset`) and hands its sink to the outbound gate (`TextSink`); `run_action` ends it (`end`), waits for a retry (`pause`) or, when another leader logged the end or this node no longer leads, drops it (`forget`); `api/actions.rs` serves it, forwarding through `/internal/action-stream`.
 
 ### Outbound HTTP from calls
 

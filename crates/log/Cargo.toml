@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 base64.workspace = true
+calimero-cbor.workspace = true
 eyre.workspace = true
 openraft = { version = "0.9.25", features = ["serde", "storage-v2"] }
 ring.workspace = true

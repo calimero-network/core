@@ -213,6 +213,25 @@ pub(super) enum OrgAction {
     },
 }
 
+impl OrgAction {
+    /// The organization the action is about.
+    pub(super) fn org(&self) -> &str {
+        match self {
+            Self::Leave { org }
+            | Self::RemoveMember { org, .. }
+            | Self::SetMemberRole { org, .. }
+            | Self::SetMemberTeams { org, .. }
+            | Self::RemoveMemberTeams { org, .. }
+            | Self::RevokeInvite { org, .. }
+            | Self::Rename { org, .. }
+            | Self::Delete { org, .. }
+            | Self::SetCapabilities { org, .. }
+            | Self::SetAllApps { org, .. }
+            | Self::SetEgress { org, .. } => org,
+        }
+    }
+}
+
 /// What deleting an organization takes with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Holds {
@@ -1333,6 +1352,9 @@ fn egress(
                      approvals say, from its next request on."
                 ),
                 "Approvals stay recorded; nothing is approved while the organization's egress is off."
+                    .to_owned(),
+                "An app's page can still connect to the origins its release declares \
+                 (`frontend.connect`), as each app's card lists them."
                     .to_owned(),
             ],
             Vec::new(),

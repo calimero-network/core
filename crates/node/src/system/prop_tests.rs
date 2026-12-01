@@ -182,7 +182,7 @@ impl Log {
 
     fn push(&mut self, cmd: &SystemCmd) {
         self.entries
-            .push(serde_json::to_vec(cmd).expect("a system command serializes"));
+            .push(crate::system::encode_cmd(cmd).expect("a system command serializes"));
     }
 
     /// `actor`'s passkey consent over `(subject, method, args)`, or the proof
@@ -510,8 +510,9 @@ fn replicas_agree(
             cut
         );
     }
-    let a: Value = serde_json::from_slice(&straight.snapshot().expect("serializes")).expect("JSON");
-    let b: Value = serde_json::from_slice(&restored.snapshot().expect("serializes")).expect("JSON");
+    // Deterministic CBOR: the same state, the same bytes.
+    let a = straight.snapshot().expect("serializes");
+    let b = restored.snapshot().expect("serializes");
     prop_assert_eq!(a, b, "the states differ after a snapshot at {}", cut);
     Ok(answers.iter().filter(|o| verdict(o)).count())
 }

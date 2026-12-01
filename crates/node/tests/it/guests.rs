@@ -71,6 +71,7 @@ fn release(package: &str, guests: Option<calimero_bundle::GuestPolicy>) -> Vec<u
         services: None,
         pipelines: Vec::new(),
         files: None,
+        recipes: Vec::new(),
         signature: None,
     };
     let mut manifest = serde_json::to_value(&manifest).unwrap();

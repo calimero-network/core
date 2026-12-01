@@ -205,6 +205,8 @@ pub(crate) struct Probes {
     pub replica_behind: std::sync::atomic::AtomicBool,
     /// While set, this node's system reads fail.
     pub system_outage: std::sync::atomic::AtomicBool,
+    /// While set, this node answers `internal/read-index` `404`, as a release before the route.
+    pub read_index_route_gone: std::sync::atomic::AtomicBool,
     /// While set, this node refuses the system group's Raft messages, so it stops applying
     /// system entries while its app groups go on.
     pub system_log_held: std::sync::atomic::AtomicBool,
@@ -274,6 +276,7 @@ impl Default for Probes {
             limits: std::sync::Mutex::new(crate::node::ComputeLimits::default()),
             replica_behind: std::sync::atomic::AtomicBool::new(false),
             system_outage: std::sync::atomic::AtomicBool::new(false),
+            read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
             system_log_held: std::sync::atomic::AtomicBool::new(false),
             pending_low: Arc::new(std::sync::atomic::AtomicUsize::new(MAX_PENDING_FILE_BYTES)),
             push_low: std::sync::atomic::AtomicUsize::new(MAX_PUSH_BYTES),
@@ -1005,7 +1008,7 @@ impl Node {
         let Some(g) = self.hosted(app_id) else {
             return;
         };
-        let barrier = crate::component::entry_json(&ComponentCmd::Barrier);
+        let barrier = crate::component::encode_entry(&ComponentCmd::Barrier);
         if g.write(barrier).await.is_err() {
             return;
         }
@@ -1226,7 +1229,7 @@ impl Node {
         {
             return None;
         }
-        let barrier = crate::component::entry_json(&ComponentCmd::Barrier);
+        let barrier = crate::component::encode_entry(&ComponentCmd::Barrier);
         let _committed = g.write(barrier).await.ok()?;
         g.read_strong(|m, applied| (m.holds_blob(&raw), applied))
             .await
@@ -1284,7 +1287,7 @@ impl Node {
     ) -> Result<calimero_log::Proposed, WriteError> {
         g.propose(|m, _| match m.component_replay(&Caller::System, key) {
             Some(prev) => Proposal::Reply(crate::app::applied_bytes(prev.index, &prev)),
-            None => Proposal::Append(crate::component::entry_json(&ComponentCmd::File {
+            None => Proposal::Append(crate::component::encode_entry(&ComponentCmd::File {
                 mark: mark.clone(),
                 ts_ms: self.stamp(m),
                 key: Some(key.to_owned()),

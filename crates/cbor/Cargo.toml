@@ -1,0 +1,25 @@
+[package]
+name = "calimero-cbor"
+description = "Calimero's one CBOR codec: deterministic encoding, a decoder, a generic value and tags"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# The reference the encoder's bytes are held to: the SDK's earlier encoder, rebuilt from it.
+ciborium.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "codec"
+harness = false

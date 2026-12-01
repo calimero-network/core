@@ -353,11 +353,12 @@ At the start the leader names each input nothing refers to yet, and apply moves 
 
 Code: `api/exports.rs`.
 
-- Both routes take `files_gate` (`api::may_handle_files` on a fresh system read) and judge the file on the leader (`Node::file_record_strong`, `internal/blob/held` with `record`), else `404`.
+- Both file routes take `files_gate` (`api::may_handle_files` on a fresh system read) and judge the file on the leader (`Node::file_record_strong`, `internal/blob/held` with `record`), else `404`.
+- `POST /apps/{app}/pipeline-runs/{run}/export` takes the run read (`gate` with `*`) and `may_handle_files`, reads the ended run's record from the leader, and judges each output as a file export does, `RUN_EXPORT_READS` at once.
 - A segment is read from this node's store or a replica (`segment_from`); one past the last is `404 NO_SUCH_SEGMENT`.
 - The export answers the record, `{ app, id, size, sha256, segments }`; it takes no body.
 - `calimero_client::Client::export_file_to` checks the segment list against the id, each segment against its hash and length, and the size and SHA-256 at the end.
-- `ExportLimits` is an in-memory token bucket per key over at most `MAX_TRACKED_ACCOUNTS` keys (`429 TOO_MANY_EXPORTS`): an account's of `MAX_EXPORTS_PER_MINUTE`, and `app:<id>` of `MAX_GRANT_EXPORTS_PER_MINUTE` for exports with a grant.
+- `ExportLimits` is an in-memory token bucket per key over at most `MAX_TRACKED_ACCOUNTS` keys (`429 TOO_MANY_EXPORTS`): an account's of `MAX_EXPORTS_PER_MINUTE`, and `app:<id>` of `MAX_GRANT_EXPORTS_PER_MINUTE` for exports with a grant. A file export and a run export each take one token; segments take none.
 - With `?grant=`, `exports::granted` replaces `files_gate`: `require_features(FileGrants)`, the app's access `gate` for `__blob`, the caller as `account:<id>` or `key:<id>`, `files::export_grant_holds` on the app clock, and `Node::grants_exports` for the record's release; any failure is `404`.
 - `files/grants.rs` signs and checks grants: `export_grant_key` (`tag(K_c, "calimero.file-export-grants.v1")`), an HMAC-SHA256 over the u32 length-prefixed app id, file id and holder and the expiry, and a token of at most `MAX_EXPORT_GRANT_BYTES`.
 - `NodeFiles::grant_export` (`Files::grant_export`) mints one for a run on a bundle whose release declares `files.grants = export` (`NodeFiles::running`, judged only when asked), for a file the app holds, expiring at the app clock plus the TTL; the host core (`files_grant_export`) checks the kind, the TTL and the caller first.

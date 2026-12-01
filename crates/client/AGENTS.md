@@ -124,6 +124,23 @@ is retried too. A call that did commit is answered from its record. A call sent
 with a passkey (a `confirm` method) is not retried: its challenge is single-use. Tests: `retry_tests`, and `calls_without_a_key_each_run_once` in
 `crates/node/tests/it/cluster.rs`.
 
+`Client::follow_leaders(true)` (`Transport::follow_leaders`, off by default) may send an app's calls
+(`POST apps/{app}/intents` by the body's `method`, `apps/{app}/methods/{method}`; never views) to
+the node a replica named in `x-calimero-leader` (`LEADER_HEADER`) for that method, when that answers
+faster than through the node connected to
+([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
+`Route` keeps, per app, a moving average of a call's latency both ways: it tries the leader until it
+has one (leaving out the call that opened its channel), then takes the faster way, and every
+`PROBE_EVERY`th call the other. The leader's channel is a `Transport` of its own, attested under the
+same policy, sharing the credential (`Held`: the session, its refresh, `forget`); at most
+`MAX_LEADER_HINTS` apps and channels and `MAX_FOLLOWED_METHODS` methods per app are kept, past which
+they are forgotten. A leader that cannot be reached or answers `421` is forgotten, and the call goes
+to the node connected to when sending it twice is safe (`Request::resendable`: a call with its
+idempotency key, never one carrying `confirm`). mero-js's `followLeaders` (`LeaderRoute`) does the
+same. Tests: `transport::tests` (`a_route_*`, `only_calls_follow_the_leader`),
+`a_client_following_leaders_sends_calls_to_the_leader_and_keeps_views`
+(`crates/node/tests/it/leader_hints.rs`).
+
 Files are uploaded by `Client::upload_file(app, reader, size)` (`files.rs`, `meroctl file upload`):
 a file of at most one part (`FILE_PART_BYTES`, 16 MiB) is one `POST /apps/{app}/files`; a larger one
 begins a session (`POST .../files/uploads`) and sends each part with `PUT .../parts/{k}`, reading one
@@ -134,11 +151,13 @@ retried on `503` with backoff; any other refusal (`413`, `429`) aborts the sessi
 Tests: `files::tests`, against a mock node over the real sealed channel, with a proxy that cuts
 the connection.
 
-`Client::export_file_to(app, id, out)` (`files.rs`, used by `meroctl file download` and `meroctl cloud compute pipeline download`) streams a file's bytes to an `AsyncWrite` and returns `ExportedFile { size, sha256 }`.
+`Client::export_file_to(app, id, out)` (`files.rs`, used by `meroctl file download`; `export_run` serves `meroctl cloud compute pipeline download`) streams a file's bytes to an `AsyncWrite` and returns `ExportedFile { size, sha256 }`.
 It asks `POST .../files/{id}/export` (no body) for the file's record, `{ app, id, size, sha256, segments }`, and fetches each segment, the file's bytes, from `GET .../segments/{k}` one at a time over the sealed channel, so memory stays bounded by one segment.
 It checks the segment list against the file id, each segment against its hash before writing any of it, and the size and SHA-256 at the end.
 Until it returns `Ok`, `out` holds authentic bytes that may be a prefix of the file, so a caller writing to disk writes a temporary file and moves it into place after success (as `meroctl` does with `<target>.part`).
 `Client::export_file(app, id)` is the same call into a `Vec<u8>`.
+`Client::export_run(app, run)` takes every output of an ended pipeline run under one export (`POST .../pipeline-runs/{run}/export`) and answers a `RunExport`, whose `file_to(id, out)` writes one of them with the same checks; `meroctl cloud compute pipeline download` and `receipt --verify` use it.
+It refuses an id the answer does not name, and against a node of a release without the route (a `404` that is not the node's `NOT_FOUND`) it exports each file on its own.
 
 `client.apps().run_logs(app, run)` lists the module log of each attempt of a compute run that kept one (`{ logs: [{ attempt, id, size, sha256 }] }`, the app's file handlers only); `export_file` reads one, and `meroctl cloud compute logs` and `meroctl cloud compute pipeline logs` print it.
 
@@ -195,7 +214,10 @@ generate theirs, and checked in under `src/generated/` (never edited by hand):
   `x-calimero-retry-requires` key made when none is given (`new_call_key`), and
   `x-calimero-sealed: false` (`/health`, `/attestation`) goes in the clear
   (`route::clear`). Event streams are not methods: `Client::events`,
-  `Client::presence_stream`.
+  `Client::presence_stream`, and live views (`watch.rs`): `Client::watch_stream`,
+  `add_watch` (with an optional `intervalMs`), `remove_watch`, and `Client::watch`, which
+  resumes or re-registers one watch across reconnects and yields `WatchNotice::Answer`
+  (the pushed answer), `Failed`, `Changed` (too large to push: re-read) and `Ended`.
 - `types.rs`: components keep their names; inline schemas are named after where
   they are (`{Operation}Request`, `{Operation}Response`, then each property).
   Absent is `Option<T>`; absent or `null` is `Option<Option<T>>` (and an optional

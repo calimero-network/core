@@ -268,6 +268,18 @@ fn ops_answers_answer_as_before() {
         "apps": 1,
         "accounts": 2,
         "rollback": null,
+        "outbound": { "enabled": false, "anyHost": false, "hosts": 0 },
+    }));
+    // A node of an earlier release sends no `outbound`.
+    writes_as_before::<super::ops::OpsStatus>(&json!({
+        "node": 1,
+        "system": status(),
+        "governance": { "releases": "owner", "appUpgrades": "owner", "outbound": "owner" },
+        "groups": [],
+        "nodes": [],
+        "apps": 0,
+        "accounts": 0,
+        "rollback": null,
     }));
     writes_as_before::<super::ops::Placement>(&json!({
         "fresh": true,

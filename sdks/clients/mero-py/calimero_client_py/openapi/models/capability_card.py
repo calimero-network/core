@@ -22,9 +22,9 @@ T = TypeVar("T", bound="CapabilityCard")
 @_attrs_define
 class CapabilityCard:
     """`GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound
-    prefixes, secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file) and ABI, as
-    the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member
-    release is not installed here).
+    prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may
+    grant a caller the export of a sealed file) and ABI, as the consent page shows each side of an upgrade), and where
+    an instance of it could send data (`null`: a member release is not installed here).
 
         Attributes:
             package (str):
@@ -43,6 +43,7 @@ class CapabilityCard:
             abi (Any): Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             destinations (Union[None, list[str]]):
             members (Union['CapabilityCardMembersType0', None]):
+            connect (Union[Unset, list[str]]):
             file_grants (Union[Unset, CapabilityCardFileGrants]):
     """
 
@@ -62,6 +63,7 @@ class CapabilityCard:
     abi: Any
     destinations: Union[None, list[str]]
     members: Union["CapabilityCardMembersType0", None]
+    connect: Union[Unset, list[str]] = UNSET
     file_grants: Union[Unset, CapabilityCardFileGrants] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -112,6 +114,10 @@ class CapabilityCard:
         else:
             members = self.members
 
+        connect: Union[Unset, list[str]] = UNSET
+        if not isinstance(self.connect, Unset):
+            connect = self.connect
+
         file_grants: Union[Unset, str] = UNSET
         if not isinstance(self.file_grants, Unset):
             file_grants = self.file_grants.value
@@ -138,6 +144,8 @@ class CapabilityCard:
                 "members": members,
             }
         )
+        if connect is not UNSET:
+            field_dict["connect"] = connect
         if file_grants is not UNSET:
             field_dict["fileGrants"] = file_grants
 
@@ -221,6 +229,8 @@ class CapabilityCard:
 
         members = _parse_members(d.pop("members"))
 
+        connect = cast(list[str], d.pop("connect", UNSET))
+
         _file_grants = d.pop("fileGrants", UNSET)
         file_grants: Union[Unset, CapabilityCardFileGrants]
         if isinstance(_file_grants, Unset):
@@ -245,6 +255,7 @@ class CapabilityCard:
             abi=abi,
             destinations=destinations,
             members=members,
+            connect=connect,
             file_grants=file_grants,
         )
 

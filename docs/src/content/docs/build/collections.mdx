@@ -318,7 +318,8 @@ pub struct Store {
   by type (none, bool, integer, string, bytes), then by value. Every key starts
   with the state field's camelCase name, so renaming the field leaves what it
   stored under the old name. This is the contract the TypeScript SDK produces
-  the same bytes for.
+  the same bytes for. The Rust SDK writes and reads it through `calimero-cbor`, whose
+  tests hold the bytes to the encoding apps have always stored.
 - `Counter::increment` reads the value and writes it back, so every call that
   increments one counter depends on the last; `add` does not read.
 - `Text` stores runs of characters in a tree, so an edit, `id_at` and

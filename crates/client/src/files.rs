@@ -1,5 +1,7 @@
-//! Uploading sealed files: one request for a file of up to one part, else a session of parts.
+//! Uploading sealed files (one request for a file of up to one part, else a session of parts)
+//! and taking them out again, one at a time or all of a pipeline run's.
 
+use std::collections::HashMap;
 use std::io::SeekFrom;
 use std::time::Duration;
 
@@ -11,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, AsyncWrite, As
 
 use super::{retry_unavailable, route, Client, Error, Result};
 use crate::transport::Request;
-use crate::types::FileStored;
+use crate::types::{FileExport, FileStored};
 
 /// The largest file sent as one request, and the part size a session is asked for.
 pub const FILE_PART_BYTES: u64 = 16 * 1024 * 1024;
@@ -77,6 +79,50 @@ pub struct ExportedFile {
     pub size: u64,
     /// SHA-256 of the plaintext.
     pub sha256: [u8; 32],
+}
+
+/// The outputs of an ended pipeline run, their records taken out of the node under one export.
+pub struct RunExport<'a> {
+    client: &'a Client,
+    app: &'a str,
+    /// By file id; `None` from a node without the route, which is then asked file by file.
+    files: Option<HashMap<String, FileExport>>,
+    /// The ids of the run's final outputs the app no longer holds.
+    missing: Vec<String>,
+}
+
+impl RunExport<'_> {
+    /// The run's final outputs the app no longer holds, which the export leaves out.
+    #[must_use]
+    pub fn missing(&self) -> &[String] {
+        &self.missing
+    }
+
+    /// Whether the run's export names `id`; a node without the route is asked file by file.
+    #[must_use]
+    pub fn holds(&self, id: &str) -> bool {
+        self.files.as_ref().is_none_or(|f| f.contains_key(id))
+    }
+
+    /// Writes the bytes of the run's output `id` to `out`, checked as
+    /// [`Client::export_file_to`] checks a file.
+    ///
+    /// # Errors
+    /// An id the run's export does not name, or as [`Client::export_file_to`].
+    pub async fn file_to<W>(&self, id: &str, out: &mut W) -> Result<ExportedFile>
+    where
+        W: AsyncWrite + Unpin,
+    {
+        let Some(files) = &self.files else {
+            return self.client.export_file_to(self.app, id, out).await;
+        };
+        let export = files
+            .get(id)
+            .ok_or_else(|| eyre::eyre!("the run's export does not hold the file {id}"))?;
+        self.client
+            .open_export(self.app, id, export, None, out)
+            .await
+    }
 }
 
 /// A 32-byte value an export answer names in hex.
@@ -152,6 +198,53 @@ impl Client {
         W: AsyncWrite + Unpin,
     {
         let export = self.apps().exports_export(app, id, grant).await?;
+        self.open_export(app, id, &export, grant, out).await
+    }
+
+    /// Asks once for the records of every file the ended pipeline run `run` of `app` made: one export
+    /// of the account's budget, however many files. A node of a release without that route is
+    /// asked for each file on its own instead.
+    ///
+    /// # Errors
+    /// The node's refusal (`403`, `404`, `409 RUN_NOT_ENDED`, `429 TOO_MANY_EXPORTS`, ...).
+    pub async fn export_run<'a>(&'a self, app: &'a str, run: &str) -> Result<RunExport<'a>> {
+        let asked = self.apps().exports_export_run(app, run).await;
+        let (files, missing) = match asked {
+            Ok(answer) => (
+                Some(
+                    (answer.files.into_iter())
+                        .map(|f| (f.id.clone(), f))
+                        .collect(),
+                ),
+                answer.missing.unwrap_or_default(),
+            ),
+            // A node without the route answers a bare 404; a node with it names `NOT_FOUND`.
+            Err(Error::Api {
+                status: 404, code, ..
+            }) if code != "NOT_FOUND" => (None, Vec::new()),
+            Err(e) => return Err(e),
+        };
+        Ok(RunExport {
+            client: self,
+            app,
+            files,
+            missing,
+        })
+    }
+
+    /// Fetches the segments of the file `id` the node answered the record of, checks each, and
+    /// writes the file's bytes to `out`.
+    async fn open_export<W>(
+        &self,
+        app: &str,
+        id: &str,
+        export: &FileExport,
+        grant: Option<&str>,
+        out: &mut W,
+    ) -> Result<ExportedFile>
+    where
+        W: AsyncWrite + Unpin,
+    {
         let segments = export
             .segments
             .iter()
@@ -473,6 +566,14 @@ mod tests {
                     }),
                 ),
                 ("POST", [_, "export"]) => Outcome::Say(200, self.file.as_ref().unwrap().export()),
+                // The run `r` made the one file the node holds.
+                ("POST", ["pipeline-runs", "r", "export"]) => {
+                    let file = self.file.as_ref().unwrap();
+                    Outcome::Say(
+                        200,
+                        json!({ "files": [file.export()], "missing": ["gone"] }),
+                    )
+                }
                 ("GET", [_, "segments", k]) => Outcome::Bytes(
                     self.file.as_ref().unwrap().segments[k.parse::<usize>().unwrap()].clone(),
                 ),
@@ -571,10 +672,14 @@ mod tests {
         uri: Uri,
         body: Bytes,
     ) -> Response {
-        let path = uri
+        // File routes are named from `files/`, run routes from the app.
+        let rest = uri
             .path()
-            .strip_prefix("/apps/app/files")
-            .unwrap_or_else(|| panic!("unexpected path {}", uri.path()))
+            .strip_prefix("/apps/app/")
+            .unwrap_or_else(|| panic!("unexpected path {}", uri.path()));
+        let path = rest
+            .strip_prefix("files")
+            .unwrap_or(rest)
             .trim_start_matches('/')
             .to_owned();
         let out = mock
@@ -1004,6 +1109,74 @@ mod tests {
             client.export_file("app", &id).await.unwrap() == plain,
             "the in-memory wrapper"
         );
+    }
+
+    const RUN_EXPORT: &str = "pipeline-runs/r/export";
+
+    #[tokio::test]
+    async fn a_runs_files_are_taken_out_under_one_export() {
+        let plain = data(TWO_SEGMENTS);
+        let (client, mock, id) = exporting(&plain).await;
+        let run = client.export_run("app", "r").await.unwrap();
+        assert_eq!(run.missing(), ["gone"]);
+        for _ in 0..2 {
+            let mut out = Vec::new();
+            let done = run.file_to(&id, &mut out).await.unwrap();
+            assert!(out == plain, "the plaintext, byte for byte");
+            assert_eq!(done.size, TWO_SEGMENTS);
+        }
+        let segments = [0, 1].map(|k| format!("GET {id}/segments/{k}"));
+        let mut want = vec![format!("POST {RUN_EXPORT}")];
+        want.extend(segments.iter().chain(&segments).cloned());
+        assert_eq!(mock.log(), want);
+    }
+
+    #[tokio::test]
+    async fn a_node_without_the_run_export_is_asked_file_by_file() {
+        let plain = data(10);
+        let (client, mock, id) = exporting(&plain).await;
+        mock.fault("POST", RUN_EXPORT, Reply::Say(404, Value::Null));
+        let run = client.export_run("app", "r").await.unwrap();
+        let mut out = Vec::new();
+        run.file_to(&id, &mut out).await.unwrap();
+        assert_eq!(out, plain);
+        assert_eq!(
+            mock.log(),
+            [
+                format!("POST {RUN_EXPORT}"),
+                format!("POST {id}/export"),
+                format!("GET {id}/segments/0")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_run_export_is_not_retried_file_by_file() {
+        let (client, mock, _id) = exporting(&data(10)).await;
+        for (status, code) in [
+            (404, "NOT_FOUND"),
+            (403, "FORBIDDEN"),
+            (409, "RUN_NOT_ENDED"),
+            (429, "TOO_MANY_EXPORTS"),
+        ] {
+            let body = json!({ "error": code, "message": "no" });
+            mock.fault("POST", RUN_EXPORT, Reply::Say(status, body));
+            let err = client.export_run("app", "r").await.err().unwrap();
+            assert_eq!(err.code(), Some(code), "{err}");
+        }
+        assert_eq!(mock.log(), [(); 4].map(|()| format!("POST {RUN_EXPORT}")));
+    }
+
+    #[tokio::test]
+    async fn a_file_outside_the_runs_export_is_not_asked_for() {
+        let (client, mock, _id) = exporting(&data(10)).await;
+        let run = client.export_run("app", "r").await.unwrap();
+        let other = "11".repeat(32);
+        let mut out = Vec::new();
+        let err = run.file_to(&other, &mut out).await.unwrap_err();
+        assert!(err.to_string().contains("does not hold"), "{err}");
+        assert!(out.is_empty());
+        assert_eq!(mock.log(), [format!("POST {RUN_EXPORT}")]);
     }
 
     #[tokio::test]

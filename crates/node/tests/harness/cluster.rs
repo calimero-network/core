@@ -15,6 +15,8 @@ use calimero_node::{run, Config, Running};
 pub mod poll;
 
 pub const ORIGIN: &str = "http://localhost:3000";
+pub const PORTS_FROM: u16 = 12_000; // first port `free_port` hands out
+const PORTS_SPAN: u16 = 20_000; // how many ports it chooses among, ending below 32768
 
 /// The kv fixture (`apps/fixture-kv`: `set`, `get`, `entries`, `remove`, ...) as a
 /// component, built on first use and cached by source hash under
@@ -86,12 +88,16 @@ pub fn operator_sign(message: &[u8]) -> Vec<u8> {
         .to_vec()
 }
 
+/// A port nothing is bound to, from below the range the OS gives outgoing connections
+/// (Linux starts it at 32768, macOS at 49152). A port handed out here may stay unbound
+/// for seconds, or be freed by a node that restarts on it, and another test's client
+/// socket takes a port from that range in the meantime.
 pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    let start = u16::from_le_bytes(calimero_identity::random::<2>()) % PORTS_SPAN;
+    (0..PORTS_SPAN)
+        .map(|i| PORTS_FROM + (start + i) % PORTS_SPAN)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("a free port below the OS's outgoing range")
 }
 
 /// Node `id`'s configuration in a test cluster of `peers`, stored in `dir`.
@@ -337,7 +343,8 @@ pub fn typed<T: serde::Serialize + serde::de::DeserializeOwned>(body: serde_json
     typed
 }
 
-/// Append a forged system command (raw JSON, never judged by the API) to the
+/// Append a forged system command (written as JSON, logged as the node logs one, never
+/// judged by the API) to the
 /// log of the shard it routes to (`Node::write_routed`): on whichever node
 /// leads that shard, as a node that skipped every check would. Its output, or
 /// the refusal `apply` answered.
@@ -345,7 +352,7 @@ pub async fn append_routed(
     c: &Cluster,
     cmd: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let bytes = serde_json::to_vec(cmd).unwrap();
+    let bytes = calimero_node::stored::entry(cmd).unwrap();
     for _ in 0..100 {
         for r in c.nodes.iter().flatten() {
             if let Ok((_index, out)) = r.node.write_routed(bytes.clone()).await {

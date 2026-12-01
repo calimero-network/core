@@ -2002,13 +2002,13 @@ fn retained_start(w: &mut World, entry: PipelineStartEntry, finals: &[&str]) -> 
     v["finalSteps"] = serde_json::json!(finals);
     v["retention"] = serde_json::json!({});
     w.last += 1;
-    w.r.apply(w.last, &serde_json::to_vec(&v).unwrap())
+    w.r.apply(w.last, &raw_entry(&v))
 }
 
 fn sweep(w: &mut World, ts_ms: u64) -> Applied {
     let cmd = serde_json::json!({ "op": "componentSweep", "ts_ms": ts_ms });
     w.last += 1;
-    w.r.apply(w.last, &serde_json::to_vec(&cmd).unwrap())
+    w.r.apply(w.last, &raw_entry(&cmd))
 }
 
 fn end_ms(w: &World, id: &str) -> u64 {
@@ -2452,7 +2452,7 @@ fn a_cached_step_run_finishing_after_its_run_ended_is_held_by_the_cache_alone() 
 fn set_result_days(w: &mut World, days: u32) -> Applied {
     let cmd = serde_json::json!({ "op": "componentResultDays", "days": days });
     w.last += 1;
-    w.r.apply(w.last, &serde_json::to_vec(&cmd).unwrap())
+    w.r.apply(w.last, &raw_entry(&cmd))
 }
 
 /// Ends a run whose only step is its final output, and returns the end time.

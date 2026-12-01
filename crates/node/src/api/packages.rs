@@ -273,6 +273,26 @@ async fn package_pipelines(
     Ok(Json(json!(node.release_pipelines(&refs).await?)))
 }
 
+/// A release's recipes: name to source and hash, read from the signed package.
+async fn package_recipes(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path((package, version)): Path<(String, String)>,
+) -> ApiResult {
+    let principal = signed_in(&node, &headers).await?;
+    let account = principal.account()?;
+    let frontend = principal.bound_app() == Some(package.as_str());
+    node.sys_fresh_from(principal.sys_index).await;
+    let release = node
+        .sys(|s| {
+            s.releases_used(&package, &account, frontend)
+                .find(|v| v.version == version)
+                .cloned()
+        })
+        .ok_or_else(|| ApiError::not_found("no such package version"))?;
+    Ok(Json(json!(node.release_recipes(&package, &release).await?)))
+}
+
 /// The longest package name `GET /packages/{package}/{version}/frontend` looks up; a longer
 /// one is no package.
 const MAX_FRONTEND_PACKAGE_BYTES: usize = 256;
@@ -654,6 +674,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             get(package_pipelines),
         )
         .route(
+            "/packages/{package}/{version}/recipes",
+            get(package_recipes),
+        )
+        .route(
             "/packages/{package}/{version}/capabilities",
             get(package_capabilities),
         )
@@ -688,7 +712,7 @@ pub(super) struct PackageList {
 }
 
 /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release,
-/// its signer, outbound prefixes, secrets, `uses` and ABI, as the consent page shows each side
+/// its signer, outbound prefixes, the origins its page may connect to, secrets, `uses` and ABI, as the consent page shows each side
 /// of an upgrade), and where an instance of it could send data (`null`: a member release is
 /// not installed here).
 #[derive(Debug, Serialize, Deserialize)]
@@ -704,6 +728,9 @@ pub(super) struct CapabilityCard {
     name: Option<String>,
     author: Option<String>,
     outbound: Vec<String>,
+    /// Left out when the release's page connects nowhere else, as a node before it sends it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    connect: Vec<String>,
     secret_bindings: Vec<String>,
     secrets: Value,
     uses: Value,

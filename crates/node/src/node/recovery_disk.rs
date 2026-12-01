@@ -82,7 +82,7 @@ pub fn segments_of_row(row: &calimero_log::PortableRow) -> EyreResult<Vec<String
         calimero_log::PortableRow::Hidden { tag, key, value }
             if *tag == rows::CBLOB && key.len() == 32 =>
         {
-            let record = serde_json::from_slice::<BlobRecord>(value)
+            let record = crate::stored::read::<BlobRecord>(value)
                 .map_err(|e| eyre::eyre!("blob record {} does not read: {e}", hex::encode(key)))?;
             Ok(record
                 .file
@@ -451,7 +451,7 @@ mod segment_tests {
         let row = calimero_log::PortableRow::Hidden {
             tag: rows::CBLOB,
             key: vec![1; 32],
-            value: serde_json::to_vec(&plain).unwrap(),
+            value: crate::stored::row(&plain).unwrap(),
         };
         assert_eq!(segments_of_row(&row).unwrap(), Vec::<String>::new());
     }
@@ -509,7 +509,7 @@ mod segment_tests {
         calimero_log::PortableRow::Hidden {
             tag: rows::CBLOB,
             key: vec![1; 32],
-            value: serde_json::to_vec(&record).unwrap(),
+            value: crate::stored::row(&record).unwrap(),
         }
     }
 

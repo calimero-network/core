@@ -4,9 +4,11 @@
     scripts/pipeline-e2e.py --api https://node.example [--home DIR] [--key FILE] [--timeout 300] [--keep]
     scripts/pipeline-e2e.py --local            # starts 3 replicas and a job node of this tree's merod
 
-Packs the compute fixture and its fan-out pipeline into a signed package (or takes `--package-file`),
-installs it and creates the compute-only app, uploads three sealed files, runs the pipeline, and
-checks the run, its outputs byte for byte, its receipt and the step cache's answer to a re-run.
+Packs the compute fixture and its pipelines into a signed package (or takes `--package-file`),
+installs it and creates the compute-only app, uploads three sealed files, runs the fan-out pipeline,
+and checks the run, its outputs byte for byte, its receipt and the step cache's answer to a re-run.
+A second run makes more files than one account may export one by one in a minute, and is downloaded
+and verified too.
 Each step prints PASS or FAIL; the exit code is 1 if any failed.
 
 Credentials are meroctl's: CALIMERO_API_KEY in the environment (never an argument), or the session
@@ -37,6 +39,7 @@ from rv2 import BIN, CLI, ORIGIN, PackageRegistry, stop_all  # noqa: E402
 PIPELINE = "fanout"
 FIXTURE = ROOT / "apps" / "fixture-compute"
 SIZES = (300_000, 120_000, 70_000)
+WIDE_FILES = 40  # more than a node's 30 single-file exports a minute
 BASE_PORT = 7685  # 7686-7689 locally, inside rv2's 7600-7699 range
 JOB = 4
 RESULTS: list[tuple[str, bool]] = []
@@ -88,6 +91,7 @@ def build_package(wd, key, version):
     mpk = wd / "pipeline-e2e.mpk"
     subprocess.run([meroctl, "app", "pack", "--compute", str(wasm),
                     "--pipeline", str(FIXTURE / "pipelines" / "fanout.yaml"),
+                    "--pipeline", str(FIXTURE / "pipelines" / "wide.yaml"),
                     "--key", str(key), "--package", "com.calimero.pipeline-e2e", "--app-version", version,
                     "--out", str(mpk)], cwd=ROOT, check=True, capture_output=True)
     return mpk
@@ -97,16 +101,16 @@ def data(i):
     return random.Random(i).randbytes(SIZES[i])
 
 
-def run_pipeline(ctl, app, ids, args):
+def run_pipeline(ctl, app, ids, args, pipeline=PIPELINE):
     cap = ["--max-cost", args.max_cost] if args.max_cost else []
-    started = ctl("cloud", "compute", "pipeline", "run", app, PIPELINE, "--input", "docs=" + ",".join(ids), *cap)
+    started = ctl("cloud", "compute", "pipeline", "run", app, pipeline, "--input", "docs=" + ",".join(ids), *cap)
     deadline = time.time() + args.timeout
     while time.time() < deadline:
         view = ctl("cloud", "compute", "pipeline", "get", app, started["run"])
         if view["state"] != "running":
             return started["run"], view
         time.sleep(1)
-    raise TimeoutError(f"run {started['run']} still running after {timeout}s")
+    raise TimeoutError(f"run {started['run']} still running after {args.timeout}s")
 
 
 def prove(ctl, mpk, version, args, wd):
@@ -165,12 +169,32 @@ def prove(ctl, mpk, version, args, wd):
         def rerun():
             again_run, again = run_pipeline(ctl, app, ids, args)
             need(again["state"] == "succeeded", f"state {again['state']}")
-            need(all(s["cached"] for s in again["steps"].values()), f"not cached: {again['steps']}")
+            # Only the final step's entry is promised across runs; an intermediate may be recomputed.
+            need(again["steps"]["all"]["cached"], f"not cached: {again['steps']}")
             ctl("cloud", "compute", "pipeline", "download", app, again_run, "--out", str(wd / "again"))
             need(hashlib.sha256((wd / "again" / "all-0.bin").read_bytes()).hexdigest() == first_digest,
                  "the cached collect output differs from the first run's")
 
         step("a re-run is answered from the step cache", rerun)
+
+    def wide():
+        contents = [random.Random(100 + i).randbytes(1_000) for i in range(WIDE_FILES)]
+        many = []
+        for i, content in enumerate(contents):
+            f = wd / f"wide-{i}.bin"
+            f.write_bytes(content)
+            many.append(ctl("file", "upload", str(f), "--instance", app)["id"])
+        got_run, got = run_pipeline(ctl, app, many, args, "wide")
+        need(got["state"] == "succeeded", f"state {got['state']}")
+        out = wd / "wide"
+        ctl("cloud", "compute", "pipeline", "download", app, got_run, "--out", str(out))
+        for i, content in enumerate(contents):
+            need((out / f"each-{i}.bin").read_bytes() == content, f"each-{i}.bin is not input {i}'s bytes")
+        proof = ctl("cloud", "compute", "pipeline", "receipt", app, got_run, "--verify")
+        need(proof["verified"] is True and len(proof["outputs"]) == WIDE_FILES and all(o["matches"] for o in proof["outputs"]),
+             f"receipt: {proof}")
+
+    step(f"a run with {WIDE_FILES} outputs downloads and its receipt verifies", wide)
     return app
 
 
