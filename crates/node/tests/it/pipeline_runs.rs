@@ -73,16 +73,6 @@ inputs:
 steps:
   each: { method: check, forEach: inputs.docs, maxItems: 200, maxParallel: 6, allowFailures: 5% }
   all: { method: digest, collect: each.outputs }
-";
-
-const WIDE: &str = "apiVersion: compute.calimero.network/v1
-kind: Pipeline
-name: wide
-inputs:
-  docs: { kind: files }
-steps:
-  each: { method: check, forEach: inputs.docs, maxItems: 200, maxParallel: 6, allowFailures: 5% }
-  all: { method: digest, collect: each.outputs }
 outputs: [each.outputs, all.outputs]
 ";
 
@@ -284,7 +274,6 @@ impl Rig {
             ("pipelines/broken.yaml", BROKEN),
             ("pipelines/slow.yaml", SLOW),
             ("pipelines/lots.yaml", LOTS),
-            ("pipelines/wide.yaml", WIDE),
             ("pipelines/batched.yaml", BATCHED),
             ("pipelines/empty.yaml", EMPTY),
             ("pipelines/small.yaml", SMALL),
@@ -4058,7 +4047,7 @@ async fn a_runs_outputs_are_one_export_however_many_there_are() {
     let mut runs = Vec::new();
     for _ in 0..2 {
         let run = rig
-            .start_run("wide", json!({ "docs": files }), json!({}))
+            .start_run("lots", json!({ "docs": files }), json!({}))
             .await;
         let done = rig.ended(&run).await;
         assert_eq!(done["state"], "succeeded", "{done}");
