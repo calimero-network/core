@@ -2277,7 +2277,10 @@ mod tests {
     fn a_follow_up_is_a_confirm_call_a_client_makes() {
         assert!(takes_follow_up(&method(MethodKind::Call, true)));
         assert!(!takes_follow_up(&method(MethodKind::Call, false)));
-        assert!(!takes_follow_up(&method(MethodKind::Action, true)));
+        assert!(!takes_follow_up(&method(
+            MethodKind::Action { wall_secs: 10 },
+            true
+        )));
         assert!(!takes_follow_up(&method(MethodKind::View, true)));
         let action_only = MethodAbi {
             action_only: true,

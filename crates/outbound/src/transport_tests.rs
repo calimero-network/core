@@ -141,11 +141,10 @@ async fn read_request(stream: &mut (impl AsyncReadExt + Unpin)) -> io::Result<St
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn transport(server: &Server, timeout: Duration) -> HttpsTransport {
+fn transport(server: &Server) -> HttpsTransport {
     HttpsTransport {
         resolver: Arc::new(Fixed(server.addr)),
         roots: vec![server.root.clone()],
-        timeout,
     }
 }
 
@@ -158,6 +157,7 @@ fn request(server: &Server, method: OutboundMethod, path: &str, body: &str) -> P
         host: HOST.to_owned(),
         headers: vec![("X-Probe".to_owned(), Zeroizing::new("calimero".to_owned()))],
         body: Zeroizing::new(body.as_bytes().to_vec()),
+        timeout: Duration::from_secs(5),
         secrets: Vec::new(),
         attached: Vec::new(),
         redactor: Redactor::new(&[]).unwrap(),
@@ -177,7 +177,7 @@ fn response(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
 #[test]
 fn a_request_reaches_the_server_over_tls_and_its_answer_comes_back() {
     let server = serve(|_| Some(response("201 Created", "", b"{\"success\":true}")));
-    let (status, body) = transport(&server, Duration::from_secs(5))
+    let (status, body) = transport(&server)
         .send(&request(
             &server,
             OutboundMethod::Post,
@@ -206,7 +206,7 @@ fn a_request_reaches_the_server_over_tls_and_its_answer_comes_back() {
 #[test]
 fn every_method_goes_out_as_itself() {
     let server = serve(|_| Some(response("204 No Content", "", b"")));
-    let t = transport(&server, Duration::from_secs(5));
+    let t = transport(&server);
     for (method, name) in [
         (OutboundMethod::Get, "GET"),
         (OutboundMethod::Put, "PUT"),
@@ -230,7 +230,7 @@ fn a_redirect_is_handed_back_never_followed() {
             b"",
         ))
     });
-    let (status, _) = transport(&server, Duration::from_secs(5))
+    let (status, _) = transport(&server)
         .send(&request(&server, OutboundMethod::Get, "/v1/go", ""))
         .expect("sent");
     assert_eq!(status, 302);
@@ -242,7 +242,7 @@ fn a_response_over_the_cap_is_refused_whether_or_not_it_says_its_length() {
     let big = vec![b'x'; MAX_RESPONSE_BODY + 1];
     let declared = big.clone();
     let server = serve(move |_| Some(response("200 OK", "", &declared)));
-    let err = transport(&server, Duration::from_secs(5))
+    let err = transport(&server)
         .send(&request(&server, OutboundMethod::Get, "/v1/big", ""))
         .unwrap_err()
         .to_string();
@@ -255,7 +255,7 @@ fn a_response_over_the_cap_is_refused_whether_or_not_it_says_its_length() {
         out.extend_from_slice(&big);
         Some(out)
     });
-    let err = transport(&server, Duration::from_secs(5))
+    let err = transport(&server)
         .send(&request(&server, OutboundMethod::Get, "/v1/big", ""))
         .unwrap_err()
         .to_string();
@@ -266,12 +266,11 @@ fn a_response_over_the_cap_is_refused_whether_or_not_it_says_its_length() {
 fn a_server_that_never_answers_runs_into_the_timeout() {
     let server = serve(|_| None);
     let started = std::time::Instant::now();
-    let result = transport(&server, Duration::from_millis(300)).send(&request(
-        &server,
-        OutboundMethod::Get,
-        "/v1/slow",
-        "",
-    ));
+    let slow = Prepared {
+        timeout: Duration::from_millis(300),
+        ..request(&server, OutboundMethod::Get, "/v1/slow", "")
+    };
+    let result = transport(&server).send(&slow);
     assert!(result.is_err());
     assert!(
         started.elapsed() < Duration::from_secs(5),
@@ -288,7 +287,6 @@ fn a_certificate_no_trusted_root_signed_is_refused() {
     let t = HttpsTransport {
         resolver: Arc::new(Fixed(server.addr)),
         roots: vec![other.root.clone()],
-        timeout: Duration::from_secs(5),
     };
     assert!(t
         .send(&request(&server, OutboundMethod::Get, "/v1/x", ""))
@@ -306,7 +304,7 @@ fn plain_http_is_refused_by_the_transport_too() {
     r.url = format!("http://{HOST}:{}/v1/x", server.addr.port())
         .parse()
         .unwrap();
-    assert!(transport(&server, Duration::from_secs(5)).send(&r).is_err());
+    assert!(transport(&server).send(&r).is_err());
     assert!(server.seen.lock().unwrap().is_empty());
 }
 

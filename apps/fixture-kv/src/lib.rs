@@ -691,6 +691,22 @@ impl Kv {
         Ok(())
     }
 
+    /// `enrich` with a 120 s budget, which its request to the echo host gets too.
+    #[app::action(wall_secs = 120)]
+    pub fn long_enrich(ctx: &mut ActionCtx, key: String) -> app::Result<()> {
+        let request = Request::get("https://echo.outbound.test/v1/long");
+        let response = ctx.fetch(&request)?;
+        let summary = format!("{} {}", response.status, response.text());
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &key,
+                value: &summary,
+            },
+        )?;
+        Ok(())
+    }
+
     /// An action that fails at once with an app error.
     #[app::action]
     pub fn explode(_ctx: &mut ActionCtx) -> app::Result<()> {
