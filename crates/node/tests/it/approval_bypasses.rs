@@ -520,12 +520,18 @@ async fn forged_credentials_memberships_and_redemptions_are_refused() {
         .unwrap()
         .to_owned();
     let invite_key = calimero_node::proof::invite_key(&token);
-    assert!(
-        running(&c, 0)
-            .node
-            .sys_org(&org, |s| s.invites.contains_key(&invite_key)),
-        "the log keeps the token's public key"
-    );
+    // Node 0 reads its own replica of the organization's tenant group, which applies the
+    // invite once the tenant's leader replicates it to it.
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the log keeps the token's public key",
+        || {
+            running(&c, 0)
+                .node
+                .sys_org(&org, |s| s.invites.contains_key(&invite_key))
+        },
+    )
+    .await;
     let before = credentials_and_members(&c, &alice, &org).await;
     assert_eq!(before[0].0, 1);
 

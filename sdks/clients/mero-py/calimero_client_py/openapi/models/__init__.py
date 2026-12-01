@@ -71,6 +71,7 @@ from .app_open_api import AppOpenApi
 from .app_origin_add_body import AppOriginAddBody
 from .app_origin_list import AppOriginList
 from .app_origin_remove_body import AppOriginRemoveBody
+from .app_pipeline_settings_set_body import AppPipelineSettingsSetBody
 from .app_restore import AppRestore
 from .app_restore_source import AppRestoreSource
 from .app_restored import AppRestored
@@ -535,6 +536,8 @@ from .pipeline_run_view_modules import PipelineRunViewModules
 from .pipeline_run_view_params import PipelineRunViewParams
 from .pipeline_run_view_state import PipelineRunViewState
 from .pipeline_run_view_steps import PipelineRunViewSteps
+from .pipeline_settings import PipelineSettings
+from .pipeline_settings_set import PipelineSettingsSet
 from .pipeline_started import PipelineStarted
 from .pipeline_validation import PipelineValidation
 from .pipelines_estimate_run_body import PipelinesEstimateRunBody
@@ -858,6 +861,7 @@ __all__ = (
     "AppOriginAddBody",
     "AppOriginList",
     "AppOriginRemoveBody",
+    "AppPipelineSettingsSetBody",
     "AppRestore",
     "AppRestored",
     "AppRestoredBackup",
@@ -1280,6 +1284,8 @@ __all__ = (
     "PipelinesEstimateRunBodyCounts",
     "PipelinesEstimateRunBodyInputs",
     "PipelinesEstimateRunBodyParams",
+    "PipelineSettings",
+    "PipelineSettingsSet",
     "PipelinesRetryBody",
     "PipelinesRetryBodyLimits",
     "PipelinesRetryBodyLimitsAdditionalProperty",

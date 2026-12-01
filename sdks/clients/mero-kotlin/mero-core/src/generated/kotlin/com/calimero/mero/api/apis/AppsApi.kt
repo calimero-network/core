@@ -48,6 +48,7 @@ import com.calimero.mero.api.models.AppMoved
 import com.calimero.mero.api.models.AppOriginAddRequest
 import com.calimero.mero.api.models.AppOriginList
 import com.calimero.mero.api.models.AppOriginRemoveRequest
+import com.calimero.mero.api.models.AppPipelineSettingsSetRequest
 import com.calimero.mero.api.models.AppSecretSetRequest
 import com.calimero.mero.api.models.AppSecrets
 import com.calimero.mero.api.models.AppSetEgressRequest
@@ -86,6 +87,8 @@ import com.calimero.mero.api.models.PartTaken
 import com.calimero.mero.api.models.PipelineCancelled
 import com.calimero.mero.api.models.PipelineRunList
 import com.calimero.mero.api.models.PipelineRunView
+import com.calimero.mero.api.models.PipelineSettings
+import com.calimero.mero.api.models.PipelineSettingsSet
 import com.calimero.mero.api.models.PipelineStarted
 import com.calimero.mero.api.models.PipelineValidation
 import com.calimero.mero.api.models.PipelinesEstimateRunRequest
@@ -1965,6 +1968,156 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
         return RequestConfig(
             method = RequestMethod.GET,
             path = "/apps/{app}/outbound-log".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /apps/{app}/pipeline-settings
+     * An app&#39;s pipeline settings
+     * &#x60;resultDays&#x60;: how many days after a pipeline run ends its final outputs (the files its pipeline names in &#x60;outputs&#x60;) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @return PipelineSettings
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun appPipelineSettings(app: kotlin.String) : PipelineSettings = withContext(Dispatchers.IO) {
+        val localVarResponse = appPipelineSettingsWithHttpInfo(app = app)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineSettings
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /apps/{app}/pipeline-settings
+     * An app&#39;s pipeline settings
+     * &#x60;resultDays&#x60;: how many days after a pipeline run ends its final outputs (the files its pipeline names in &#x60;outputs&#x60;) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @return ApiResponse<PipelineSettings?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun appPipelineSettingsWithHttpInfo(app: kotlin.String) : ApiResponse<PipelineSettings?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appPipelineSettingsRequestConfig(app = app)
+
+        return@withContext request<Unit, PipelineSettings>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation appPipelineSettings
+     *
+     * @param app 
+     * @return RequestConfig
+     */
+    fun appPipelineSettingsRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/apps/{app}/pipeline-settings".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * PUT /apps/{app}/pipeline-settings
+     * Set how long an app&#39;s pipeline results are kept
+     * Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization&#39;s apps, with a step-up over &#x60;{ resultDays }&#x60;. &#x60;400 BAD_RESULT_DAYS&#x60; outside 1 to 90; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.40.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param appPipelineSettingsSetRequest 
+     * @return PipelineSettingsSet
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun appPipelineSettingsSet(app: kotlin.String, appPipelineSettingsSetRequest: AppPipelineSettingsSetRequest) : PipelineSettingsSet = withContext(Dispatchers.IO) {
+        val localVarResponse = appPipelineSettingsSetWithHttpInfo(app = app, appPipelineSettingsSetRequest = appPipelineSettingsSetRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineSettingsSet
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * PUT /apps/{app}/pipeline-settings
+     * Set how long an app&#39;s pipeline results are kept
+     * Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization&#39;s apps, with a step-up over &#x60;{ resultDays }&#x60;. &#x60;400 BAD_RESULT_DAYS&#x60; outside 1 to 90; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.40.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param appPipelineSettingsSetRequest 
+     * @return ApiResponse<PipelineSettingsSet?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun appPipelineSettingsSetWithHttpInfo(app: kotlin.String, appPipelineSettingsSetRequest: AppPipelineSettingsSetRequest) : ApiResponse<PipelineSettingsSet?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appPipelineSettingsSetRequestConfig(app = app, appPipelineSettingsSetRequest = appPipelineSettingsSetRequest)
+
+        return@withContext request<AppPipelineSettingsSetRequest, PipelineSettingsSet>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation appPipelineSettingsSet
+     *
+     * @param app 
+     * @param appPipelineSettingsSetRequest 
+     * @return RequestConfig
+     */
+    fun appPipelineSettingsSetRequestConfig(app: kotlin.String, appPipelineSettingsSetRequest: AppPipelineSettingsSetRequest) : RequestConfig<AppPipelineSettingsSetRequest> {
+        val localVariableBody = appPipelineSettingsSetRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.PUT,
+            path = "/apps/{app}/pipeline-settings".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

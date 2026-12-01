@@ -25,8 +25,8 @@ use super::{
 };
 use crate::app::Status;
 use crate::component::{
-    idem_key, parse_hex32, CostCap, FanOut, PipelineStartEntry, PipelineState, RunInputRef,
-    StepStatus, INPUT_NOT_HELD, KEY_TAKEN, TOO_MANY_PIPELINE_RUNS,
+    idem_key, parse_hex32, CostCap, FanOut, PipelineStartEntry, PipelineState, Retention,
+    RunInputRef, StepStatus, INPUT_NOT_HELD, KEY_TAKEN, TOO_MANY_PIPELINE_RUNS,
 };
 use crate::error::ApiError;
 use crate::node::{Node, PIPELINE_VIEW};
@@ -467,7 +467,16 @@ pub(super) async fn start(
     let key = body.idempotency_key.clone();
     let launch = launch_of(&node, &app, name, body).await?;
     key_takes_in(&node, &app, &p, &launch.inputs).await?;
-    start_launch(&node, &app, p.caller, p.sys_index, key.as_deref(), launch).await
+    start_launch(
+        &node,
+        &app,
+        p.caller.clone(),
+        p.uploader(),
+        p.sys_index,
+        key.as_deref(),
+        launch,
+    )
+    .await
 }
 
 /// A start of the pipeline `name` of the release `app` runs, checked against its declarations.
@@ -549,6 +558,7 @@ async fn start_launch(
     node: &Node,
     app: &AppRecord,
     caller: Caller,
+    uploader: Option<String>,
     sys_index: Option<u64>,
     key: Option<&str>,
     launch: Launch,
@@ -572,12 +582,13 @@ async fn start_launch(
         }
     }
     let run = typed_id::<12>();
+    let names: Vec<&str> = uploader.as_deref().into_iter().collect();
     for id in launch.inputs.values().flatten() {
         let raw = parse_hex32(id)
             .ok_or_else(|| ApiError::bad_request(BAD_INPUTS, "an input is not a file id"))?;
-        match node.file_held_strong(app, &raw).await {
-            Some(true) => {}
-            Some(false) => return Err(expired(&caller)),
+        match node.file_record_strong(app, &raw).await {
+            Some(Some((_, seal))) if !seal.log && seal.named_by(&names) => {}
+            Some(_) => return Err(expired(&caller)),
             None => return Err(ApiError::unavailable("the app's leader did not answer")),
         }
     }
@@ -605,6 +616,7 @@ async fn start_launch(
         retry_of: launch.retry_of,
         limits: launch.limits,
         key: key.clone(),
+        retention: Some(Retention::default()),
         secret_params: launch
             .pipeline
             .params
@@ -612,6 +624,8 @@ async fn start_launch(
             .filter(|(_, p)| p.secret)
             .map(|(name, _)| name.clone())
             .collect(),
+        final_steps: Some(launch.pipeline.final_steps()),
+        run_key: None,
         ts_ms: 0,
     };
     let a = node
@@ -893,7 +907,7 @@ pub(crate) async fn for_app(
             let key = body.idempotency_key.take().or(key.map(str::to_owned));
             let launch = launch_of(node, &app, pipeline, body).await?;
             let started =
-                start_launch(node, &app, caller, sys_index, key.as_deref(), launch).await?;
+                start_launch(node, &app, caller, None, sys_index, key.as_deref(), launch).await?;
             Ok(started.1 .0)
         }
         AppMethod::Get => {
@@ -989,7 +1003,16 @@ pub(super) async fn retry(
         max_cost: body.max_cost,
     };
     let key = body.idempotency_key.as_deref();
-    start_launch(&node, &app, p.caller, p.sys_index, key, launch).await
+    start_launch(
+        &node,
+        &app,
+        p.caller.clone(),
+        p.uploader(),
+        p.sys_index,
+        key,
+        launch,
+    )
+    .await
 }
 
 /// One pipeline run's record, as the leader holds it.

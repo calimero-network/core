@@ -33,6 +33,7 @@ const MAX_TRACKED_ACCOUNTS: usize = 4096; // accounts and apps whose bucket is k
 const TOO_MANY_EXPORTS: &str = "TOO_MANY_EXPORTS";
 const BAD_RECIPIENT: &str = "BAD_RECIPIENT";
 const NO_SUCH_SEGMENT: &str = "NO_SUCH_SEGMENT";
+const FILE_LOST: &str = "FILE_LOST";
 
 /// A token bucket per account (`MAX_EXPORTS_PER_MINUTE`) and per app whose grants are used
 /// (`app:<id>`, `MAX_GRANT_EXPORTS_PER_MINUTE`), each refilled evenly over a minute.
@@ -148,7 +149,9 @@ async fn sealed_file(
 ) -> Result<(u64, crate::component::blobs::FileSeal), ApiError> {
     match node.file_record_strong(app, raw).await {
         // A run's log an earlier release kept may hold user data: it leaves the node no more.
-        Some(Some((_, seal))) if seal.log => Err(ApiError::not_found("no such file in this app")),
+        Some(Some((_, seal))) if seal.log || !seal.leaves() => {
+            Err(ApiError::not_found("no such file in this app"))
+        }
         Some(Some(record)) => Ok(record),
         Some(None) => Err(ApiError::not_found("no such file in this app")),
         None => Err(ApiError::unavailable("the app's leader did not answer")),
@@ -187,12 +190,11 @@ pub async fn export(
         }
     };
     let (size, seal) = sealed_file(&node, &app, &raw).await?;
-    let data_key = unwrap_key(
-        &node.file_key_of(&app.app_id),
-        &app.app_id,
-        &seal.wrapped_key.0,
-    )
-    .map_err(|e| ApiError::internal(&e.to_string()))?;
+    let opening = node
+        .wrap_key_of(&app.app_id, &seal)
+        .ok_or_else(|| ApiError::new(410, FILE_LOST, crate::component::blobs::LOST_IN_RESTORE))?;
+    let data_key = unwrap_key(&opening, &app.app_id, &seal.wrapped_key.0)
+        .map_err(|e| ApiError::internal(&e.to_string()))?;
     let file_id = hex::encode(raw);
     let wrap = ExportWrap {
         app_id: &app.app_id,
