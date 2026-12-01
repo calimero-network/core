@@ -293,6 +293,8 @@ data class ApiKeyInfo(
     val expiresAt: Long = 0,
     /** Set for an upgrade key: the one app it upgrades, its package and that package's pinned signer. */
     val upgrades: UpgradeKeyScope? = null,
+    /** Set for a pipeline key: the pipelines of [apps] it runs. */
+    val pipelines: List<String>? = null,
 )
 
 /**
@@ -322,6 +324,11 @@ data class ApiKeyOptions(
      * `403 UPGRADE_KEY_ONLY`. It takes no other scope field ([label] and [ttlSecs] aside).
      */
     val upgrades: UpgradeKeyScope? = null,
+    /**
+     * Makes a pipeline key (needs [apps]): it starts, reads and cancels runs of these pipelines,
+     * every start with a `maxCost`, and calls only the [methods] it names.
+     */
+    val pipelines: List<String>? = null,
 )
 
 /** A new API key: [key] is shown once. */

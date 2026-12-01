@@ -14,6 +14,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use calimero_log::store::Sealer;
+use calimero_log::PortableRow;
 use ring::hmac;
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +68,20 @@ pub fn file_name(index: u64, group: u64, snapshot_id: &str) -> String {
 /// The subject of the system group's backups: `{backup-dir}/system/`, where
 /// an app's id would be. No app id is this word.
 pub const SYSTEM: &str = "system";
+
+/// The subject of organization `org`'s tenant group's backup, beside the
+/// system backup: what root's mirror does not hold (its pending invites, the
+/// proofs it used) comes back from it.
+#[must_use]
+pub fn tenant_subject(org: &str) -> String {
+    format!("tenant-{org}")
+}
+
+/// The subject of session group `k`'s backup, beside the system backup.
+#[must_use]
+pub fn session_subject(k: u32) -> String {
+    format!("session-{k}")
+}
 
 /// Where the cluster key K_c is kept in a backup directory: one file per
 /// mero-tee release, K_c wrapped under that release's K_r
@@ -560,9 +575,20 @@ pub fn open_manifest(
     serde_json::from_slice(&plain).map_err(bad)
 }
 
-/// Copy the snapshot file `snapshot` of `manifest.app` into `dir` as a backup,
-/// with its manifest beside it. Answers whether it wrote one (`false`: that
-/// backup is there already).
+/// The snapshot id an app's backup carries for the live snapshot `id`: the backup is that
+/// snapshot written again without the run keys (`write`), which frames bind to the id.
+#[must_use]
+pub fn stored_id(app: &str, id: &str) -> String {
+    if app == SYSTEM {
+        id.to_owned()
+    } else {
+        format!("{id}-k")
+    }
+}
+
+/// Copy the snapshot file `snapshot` of `manifest.app` into `dir` as a backup, without the run
+/// keys an app's state holds ([`crate::component::run_keys`]), with its manifest beside it.
+/// Answers whether it wrote one (`false`: that backup is there already).
 pub fn write(
     dir: &Path,
     cluster_key: &[u8; 32],
@@ -571,6 +597,9 @@ pub fn write(
 ) -> eyre::Result<bool> {
     let path = dir.join(&manifest.app);
     std::fs::create_dir_all(&path)?;
+    let live_id = manifest.snapshot_id.clone();
+    let mut manifest = manifest.clone();
+    manifest.snapshot_id = stored_id(&manifest.app, &live_id);
     let name = file_name(manifest.index, manifest.group, &manifest.snapshot_id);
     let out = path.join(&name);
     if out.exists() {
@@ -583,9 +612,20 @@ pub fn write(
     // Each on the disk before the rename names it: a crash then never leaves a
     // backup listed whose file or manifest is empty or short.
     let tmp = path.join(format!(".{name}.tmp"));
-    let _bytes = std::fs::copy(snapshot, &tmp)?;
+    if manifest.app == SYSTEM {
+        let _bytes = std::fs::copy(snapshot, &tmp)?;
+    } else {
+        calimero_log::filter_snapshot_file(
+            cluster_key,
+            manifest.group,
+            &live_id,
+            snapshot,
+            &manifest.snapshot_id,
+            &tmp,
+            |row| matches!(row, PortableRow::Hidden { tag, .. } if *tag == crate::app::rows::CRUNKEY),
+        )?;
+    }
     std::fs::File::open(&tmp)?.sync_all()?;
-    let mut manifest = manifest.clone();
     manifest.sha256 = file_sha256(&tmp)?;
     let manifest_path = path.join(format!("{name}{MANIFEST_SUFFIX}"));
     std::fs::write(
@@ -619,25 +659,45 @@ mod tests {
         }
     }
 
-    /// A backup directory holding `app`'s snapshot `name` with `bytes`,
-    /// written as `write` writes it.
-    fn backed_up(key: &[u8; 32], app: &str, name: &str, bytes: &[u8]) -> tempfile::TempDir {
+    /// The rows of a snapshot of group 3: one plain row.
+    fn plain_rows() -> Vec<(Vec<u8>, Vec<u8>)> {
+        vec![(b"h".to_vec(), b"head".to_vec())]
+    }
+
+    /// A backup directory holding `app`'s snapshot `name` of `rows`, written as `write` writes it.
+    fn backed_up_rows(
+        key: &[u8; 32],
+        app: &str,
+        name: &str,
+        rows: &[(Vec<u8>, Vec<u8>)],
+    ) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let snap = dir.path().join("source.snap");
-        std::fs::write(&snap, bytes).unwrap();
-        assert!(write(dir.path(), key, &snap, &manifest(app, name)).unwrap());
-        assert!(!write(dir.path(), key, &snap, &manifest(app, name)).unwrap());
+        let m = manifest(app, name);
+        calimero_log::write_snapshot_file(key, m.group, &m.snapshot_id, &snap, rows).unwrap();
+        assert!(write(dir.path(), key, &snap, &m).unwrap());
+        assert!(!write(dir.path(), key, &snap, &m).unwrap());
         dir
+    }
+
+    fn backed_up(key: &[u8; 32], app: &str, name: &str) -> tempfile::TempDir {
+        backed_up_rows(key, app, name, &plain_rows())
+    }
+
+    /// The name an app's backup of the snapshot `name` is stored under.
+    fn stored_name(app: &str, name: &str) -> String {
+        let m = manifest(app, name);
+        file_name(m.index, m.group, &stored_id(app, &m.snapshot_id))
     }
 
     #[test]
     fn a_backup_is_found_with_its_manifest_and_only_under_its_own_name() {
         let key = [7; 32];
-        let name = file_name(42, 3, "42-1-abc");
-        let dir = backed_up(&key, "app", &name, b"frames");
+        let name = stored_name("app", &file_name(42, 3, "42-1-abc"));
+        let dir = backed_up(&key, "app", &file_name(42, 3, "42-1-abc"));
         let found = find(dir.path(), &key, "app", None).unwrap();
         assert_eq!((found.index, found.group), (42, 3));
-        assert_eq!(found.snapshot_id, "42-1-abc");
+        assert_eq!(found.snapshot_id, "42-1-abc-k");
         assert_eq!(found.format(), FORMAT);
         assert_eq!(
             find(dir.path(), &key, "app", Some(&name)).unwrap().name,
@@ -672,6 +732,52 @@ mod tests {
     }
 
     #[test]
+    fn a_backup_of_an_app_keeps_every_row_but_its_run_keys() {
+        use crate::app::rows;
+        let key = [7; 32];
+        let name = file_name(9, 3, "9-1-abc");
+        let hidden = |tag, id: &[u8], v: &[u8]| calimero_log::hidden_state_row(&key, 3, tag, id, v);
+        let kept = vec![
+            (b"h".to_vec(), b"head".to_vec()),
+            hidden(rows::CBLOB, &[1; 32], b"{\"record\":1}"),
+            hidden(rows::CPIPE, b"run-1", b"{\"pipeline\":1}"),
+        ];
+        let mut all = kept.clone();
+        all.push(hidden(rows::CRUNKEY, b"run-1", b"THE-RUN-KEY"));
+        let dir = backed_up_rows(&key, "app", &name, &all);
+        let found = find(dir.path(), &key, "app", None).unwrap();
+        let mut seen = Vec::new();
+        calimero_log::read_snapshot_rows(&key, 3, &found.snapshot_id, &found.path, |r| {
+            seen.push(r);
+            Ok(())
+        })
+        .unwrap();
+        let tags: Vec<u8> = seen
+            .iter()
+            .filter_map(|r| match r {
+                calimero_log::PortableRow::Hidden { tag, .. } => Some(*tag),
+                calimero_log::PortableRow::Plain { .. } => None,
+            })
+            .collect();
+        assert!(!tags.contains(&rows::CRUNKEY), "a run key is in the backup");
+        assert_eq!(seen.len(), kept.len(), "{seen:?}");
+        assert!(tags.contains(&rows::CBLOB) && tags.contains(&rows::CPIPE));
+    }
+
+    #[test]
+    fn a_system_backup_is_copied_as_it_is() {
+        let key = [7; 32];
+        let name = file_name(4, 1, "4-1-abc");
+        let dir = tempfile::tempdir().unwrap();
+        let snap = dir.path().join("source.snap");
+        std::fs::write(&snap, b"frames").unwrap();
+        assert!(write(dir.path(), &key, &snap, &manifest(SYSTEM, &name)).unwrap());
+        let found = find(dir.path(), &key, SYSTEM, None).unwrap();
+        assert_eq!(found.snapshot_id, "4-1-abc");
+        assert_eq!(std::fs::read(&found.path).unwrap(), b"frames");
+    }
+
+    #[test]
     fn a_backup_without_a_manifest_is_format_0() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("app")).unwrap();
@@ -687,7 +793,7 @@ mod tests {
     fn a_newer_release_or_format_is_refused_clearly() {
         let key = [7; 32];
         let name = file_name(1, 2, "1-1-abc");
-        let dir = backed_up(&key, "app", &name, b"frames");
+        let dir = backed_up(&key, "app", &name);
         let found = find(dir.path(), &key, "app", None).unwrap();
         found.check_release("1.0.0").unwrap();
         found.check_release("1.2.0").unwrap();

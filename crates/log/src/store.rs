@@ -11,7 +11,7 @@
 //! | `state` | `group ‖ generation ‖ machine key` | the state machines |
 //! | `blobs` | `name` | content kept outside every log |
 //!
-//! Values are stored as they are (store format 2). The data directory is on a
+//! Values are stored as they are (store formats 2 and 3). The data directory is on a
 //! disk the TD encrypts itself: mero-tee's LUKS2 volume with `hmac-sha256`
 //! integrity, keyed by mero-kms under the signed release policy and opened
 //! inside the TD, which merod requires in production (`--kms-disk-evidence`).
@@ -271,6 +271,17 @@ impl SnapshotKeys {
             frames: Sealer::new(&derive(storage_key, "calimero.log.snapshot.v1")),
             rows: Sealer::new(storage_key),
         }
+    }
+
+    /// Seal a state row for a snapshot file; the writer of tests that make one.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn seal_row(
+        &self,
+        group: GroupId,
+        key: &[u8],
+        plain: &[u8],
+    ) -> eyre::Result<Vec<u8>> {
+        self.rows.seal(&aad(TAG_STATE, Some(group), key), plain)
     }
 
     pub(crate) fn open_row(
@@ -655,7 +666,7 @@ impl Db {
         value: &T,
     ) -> eyre::Result<()> {
         let key = meta_key(group, name);
-        let plain = serde_json::to_vec(value)?;
+        let plain = calimero_cbor::to_vec(value)?;
         // The node's own rows (its format, its rollback counter) stay sealed: they open
         // only under its key, which is how a store opened under another key is refused.
         let value = if group == NODE_ROWS {
@@ -698,7 +709,7 @@ impl Db {
         } else {
             stored
         };
-        Ok(Some(serde_json::from_slice(&plain)?))
+        Ok(Some(calimero_cbor::from_slice(&plain)?))
     }
 
     /// Store a blob (content kept outside every log, e.g. a WASM bundle).
@@ -765,7 +776,7 @@ impl Db {
             tx.raw_put(
                 Column::Log,
                 log_key(group, e.log_id.index),
-                serde_json::to_vec(e)?,
+                calimero_cbor::to_vec_in_order(e)?,
             );
         }
         self.synced_write(group, &tx)
@@ -778,7 +789,7 @@ impl Db {
             if k > end.as_slice() {
                 return Ok(false);
             }
-            out.push(serde_json::from_slice(v)?);
+            out.push(calimero_cbor::from_slice(v)?);
             Ok(true)
         })?;
         Ok(out)
@@ -798,7 +809,7 @@ impl Db {
                 return Ok(None);
             }
             let v = it.value().unwrap_or_default();
-            return Ok(Some(serde_json::from_slice(v)?));
+            return Ok(Some(calimero_cbor::from_slice(v)?));
         }
         it.status()?;
         Ok(None)
@@ -1081,8 +1092,12 @@ pub struct GroupState {
     overlay: Option<Arc<Overlay>>,
 }
 
-/// Rows written ahead of the log, by key: `None` deletes.
-pub type Overlay = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
+/// Rows written ahead of the log, by key: `None` deletes. A persistent map, so a copy that
+/// reads it, or one that adds an entry's rows, costs O(1) and shares the rest.
+pub type Overlay = imbl::OrdMap<Vec<u8>, Option<Vec<u8>>>;
+
+/// The rows one batch wrote, by key: `None` deletes.
+pub(crate) type Staged = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
 
 impl GroupState {
     pub(crate) fn new(db: Arc<Db>, group: GroupId, generation: u32) -> Self {
@@ -1173,7 +1188,7 @@ impl GroupState {
         };
         // The database's rows and the overlay's, merged in key order; the overlay's win.
         let mut ahead = overlay
-            .range::<[u8], _>((std::ops::Bound::Included(from), std::ops::Bound::Unbounded))
+            .range::<_, [u8]>((std::ops::Bound::Included(from), std::ops::Bound::Unbounded))
             .peekable();
         let mut stopped = false;
         self.db
@@ -1280,7 +1295,7 @@ impl<'a> StateTx<'a> {
     }
 
     /// The writes so far, and the state's digest as they leave it.
-    pub(crate) fn into_staged(self) -> (Overlay, crate::digest::StateDigest, bool) {
+    pub(crate) fn into_staged(self) -> (Staged, crate::digest::StateDigest, bool) {
         let failed = self.failed();
         (self.staged, self.base.plus(self.delta), failed)
     }

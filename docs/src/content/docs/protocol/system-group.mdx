@@ -332,6 +332,27 @@ write that allows the command, such as the request's own first write made
 through another node, may not have applied here yet. A replica that cannot
 catch up proposes the command and leaves the verdict to `apply`.
 
+An organization's commands apply on its tenant group, which judges them on its
+replica of root's records (the accounts and keys a command names). Before it
+judges, the node brings that replica up to date, and that sync is itself a log
+entry on the tenant group. So a command is refused before the sync
+(`system::refused_without_role`) when the organization's own records already
+show its actor has nothing to act on:
+
+- an organization command that needs a role there (metadata, member metadata,
+  creating or updating a team) from an actor who holds none;
+- an instance command (metadata, access, deletion) from an actor who holds no
+  role in the organization, does not own the instance, is named by no grant on
+  it or on the instance its guests are judged on, while the instance is not
+  open to anyone.
+
+That refusal does not depend on root's records, so it needs no sync. It too is
+judged again once the replica caught up with the tenant group's leader.
+Without it, each account's first refused write to an organization cost that
+organization's group an entry. The regression test is
+`refused_writes::a_refused_system_write_costs_no_log_entry`, which watches
+root's, the session groups' and the tenant group's logs.
+
 A refusal to an account that cannot see the subject answers as if the subject
 did not exist, as reads do: `404 NOT_FOUND` with `no such app`, `no such
 organization` or `no such team`, the same status, code and message an unknown

@@ -131,6 +131,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             approved,
             actor,
             consent,
+            ..
         } => {
             let proven = proofs.fresh(proofs.consent_of(actor, consent)?)?;
             release_stated(
@@ -156,13 +157,47 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             replace,
             actor,
             consent,
+            at_sign_in: None,
+            ..
         } => authorize_outbound(proofs, scope, package, selection, *replace, actor, consent),
+        SystemCmd::SetOutboundApproval {
+            scope: ReleaseScope::Org { org },
+            package,
+            selection,
+            replace,
+            actor,
+            consent,
+            at_sign_in: Some(at),
+            ..
+        } => {
+            let stated = |follow_up: &crate::types::SignInFollowUp| match follow_up {
+                crate::types::SignInFollowUp::ApproveOutbound {
+                    org: o,
+                    package: p,
+                    prefixes,
+                    replace: r,
+                    ..
+                } => {
+                    o == org
+                        && p == package
+                        && r == replace
+                        && *selection
+                            == calimero_primitives::outbound::OutboundSelection::Prefixes(
+                                prefixes.clone(),
+                            )
+                }
+            };
+            authorize_at_sign_in(proofs, actor, consent, *at, &stated)
+        }
+        // The operator signs its own approvals; a sign-in is an account's.
+        SystemCmd::SetOutboundApproval { .. } => Err(CONSENT_FOR_ANOTHER_CHANGE),
         SystemCmd::SetEgress {
             org,
             app,
             egress,
             actor,
             consent,
+            ..
         } => {
             let (statement, used) = proofs.fresh(proofs.consent_of(actor, consent)?)?;
             proofs.states(&statement, &format!("org:{org}"), "__set_egress", &|args| {
@@ -234,6 +269,29 @@ fn authorize_outbound(
     Ok(Some(used))
 }
 
+/// A command a sign-in's passkey approved with it: the actor's consent, by a verified user,
+/// over `session / __sign_in` whose `then[at]` is what `stated` accepts. Marked used apart
+/// from the sign-in's own mark, so the session and each follow-up apply once each.
+fn authorize_at_sign_in(
+    proofs: &Proofs<'_>,
+    actor: &str,
+    consent: &Value,
+    at: usize,
+    stated: &dyn Fn(&crate::types::SignInFollowUp) -> bool,
+) -> Result<Option<String>, Rejection> {
+    let (statement, signed_in) = proofs.consent_of(actor, consent)?;
+    let mark = format!("sign-in-then\0{signed_in}\0{at}");
+    let used = hex::encode(calimero_identity::sha256(mark.as_bytes()));
+    let (statement, used) = proofs.fresh((statement, used))?;
+    proofs.states(&statement, "session", "__sign_in", &|args| {
+        args["then"]
+            .get(at)
+            .and_then(|f| serde_json::from_value(f.clone()).ok())
+            .is_some_and(|f| stated(&f))
+    })?;
+    Ok(Some(used))
+}
+
 /// Apply a command of this area by its own rules, its proof already
 /// judged ([`SystemMachine::run_authorized`]).
 pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Rejection> {
@@ -250,23 +308,40 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             version,
             approved,
             actor,
+            standing,
             ..
-        } => set_release_approval(state, &scope, version, approved, &actor),
+        } => set_release_approval(
+            state,
+            &scope,
+            version,
+            approved,
+            (&actor, standing.as_deref()),
+        ),
         SystemCmd::SetOutboundApproval {
             scope,
             package,
             selection,
             replace,
             actor,
+            standings,
+            reads_version,
             ..
-        } => set_outbound_approval(state, &scope, &package, &selection, replace, &actor),
+        } => set_outbound_approval(
+            state,
+            &scope,
+            (&package, reads_version.as_deref()),
+            &selection,
+            replace,
+            (&actor, &SystemState::judged_orgs(standings)),
+        ),
         SystemCmd::SetEgress {
             org,
             app,
             egress,
             actor,
+            standing,
             ..
-        } => set_egress(state, org, app, egress, &actor),
+        } => set_egress(state, org, app, egress, (&actor, standing.as_deref())),
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached approvals::apply"),
@@ -342,7 +417,7 @@ fn set_release_approval(
     scope: &ReleaseScope,
     version: String,
     approved: bool,
-    actor: &str,
+    (actor, standing): (&str, Option<&Org>),
 ) -> Result<Value, Rejection> {
     if state.governance().releases == Authority::Operator {
         return Err(RELEASES_BY_OPERATOR);
@@ -350,7 +425,7 @@ fn set_release_approval(
     let releases = match scope {
         ReleaseScope::Cluster => return Err(OPERATOR_USES_ITS_OWN),
         ReleaseScope::Org { org } => {
-            if !state.approves_releases(org, actor) {
+            if !state.approves_releases_at(state.org_judged(org, standing), actor) {
                 return Err(NEEDS_APPROVE_RELEASES);
             }
             let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
@@ -369,10 +444,10 @@ fn set_release_approval(
 fn set_outbound_approval(
     state: &mut SystemState,
     scope: &ReleaseScope,
-    package: &str,
+    (package, reads_version): (&str, Option<&str>),
     selection: &calimero_primitives::outbound::OutboundSelection,
     replace: bool,
-    actor: &str,
+    (actor, judged): (&str, &BTreeMap<OrgId, Org>),
 ) -> Result<Value, Rejection> {
     let record = state.packages.get(package).ok_or(NO_SUCH_PACKAGE)?;
     let signer = record.signer_id.clone();
@@ -380,8 +455,14 @@ fn set_outbound_approval(
     // the newest of all); entries logged below private releases apply as they did.
     let gated = state.cluster_brings(cluster_version::Feature::PrivateReleases)
         && *scope != ReleaseScope::Cluster;
-    let newest =
-        record.latest_where(|version| !gated || state.reads_release(package, version, actor));
+    // The release the actor reads comes with the entry,
+    // as root's mirror of every organization found it.
+    let newest = match reads_version {
+        Some(version) if gated => record.versions.get(version),
+        _ => record.latest_where(|version| {
+            !gated || state.reads_release_with(package, version, actor, judged)
+        }),
+    };
     if gated && newest.is_none() {
         return Err(NO_SUCH_PACKAGE);
     }
@@ -396,7 +477,7 @@ fn set_outbound_approval(
             OUTBOUND_BY_OWNERS
         });
     }
-    let approvals = outbound_approvals_of(state, scope, actor)?;
+    let approvals = outbound_approvals_of(state, scope, (actor, judged))?;
     let existing = approvals
         .get(&signer)
         .map(|approval| calimero_outbound::Approval {
@@ -420,7 +501,7 @@ fn set_outbound_approval(
 fn outbound_approvals_of<'s>(
     state: &'s mut SystemState,
     scope: &ReleaseScope,
-    actor: &str,
+    (actor, judged): (&str, &BTreeMap<OrgId, Org>),
 ) -> Result<&'s mut BTreeMap<String, crate::types::OutboundApproval>, Rejection> {
     match scope {
         ReleaseScope::Cluster => Ok(&mut state.operator_outbound),
@@ -428,7 +509,7 @@ fn outbound_approvals_of<'s>(
             Err(EGRESS_OFF)
         }
         ReleaseScope::Org { org } => {
-            if !state.manages_apps(org, actor, None) {
+            if !state.manages_apps(state.org_judged(org, judged.get(org)), actor, None) {
                 return Err(NEEDS_MANAGE_APPLICATION);
             }
             let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
@@ -444,9 +525,9 @@ fn set_egress(
     org: OrgId,
     app: Option<AppId>,
     egress: bool,
-    actor: &str,
+    (actor, standing): (&str, Option<&Org>),
 ) -> Result<Value, Rejection> {
-    if !state.is_org_admin(&org, actor) {
+    if !state.is_org_admin(state.org_judged(&org, standing), actor) {
         return Err(ONLY_ADMINS_SWITCH_EGRESS);
     }
     match &app {

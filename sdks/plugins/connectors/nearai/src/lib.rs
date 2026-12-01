@@ -1,7 +1,7 @@
 //! One exchange with NEAR AI Cloud's chat completions (OpenAI-compatible) from an app's
 //! [action](https://calimero-network.github.io/core/protocol/execution/#actions-component-apps):
 //! [`chat`] posts a [`Prompt`] to [`ENDPOINT`] and parses the reply into an [`Answer`] or an
-//! [`Error`].
+//! [`Error`]; [`chat_streamed`] asks for the reply streamed and reads it into the same.
 //!
 //! The request carries no key: the app's manifest binds `NEAR_AI_API_KEY` to this endpoint
 //! and the node attaches it (README). What an app keeps, who may ask and how much stay the
@@ -17,6 +17,10 @@ use sha2::{Digest, Sha256};
 
 /// NEAR AI Cloud's chat completions: the URL an app's manifest declares in `outbound`.
 pub const ENDPOINT: &str = "https://cloud-api.near.ai/v1/chat/completions";
+/// The header that has the node read the answer as server-sent events, and its value.
+const STREAM_HEADER: (&str, &str) = ("calimero-stream", "sse");
+/// The event that ends a completion's stream.
+const DONE: &str = "[DONE]";
 
 /// One chat message, as OpenAI-compatible APIs take it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, AbiType)]
@@ -201,6 +205,22 @@ pub fn chat(ctx: &mut ActionCtx, request: &Prompt) -> Result<Answer, Error> {
     answer(response.status, &response.body)
 }
 
+/// [`chat`], with the answer streamed: the node reads it as server-sent events, redacting
+/// the key from the text across events, and this reads them into the same [`Answer`].
+///
+/// # Errors
+///
+/// As [`chat`], or [`Error::Unusable`] for a stream cut short.
+pub fn chat_streamed(ctx: &mut ActionCtx, request: &Prompt) -> Result<Answer, Error> {
+    let http = http_request(request, &retry_scope(ctx));
+    let response = ctx
+        .fetch(&streamed_request(http))
+        .map_err(|e| Error::NotSent {
+            reason: fetch_reason(e),
+        })?;
+    streamed_answer(response.status, &response.body)
+}
+
 /// The SDK's `Fetch` error carries its reason as `message`.
 fn fetch_reason(e: AppError) -> String {
     match e.fields.get("message").and_then(Value::as_str) {
@@ -229,6 +249,16 @@ fn http_request(prompt: &Prompt, scope: &str) -> Request {
     Request::post(ENDPOINT, body)
         .header("content-type", "application/json")
         .header("idempotency-key", &retry_key)
+}
+
+/// `request` asking for its answer streamed, with its usage last.
+fn streamed_request(mut request: Request) -> Request {
+    // SAFETY: `http_request` wrote a JSON object.
+    let mut body: Value = serde_json::from_slice(&request.body).expect("a JSON body");
+    body["stream"] = json!(true);
+    body["stream_options"] = json!({ "include_usage": true });
+    request.body = body.to_string().into_bytes();
+    request.header(STREAM_HEADER.0, STREAM_HEADER.1)
 }
 
 /// The part of NEAR AI's response kept; serde skips the rest.
@@ -280,11 +310,26 @@ fn answer(status: u16, body: &[u8]) -> Result<Answer, Error> {
             reason: "NEAR AI's answer has no choices".into(),
         });
     };
+    assistant_answer(
+        choice.message.content,
+        choice.message.tool_calls,
+        choice.finish_reason,
+        response.usage,
+    )
+}
+
+/// The model's message as an [`Answer`], or why it has none to use.
+fn assistant_answer(
+    content: Option<String>,
+    tool_calls: Option<Vec<ToolCall>>,
+    finish_reason: String,
+    usage: Usage,
+) -> Result<Answer, Error> {
     // A reasoning model's content may be only the blank lines after its reasoning.
-    let content = choice.message.content.filter(|c| !c.trim().is_empty());
-    let tool_calls = choice.message.tool_calls.filter(|c| !c.is_empty());
+    let content = content.filter(|c| !c.trim().is_empty());
+    let tool_calls = tool_calls.filter(|c| !c.is_empty());
     if content.is_none() && tool_calls.is_none() {
-        let reason = match choice.finish_reason.as_str() {
+        let reason = match finish_reason.as_str() {
             "length" => "the model ran out of tokens before answering".into(),
             other => format!("the model answered nothing (finish_reason: {other})"),
         };
@@ -295,8 +340,134 @@ fn answer(status: u16, body: &[u8]) -> Result<Answer, Error> {
             content,
             tool_calls,
         },
-        finish_reason: choice.finish_reason,
-        usage: response.usage,
+        finish_reason,
+        usage,
+    })
+}
+
+/// One `chat.completion.chunk` of a stream; serde skips the rest.
+#[derive(Deserialize)]
+struct Chunk {
+    #[serde(default)]
+    choices: Vec<ChunkChoice>,
+    usage: Option<Usage>,
+    error: Option<StreamError>,
+}
+
+#[derive(Deserialize)]
+struct ChunkChoice {
+    #[serde(default)]
+    index: u32,
+    #[serde(default)]
+    delta: Delta,
+    finish_reason: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct Delta {
+    content: Option<String>,
+    tool_calls: Option<Vec<ToolCallDelta>>,
+}
+
+#[derive(Deserialize)]
+struct ToolCallDelta {
+    index: u32,
+    id: Option<String>,
+    function: Option<FunctionDelta>,
+}
+
+#[derive(Deserialize)]
+struct FunctionDelta {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+/// An error NEAR AI sends after the stream began, in place of a chunk.
+#[derive(Deserialize)]
+struct StreamError {
+    message: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+/// A streamed reply, as the node answers it: each event's data, read into the [`Answer`] a
+/// whole reply would be. A status other than 2xx carries an error as a whole reply does.
+fn streamed_answer(status: u16, body: &[u8]) -> Result<Answer, Error> {
+    if !(200..300).contains(&status) {
+        return answer(status, body);
+    }
+    let unusable = |reason: &str| Error::Unusable {
+        reason: format!("NEAR AI's stream {reason}"),
+    };
+    let text = std::str::from_utf8(body).map_err(|_| unusable("is not UTF-8"))?;
+    let mut content = String::new();
+    let mut tool_calls: BTreeMap<u32, ToolCall> = BTreeMap::new();
+    let (mut finish_reason, mut usage) = (None, None);
+    for data in event_data(text) {
+        if data == DONE {
+            return assistant_answer(
+                Some(content),
+                Some(tool_calls.into_values().collect()),
+                finish_reason.ok_or_else(|| unusable("has no finish_reason"))?,
+                usage.ok_or_else(|| unusable("has no usage"))?,
+            );
+        }
+        let chunk: Chunk = serde_json::from_str(&data)
+            .map_err(|e| unusable(&format!("has an event that is not a chunk: {e}")))?;
+        if let Some(error) = chunk.error {
+            let status = match error.kind.as_deref() {
+                Some("rate_limit_exceeded") => 429,
+                Some("invalid_request_error") => 400,
+                _ => 502,
+            };
+            return Err(Error::Status {
+                status,
+                message: error.message,
+            });
+        }
+        usage = chunk.usage.or(usage);
+        // One answer is asked for: the first choice, as a whole reply is read.
+        let Some(choice) = chunk.choices.into_iter().find(|c| c.index == 0) else {
+            continue;
+        };
+        finish_reason = choice.finish_reason.or(finish_reason);
+        content.push_str(&choice.delta.content.unwrap_or_default());
+        for call in choice.delta.tool_calls.unwrap_or_default() {
+            let into = tool_calls.entry(call.index).or_insert_with(|| ToolCall {
+                id: String::new(),
+                kind: Function::Function,
+                function: FunctionCall {
+                    name: String::new(),
+                    arguments: String::new(),
+                },
+            });
+            if into.id.is_empty() {
+                into.id = call.id.unwrap_or_default();
+            }
+            let function = call.function.unwrap_or(FunctionDelta {
+                name: None,
+                arguments: None,
+            });
+            into.function
+                .name
+                .push_str(&function.name.unwrap_or_default());
+            into.function
+                .arguments
+                .push_str(&function.arguments.unwrap_or_default());
+        }
+    }
+    Err(unusable(&format!("ended before {DONE}")))
+}
+
+/// Each event's data in an event stream as the node writes one: `data: ` lines, the event
+/// ended by a blank line.
+fn event_data(stream: &str) -> impl Iterator<Item = String> + '_ {
+    stream.split("\n\n").filter_map(|event| {
+        let lines: Vec<&str> = event
+            .lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
     })
 }
 

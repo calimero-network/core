@@ -109,6 +109,15 @@ const POOL_COMPONENT_INSTANCES: u32 = 256;
 const POOL_CORE_INSTANCES_PER_INSTANCE: u32 = MAX_INSTANCES as u32;
 const POOL_MEMORIES_PER_INSTANCE: u32 = MAX_MEMORIES as u32;
 const POOL_TABLES_PER_INSTANCE: u32 = MAX_TABLES as u32;
+/// Linear memory a pool slot keeps resident when it is reset for its next instance: the pages
+/// a run dirtied up to this size are written back to their initial contents in place
+/// (found with `PAGEMAP_SCAN`) instead of being dropped and faulted in again. Bounds the
+/// resident memory the pool holds to this much per warm slot (wasmtime keeps up to 100).
+const POOL_KEEP_RESIDENT_BYTES: usize = 1 << 20;
+/// The same for a slot's tables.
+const POOL_TABLE_KEEP_RESIDENT_BYTES: usize = 64 << 10;
+/// Slot decommits wasmtime batches into one system call.
+const POOL_DECOMMIT_BATCH: usize = 16;
 
 /// Proposals refused at compile time. Several are compiled out with the crate
 /// features anyway; naming them keeps the set explicit if a feature is turned back on.
@@ -158,7 +167,25 @@ pub struct WasmtimeEngine {
     ticker_stop: Arc<AtomicBool>,
     /// How many components this engine compiled (a cache hit is not one).
     compiles: AtomicU64,
+    /// Told each run's time by phase, once set ([`WasmtimeEngine::observe_phases`]).
+    phases: std::sync::OnceLock<PhaseObserver>,
 }
+
+/// A part of one run's time, as [`WasmtimeEngine::observe_phases`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunPhase {
+    /// The store and its host state, the memory limiter, the epoch deadline and the fuel.
+    Store,
+    /// The component's instance, from its pre-linked form.
+    Instantiate,
+    /// The guest's export: its own work and its host calls.
+    Call,
+    /// The host core's `finish` (the diff, the events, the answer) and the store's drop.
+    Finish,
+}
+
+/// What [`WasmtimeEngine::observe_phases`] calls with each phase of each run.
+pub type PhaseObserver = Arc<dyn Fn(RunPhase, Duration) + Send + Sync>;
 
 impl WasmtimeEngine {
     /// One engine for every app, caching compiled components under `cache_dir`, with a
@@ -242,6 +269,18 @@ impl WasmtimeEngine {
             .total_tables(instances.saturating_mul(POOL_TABLES_PER_INSTANCE))
             .max_memory_size(MAX_MEMORY_BYTES)
             .table_elements(MAX_TABLE_ELEMENTS);
+        // A slot is reset for its next instance by scanning which pages the run dirtied
+        // (`PAGEMAP_SCAN`, Linux 6.7+; `Auto` falls back to `madvise` elsewhere) and
+        // writing back the first `POOL_KEEP_RESIDENT_BYTES` of them in place rather than
+        // dropping them, with decommits batched and the tables kept resident too.
+        // `benches/guest_memory.rs` (`noop`, the fixed cost of a call): 20.9-22.2 µs
+        // before, 9.3-11.3 µs after; keeping memory resident without the scan was slower
+        // (51 µs), and a compute-bound call is unchanged.
+        let _ = pool
+            .pagemap_scan(wasmtime::Enabled::Auto)
+            .linear_memory_keep_resident(POOL_KEEP_RESIDENT_BYTES)
+            .table_keep_resident(POOL_TABLE_KEEP_RESIDENT_BYTES)
+            .decommit_batch_size(POOL_DECOMMIT_BATCH);
         let mut config = Self::config();
         let _ = config
             .memory_reservation(reservation)
@@ -312,6 +351,7 @@ impl WasmtimeEngine {
             memory_reservation,
             ticker_stop,
             compiles: AtomicU64::new(0),
+            phases: std::sync::OnceLock::new(),
         })
     }
 }
@@ -413,6 +453,53 @@ impl WasmtimeEngine {
         self.compiles.load(Ordering::Relaxed)
     }
 
+    /// Have `observer` told how long each [`RunPhase`] of every run took (the node's
+    /// `calimero_wasm_run_phase_seconds`). Set once; a second observer is ignored.
+    pub fn observe_phases(&self, observer: PhaseObserver) {
+        let _first = self.phases.set(observer);
+    }
+
+    /// Tell the observer, if any, that `phase` took from `from` to `to`.
+    fn observe(&self, phase: RunPhase, from: Instant, to: Instant) {
+        if let Some(observe) = self.phases.get() {
+            observe(phase, to.saturating_duration_since(from));
+        }
+    }
+
+    /// Instantiates `app` in a fresh store, as a run does, and drops it without calling it:
+    /// how long `instantiate` took and the fuel the component's start code spent (zero when
+    /// instantiating runs no guest code). Splits the `instantiate` phase for
+    /// `benches/run_phases.rs`.
+    #[cfg(feature = "testing")]
+    pub fn instantiate_only(&self, app: &Prepared, host: HostCore) -> (Duration, u64) {
+        const FUEL: u64 = u64::MAX / 2;
+        let budget = Budget::call();
+        let log: SharedLog = Arc::default();
+        let mut store = Store::new(
+            &self.engine,
+            StoreData::new(host, &budget, &log, self.max_memory_bytes),
+        );
+        store.limiter(|d| &mut d.limits);
+        store.set_epoch_deadline(u64::MAX);
+        store.set_fuel(FUEL).expect("fuel is on");
+        let started = Instant::now();
+        let instantiated = match self.world {
+            World::App => (*app.inner)
+                .downcast_ref::<AppPre<StoreData>>()
+                .expect("prepared by this engine")
+                .instantiate(&mut store)
+                .map(drop),
+            World::Compute => (*app.inner)
+                .downcast_ref::<ComputePre<StoreData>>()
+                .expect("prepared by this engine")
+                .instantiate(&mut store)
+                .map(drop),
+        };
+        let took = started.elapsed();
+        instantiated.expect("instantiate");
+        (took, FUEL - store.get_fuel().expect("fuel is on"))
+    }
+
     /// Like [`Engine::invoke`], but the run also ends, detail [`CANCELLED`], at the next
     /// epoch tick after `cancel` is set from another thread.
     pub fn invoke_cancellable(
@@ -451,6 +538,7 @@ impl WasmtimeEngine {
             .map_or_else(|| inv.args.clone(), timer_args);
         let (kind, method) = (inv.kind.into(), inv.method.clone());
 
+        let began = Instant::now();
         let log: SharedLog = Arc::default();
         let mut store = Store::new(
             &self.engine,
@@ -480,6 +568,7 @@ impl WasmtimeEngine {
             }
         }
         let started = Instant::now();
+        let mut instantiated = None;
         let mut phase = Phase::Instantiate;
         let ran = store.set_fuel(budget.fuel).and_then(|()| {
             // A host panic unwinds out of the wasm frames to here. Asserting unwind
@@ -490,17 +579,28 @@ impl WasmtimeEngine {
             catch_unwind(AssertUnwindSafe(|| match pre {
                 Pre::App(pre) => {
                     let instance = pre.instantiate(&mut store)?;
+                    instantiated = Some(Instant::now());
                     phase = Phase::Call;
                     instance.call_handle(&mut store, kind, &method, &args)
                 }
                 Pre::Compute(pre) => {
                     let instance = pre.instantiate(&mut store)?;
+                    instantiated = Some(Instant::now());
                     phase = Phase::Call;
                     instance.call_run(&mut store, &method, &args)
                 }
             }))
             .unwrap_or_else(|_| Err(wasmtime::Error::new(HostPanic)))
         });
+        let called = Instant::now();
+        self.observe(RunPhase::Store, began, started);
+        match instantiated {
+            Some(at) => {
+                self.observe(RunPhase::Instantiate, started, at);
+                self.observe(RunPhase::Call, at, called);
+            }
+            None => self.observe(RunPhase::Instantiate, started, called),
+        }
         // Every wrapped host call paid as it ran; what is still owed (a resource's drop, which
         // is not wrapped) is paid now: a run that cannot pay it ran out of fuel.
         let owed = store.data_mut().host.take_host_fuel();
@@ -539,7 +639,9 @@ impl WasmtimeEngine {
                 (Status::Trap { kind, detail }, Vec::new())
             }
         };
-        data.host.finish(status, result, usage)
+        let outcome = data.host.finish(status, result, usage);
+        self.observe(RunPhase::Finish, called, Instant::now());
+        outcome
     }
 }
 

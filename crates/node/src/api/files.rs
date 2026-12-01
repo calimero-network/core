@@ -6,6 +6,16 @@
 )]
 use super::*;
 use crate::system::cluster_version::Feature::MeteredBlobs;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const REACH_TTL: Duration = Duration::from_secs(60); // a key's reach of a file, held across an export's segments
+const MAX_REACHED: usize = 4096; // reaches held at once; the table starts over past it
+
+/// The files a pipeline key reached lately, by app, key and file.
+type Reached = HashMap<(String, String, [u8; 32]), Instant>;
+static REACHED: Mutex<Option<Reached>> = Mutex::new(None);
 
 fn blob_json(id: &[u8; 32], size: u64) -> BlobView {
     BlobView {
@@ -122,6 +132,7 @@ async fn blob_upload(
     if p.caller.account().is_none() {
         return Err(ApiError::unauthenticated("sign in to upload"));
     }
+    refuse_pipeline_key(&p)?;
     let size = body.len() as u64;
     if app.executor == crate::types::Executor::Component {
         refuse_full_app(&node, &app, size).await?;
@@ -146,6 +157,7 @@ async fn blob_upload(
             .call(&CallRequest {
                 // The gate's round covers the leader's checks (`Node::sys_fresh_from`).
                 sys_index: p.sys_index,
+                site: p.site(),
                 ..CallRequest::host(
                     app_id.clone(),
                     "__blob",
@@ -183,7 +195,11 @@ async fn refuse_full_app(
 ) -> Result<(), ApiError> {
     use crate::component::blobs::{MAX_APP_BLOB_BYTES, MAX_COMPONENT_BLOBS};
     let stats = node.storage_stats(app).await?;
-    if stats.blobs.len() + stats.files.len() >= MAX_COMPONENT_BLOBS {
+    if stats.blobs.len()
+        + stats.files.len()
+        + usize::try_from(stats.hidden_files).unwrap_or(usize::MAX)
+        >= MAX_COMPONENT_BLOBS
+    {
         return Err(ApiError::new(
             429,
             "QUOTA_EXCEEDED",
@@ -255,7 +271,8 @@ async fn blob_download(
                 .ok_or_else(|| ApiError::not_found("no such blob in this app"))?,
         ),
         None => {
-            let _p = gate(&node, &headers, &app, "__blob", false).await?;
+            let p = gate(&node, &headers, &app, "__blob", false).await?;
+            reach_file(&node, &app, &p, &raw).await?;
             None
         }
     };
@@ -297,9 +314,11 @@ async fn blob_list(
 ) -> ApiResult<Json<BlobList>> {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let _p = gate(&node, &headers, &app, "__blob", false).await?;
+    let p = gate(&node, &headers, &app, "__blob", false).await?;
+    let held = key_files(&node, &app, &p).await?;
     let stats = node.storage_stats_strong(&app).await?;
     let blobs = (stats.blobs.iter())
+        .filter(|(id, _)| held.as_ref().is_none_or(|h| h.contains(id)))
         .map(|(id, size)| blob_json(id, *size))
         .collect();
     Ok(Json(BlobList { blobs }))
@@ -313,8 +332,9 @@ async fn blob_info(
 ) -> ApiResult<Json<BlobView>> {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let _p = gate(&node, &headers, &app, "__blob", false).await?;
+    let p = gate(&node, &headers, &app, "__blob", false).await?;
     let raw = parse_blob_id(&id)?;
+    reach_file(&node, &app, &p, &raw).await?;
     let stats = node.storage_stats_strong(&app).await?;
     if stats.files.iter().any(|(f, ..)| *f == raw) {
         return Err(ApiError::new(
@@ -332,14 +352,25 @@ async fn blob_info(
     Ok(Json(blob_json(&raw, size)))
 }
 
-/// The app and signed-in account of a files route: a component app, and an account that may
-/// handle its files (its owner or an organization member).
+/// The app and uploader name of a files route ([`Principal::uploader`]): a component app, and an
+/// account that may handle its files (its owner or an organization member).
 pub(super) async fn files_gate(
     node: &Node,
     headers: &HeaderMap,
     app_id: &str,
     write: bool,
 ) -> Result<(crate::types::AppRecord, String), ApiError> {
+    let (app, uploader, _p) = files_gate_p(node, headers, app_id, write).await?;
+    Ok((app, uploader))
+}
+
+/// [`files_gate`], and the caller too, for a route that reads files.
+pub(super) async fn files_gate_p(
+    node: &Node,
+    headers: &HeaderMap,
+    app_id: &str,
+    write: bool,
+) -> Result<(crate::types::AppRecord, String, Principal), ApiError> {
     let app_id = node.canonical_app_id(app_id);
     let app = node.app(&app_id).await?;
     let p = gate(node, headers, &app, "__blob", write).await?;
@@ -358,7 +389,107 @@ pub(super) async fn files_gate(
             "only the app's owner and its organization's members use its files",
         ));
     }
-    Ok((app, account))
+    let uploader = p.uploader().unwrap_or(account);
+    Ok((app, uploader, p))
+}
+
+/// The files a pipeline key reaches: those its pipelines' runs took in or made, which holds a
+/// file it uploaded once a run takes it in. `None`: the caller is not held to a pipeline's files.
+pub(super) async fn key_files(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    p: &Principal,
+) -> Result<Option<HashSet<[u8; 32]>>, ApiError> {
+    let Some(names) = p.api_key.as_ref().and_then(|k| k.pipelines.clone()) else {
+        return Ok(None);
+    };
+    #[cfg(feature = "testing")]
+    crate::testing::count_key_scan();
+    let answer = node
+        .view(&crate::node::ViewRequest {
+            app_id: app.app_id.clone(),
+            method: crate::node::PIPELINE_VIEW.to_owned(),
+            args: json!({ "pipelines": names, "fileIds": true }),
+            caller: p.caller.clone(),
+            strong: true,
+            min_index: 0,
+            via: None,
+            action: None,
+        })
+        .await?;
+    // `pipelineKeyScope` is active, so every leader answers the ask; a missing list reaches none.
+    let ids = answer.result["files"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    Ok(Some(
+        ids.iter()
+            .filter_map(|id| parse_blob_id(id.as_str()?).ok())
+            .collect(),
+    ))
+}
+
+/// `404` for a file a pipeline key does not reach.
+pub(super) async fn reach_file(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    p: &Principal,
+    raw: &[u8; 32],
+) -> Result<(), ApiError> {
+    match key_files(node, app, p).await? {
+        Some(held) if !held.contains(raw) => Err(ApiError::not_found("no such file in this app")),
+        Some(_) => {
+            note_reach(app, p, raw);
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
+/// [`reach_file`] for a segment: a file the key reached within [`REACH_TTL`], by its export,
+/// is not looked up again for each of its segments.
+pub(super) async fn reach_segment(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    p: &Principal,
+    raw: &[u8; 32],
+) -> Result<(), ApiError> {
+    if let Some(k) = p.api_key.as_ref().filter(|k| k.pipelines.is_some()) {
+        let mut reached = REACHED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = reached
+            .get_or_insert_default()
+            .get(&(app.app_id.clone(), k.key_id.clone(), *raw));
+        if at.is_some_and(|at| at.elapsed() < REACH_TTL) {
+            return Ok(());
+        }
+    }
+    reach_file(node, app, p, raw).await
+}
+
+/// Records that the pipeline key of `p` reached file `raw` of `app` just now.
+fn note_reach(app: &crate::types::AppRecord, p: &Principal, raw: &[u8; 32]) {
+    let Some(k) = p.api_key.as_ref().filter(|k| k.pipelines.is_some()) else {
+        return;
+    };
+    let mut reached = REACHED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let table = reached.get_or_insert_default();
+    if table.len() >= MAX_REACHED {
+        table.clear();
+    }
+    let _prev = table.insert((app.app_id.clone(), k.key_id.clone(), *raw), Instant::now());
+}
+
+/// `403` for a pipeline key: it deletes and revokes nothing, and uploads no plain blob.
+pub(super) fn refuse_pipeline_key(p: &Principal) -> Result<(), ApiError> {
+    if p.pipeline_key() {
+        return Err(ApiError::forbidden(
+            "a pipeline key does not delete or revoke files",
+        ));
+    }
+    Ok(())
 }
 
 /// A file a node committed, as the routes answer it.
@@ -390,9 +521,11 @@ async fn files_list(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<FileList>> {
-    let (app, _account) = files_gate(&node, &headers, &app_id, false).await?;
+    let (app, _account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
+    let held = key_files(&node, &app, &p).await?;
     let stats = node.storage_stats_strong(&app).await?;
     let files = (stats.files.iter())
+        .filter(|(id, ..)| held.as_ref().is_none_or(|h| h.contains(id)))
         .map(|(id, size, h)| file_json(id, *size, h))
         .collect();
     Ok(Json(FileList { files }))
@@ -404,8 +537,9 @@ async fn file_info(
     headers: HeaderMap,
     Path((app_id, id)): Path<(String, String)>,
 ) -> ApiResult<Json<FileView>> {
-    let (app, _account) = files_gate(&node, &headers, &app_id, false).await?;
+    let (app, _account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
     let raw = parse_blob_id(&id)?;
+    reach_file(&node, &app, &p, &raw).await?;
     let stats = node.storage_stats_strong(&app).await?;
     let (_, size, sha256) = (stats.files.iter().find(|(f, ..)| *f == raw))
         .ok_or_else(|| ApiError::not_found("no such file in this app"))?;
@@ -496,6 +630,7 @@ async fn blob_delete(
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "__blob", true).await?;
+    refuse_pipeline_key(&p)?;
     if !manages_app(&node, &app, p.caller.account()) {
         return Err(ApiError::forbidden(
             "only the app's owner or an org admin deletes its blobs",
@@ -510,6 +645,7 @@ async fn blob_delete(
         .call(&CallRequest {
             // The gate's round covers the leader's checks (`Node::sys_fresh_from`).
             sys_index: p.sys_index,
+            site: p.site(),
             ..CallRequest::host(
                 app_id,
                 "__blob_forget",
@@ -532,6 +668,7 @@ async fn blob_revoke(
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "__blob", true).await?;
+    refuse_pipeline_key(&p)?;
     if !manages_app(&node, &app, p.caller.account()) {
         return Err(ApiError::forbidden(
             "only the app's owner or an org admin revokes grants",
@@ -541,6 +678,7 @@ async fn blob_revoke(
     let a = node
         .call(&CallRequest {
             sys_index: p.sys_index,
+            site: p.site(),
             ..CallRequest::host(
                 app_id,
                 "__blob_revoke",
@@ -582,4 +720,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/apps/{app}/files/{id}", get(file_info))
         .route("/apps/{app}/files/{id}/export", post(exports::export))
         .route("/apps/{app}/files/{id}/segments/{k}", get(exports::segment))
+        .route(
+            "/apps/{app}/pipeline-runs/{run}/export",
+            post(exports::export_run),
+        )
 }

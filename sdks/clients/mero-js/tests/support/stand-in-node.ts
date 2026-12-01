@@ -29,6 +29,8 @@ export interface Reply {
   /** Raw bytes in place of `json`, served as `contentType`. */
   bytes?: Uint8Array;
   contentType?: string;
+  /** Headers sealed with the answer, beside its `content-type`. */
+  headers?: Array<[string, string]>;
 }
 
 export class StandInNode {
@@ -161,7 +163,7 @@ export class StandInNode {
     };
     res.setHeader('content-type', SEALED_CONTENT_TYPE);
     const contentType = reply.events ? 'text/event-stream' : (reply.contentType ?? 'application/json');
-    res.write(await frame(0, utf8.encode(JSON.stringify({ status: reply.status, headers: [['content-type', contentType]] }))));
+    res.write(await frame(0, utf8.encode(JSON.stringify({ status: reply.status, headers: [['content-type', contentType], ...(reply.headers ?? [])] }))));
     if (reply.events) {
       this.openStreams += 1;
       res.on('close', () => {

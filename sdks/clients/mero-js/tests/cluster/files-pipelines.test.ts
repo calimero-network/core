@@ -113,9 +113,10 @@ describe.skipIf(!REQUIRE_COMPUTE && (!COMPUTE_WASM || !COMPUTE_DIR))('a signed c
     }
     expect(view.state).toBe('succeeded');
 
-    const each = await Promise.all(view.steps.each.outputs.map((o) => alice.exportFile(app, o.id)));
-    expect(Buffer.compare(each[0], Buffer.concat([files[0], files[1]]))).toBe(0);
-    expect(Buffer.compare(each[1], files[2])).toBe(0);
+    // The pipeline's `outputs` names `all` alone: the item outputs stay in the run.
+    for (const o of view.steps.each.outputs) {
+      await expect(alice.exportFile(app, o.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    }
     const all = await alice.exportFile(app, view.steps.all.outputs[0].id);
     expect(all.length).toBe(SIZES.reduce((a, b) => a + b));
 

@@ -62,7 +62,7 @@ pub(super) fn taken(why: &str) -> ApiError {
 /// Refuse unless `account` manages `package`, on fresh state: `404` for a
 /// package it does not see (as if not installed), `403` for one it sees.
 async fn managed(node: &Node, account: &str, package: &str) -> Result<(), ApiError> {
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| {
         if s.manages_package(package, account) {
             return Ok(());

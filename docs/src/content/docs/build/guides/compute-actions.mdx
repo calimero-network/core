@@ -171,7 +171,7 @@ pub fn submit(&mut self, file: BlobRef, rows_per_part: Option<u32>) -> app::Resu
 }
 ```
 
-`files::uploader(&file)` is the account the node recorded from the authenticated upload.
+`files::uploader(&file)` is the account the node recorded from the authenticated upload; for a file a pipeline key uploaded it is `account#keyId`, so only an admin submits that one.
 It is `None` for a file a call or a run made, and cannot be called inside a compute run.
 
 ## Exporting a file
@@ -182,6 +182,7 @@ The node answers the file's segment hashes and its data key wrapped to that publ
 The client checks the segment list against the file id, each segment against its hash, then the plaintext size and SHA-256, and returns bytes only when all of it matches.
 Only the app's owner and members of its organization may export, even where an `anyone` grant admits others, and one account gets `429 TOO_MANY_EXPORTS` past 30 exports a minute on a node.
 `meroctl file download APP ID --out PATH` runs it on one file, and `meroctl cloud compute pipeline download APP RUN [--out DIR]` on every output of every step of an ended run, as `STEP-INDEX.bin`.
+A whole run is one export: `Client::export_run(app, run)` asks `POST /apps/{app}/pipeline-runs/{run}/export` for every output's key at once, so a run's size does not count against the 30.
 
 ## Pipeline run receipts
 

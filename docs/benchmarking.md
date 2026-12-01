@@ -18,10 +18,29 @@ shape in Tier 2.
     cargo bench -p calimero-log --bench heartbeats                  # Raft messages per peer and CPU per message at 1/100/1000 groups
     cargo bench -p calimero-sealed --bench sealed                   # a request sealed vs plain, 1 KiB / 64 KiB / 1 MiB
     cargo bench -p calimero-app-engine-wasmtime --bench guest_memory # memory-bound guest code per call; pool start-up, VmSize and RSS
+    cargo bench -p calimero-app-engine-wasmtime --bench run_phases   # a run's store / instantiate / call / finish, kv and Confidential Docs
 
 Criterion compiles benches with release optimisations; never read numbers from a debug build.
 
 `guest_memory` answers what the replica engine's memory reservation costs: with 4 GiB plus a guard per pool slot, cranelift emits no bounds check on a load or store. Before its groups it prints the engine's start-up time and the process's `VmSize`/`VmRSS`. Reference run (4-core Xeon VM, shared): 64 MiB slots then 4 GiB slots, sort 1 Mi u32 48.7 to 25.9 ms, sieve below 8 Mi 84.0 to 59.1 ms, 192x192 matmul 6.73 to 4.11 ms, an empty call 16.9 to 17.6 us (+5%, within run-to-run spread: another run measured 16.7 to 16.6); engine start (median) 1.86 to 1.96 ms; `VmSize` 26.4 to 1034.4 GiB with `VmRSS` 7.9 to 7.6 MiB idle and 17.8 to 18.6 MiB after one call of each.
+
+`run_phases` (not criterion: it prints one table) answers where a run's time goes, by the parts `calimero_wasm_run_phase_seconds` reports, read from the engine's own phase observer. It runs the kv fixture always and Confidential Docs when given its crate (`-- --docs <mdma>/products/confidential-docs/docs`), each workload carried on one app's state, and splits `instantiate`: instantiating alone, the fuel the component's start code spends, and the component's data segments and initial memory. Reference run (4-core VM, shared; master at 0b1a5ab, after the pool reset; Docs built against core 1.0.0-rc.38, 1,000 documents preloaded, median µs per run):
+
+| Workload | store | instantiate | call | finish | total | store + instantiate + finish |
+|---|---|---|---|---|---|---|
+| kv `set` | 1.6 | 16.5 | 13.4 | 4.2 | 35.7 | 63% |
+| kv `get` | 1.6 | 16.2 | 6.8 | 4.2 | 28.9 | 76% |
+| Docs `insert1` | 1.9 | 10.5 | 48.6 | 5.9 | 66.9 | 27% |
+| Docs `update1` | 1.9 | 10.7 | 61.0 | 5.9 | 79.5 | 23% |
+| Docs `whoami` | 1.6 | 9.7 | 5.8 | 4.7 | 21.8 | 73% |
+| Docs `find1` | 1.7 | 10.1 | 36.0 | 5.1 | 52.9 | 32% |
+| Docs `range` (~14 documents) | 1.8 | 10.5 | 129.5 | 5.7 | 147.5 | 12% |
+| Docs `count` | 4.2 | 11.4 | 126.3 | 5.5 | 147.4 | 14% |
+| Docs `aggregate` | 5.3 | 18.1 | 485.0 | 9.2 | 517.6 | 6% |
+| Docs `find100` | 2.4 | 17.3 | 395.3 | 8.0 | 423.1 | 7% |
+| Docs `find100_hashed` (`_id` hashed) | 5.7 | 29.7 | 4,148.1 | 29.1 | 4,212.6 | 2% |
+
+Neither component has a start function, and instantiating runs 52 (kv) and 25 (Docs) instructions of guest code: a Rust wasip2 guest runs its constructors at its first export call, not at instantiation. So `instantiate` (10-16 µs) is the pool slot, the memory image (85 KiB of data segments, 18 initial pages) and linking, not guest start code. Docs is the larger component but instantiates no slower than kv; the per-instance share is about three quarters of the smallest requests and a quarter or less of every other Docs request. The hashed read is ten times the plain one because a policy that hides `_id` orders the answer by the hash, so the page reads, decodes and masks all 1,000 matches instead of 100 (calimero-network/mdma#1086); its 1,000 HMAC-SHA256s in guest code are at most 0.85 ms of it. Before the pool reset (master 28d5c36) `instantiate` was 11-18 µs and `finish` 8-11 µs.
 
 Two benches are not criterion, and run as their own jobs of the same workflow:
 

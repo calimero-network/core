@@ -220,7 +220,7 @@ pub(super) struct SignUpInviteBody {
 
 /// `403` unless the operator runs the cluster's sign-up (no owner named).
 async fn operator_runs_sign_up(node: &Node) -> Result<(), ApiError> {
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| s.runs_sign_up(OPERATOR))
         .map_err(ApiError::forbidden)
 }
@@ -230,7 +230,7 @@ async fn operator_runs_sign_up(node: &Node) -> Result<(), ApiError> {
 async fn owner_runs_sign_up(node: &Node, headers: &HeaderMap) -> Result<Principal, ApiError> {
     let p = holder(node, headers).await?;
     let account = p.account()?;
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| s.runs_sign_up(&account))
         .map_err(ApiError::forbidden)?;
     Ok(p)

@@ -248,3 +248,71 @@ async fn an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment() {
     }
     assert_eq!(g.read_local(|m, _| m.get("n")), writers * each + foreign);
 }
+
+/// A build ahead of the log that would have an effect outside the group (the node's runs:
+/// another app's call, an outbound request) answers a reply instead, and is built again on
+/// the applied state once the entries in flight have their answers (`Basis::ahead`): every
+/// effect rests on a state the log holds, even while entries from elsewhere break the chain
+/// the builds ran ahead on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_effect_outside_the_group_is_never_made_from_a_build_ahead_of_the_log() {
+    let c = cluster(3).await;
+    let g = leader(&c).await;
+    let (ahead_builds, effects) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let (writers, each) = (8, 20);
+    let mut tasks: Vec<_> = (0..writers)
+        .map(|_| {
+            let g = Arc::clone(&g);
+            let (ahead_builds, effects) = (Arc::clone(&ahead_builds), Arc::clone(&effects));
+            tokio::spawn(async move {
+                for _ in 0..each {
+                    loop {
+                        let p = g
+                            .propose_pipelined(
+                                |stage: Stage<'_, Counters, ()>, basis| match stage {
+                                    Stage::Read(m, _) => {
+                                        if basis.ahead {
+                                            let _n = ahead_builds.fetch_add(1, Ordering::Relaxed);
+                                            // What the node does: no effect from here.
+                                            return Staged::Done(Proposal::Reply(Vec::new()));
+                                        }
+                                        // The effect, made from the applied state only.
+                                        let _n = effects.fetch_add(1, Ordering::Relaxed);
+                                        let next = m.get("n") + 1;
+                                        Staged::Done(Proposal::Append(
+                                            format!("{}:n:{next}", hex(&basis.digest)).into_bytes(),
+                                        ))
+                                    }
+                                    Stage::Run(()) => unreachable!("built in one step"),
+                                },
+                            )
+                            .await;
+                        match p {
+                            Ok(p) if p.output == b"ok" => break,
+                            Ok(_) | Err(WriteError::Unavailable(_)) => {}
+                            Err(e) => panic!("{e}"),
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+    let elsewhere = Arc::clone(&g);
+    tasks.push(tokio::spawn(async move {
+        for _ in 0..40 {
+            let _ = elsewhere.write(b"-:m:+1".to_vec()).await.unwrap();
+        }
+    }));
+    for t in tasks {
+        t.await.unwrap();
+    }
+    assert_eq!(g.read_local(|m, _| m.get("n")), writers * each);
+    assert!(
+        effects.load(Ordering::Relaxed) >= writers * each,
+        "every increment's effect was made, from the applied state"
+    );
+    assert!(
+        ahead_builds.load(Ordering::Relaxed) > 0,
+        "no build ran ahead of the log: the test proves nothing"
+    );
+}

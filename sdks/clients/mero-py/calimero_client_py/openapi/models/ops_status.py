@@ -6,14 +6,17 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
 from typing import cast
 from typing import cast, Union
+from typing import Union
 
 if TYPE_CHECKING:
     from ..models.group_status import GroupStatus
     from ..models.governance import Governance
     from ..models.rollback_status import RollbackStatus
     from ..models.ops_status_groups_item import OpsStatusGroupsItem
+    from ..models.ops_status_outbound import OpsStatusOutbound
     from ..models.node_record import NodeRecord
 
 
@@ -23,7 +26,9 @@ T = TypeVar("T", bound="OpsStatus")
 @_attrs_define
 class OpsStatus:
     """`GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the
-    registered nodes, counts, and its rollback counter (`null`: unprotected).
+    registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`):
+    on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any
+    secret.
 
         Attributes:
             node (int):
@@ -37,6 +42,7 @@ class OpsStatus:
             apps (int):
             accounts (int):
             rollback (Union['RollbackStatus', None]):
+            outbound (Union[Unset, OpsStatusOutbound]):
     """
 
     node: int
@@ -47,6 +53,7 @@ class OpsStatus:
     apps: int
     accounts: int
     rollback: Union["RollbackStatus", None]
+    outbound: Union[Unset, "OpsStatusOutbound"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -54,6 +61,7 @@ class OpsStatus:
         from ..models.governance import Governance
         from ..models.rollback_status import RollbackStatus
         from ..models.ops_status_groups_item import OpsStatusGroupsItem
+        from ..models.ops_status_outbound import OpsStatusOutbound
         from ..models.node_record import NodeRecord
 
         node = self.node
@@ -82,6 +90,10 @@ class OpsStatus:
         else:
             rollback = self.rollback
 
+        outbound: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.outbound, Unset):
+            outbound = self.outbound.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -96,6 +108,8 @@ class OpsStatus:
                 "rollback": rollback,
             }
         )
+        if outbound is not UNSET:
+            field_dict["outbound"] = outbound
 
         return field_dict
 
@@ -105,6 +119,7 @@ class OpsStatus:
         from ..models.governance import Governance
         from ..models.rollback_status import RollbackStatus
         from ..models.ops_status_groups_item import OpsStatusGroupsItem
+        from ..models.ops_status_outbound import OpsStatusOutbound
         from ..models.node_record import NodeRecord
 
         d = dict(src_dict)
@@ -147,6 +162,13 @@ class OpsStatus:
 
         rollback = _parse_rollback(d.pop("rollback"))
 
+        _outbound = d.pop("outbound", UNSET)
+        outbound: Union[Unset, OpsStatusOutbound]
+        if isinstance(_outbound, Unset):
+            outbound = UNSET
+        else:
+            outbound = OpsStatusOutbound.from_dict(_outbound)
+
         ops_status = cls(
             node=node,
             system=system,
@@ -156,6 +178,7 @@ class OpsStatus:
             apps=apps,
             accounts=accounts,
             rollback=rollback,
+            outbound=outbound,
         )
 
         ops_status.additional_properties = d

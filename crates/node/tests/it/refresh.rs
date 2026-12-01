@@ -32,8 +32,9 @@ async fn held_unexchanged(c: &Cluster, token: &str) -> bool {
     let hash = refresh_hash(token);
     let held = || {
         c.nodes.iter().flatten().all(|r| {
-            r.node
-                .sys(|s| s.refresh.contains_key(&hash) && !s.rotated_refresh.contains_key(&hash))
+            r.node.refresh_sys(token, |s| {
+                s.refresh.contains_key(&hash) && !s.rotated_refresh.contains_key(&hash)
+            })
         })
     };
     for _ in 0..200 {
@@ -484,11 +485,81 @@ async fn alice_record(c: &Cluster, hash: &str) -> calimero_node::types::RefreshR
     for _ in 0..200 {
         if let Some(r) = c.nodes[0]
             .as_ref()
-            .and_then(|r| r.node.sys(|s| s.refresh.get(hash).cloned()))
+            .and_then(|r| r.node.refresh_record(hash))
         {
             return r;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("no node holds the refresh record");
+}
+
+/// With a system read-index lease (`Config::sys_read_lease`), refreshes made
+/// back to back by many sessions at once all succeed: the lookup of a token this
+/// node has not applied yet catches up by a round of its own, never a leased
+/// index from before the exchange that issued it, which would call the new
+/// token unknown and end the client's session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lease_never_hides_the_token_the_last_refresh_issued() {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.sys_read_lease = Duration::from_millis(50);
+    })
+    .await;
+    let (_alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let mut sessions = Vec::new();
+    for s in 0..24 {
+        let cl = c.client(s % 3);
+        let _s = cl.sign_in(&mut pk).await.unwrap();
+        sessions.push(cl);
+    }
+    let refreshing = sessions.into_iter().enumerate().map(|(s, cl)| async move {
+        for i in 0..25 {
+            if let Err(e) = cl.refresh().await {
+                return Err(format!("session {s}, refresh {i}: {e}"));
+            }
+        }
+        Ok(())
+    });
+    let failed: Vec<String> = futures_util::future::join_all(refreshing)
+        .await
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "{} failed, first: {:?}",
+        failed.len(),
+        failed.first()
+    );
+}
+
+/// Signing out everywhere answers success only once every session group took the
+/// revocation: one that cannot commit it in time answers `503`, never a `200` over
+/// sessions that still live, and is tried again in the background, so once it can commit
+/// the sessions it holds end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn sign_out_everywhere_is_not_answered_while_a_session_group_has_not_taken_it() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let held = calimero_node::Node::session_group_ids()[0];
+    let dirs: Vec<_> = (0..3)
+        .map(|i| c.nodes[i].as_ref().unwrap().node.config.data_dir.clone())
+        .collect();
+    for d in &dirs {
+        calimero_log::testing::hold_apply(d, held);
+    }
+    let asked = std::time::Instant::now();
+    let out = alice.auth().logout_all().await;
+    let took = asked.elapsed();
+    for d in &dirs {
+        calimero_log::testing::release_apply(d, held);
+    }
+    let err = out.expect_err("a session group that did not revoke must not be answered as done");
+    assert_eq!(err.code(), Some("UNAVAILABLE"), "{err}");
+    // One write's waits share one deadline: bringing the held group's replica up to root's
+    // marks, then proposing to it, used to wait `SYSTEM_WRITE_TIMEOUT` each, so the answer
+    // came after about twice it whenever root's marks had moved (a cluster raising its
+    // version as it starts), past the test runner's limit on a loaded machine.
+    let bound = calimero_node::node::SYSTEM_WRITE_TIMEOUT + std::time::Duration::from_secs(5);
+    assert!(took < bound, "answered after {took:?}, past {bound:?}");
 }

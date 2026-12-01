@@ -211,6 +211,32 @@ Calls without a client key get a node key (`node:…`, kept 10 min) first, so a 
 that did commit.
 System-log forwards keep the long timeout: some system commands are not idempotent yet.
 
+### Clients are sent to the leader
+
+A replica that does not lead an app answers each call it forwards with the leader's address in
+`x-calimero-leader` (`api::LEADER_HEADER`, from `Node::app_leader_hint`), sealed with the rest of
+the answer. A node that leads, holds no replica, or knows no leader adds nothing; views never carry
+it, since a replica answers a strong view itself after one small round to the leader, and reads stay
+spread across the replicas.
+
+A client may send that method's next calls to the leader, saving the forward. Whether that is faster
+depends on where the client is: near the leader it is, but a client far from it, connected to a
+nearby replica, would trade the replicas' link for its own longer path. So `calimero-client`
+(`Client::follow_leaders`, `Route`) and mero-js (`followLeaders`, `LeaderRoute`) measure: each keeps
+a moving average of a call's latency both ways per app, tries the leader until it has one (leaving
+out the call that opened the leader's channel, which pays for its attestation), then takes the
+faster way, and sends every `PROBE_EVERY`th (16th) call the other way so both stay current. The
+client attests the leader as it would any node, so the header only picks where to go. A leader that
+cannot be reached or answers `421` is forgotten, and the call goes to the node the client connected
+to when sending it twice is safe (a call with its idempotency key, never one carrying `confirm`).
+Both are off by default. Test:
+`leader_hints::a_client_following_leaders_sends_calls_to_the_leader_and_keeps_views`.
+
+One kv app on 3 nodes in one process (`request_latency`, p50), where the forward is the only
+difference: a call through a follower took 4.80 ms, following the leader 3.99 ms, through the leader
+itself 3.98 ms. Across regions the gain is the replicas' hop less the client's longer path, which the
+measurement decides per client; where an app's replicas are placed decides more.
+
 ### Runs leave the async workers
 
 Code: `node::off_workers`.
@@ -260,6 +286,13 @@ takes another index than predicted, one is refused, the leader changes), the sta
 applies on is not the one it ran on, so that call is refused, and so is every one after it; `Node::call`
 runs each again.
 No call is applied on a state it did not run on.
+A call built ahead of the log reaches nothing outside its app: a run that would call another app
+synchronously or send an outbound request is stopped at that point, its build answers a reply, and
+the call is built again on the applied state once the calls in flight have their answers
+(`calimero_log::Basis::ahead`, `RunExtras::ahead`). Those effects are not undone with a refused
+entry, so they are made only from a state the log holds. At most 32 calls are in flight on an app
+(`calimero_log::MAX_PIPELINE_DEPTH`).
+
 A reply built ahead of the log (an idempotent replay, a refusal) may rest on calls not committed yet:
 it waits for them, then builds again on the applied state.
 Timers, actions, uploads and every other entry still build on the applied state, after the calls in
