@@ -859,6 +859,7 @@ fn a_run_sends_within_its_own_timeout() {
             Arc::default(),
             Arc::default(),
             long,
+            None,
         ),
     ];
     for run in runs {
@@ -1649,6 +1650,7 @@ fn send_streamed_to(
             "ctx".to_owned(),
             Arc::default(),
             Arc::default(),
+            Duration::from_millis(TIMEOUT_MS),
             texts,
         )
         .expect("the app declares a URL");

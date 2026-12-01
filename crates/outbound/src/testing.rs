@@ -341,6 +341,7 @@ mod tests {
                 "ctx".to_owned(),
                 Arc::default(),
                 Arc::default(),
+                std::time::Duration::from_millis(crate::TIMEOUT_MS),
                 Some(texts.clone()),
             )
             .unwrap();
