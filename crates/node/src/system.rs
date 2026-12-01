@@ -1132,7 +1132,7 @@ pub struct SystemState {
     /// Refresh tokens already exchanged (hash -> whose session, until when): a
     /// second use is a stolen token, and revokes the session. From
     /// `IndexedSessions` on, each holds only what that judgement reads (account, session,
-    /// expiry, holder key: [`SystemState::note_rotated`]), and a session keeps its latest
+    /// expiry, holder key: `SystemState::note_rotated`), and a session keeps its latest
     /// [`MAX_ROTATED_PER_SESSION`].
     #[serde(default)]
     pub rotated_refresh: BTreeMap<String, RefreshRecord>,
@@ -1141,11 +1141,11 @@ pub struct SystemState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rotated_by_session: BTreeMap<String, Vec<String>>,
     /// The hashes in `rotated_refresh` by when they expire, from `IndexedSessions` on: an
-    /// entry forgets the expired ones without reading the rest ([`SystemState::prune_sessions`]).
+    /// entry forgets the expired ones without reading the rest (`SystemState::prune_sessions`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rotated_expiry: BTreeMap<u64, Vec<String>>,
     /// The hashes in `refresh` of each session, from `IndexedSessions` on: revoking a session
-    /// reads its own tokens, not every live one ([`SystemState::revoke_session`]).
+    /// reads its own tokens, not every live one (`SystemState::revoke_session`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub refresh_by_session: BTreeMap<String, BTreeSet<String>>,
     /// Whether `refresh_by_session` indexes every live token: set by the first change of
