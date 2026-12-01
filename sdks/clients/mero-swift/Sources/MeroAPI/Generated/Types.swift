@@ -191,15 +191,6 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /apps/{app}/files`.
     /// - Remark: Generated from `#/paths//apps/{app}/files/get(files_list)`.
     func filesList(_ input: Operations.FilesList.Input) async throws -> Operations.FilesList.Output
-    /// An app's public files
-    ///
-    /// Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/public/get(public_files_list)`.
-    func publicFilesList(_ input: Operations.PublicFilesList.Input) async throws -> Operations.PublicFilesList.Output
     /// Upload a file
     ///
     /// Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).
@@ -209,6 +200,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /apps/{app}/files`.
     /// - Remark: Generated from `#/paths//apps/{app}/files/post(files_upload)`.
     func filesUpload(_ input: Operations.FilesUpload.Input) async throws -> Operations.FilesUpload.Output
+    /// An app's public files
+    ///
+    /// Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/files/public`.
+    /// - Remark: Generated from `#/paths//apps/{app}/files/public/get(public_files_list)`.
+    func publicFilesList(_ input: Operations.PublicFilesList.Input) async throws -> Operations.PublicFilesList.Output
     /// Begin a file upload
     ///
     /// A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII, at most 127 bytes) is the file's.
@@ -2160,23 +2160,6 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// An app's public files
-    ///
-    /// Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/public/get(public_files_list)`.
-    public func publicFilesList(
-        path: Operations.PublicFilesList.Input.Path,
-        headers: Operations.PublicFilesList.Input.Headers = .init()
-    ) async throws -> Operations.PublicFilesList.Output {
-        try await publicFilesList(Operations.PublicFilesList.Input(
-            path: path,
-            headers: headers
-        ))
-    }
     /// Upload a file
     ///
     /// Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).
@@ -2194,6 +2177,23 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// An app's public files
+    ///
+    /// Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/files/public`.
+    /// - Remark: Generated from `#/paths//apps/{app}/files/public/get(public_files_list)`.
+    public func publicFilesList(
+        path: Operations.PublicFilesList.Input.Path,
+        headers: Operations.PublicFilesList.Input.Headers = .init()
+    ) async throws -> Operations.PublicFilesList.Output {
+        try await publicFilesList(Operations.PublicFilesList.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// Begin a file upload
@@ -24358,138 +24358,6 @@ public enum Operations {
             }
         }
     }
-    /// An app's public files
-    ///
-    /// Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/public/get(public_files_list)`.
-    public enum PublicFilesList {
-        public static let id: Swift.String = "public_files_list"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/files/public/GET/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/public/GET/path/app`.
-                public var app: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                public init(app: Swift.String) {
-                    self.app = app
-                }
-            }
-            public var path: Operations.PublicFilesList.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/files/public/GET/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicFilesList.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicFilesList.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.PublicFilesList.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.PublicFilesList.Input.Path,
-                headers: Operations.PublicFilesList.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/public/GET/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/public/GET/responses/200/content/application\/json`.
-                    case json(Components.Schemas.PublicFiles)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.PublicFiles {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.PublicFilesList.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.PublicFilesList.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/files/public/get(public_files_list)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.PublicFilesList.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.PublicFilesList.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
     /// Upload a file
     ///
     /// Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).
@@ -24588,6 +24456,138 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.FilesUpload.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// An app's public files
+    ///
+    /// Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/files/public`.
+    /// - Remark: Generated from `#/paths//apps/{app}/files/public/get(public_files_list)`.
+    public enum PublicFilesList {
+        public static let id: Swift.String = "public_files_list"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/files/public/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/files/public/GET/path/app`.
+                public var app: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                public init(app: Swift.String) {
+                    self.app = app
+                }
+            }
+            public var path: Operations.PublicFilesList.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/files/public/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicFilesList.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicFilesList.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PublicFilesList.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.PublicFilesList.Input.Path,
+                headers: Operations.PublicFilesList.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/files/public/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/files/public/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PublicFiles)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PublicFiles {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PublicFilesList.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PublicFilesList.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/files/public/get(public_files_list)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PublicFilesList.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PublicFilesList.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):
