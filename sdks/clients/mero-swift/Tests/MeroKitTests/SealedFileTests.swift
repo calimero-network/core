@@ -34,14 +34,16 @@ struct TestFile {
 
     init(_ length: Int, app: String = "app-1") {
         self.app = app
-        content = plaintext(length)
-        segments =
+        let bytes = plaintext(length)
+        let parts =
             length == 0
             ? [Data()]
             : stride(from: 0, to: length, by: SealedFile.segmentBytes).map {
-                Data(content[$0..<min(length, $0 + SealedFile.segmentBytes)])
+                Data(bytes[$0..<min(length, $0 + SealedFile.segmentBytes)])
             }
-        let raw = segments.map { Data(SHA256.hash(data: $0)) }
+        content = bytes
+        segments = parts
+        let raw = parts.map { Data(SHA256.hash(data: $0)) }
         hashes = raw.map { Hex.encode($0) }
         id = Hex.encode(SealedFile.fileId(raw))
         sha256 = Hex.encode(SHA256.hash(data: content))
