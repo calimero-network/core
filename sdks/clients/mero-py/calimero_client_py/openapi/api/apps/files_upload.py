@@ -10,22 +10,32 @@ from ... import errors
 from ...models.error import Error
 from ...models.file_stored import FileStored
 from ...types import File, FileTypes
+from ...types import UNSET, Unset
 from io import BytesIO
 from typing import cast
+from typing import Union
 
 
 def _get_kwargs(
     app: str,
     *,
     body: File,
+    run: Union[Unset, str] = UNSET,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
+
+    params: dict[str, Any] = {}
+
+    params["run"] = run
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
     _kwargs: dict[str, Any] = {
         "method": "post",
         "url": "/apps/{app}/files".format(
             app=app,
         ),
+        "params": params,
     }
 
     _kwargs["content"] = body.payload
@@ -53,6 +63,21 @@ def _parse_response(
         response_403 = Error.from_dict(response.json())
 
         return response_403
+
+    if response.status_code == 404:
+        response_404 = Error.from_dict(response.json())
+
+        return response_404
+
+    if response.status_code == 409:
+        response_409 = Error.from_dict(response.json())
+
+        return response_409
+
+    if response.status_code == 410:
+        response_410 = Error.from_dict(response.json())
+
+        return response_410
 
     if response.status_code == 413:
         response_413 = Error.from_dict(response.json())
@@ -91,15 +116,19 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: File,
+    run: Union[Unset, str] = UNSET,
 ) -> Response[Union[Error, FileStored]]:
     """Upload a sealed file
 
-     Up to 16 MiB in one request; the owner and the organization's members.
+     Up to 16 MiB in one request; the owner and the organization's members. With `run`, the file is
+    sealed under a prepared run's key (`POST /apps/{app}/pipeline-runs/prepare`) and no other; only the
+    account that prepared the run may.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
+        run (Union[Unset, str]):
         body (File):
 
     Raises:
@@ -113,6 +142,7 @@ def sync_detailed(
     kwargs = _get_kwargs(
         app=app,
         body=body,
+        run=run,
     )
 
     response = client.get_httpx_client().request(
@@ -127,15 +157,19 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: File,
+    run: Union[Unset, str] = UNSET,
 ) -> Optional[Union[Error, FileStored]]:
     """Upload a sealed file
 
-     Up to 16 MiB in one request; the owner and the organization's members.
+     Up to 16 MiB in one request; the owner and the organization's members. With `run`, the file is
+    sealed under a prepared run's key (`POST /apps/{app}/pipeline-runs/prepare`) and no other; only the
+    account that prepared the run may.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
+        run (Union[Unset, str]):
         body (File):
 
     Raises:
@@ -150,6 +184,7 @@ def sync(
         app=app,
         client=client,
         body=body,
+        run=run,
     ).parsed
 
 
@@ -158,15 +193,19 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: File,
+    run: Union[Unset, str] = UNSET,
 ) -> Response[Union[Error, FileStored]]:
     """Upload a sealed file
 
-     Up to 16 MiB in one request; the owner and the organization's members.
+     Up to 16 MiB in one request; the owner and the organization's members. With `run`, the file is
+    sealed under a prepared run's key (`POST /apps/{app}/pipeline-runs/prepare`) and no other; only the
+    account that prepared the run may.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
+        run (Union[Unset, str]):
         body (File):
 
     Raises:
@@ -180,6 +219,7 @@ async def asyncio_detailed(
     kwargs = _get_kwargs(
         app=app,
         body=body,
+        run=run,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -192,15 +232,19 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: File,
+    run: Union[Unset, str] = UNSET,
 ) -> Optional[Union[Error, FileStored]]:
     """Upload a sealed file
 
-     Up to 16 MiB in one request; the owner and the organization's members.
+     Up to 16 MiB in one request; the owner and the organization's members. With `run`, the file is
+    sealed under a prepared run's key (`POST /apps/{app}/pipeline-runs/prepare`) and no other; only the
+    account that prepared the run may.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
+        run (Union[Unset, str]):
         body (File):
 
     Raises:
@@ -216,5 +260,6 @@ async def asyncio(
             app=app,
             client=client,
             body=body,
+            run=run,
         )
     ).parsed

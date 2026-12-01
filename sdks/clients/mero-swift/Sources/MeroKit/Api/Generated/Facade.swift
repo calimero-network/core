@@ -754,12 +754,12 @@ extension CalimeroClient {
 
         /// Upload a sealed file: `POST /apps/{app}/files` (`files_upload`).
         ///
-        /// Up to 16 MiB in one request; the owner and the organization's members.
+        /// Up to 16 MiB in one request; the owner and the organization's members. With `run`, the file is sealed under a prepared run's key (`POST /apps/{app}/pipeline-runs/prepare`) and no other; only the account that prepared the run may.
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
-        public func filesUpload(app: Swift.String, body: Data) async throws -> Components.Schemas.FileStored {
-            let input = Operations.FilesUpload.Input(path: .init(app: app), body: .binary(HTTPBody(body)))
+        public func filesUpload(app: Swift.String, body: Data, run: Swift.String? = nil) async throws -> Components.Schemas.FileStored {
+            let input = Operations.FilesUpload.Input(path: .init(app: app), query: .init(run: run), body: .binary(HTTPBody(body)))
             return try await client.perform { api in
                 try await api.filesUpload(input).ok.body.json
             }
@@ -856,6 +856,19 @@ extension CalimeroClient {
             }
         }
 
+        /// Prepare a pipeline run: `POST /apps/{app}/pipeline-runs/prepare` (`pipelines_prepare`).
+        ///
+        /// The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func pipelinesPrepare(app: Swift.String) async throws -> Components.Schemas.PipelinePrepared {
+            let input = Operations.PipelinesPrepare.Input(path: .init(app: app))
+            return try await client.perform { api in
+                try await api.pipelinesPrepare(input).ok.body.json
+            }
+        }
+
         /// Retry a pipeline run: `POST /apps/{app}/pipeline-runs/{run}/retry` (`pipelines_retry`).
         ///
         /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
@@ -875,8 +888,8 @@ extension CalimeroClient {
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
-        public func pipelinesStart(app: Swift.String, name: Swift.String, inputs: Operations.PipelinesStart.Input.Body.JsonPayload.InputsPayload? = nil, params: Operations.PipelinesStart.Input.Body.JsonPayload.ParamsPayload? = nil, maxCost: Swift.String? = nil, idempotencyKey: Swift.String? = nil) async throws -> Components.Schemas.PipelineStarted {
-            let input = Operations.PipelinesStart.Input(path: .init(app: app, name: name), body: .json(.init(inputs: inputs, params: params, maxCost: maxCost, idempotencyKey: idempotencyKey)))
+        public func pipelinesStart(app: Swift.String, name: Swift.String, inputs: Operations.PipelinesStart.Input.Body.JsonPayload.InputsPayload? = nil, params: Operations.PipelinesStart.Input.Body.JsonPayload.ParamsPayload? = nil, maxCost: Swift.String? = nil, idempotencyKey: Swift.String? = nil, run: Swift.String? = nil) async throws -> Components.Schemas.PipelineStarted {
+            let input = Operations.PipelinesStart.Input(path: .init(app: app, name: name), body: .json(.init(inputs: inputs, params: params, maxCost: maxCost, idempotencyKey: idempotencyKey, run: run)))
             return try await client.perform(retry: idempotencyKey != nil) { api in
                 try await api.pipelinesStart(input).ok.body.json
             }
@@ -986,12 +999,12 @@ extension CalimeroClient {
 
         /// Begin a file upload: `POST /apps/{app}/files/uploads` (`upload_begin`).
         ///
-        /// A session for a file of `size` bytes, sent in parts of `partBytes`.
+        /// A session for a file of `size` bytes, sent in parts of `partBytes`. With `run`, the file is sealed under a prepared run's key and no other.
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
-        public func uploadBegin(app: Swift.String, size: Swift.Int64) async throws -> Components.Schemas.UploadView {
-            let input = Operations.UploadBegin.Input(path: .init(app: app), body: .json(.init(size: size)))
+        public func uploadBegin(app: Swift.String, size: Swift.Int64, run: Swift.String? = nil) async throws -> Components.Schemas.UploadView {
+            let input = Operations.UploadBegin.Input(path: .init(app: app), body: .json(.init(size: size, run: run)))
             return try await client.perform { api in
                 try await api.uploadBegin(input).ok.body.json
             }

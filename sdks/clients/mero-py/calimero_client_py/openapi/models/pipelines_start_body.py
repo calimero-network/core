@@ -26,12 +26,14 @@ class PipelinesStartBody:
         params (Union[Unset, PipelinesStartBodyParams]):
         max_cost (Union[Unset, str]):
         idempotency_key (Union[Unset, str]):
+        run (Union[Unset, str]):
     """
 
     inputs: Union[Unset, "PipelinesStartBodyInputs"] = UNSET
     params: Union[Unset, "PipelinesStartBodyParams"] = UNSET
     max_cost: Union[Unset, str] = UNSET
     idempotency_key: Union[Unset, str] = UNSET
+    run: Union[Unset, str] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.pipelines_start_body_inputs import PipelinesStartBodyInputs
@@ -49,6 +51,8 @@ class PipelinesStartBody:
 
         idempotency_key = self.idempotency_key
 
+        run = self.run
+
         field_dict: dict[str, Any] = {}
 
         field_dict.update({})
@@ -60,6 +64,8 @@ class PipelinesStartBody:
             field_dict["maxCost"] = max_cost
         if idempotency_key is not UNSET:
             field_dict["idempotencyKey"] = idempotency_key
+        if run is not UNSET:
+            field_dict["run"] = run
 
         return field_dict
 
@@ -87,11 +93,14 @@ class PipelinesStartBody:
 
         idempotency_key = d.pop("idempotencyKey", UNSET)
 
+        run = d.pop("run", UNSET)
+
         pipelines_start_body = cls(
             inputs=inputs,
             params=params,
             max_cost=max_cost,
             idempotency_key=idempotency_key,
+            run=run,
         )
 
         return pipelines_start_body

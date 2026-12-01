@@ -6,6 +6,9 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
+from typing import Union
+
 T = TypeVar("T", bound="UploadBeginBody")
 
 
@@ -14,12 +17,16 @@ class UploadBeginBody:
     """
     Attributes:
         size (int):
+        run (Union[Unset, str]):
     """
 
     size: int
+    run: Union[Unset, str] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         size = self.size
+
+        run = self.run
 
         field_dict: dict[str, Any] = {}
 
@@ -28,6 +35,8 @@ class UploadBeginBody:
                 "size": size,
             }
         )
+        if run is not UNSET:
+            field_dict["run"] = run
 
         return field_dict
 
@@ -36,8 +45,11 @@ class UploadBeginBody:
         d = dict(src_dict)
         size = d.pop("size")
 
+        run = d.pop("run", UNSET)
+
         upload_begin_body = cls(
             size=size,
+            run=run,
         )
 
         return upload_begin_body

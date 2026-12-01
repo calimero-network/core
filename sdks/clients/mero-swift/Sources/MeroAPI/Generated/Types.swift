@@ -193,7 +193,7 @@ public protocol APIProtocol: Sendable {
     func filesList(_ input: Operations.FilesList.Input) async throws -> Operations.FilesList.Output
     /// Upload a sealed file
     ///
-    /// Up to 16 MiB in one request; the owner and the organization's members.
+    /// Up to 16 MiB in one request; the owner and the organization's members. With `run`, the file is sealed under a prepared run's key (`POST /apps/{app}/pipeline-runs/prepare`) and no other; only the account that prepared the run may.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -202,7 +202,7 @@ public protocol APIProtocol: Sendable {
     func filesUpload(_ input: Operations.FilesUpload.Input) async throws -> Operations.FilesUpload.Output
     /// Begin a file upload
     ///
-    /// A session for a file of `size` bytes, sent in parts of `partBytes`.
+    /// A session for a file of `size` bytes, sent in parts of `partBytes`. With `run`, the file is sealed under a prepared run's key and no other.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -412,6 +412,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /apps/{app}/pipeline-runs`.
     /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/get(pipelines_list)`.
     func pipelinesList(_ input: Operations.PipelinesList.Input) async throws -> Operations.PipelinesList.Output
+    /// Prepare a pipeline run
+    ///
+    /// The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/prepare`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/prepare/post(pipelines_prepare)`.
+    func pipelinesPrepare(_ input: Operations.PipelinesPrepare.Input) async throws -> Operations.PipelinesPrepare.Output
     /// One pipeline run
     ///
     /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
@@ -2144,7 +2153,7 @@ extension APIProtocol {
     }
     /// Upload a sealed file
     ///
-    /// Up to 16 MiB in one request; the owner and the organization's members.
+    /// Up to 16 MiB in one request; the owner and the organization's members. With `run`, the file is sealed under a prepared run's key (`POST /apps/{app}/pipeline-runs/prepare`) and no other; only the account that prepared the run may.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2152,18 +2161,20 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//apps/{app}/files/post(files_upload)`.
     public func filesUpload(
         path: Operations.FilesUpload.Input.Path,
+        query: Operations.FilesUpload.Input.Query = .init(),
         headers: Operations.FilesUpload.Input.Headers = .init(),
         body: Operations.FilesUpload.Input.Body
     ) async throws -> Operations.FilesUpload.Output {
         try await filesUpload(Operations.FilesUpload.Input(
             path: path,
+            query: query,
             headers: headers,
             body: body
         ))
     }
     /// Begin a file upload
     ///
-    /// A session for a file of `size` bytes, sent in parts of `partBytes`.
+    /// A session for a file of `size` bytes, sent in parts of `partBytes`. With `run`, the file is sealed under a prepared run's key and no other.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2590,6 +2601,23 @@ extension APIProtocol {
         try await pipelinesList(Operations.PipelinesList.Input(
             path: path,
             query: query,
+            headers: headers
+        ))
+    }
+    /// Prepare a pipeline run
+    ///
+    /// The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/prepare`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/prepare/post(pipelines_prepare)`.
+    public func pipelinesPrepare(
+        path: Operations.PipelinesPrepare.Input.Path,
+        headers: Operations.PipelinesPrepare.Input.Headers = .init()
+    ) async throws -> Operations.PipelinesPrepare.Output {
+        try await pipelinesPrepare(Operations.PipelinesPrepare.Input(
+            path: path,
             headers: headers
         ))
     }
@@ -8064,6 +8092,31 @@ public enum Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case run
+            }
+        }
+        /// What `POST /apps/{app}/pipeline-runs/prepare` answers: the run reserved, and the seconds it waits for its start.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PipelinePrepared`.
+        public struct PipelinePrepared: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PipelinePrepared/run`.
+            public var run: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PipelinePrepared/expiresInSecs`.
+            public var expiresInSecs: Swift.Int64
+            /// Creates a new `PipelinePrepared`.
+            ///
+            /// - Parameters:
+            ///   - run:
+            ///   - expiresInSecs:
+            public init(
+                run: Swift.String,
+                expiresInSecs: Swift.Int64
+            ) {
+                self.run = run
+                self.expiresInSecs = expiresInSecs
+            }
+            public enum CodingKeys: String, CodingKey {
+                case run
+                case expiresInSecs
             }
         }
         /// `GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.
@@ -24269,7 +24322,7 @@ public enum Operations {
     }
     /// Upload a sealed file
     ///
-    /// Up to 16 MiB in one request; the owner and the organization's members.
+    /// Up to 16 MiB in one request; the owner and the organization's members. With `run`, the file is sealed under a prepared run's key (`POST /apps/{app}/pipeline-runs/prepare`) and no other; only the account that prepared the run may.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -24291,6 +24344,19 @@ public enum Operations {
                 }
             }
             public var path: Operations.FilesUpload.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/files/POST/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/files/POST/query/run`.
+                public var run: Swift.String?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - run:
+                public init(run: Swift.String? = nil) {
+                    self.run = run
+                }
+            }
+            public var query: Operations.FilesUpload.Input.Query
             /// - Remark: Generated from `#/paths/apps/{app}/files/POST/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.FilesUpload.AcceptableContentType>]
@@ -24313,14 +24379,17 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             ///   - body:
             public init(
                 path: Operations.FilesUpload.Input.Path,
+                query: Operations.FilesUpload.Input.Query = .init(),
                 headers: Operations.FilesUpload.Input.Headers = .init(),
                 body: Operations.FilesUpload.Input.Body
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
                 self.body = body
             }
@@ -24410,7 +24479,7 @@ public enum Operations {
     }
     /// Begin a file upload
     ///
-    /// A session for a file of `size` bytes, sent in parts of `partBytes`.
+    /// A session for a file of `size` bytes, sent in parts of `partBytes`. With `run`, the file is sealed under a prepared run's key and no other.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -24450,15 +24519,23 @@ public enum Operations {
                 public struct JsonPayload: Codable, Hashable, Sendable {
                     /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/POST/requestBody/json/size`.
                     public var size: Swift.Int64
+                    /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/POST/requestBody/json/run`.
+                    public var run: Swift.String?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - size:
-                    public init(size: Swift.Int64) {
+                    ///   - run:
+                    public init(
+                        size: Swift.Int64,
+                        run: Swift.String? = nil
+                    ) {
                         self.size = size
+                        self.run = run
                     }
                     public enum CodingKeys: String, CodingKey {
                         case size
+                        case run
                     }
                     public init(from decoder: any Decoder) throws {
                         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -24466,8 +24543,13 @@ public enum Operations {
                             Swift.Int64.self,
                             forKey: .size
                         )
+                        self.run = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .run
+                        )
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
-                            "size"
+                            "size",
+                            "run"
                         ])
                     }
                 }
@@ -28218,6 +28300,138 @@ public enum Operations {
             }
         }
     }
+    /// Prepare a pipeline run
+    ///
+    /// The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/prepare`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/prepare/post(pipelines_prepare)`.
+    public enum PipelinesPrepare {
+        public static let id: Swift.String = "pipelines_prepare"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/prepare/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/prepare/POST/path/app`.
+                public var app: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                public init(app: Swift.String) {
+                    self.app = app
+                }
+            }
+            public var path: Operations.PipelinesPrepare.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/prepare/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PipelinesPrepare.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PipelinesPrepare.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PipelinesPrepare.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.PipelinesPrepare.Input.Path,
+                headers: Operations.PipelinesPrepare.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/prepare/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/prepare/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PipelinePrepared)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PipelinePrepared {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PipelinesPrepare.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PipelinesPrepare.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/prepare/post(pipelines_prepare)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PipelinesPrepare.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PipelinesPrepare.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// One pipeline run
     ///
     /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
@@ -29672,6 +29886,8 @@ public enum Operations {
                     public var maxCost: Swift.String?
                     /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/idempotencyKey`.
                     public var idempotencyKey: Swift.String?
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/run`.
+                    public var run: Swift.String?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
@@ -29679,22 +29895,26 @@ public enum Operations {
                     ///   - params:
                     ///   - maxCost:
                     ///   - idempotencyKey:
+                    ///   - run:
                     public init(
                         inputs: Operations.PipelinesStart.Input.Body.JsonPayload.InputsPayload? = nil,
                         params: Operations.PipelinesStart.Input.Body.JsonPayload.ParamsPayload? = nil,
                         maxCost: Swift.String? = nil,
-                        idempotencyKey: Swift.String? = nil
+                        idempotencyKey: Swift.String? = nil,
+                        run: Swift.String? = nil
                     ) {
                         self.inputs = inputs
                         self.params = params
                         self.maxCost = maxCost
                         self.idempotencyKey = idempotencyKey
+                        self.run = run
                     }
                     public enum CodingKeys: String, CodingKey {
                         case inputs
                         case params
                         case maxCost
                         case idempotencyKey
+                        case run
                     }
                     public init(from decoder: any Decoder) throws {
                         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -29714,11 +29934,16 @@ public enum Operations {
                             Swift.String.self,
                             forKey: .idempotencyKey
                         )
+                        self.run = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .run
+                        )
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
                             "inputs",
                             "params",
                             "maxCost",
-                            "idempotencyKey"
+                            "idempotencyKey",
+                            "run"
                         ])
                     }
                 }

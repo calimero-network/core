@@ -339,7 +339,7 @@ export interface paths {
         put?: never;
         /**
          * Upload a sealed file
-         * @description Up to 16 MiB in one request; the owner and the organization's members.
+         * @description Up to 16 MiB in one request; the owner and the organization's members. With `run`, the file is sealed under a prepared run's key (`POST /apps/{app}/pipeline-runs/prepare`) and no other; only the account that prepared the run may.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -361,7 +361,7 @@ export interface paths {
         put?: never;
         /**
          * Begin a file upload
-         * @description A session for a file of `size` bytes, sent in parts of `partBytes`.
+         * @description A session for a file of `size` bytes, sent in parts of `partBytes`. With `run`, the file is sealed under a prepared run's key and no other.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -788,6 +788,28 @@ export interface paths {
         get: operations["pipelines_list"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/apps/{app}/pipeline-runs/prepare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Prepare a pipeline run
+         * @description The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+         *
+         *     **Who:** signed in (a session or an API key).
+         */
+        post: operations["pipelines_prepare"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5027,6 +5049,12 @@ export interface components {
         PipelineCancelled: {
             run: string;
         };
+        /** @description What `POST /apps/{app}/pipeline-runs/prepare` answers: the run reserved, and the seconds it waits for its start. */
+        PipelinePrepared: {
+            run: string;
+            /** Format: int64 */
+            expiresInSecs: number;
+        };
         /** @description `GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first. */
         PipelineRunList: {
             runs: components["schemas"]["PipelineRunView"][];
@@ -8705,7 +8733,9 @@ export interface operations {
     };
     files_upload: {
         parameters: {
-            query?: never;
+            query?: {
+                run?: string;
+            };
             header?: never;
             path: {
                 app: string;
@@ -8739,6 +8769,33 @@ export interface operations {
             };
             /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `PREPARED_RUN_GONE` */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8789,6 +8846,7 @@ export interface operations {
                 "application/json": {
                     /** Format: int64 */
                     size: number;
+                    run?: string;
                 };
             };
         };
@@ -8804,6 +8862,33 @@ export interface operations {
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `PREPARED_RUN_GONE` */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10568,6 +10653,82 @@ export interface operations {
             };
         };
     };
+    pipelines_prepare: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelinePrepared"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CLUSTER_NOT_UPGRADED`; `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_MANY_PREPARED_RUNS` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     pipelines_get: {
         parameters: {
             query?: never;
@@ -11190,6 +11351,7 @@ export interface operations {
                     };
                     maxCost?: string;
                     idempotencyKey?: string;
+                    run?: string;
                 };
             };
         };

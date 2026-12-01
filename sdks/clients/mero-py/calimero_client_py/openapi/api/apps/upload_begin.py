@@ -48,6 +48,21 @@ def _parse_response(
 
         return response_401
 
+    if response.status_code == 404:
+        response_404 = Error.from_dict(response.json())
+
+        return response_404
+
+    if response.status_code == 409:
+        response_409 = Error.from_dict(response.json())
+
+        return response_409
+
+    if response.status_code == 410:
+        response_410 = Error.from_dict(response.json())
+
+        return response_410
+
     if response.status_code == 413:
         response_413 = Error.from_dict(response.json())
 
@@ -88,7 +103,8 @@ def sync_detailed(
 ) -> Response[Union[Error, UploadView]]:
     """Begin a file upload
 
-     A session for a file of `size` bytes, sent in parts of `partBytes`.
+     A session for a file of `size` bytes, sent in parts of `partBytes`. With `run`, the file is sealed
+    under a prepared run's key and no other.
 
     **Who:** signed in (a session or an API key).
 
@@ -124,7 +140,8 @@ def sync(
 ) -> Optional[Union[Error, UploadView]]:
     """Begin a file upload
 
-     A session for a file of `size` bytes, sent in parts of `partBytes`.
+     A session for a file of `size` bytes, sent in parts of `partBytes`. With `run`, the file is sealed
+    under a prepared run's key and no other.
 
     **Who:** signed in (a session or an API key).
 
@@ -155,7 +172,8 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, UploadView]]:
     """Begin a file upload
 
-     A session for a file of `size` bytes, sent in parts of `partBytes`.
+     A session for a file of `size` bytes, sent in parts of `partBytes`. With `run`, the file is sealed
+    under a prepared run's key and no other.
 
     **Who:** signed in (a session or an API key).
 
@@ -189,7 +207,8 @@ async def asyncio(
 ) -> Optional[Union[Error, UploadView]]:
     """Begin a file upload
 
-     A session for a file of `size` bytes, sent in parts of `partBytes`.
+     A session for a file of `size` bytes, sent in parts of `partBytes`. With `run`, the file is sealed
+    under a prepared run's key and no other.
 
     **Who:** signed in (a session or an API key).
 

@@ -110,6 +110,7 @@ from .openapi.api.apps import pipelines_cancel as _pipelines_cancel
 from .openapi.api.apps import pipelines_estimate_run as _pipelines_estimate_run
 from .openapi.api.apps import pipelines_get as _pipelines_get
 from .openapi.api.apps import pipelines_list as _pipelines_list
+from .openapi.api.apps import pipelines_prepare as _pipelines_prepare
 from .openapi.api.apps import pipelines_retry as _pipelines_retry
 from .openapi.api.apps import pipelines_start as _pipelines_start
 from .openapi.api.apps import pipelines_validate as _pipelines_validate
@@ -663,6 +664,12 @@ _PIPELINES_GET = Operation(
 _PIPELINES_LIST = Operation(
     _pipelines_list,
     "pipelines_list",
+    body="none",
+    answer="json",
+)
+_PIPELINES_PREPARE = Operation(
+    _pipelines_prepare,
+    "pipelines_prepare",
     body="none",
     answer="json",
 )
@@ -1286,20 +1293,21 @@ class Apps(Group):
         """
         return self._run(_FILES_LIST, (app,), {}, None)
 
-    def files_upload(self, *, app, body):
+    def files_upload(self, *, app, run=UNSET, body):
         """Upload a sealed file (`POST /apps/{app}/files`, `files_upload`).
 
-        Up to 16 MiB in one request; the owner and the organization's members.
+        Up to 16 MiB in one request; the owner and the organization's members. With `run`, the file is sealed under a prepared run's key (`POST /apps/{app}/pipeline-runs/prepare`) and no other; only the account that prepared the run may.
 
         **Who:** signed in (a session or an API key).
 
         Args:
             app: path
+            run: query
             body: the raw bytes
 
         Returns: FileStored
         """
-        return self._run(_FILES_UPLOAD, (app,), {}, body)
+        return self._run(_FILES_UPLOAD, (app,), {"run": run}, body)
 
     def get(self, *, app):
         """One app (`GET /apps/{app}`, `app_get`).
@@ -1749,6 +1757,20 @@ class Apps(Group):
         """
         return self._run(_PIPELINES_LIST, (app,), {"limit": limit}, None)
 
+    def pipelines_prepare(self, *, app):
+        """Prepare a pipeline run (`POST /apps/{app}/pipeline-runs/prepare`, `pipelines_prepare`).
+
+        The owner and the organization's members. Reserves a run: upload its inputs with `run` on a file upload, sealed under the run's own key from the first byte, then start it with `run` on the start. A run not started in `expiresInSecs` is dropped and its key shredded; an app holds a few at once.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+
+        Returns: PipelinePrepared
+        """
+        return self._run(_PIPELINES_PREPARE, (app,), {}, None)
+
     def pipelines_retry(
         self, *, app, run, limits=UNSET, max_cost=UNSET, idempotency_key=UNSET
     ):
@@ -1786,6 +1808,7 @@ class Apps(Group):
         params=UNSET,
         max_cost=UNSET,
         idempotency_key=UNSET,
+        run=UNSET,
     ):
         """Start a pipeline run (`POST /apps/{app}/pipelines/{name}/runs`, `pipelines_start`).
 
@@ -1800,6 +1823,7 @@ class Apps(Group):
             params: body `params`
             max_cost: body `maxCost`
             idempotency_key: body `idempotencyKey`
+            run: body `run`
 
         Returns: PipelineStarted
         """
@@ -1815,6 +1839,7 @@ class Apps(Group):
                 "params": params,
                 "maxCost": max_cost,
                 "idempotencyKey": idempotency_key,
+                "run": run,
             },
         )
 
@@ -2313,20 +2338,21 @@ class Apps(Group):
             None,
         )
 
-    def upload_begin(self, *, app, size):
+    def upload_begin(self, *, app, size, run=UNSET):
         """Begin a file upload (`POST /apps/{app}/files/uploads`, `upload_begin`).
 
-        A session for a file of `size` bytes, sent in parts of `partBytes`.
+        A session for a file of `size` bytes, sent in parts of `partBytes`. With `run`, the file is sealed under a prepared run's key and no other.
 
         **Who:** signed in (a session or an API key).
 
         Args:
             app: path
             size: body `size`
+            run: body `run`
 
         Returns: UploadView
         """
-        return self._run(_UPLOAD_BEGIN, (app,), {}, {"size": size})
+        return self._run(_UPLOAD_BEGIN, (app,), {}, {"size": size, "run": run})
 
     def upload_complete(self, *, app, upload):
         """Commit an upload (`POST /apps/{app}/files/uploads/{upload}/complete`, `upload_complete`).

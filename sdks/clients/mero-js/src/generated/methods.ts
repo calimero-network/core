@@ -186,8 +186,8 @@ export function createRoutes(api: RouteClient) {
        * `POST /apps/{app}/files` (`files_upload`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      filesUpload: (args: operations['files_upload']['parameters']['path'] & RawBody, options?: MethodOptions): Promise<operations['files_upload']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"POST","path":"/apps/{app}/files","pathParams":["app"],"query":[],"body":"raw","optionalBody":false,"media":"application/octet-stream","reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['files_upload']['responses'][200]['content']['application/json']>,
+      filesUpload: (args: operations['files_upload']['parameters']['path'] & NonNullable<operations['files_upload']['parameters']['query']> & RawBody, options?: MethodOptions): Promise<operations['files_upload']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/apps/{app}/files","pathParams":["app"],"query":["run"],"body":"raw","optionalBody":false,"media":"application/octet-stream","reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['files_upload']['responses'][200]['content']['application/json']>,
       /**
        * One app.
        *
@@ -373,6 +373,14 @@ export function createRoutes(api: RouteClient) {
        */
       pipelinesList: (args: operations['pipelines_list']['parameters']['path'] & NonNullable<operations['pipelines_list']['parameters']['query']>, options?: MethodOptions): Promise<operations['pipelines_list']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/pipeline-runs","pathParams":["app"],"query":["limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_list']['responses'][200]['content']['application/json']>,
+      /**
+       * Prepare a pipeline run.
+       *
+       * `POST /apps/{app}/pipeline-runs/prepare` (`pipelines_prepare`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      pipelinesPrepare: (args: operations['pipelines_prepare']['parameters']['path'], options?: MethodOptions): Promise<operations['pipelines_prepare']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/apps/{app}/pipeline-runs/prepare","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_prepare']['responses'][200]['content']['application/json']>,
       /**
        * Retry a pipeline run.
        *
