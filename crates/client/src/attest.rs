@@ -79,6 +79,47 @@ pub struct AttestationDoc {
     /// signs the request's nonce under the key it binds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval: Option<IntervalProof>,
+    /// Where a job node keeps its runs' files ([`JOB_SCRATCH_DISK`] with `kms.disk`, or
+    /// [`JOB_SCRATCH_MEMORY`]); the jobs quote binds it with `kms` ([`job_scratch_binding`]).
+    /// None from a node that keeps them on a disk no mero-kms key encrypts, which a leader
+    /// sends no work to unless it is a development node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratch: Option<String>,
+}
+
+/// A job node's runs' files are on a data disk the TD encrypts with a key from mero-kms, whose
+/// record is the attestation's `kms.disk`.
+pub const JOB_SCRATCH_DISK: &str = "kms-disk";
+/// A job node's runs' files are in its memory (its data directory is on tmpfs or ramfs).
+pub const JOB_SCRATCH_MEMORY: &str = "memory";
+
+/// Domain separator for [`job_scratch_binding`].
+pub const ATTEST_JOB_SCRATCH_DOMAIN: &[u8] = b"calimero.tee-attest.job-scratch.v1";
+
+/// What a jobs quote binds after the nonce when the job node names where it keeps its runs'
+/// files: SHA-256 over the domain, [`job_key_binding`] (`inner`), the length-prefixed scratch
+/// kind and [`KmsKeys::digest`] of `kms` (empty when none).
+#[must_use]
+pub fn job_scratch_binding(inner: &[u8; 32], scratch: &str, kms: Option<&KmsKeys>) -> [u8; 32] {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(ATTEST_JOB_SCRATCH_DOMAIN);
+    h.update(inner);
+    h.update((scratch.len() as u32).to_be_bytes());
+    h.update(scratch.as_bytes());
+    h.update(kms.cloned().unwrap_or_default().digest());
+    h.finalize().into()
+}
+
+/// Whether a job node's verified attestation keeps its runs' files from the host: on a disk
+/// encrypted with a key from mero-kms (with its record), or in memory.
+#[must_use]
+pub fn job_scratch_protected(doc: &AttestationDoc) -> bool {
+    match doc.scratch.as_deref() {
+        Some(JOB_SCRATCH_DISK) => doc.kms.as_ref().is_some_and(|k| k.disk.is_some()),
+        Some(JOB_SCRATCH_MEMORY) => true,
+        _ => false,
+    }
 }
 
 /// The `form` query parameter's value that asks `GET /attestation` for the
@@ -970,14 +1011,18 @@ pub async fn verify_job_key(
     let identity = doc.cluster_identity.as_deref().map(hex32).transpose()?;
     let mut expected = [0; 64];
     expected[..32].copy_from_slice(nonce);
-    expected[32..].copy_from_slice(&job_key_binding(
+    let binding = job_key_binding(
         &transport_key,
         &job_key,
         &doc.release.version,
         &doc.cluster,
         doc.node,
         identity.as_ref(),
-    ));
+    );
+    expected[32..].copy_from_slice(&match doc.scratch.as_deref() {
+        Some(scratch) => job_scratch_binding(&binding, scratch, doc.kms.as_ref()),
+        None => binding,
+    });
     verify_report(doc, nonce, policy, &expected).await?;
     Ok((transport_key, job_key))
 }
@@ -1303,6 +1348,7 @@ mod tests {
             job_key: None,
             cluster_identity: None,
             interval: None,
+            scratch: None,
         }
     }
 

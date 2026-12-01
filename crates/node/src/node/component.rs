@@ -544,6 +544,27 @@ impl Node {
         self.probes.barrier_fault.store(true, Ordering::Relaxed);
     }
 
+    /// Holds development (mock) job nodes to the rule a TDX one is held to: no work to one that
+    /// keeps its runs' files on a disk no mero-kms key encrypts. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn require_protected_job_scratch(&self) {
+        self.probes
+            .strict_job_scratch
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`Self::require_protected_job_scratch`] was asked for: never outside tests.
+    pub(crate) fn strict_job_scratch(&self) -> bool {
+        #[cfg(feature = "testing")]
+        {
+            self.probes.strict_job_scratch.load(Ordering::Relaxed)
+        }
+        #[cfg(not(feature = "testing"))]
+        {
+            false
+        }
+    }
+
     /// Fails the next segment an upload session stores here. Tests only.
     #[cfg(feature = "testing")]
     pub fn fail_next_segment_store(&self) {

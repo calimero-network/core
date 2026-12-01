@@ -226,6 +226,8 @@ pub(crate) struct Probes {
     pub push_hold: std::sync::Mutex<Option<Hold>>,
     /// Holds the next blob deletion on this node between its checks and its delete.
     pub deletion_hold: std::sync::Mutex<Option<Hold>>,
+    /// While set, a development (mock) job node is held to the scratch rule a TDX one is.
+    pub strict_job_scratch: std::sync::atomic::AtomicBool,
 }
 
 /// A test's hold on a code path: it notifies `.0` on arrival and waits for `.1` to go on.

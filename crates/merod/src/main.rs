@@ -421,13 +421,14 @@ async fn storage_key(
     Ok((storage_key, (kms_keys, rollback)))
 }
 
-/// A production node (its storage key from mero-kms) runs only where the TD keeps its
-/// data from the host: a data disk it encrypts itself, whose key's record it was started
-/// with (`--kms-disk-evidence`), or memory (a data directory on tmpfs).
-fn require_encrypted_disk(key_from_kms: bool, kept_from_host: bool) -> eyre::Result<()> {
-    if key_from_kms && !kept_from_host {
+/// A production node (a replica whose storage key comes from mero-kms, or a TDX job node)
+/// runs only where the TD keeps its data from the host: a data disk it encrypts itself, whose
+/// key's record it was started with (`--kms-disk-evidence`), or memory (a data directory on
+/// tmpfs).
+fn require_encrypted_disk(production: bool, kept_from_host: bool) -> eyre::Result<()> {
+    if production && !kept_from_host {
         eyre::bail!(
-            "the store is not sealed by the node, so its data directory must be on a data disk \
+            "the node keeps its data as it is, so its data directory must be on a data disk \
              the TD encrypts with a key from mero-kms: pass --kms-disk-evidence with the record \
              `merod kms disk-key --evidence-out` wrote (mero-tee's image does this), or keep \
              the data directory on tmpfs. A plain data disk would hold the cluster's data in \
@@ -500,6 +501,20 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
     if args.job_slots == Some(0) {
         eyre::bail!("--job-slots must be at least 1");
     }
+    // A job node holds its runs' files as they are: like a replica's store, they are kept from
+    // the host on a data disk the TD encrypts with a key from mero-kms, or in memory.
+    let disk = match &args.kms_disk_evidence {
+        Some(path) => Some(
+            calimero_kms_client::disk_key::read_evidence(path)
+                .map_err(|e| eyre::eyre!("--kms-disk-evidence: the record does not read: {e:#}"))?,
+        ),
+        None => None,
+    };
+    std::fs::create_dir_all(&data_dir)?;
+    require_encrypted_disk(
+        !dev,
+        disk.is_some() || calimero_kms_client::disk_key::is_on_ram_filesystem(&data_dir),
+    )?;
     let config = calimero_node::JobConfig {
         node_id,
         listen: args.listen.unwrap_or_else(|| ([0, 0, 0, 0], 2528).into()),
@@ -512,6 +527,7 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
         tee_profile: args.tee_profile.clone(),
         cluster_identity: NodeArgs::parse_cluster_identity(identity)?,
         slots: args.job_slots.unwrap_or(calimero_node::RUNS_PER_JOB_NODE),
+        disk,
     };
     let running = run_job(config).await?;
     tokio::signal::ctrl_c().await?;

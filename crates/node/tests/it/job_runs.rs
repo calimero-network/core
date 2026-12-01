@@ -1110,6 +1110,74 @@ async fn failed_after_cancel(job: &JobClient, a: &Assignment, token: &str) {
     failed(&ended, job, a, FailReason::Cancelled);
 }
 
+/// A mero-kms disk record as `merod kms disk-key --evidence-out` writes one (a mock KMS's).
+fn disk_record() -> calimero_tee_attestation::KmsEvidence {
+    serde_json::from_value(json!({
+        "kmsHost": "kms.test:443",
+        "release": "1.0.0",
+        "mrtd": "00".repeat(48),
+        "rtmr0": "00".repeat(48),
+        "rtmr1": "00".repeat(48),
+        "rtmr2": "00".repeat(48),
+        "rtmr3": "00".repeat(48),
+        "quoteSha256": "11".repeat(32),
+        "verifiedAt": 1,
+        "mock": true,
+    }))
+    .unwrap()
+}
+
+/// A job node holds a run's files as they are, so the leader sends work only to one that keeps
+/// them on a disk the TD encrypts with a key from mero-kms (its quote binds the record) or in
+/// memory: one on a plain disk is refused, counted, and given nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_leader_sends_no_work_to_a_job_node_whose_files_are_on_a_plain_disk() {
+    let rig = Rig::start().await;
+    rig.leader().require_protected_job_scratch();
+    let record = rig.leader().sys(|s| s.apps[&rig.app].clone());
+
+    // Not under /tmp, which may be tmpfs: this job node's data directory is on a plain disk.
+    let plain_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let plain_path = plain_dir.path().to_owned();
+    let plain = rig
+        .c
+        .start_job_node(JOB_A, |cfg| cfg.data_dir = plain_path.clone())
+        .await;
+    rig.c.register_job_node(JOB_A, &plain.url).await;
+    let e = rig.leader().attest_job(JOB_A, &record).await.unwrap_err();
+    assert!(e.to_string().contains("no mero-kms key encrypts"), "{e:#}");
+    let mut metrics = String::new();
+    calimero_node::metrics::render(&mut metrics);
+    assert!(
+        metrics
+            .lines()
+            .any(|l| l.starts_with("calimero_job_nodes_refused_unprotected_scratch_total ")
+                && !l.ends_with(" 0")),
+        "the refusal is counted"
+    );
+
+    let encrypted_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let encrypted_path = encrypted_dir.path().to_owned();
+    let encrypted = rig
+        .c
+        .start_job_node(JOB_B, |cfg| {
+            cfg.data_dir = encrypted_path.clone();
+            cfg.disk = Some(disk_record());
+        })
+        .await;
+    rig.c.register_job_node(JOB_B, &encrypted.url).await;
+    let peer = rig.leader().attest_job(JOB_B, &record).await.unwrap();
+    assert_eq!(
+        peer.doc.scratch.as_deref(),
+        Some(calimero_client::attest::JOB_SCRATCH_DISK)
+    );
+    assert_eq!(
+        peer.doc.kms.as_ref().and_then(|k| k.disk.clone()),
+        Some(disk_record()),
+        "the quote binds the disk's record"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_restarted_job_node_knows_no_runs_and_holds_no_old_files() {
     let rig = Rig::start().await;

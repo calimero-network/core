@@ -520,6 +520,7 @@ mod tests {
                 job_key: None,
                 cluster_identity: None,
                 interval: None,
+                scratch: None,
             },
             channel: Arc::new(calimero_sealed::client::SealedTransport::with_key(
                 url.parse().unwrap(),
