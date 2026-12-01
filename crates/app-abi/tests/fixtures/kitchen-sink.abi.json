@@ -31,7 +31,7 @@
     "blobOf": { "kind": "view", "params": [["key", "string"]], "returns": "option<bytes>", "confirm": false, "public": false, "allowSystem": false },
     "fromPeer": { "kind": "call", "params": [["note", "string"]], "returns": null, "confirm": false, "public": false, "allowSystem": true, "allowApps": ["*"] },
     "tick": { "kind": "timer", "params": [], "returns": null, "every": "1m", "confirm": false, "public": false, "allowSystem": true },
-    "fetchPrice": { "kind": "action", "params": [["symbol", "string"]], "returns": null, "confirm": false, "public": false, "allowSystem": false },
+    "fetchPrice": { "kind": "action", "action": { "wallSecs": 120 }, "params": [["symbol", "string"]], "returns": null, "confirm": false, "public": false, "allowSystem": false },
     "storePrice": { "kind": "call", "params": [["price", "u64"]], "returns": null, "confirm": false, "public": false, "allowSystem": false, "allowAction": true },
     "digest": { "kind": "compute", "params": [["x", "u32"]], "returns": null, "compute": { "fuel": 100, "result": "onDigest" }, "confirm": false, "public": false, "allowSystem": false },
     "onDigest": { "kind": "call", "params": [], "returns": null, "computeResult": true, "confirm": false, "public": false, "allowSystem": true },
@@ -40,7 +40,7 @@
       "params": [
         ["status", "Status"], ["tagged", "Tagged"], ["adjacent", "Adjacent"], ["either", "Either"],
         ["id", "Id"], ["point", "Point"], ["marker", "Marker"], ["tree", "Tree"],
-        ["expr", "Expr"], ["choice", "Choice<Item>"]
+        ["expr", "Expr"], ["choice", "Choice<Item>"], ["json", "Json"]
       ],
       "returns": "Tree",
       "confirm": false, "public": false, "allowSystem": false
@@ -78,6 +78,13 @@
       "variants": [{ "name": "Lit", "type": "i64" }, { "name": "Neg", "type": "Expr" }, { "name": "Add", "items": ["Expr", "Expr"] }]
     },
     "Id": { "kind": "newtype", "type": "string" },
+    "Json": {
+      "kind": "enum", "untagged": true,
+      "variants": [
+        { "name": "Null" }, { "name": "Text", "type": "string" }, { "name": "List", "type": "list<Json>" },
+        { "name": "Object", "type": "BTreeMap<String,Json>" }
+      ]
+    },
     "Item": {
       "kind": "record",
       "fields": [["id", "u64"], ["title", "string"], ["tags", "list<string>"], ["note", "option<string>", { "optional": true }], ["status", "Status"]]

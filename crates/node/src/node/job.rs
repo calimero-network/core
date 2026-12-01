@@ -269,6 +269,14 @@ impl Node {
         )
     }
 
+    /// The signature that lets this node ask a job node of its cluster for its load.
+    pub fn sign_load(&self, node: NodeId) -> String {
+        job_wire::sign_load(
+            &crate::backup::cluster_identity_key(&self.cluster_key),
+            node,
+        )
+    }
+
     /// Drops what is kept for job node `id`: every failure of a channel to it goes through here.
     pub(crate) fn forget_job(&self, id: NodeId) {
         if let Ok(mut peers) = self.job_peers.lock() {
@@ -374,7 +382,7 @@ impl Node {
                 peer,
                 Method::GET,
                 "job/load",
-                &[],
+                &[(job_wire::LOAD_SIGNATURE_HEADER, &self.sign_load(peer.id))],
                 Vec::new(),
                 MAX_JOB_RESPONSE_BYTES,
             )

@@ -41,7 +41,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
 
 /// Largest request body, in bytes.
-pub const MAX_REQUEST_BODY: usize = 64 * 1024;
+pub const MAX_REQUEST_BODY: usize = 256 * 1024;
 
 /// Largest URL, in bytes.
 pub const MAX_URL: usize = 2048;
@@ -69,6 +69,13 @@ pub const SECRET_PLACEHOLDER: &str = "{{secret:";
 /// of a request that still writes [`SECRET_PLACEHOLDER`].
 pub const SECRETS_DOCS: &str =
     "https://calimero-network.github.io/core/build/guides/outbound/#secrets";
+
+/// A request header the node takes rather than sends: [`STREAM_SSE`] has it read a
+/// `text/event-stream` answer event by event, redacting each, and answer the events whole.
+pub const STREAM_HEADER: &str = "calimero-stream";
+
+/// [`STREAM_HEADER`]'s value: the answer is server-sent events.
+pub const STREAM_SSE: &str = "sse";
 
 /// The methods a request may use. Append only: the borsh tag is the index.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -11,6 +11,7 @@
 use calimero_client::types::TeamJoin;
 use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
+use futures_util::StreamExt;
 use reqwest::Method;
 use serde_json::json;
 
@@ -24,6 +25,8 @@ const KV: &str = "com.test.kv";
 /// A customer's own site for one store.
 const SITE: &str = "https://flags.acme.example";
 const SITE_RP: &str = "flags.acme.example";
+/// Another store's site under the same rp-id.
+const SIBLING: &str = "https://x.flags.acme.example";
 
 /// The flow a store's owner runs for a site of theirs: register it, let a
 /// person who signed up there in, and that person's session reaches this store
@@ -569,6 +572,112 @@ async fn an_instance_moved_or_transferred_loses_its_origins() {
     assert_site_gone(&alice, &store, &dave).await;
 }
 
+/// A passkey made on an instance's site signs in there alone, not on the cluster's page nor on
+/// another site under the same rp-id; the cluster's own passkey still signs in on the cluster's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passkey_signs_in_only_on_the_site_it_was_registered_on() {
+    let c = Cluster::start(3).await;
+    into_catalog(&c, release(KV, "1.0.0")).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let org = crate::common::home_org(&alice).await;
+    let store = alice
+        .apps()
+        .create(typed(json!({ "name": "flags", "package": KV, "org": org })))
+        .await
+        .unwrap()
+        .app_id;
+    let _ok = alice
+        .apps()
+        .origin_add(&store, SITE, None, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let mut site_pk = SoftAuthenticator::new(SITE_RP, SITE);
+    let _s = c
+        .client(2)
+        .sign_up_at(&mut site_pk, "carol", Some(SITE))
+        .await
+        .unwrap();
+
+    let again = c.client(1).sign_in(&mut site_pk).await.unwrap();
+    let claims = calimero_identity::peek_session(&again.session_token).unwrap();
+    assert_eq!(
+        (claims.app.as_deref(), claims.origin.as_deref()),
+        (Some(KV), Some(SITE))
+    );
+    let mut on_cluster = SoftAuthenticator::with_key(&site_pk, "localhost", crate::common::ORIGIN);
+    let e = c.client(0).sign_in(&mut on_cluster).await.unwrap_err();
+    assert_eq!(status(&e), 401, "{e}");
+
+    let mut on_site = SoftAuthenticator::with_key(&alice_pk, SITE_RP, SITE);
+    let e = c.client(0).sign_in(&mut on_site).await.unwrap_err();
+    assert_eq!(status(&e), 401, "the cluster's passkey on the site: {e}");
+    let again = c.client(1).sign_in(&mut alice_pk).await.unwrap();
+    let claims = calimero_identity::peek_session(&again.session_token).unwrap();
+    assert_eq!((claims.app, claims.origin), (None, None));
+
+    // Another site under the same rp-id is another site: its passkey does not answer here.
+    let other = alice
+        .apps()
+        .create(typed(json!({ "name": "other", "package": KV, "org": org })))
+        .await
+        .unwrap()
+        .app_id;
+    let _ok = alice
+        .apps()
+        .origin_add(&other, SIBLING, Some(SITE_RP), Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let mut sibling_pk = SoftAuthenticator::new(SITE_RP, SIBLING);
+    let _s = c
+        .client(2)
+        .sign_up_at(&mut sibling_pk, "dave", Some(SIBLING))
+        .await
+        .unwrap();
+    let mut here = SoftAuthenticator::with_key(&sibling_pk, SITE_RP, SITE);
+    let e = c.client(1).sign_in(&mut here).await.unwrap_err();
+    assert_eq!(status(&e), 401, "{e}");
+
+    // The origin registered anew is a new site, even for the same store.
+    let _ok = alice
+        .apps()
+        .origin_remove(&store, SITE, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let _ok = alice
+        .apps()
+        .origin_add(&store, SITE, None, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let e = c.client(1).sign_in(&mut site_pk).await.unwrap_err();
+    assert_eq!(status(&e), 401, "a registration anew: {e}");
+}
+
+/// A passkey made on a package's frontend the cluster serves, under the cluster's own rp-id,
+/// answers there alone: the frontend's code never gets a key for the cluster's own pages.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passkey_made_on_a_served_frontend_never_signs_in_to_the_console() {
+    let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    into_catalog(&c, release(KV, "1.0.0")).await;
+    let port = url::Url::parse(&c.urls[2]).unwrap().port().unwrap();
+    let frontend = format!(
+        "http://{}.localhost:{port}",
+        calimero_node::app_host::label(KV)
+    );
+    let mut pk = SoftAuthenticator::new("localhost", &frontend);
+    let _s = c
+        .client(2)
+        .sign_up_at(&mut pk, "carol", Some(&frontend))
+        .await
+        .unwrap();
+    let again = c.client(2).sign_in(&mut pk).await.unwrap();
+    let claims = calimero_identity::peek_session(&again.session_token).unwrap();
+    assert_eq!(claims.app.as_deref(), Some(KV));
+
+    let mut on_console = SoftAuthenticator::with_key(&pk, "localhost", crate::common::ORIGIN);
+    let e = c.client(0).sign_in(&mut on_console).await.unwrap_err();
+    assert_eq!(status(&e), 401, "{e}");
+}
+
 /// `store`'s manager registers [`SITE`] for it, and `name` signs up there.
 async fn signed_in_at_site(
     c: &Cluster,
@@ -597,5 +706,162 @@ async fn assert_site_gone(manager: &Client, store: &str, person: &Client) {
     let listed = wire(manager.apps().origins(store).await.unwrap());
     assert!(listed["origins"].as_array().unwrap().is_empty(), "{listed}");
     let e = person.auth().me().await.unwrap_err();
+    assert_eq!(status(&e), 401, "{e}");
+}
+
+/// A site grant lets in the people who signed in on the instance's own site, while that
+/// registration holds: no console session, no other instance's site, nobody once it is removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_site_grant_admits_the_instances_own_site_sessions_only() {
+    const OTHER_SITE: &str = "https://other.acme.example";
+    let c = Cluster::start(3).await;
+    into_catalog(&c, release(KV, "1.0.0")).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let org = wire(alice.orgs().create("acme", None, None).await.unwrap())["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let new_store = |name: &str| typed(json!({ "name": name, "package": KV, "org": org }));
+    let store = alice
+        .apps()
+        .create(new_store("flags"))
+        .await
+        .unwrap()
+        .app_id;
+    let other = alice
+        .apps()
+        .create(new_store("other"))
+        .await
+        .unwrap()
+        .app_id;
+    for app in [&store, &other] {
+        let _ok = alice
+            .apps()
+            .access(app, typed(json!([{ "kind": "site" }])))
+            .await
+            .unwrap();
+    }
+    let carol = signed_in_at_site(&c, &alice, &mut alice_pk, &store, "carol").await;
+    let get = || json!({ "key": "dark" });
+
+    // Her site session writes, reads and streams the store, events included.
+    let set = wire(
+        carol
+            .apps()
+            .call(
+                &store,
+                "set",
+                Some(json!({ "key": "dark", "value": "on" })),
+                None,
+                None,
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(set["events"].as_array().map(Vec::len), Some(1), "{set}");
+    let read = wire(
+        carol
+            .apps()
+            .view(&store, "get", Some(get()), None, None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(read["result"], "on", "{read}");
+    let mut events = carol.events(&store, 0).await.unwrap();
+    let (_id, kind, _data) =
+        tokio::time::timeout(std::time::Duration::from_secs(10), events.next())
+            .await
+            .expect("the store's event reaches her stream")
+            .unwrap();
+    assert!(!kind.is_empty());
+    // It sees the instance it reaches, and of its grants only the one it came by.
+    let _ok = alice
+        .apps()
+        .access(
+            &store,
+            typed(json!([{ "kind": "org" }, { "kind": "site" }])),
+        )
+        .await
+        .unwrap();
+    let record = wire(carol.apps().get(&store).await.unwrap());
+    assert_eq!(record["appId"], store.as_str(), "{record}");
+    assert_eq!(record["grants"], json!([{ "kind": "site" }]), "{record}");
+    let listed = wire(carol.apps().list(None, None).await.unwrap());
+    let ids: Vec<&str> = listed["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["appId"].as_str())
+        .collect();
+    assert_eq!(ids, [store.as_str()], "{listed}");
+
+    // A console session of another account is not a site session.
+    let (bob, _bob_pk) = signed_up(&c, 1, "bob").await;
+    let e = bob.apps().get(&store).await.unwrap_err();
+    assert_eq!(status(&e), 404, "{e}");
+    let e = bob
+        .apps()
+        .view(&store, "get", Some(get()), None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(status(&e), 404, "{e}");
+    // Another instance's site reaches that instance, not this one.
+    let _ok = alice
+        .apps()
+        .origin_add(&other, OTHER_SITE, None, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let dave = c.client(2);
+    let mut dave_pk = SoftAuthenticator::new("other.acme.example", OTHER_SITE);
+    let _s = dave
+        .sign_up_at(&mut dave_pk, "dave", Some(OTHER_SITE))
+        .await
+        .unwrap();
+    let _ok = dave
+        .apps()
+        .view(&other, "get", Some(get()), None, None)
+        .await
+        .unwrap();
+    let e = dave
+        .apps()
+        .view(&store, "get", Some(get()), None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(status(&e), 404, "{e}");
+
+    // The grant taken away, her session no longer reaches the store.
+    let _ok = alice
+        .apps()
+        .access(&store, typed(json!([{ "kind": "org" }])))
+        .await
+        .unwrap();
+    let e = carol
+        .apps()
+        .view(&store, "get", Some(get()), None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(status(&e), 404, "{e}");
+    let _ok = alice
+        .apps()
+        .access(&store, typed(json!([{ "kind": "site" }])))
+        .await
+        .unwrap();
+    let _ok = carol
+        .apps()
+        .view(&store, "get", Some(get()), None, None)
+        .await
+        .unwrap();
+
+    // The origin removed, the session ends.
+    let _ok = alice
+        .apps()
+        .origin_remove(&store, SITE, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let e = carol
+        .apps()
+        .view(&store, "get", Some(get()), None, None)
+        .await
+        .unwrap_err();
     assert_eq!(status(&e), 401, "{e}");
 }

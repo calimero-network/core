@@ -152,6 +152,98 @@ export interface NodeTransportOptions {
    * In a browser, {@link browserSessionHolder}.
    */
   holder?: SessionHolder;
+  /**
+   * Send an app's calls to its leader, once a node named it ({@link LEADER_HEADER}), when that
+   * answers faster than through the node in use, which forwards them ({@link LeaderRoute}): a
+   * client near the leader skips the forward, one far from it keeps its nearby node. The
+   * leader is attested under `policy` first, as any node is; one that cannot be reached or
+   * answers `421` is forgotten. Views always go to the node in use. Default `false`.
+   */
+  followLeaders?: boolean;
+}
+
+/**
+ * The response header in which a replica that does not lead an app names the node that
+ * does, on a call it answered (forwarded)
+ * ([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
+ */
+export const LEADER_HEADER = 'x-calimero-leader';
+
+/** Most apps whose leader a transport remembers; past it, it forgets them all and learns them again. */
+export const MAX_LEADER_HINTS = 256;
+
+/** Most methods of one app a transport sends to its leader; past it, it forgets them and learns them again. */
+export const MAX_FOLLOWED_METHODS = 64;
+
+/** Every this many calls of an app, a call goes the way that measured slower, so both measurements stay current. */
+export const PROBE_EVERY = 16;
+
+/** The weight of a call's latency in its way's moving average. */
+const LATENCY_WEIGHT = 0.2;
+
+/**
+ * Where one app's calls go: its leader, or the node in use (which forwards them), whichever
+ * answered faster lately, as `calimero-client`'s `Route` decides.
+ */
+export class LeaderRoute {
+  /** The methods a node answered with {@link LEADER_HEADER}: calls, never views. */
+  readonly methods = new Set<string>();
+  /** Moving averages of a call's latency in ms, through the node in use and to the leader. */
+  hereMs: number | undefined;
+  leaderMs: number | undefined;
+  /** Whether the leader's first call, which opens its channel (attestation, handshake), was left out. */
+  private warm = false;
+  private sent = 0;
+
+  constructor(readonly leader: string) {}
+
+  /**
+   * Whether the next call goes to the leader: until the leader has a measurement, yes; then the
+   * way with the lower average, except every {@link PROBE_EVERY}th call, which takes the other.
+   */
+  toLeader(): boolean {
+    this.sent += 1;
+    const probe = this.sent % PROBE_EVERY === 0;
+    const leaderFaster =
+      this.leaderMs === undefined ? true : this.hereMs === undefined ? false : this.leaderMs < this.hereMs;
+    return leaderFaster !== probe;
+  }
+
+  /** Count a call that took `ms`, to the leader or through the node in use. */
+  record(toLeader: boolean, ms: number): void {
+    if (toLeader && !this.warm) {
+      this.warm = true;
+      return;
+    }
+    const average = toLeader ? this.leaderMs : this.hereMs;
+    const next = average === undefined ? ms : average + LATENCY_WEIGHT * (ms - average);
+    if (toLeader) this.leaderMs = next;
+    else this.hereMs = next;
+  }
+}
+
+/**
+ * The app and method of a call, the requests a leader is worth sending to: `POST
+ * apps/{app}/intents` (the body's `method`) or `apps/{app}/methods/{method}`. `undefined` for
+ * any other, views included: a replica answers a strong view itself after one small round to
+ * the leader, and keeps reads spread across the replicas.
+ */
+export function leaderCall(method: string, path: string, body: unknown): { app: string; method: string } | undefined {
+  if (method !== 'POST') return undefined;
+  const match = /^apps\/([^/?]+)\/(intents|methods\/([^/?]+))$/.exec(path);
+  if (!match) return undefined;
+  const named = match[2] === 'intents' ? (body as { method?: unknown } | undefined)?.method : match[3];
+  return typeof named === 'string' && named !== '' ? { app: match[1], method: named } : undefined;
+}
+
+/**
+ * Whether a call may be sent again to another node after one failed to answer it: it carries
+ * its idempotency key (the node answers a second send from the first one's record), and no
+ * passkey's approval (`confirm`), whose challenge is single-use.
+ */
+export function resendable(body: unknown): boolean {
+  const b = body as { confirm?: unknown; idempotencyKey?: unknown } | undefined;
+  return typeof b?.idempotencyKey === 'string' && b.confirm === undefined;
 }
 
 /** Where a transport whose nodes came from the directory re-reads its node list. */
@@ -318,6 +410,10 @@ export class NodeTransport implements Transport {
   private readonly networkFailures = new WeakSet<object>();
   /** The directory the node list came from, if it came from one. */
   private source: DirectorySource | undefined;
+  /** Whether calls may go to the leader a node named ({@link NodeTransportOptions.followLeaders}). */
+  private followLeaders: boolean;
+  /** Each app's leader and where its calls go ({@link LeaderRoute}). */
+  private readonly leaders = new Map<string, LeaderRoute>();
 
   constructor(options: NodeTransportOptions) {
     const trim = (url: string) => url.replace(/\/+$/, '');
@@ -325,6 +421,7 @@ export class NodeTransport implements Transport {
     this.policy = options.policy;
     this.retry = { ...DEFAULT_RETRY, ...options.retry };
     this.holderKey = options.holder;
+    this.followLeaders = options.followLeaders ?? false;
     const given = options.fetch ?? ((input, init) => fetch(input, init));
     // `fetch` rejects with a `TypeError` when it gets no answer: the connection
     // was refused, reset or dropped before the response. The sealed fetch passes
@@ -359,6 +456,47 @@ export class NodeTransport implements Transport {
   /** Every node this transport may use, in the order it moves through them. */
   get nodes(): string[] {
     return [...this.nodeUrls];
+  }
+
+  /** Send calls to the leader a node names while that is faster, or stop ({@link NodeTransportOptions.followLeaders}). */
+  useLeaders(follow: boolean): void {
+    this.followLeaders = follow;
+    if (!follow) this.leaders.clear();
+  }
+
+  /** `app`'s leader and where its calls go, if a node named one. */
+  leaderOf(app: string): LeaderRoute | undefined {
+    return this.leaders.get(app);
+  }
+
+  /**
+   * Remember the leader `response` names for `app` and that `method` is a call worth sending
+   * there; another leader than known starts its measurements again, and one naming the node in
+   * use forgets the app. An answer that names none leaves what is known.
+   */
+  private learnLeader(app: string, method: string, response: Response): void {
+    const named = response.headers.get(LEADER_HEADER);
+    if (!named) return;
+    let url: string;
+    try {
+      const parsed = new URL(named);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+      url = parsed.toString().replace(/\/+$/, '');
+    } catch {
+      return;
+    }
+    if (url === this.nodeUrl) {
+      this.leaders.delete(app);
+      return;
+    }
+    if (this.leaders.size >= MAX_LEADER_HINTS && !this.leaders.has(app)) this.leaders.clear();
+    let route = this.leaders.get(app);
+    if (route?.leader !== url) {
+      route = new LeaderRoute(url);
+      this.leaders.set(app, route);
+    }
+    if (route.methods.size >= MAX_FOLLOWED_METHODS && !route.methods.has(method)) route.methods.clear();
+    route.methods.add(method);
   }
 
   /** Authenticate every request with an API key. */
@@ -579,17 +717,44 @@ export class NodeTransport implements Transport {
       payload = JSON.stringify(options.body);
     }
     if (this.source && Date.now() >= this.source.due) this.reread();
-    const url = this.nodeUrl;
-    try {
-      return await this.channel(url)(`${url}/${path}${queryString(options.query)}`, {
-        method,
-        headers,
-        body: payload,
-        signal: options.signal,
-      });
-    } catch (error) {
-      throw sealedError(error);
+    const sendTo = async (url: string) => {
+      try {
+        return await this.channel(url)(`${url}/${path}${queryString(options.query)}`, {
+          method,
+          headers,
+          body: payload,
+          signal: options.signal,
+        });
+      } catch (error) {
+        throw sealedError(error);
+      }
+    };
+    const call = this.followLeaders ? leaderCall(method, path, options.body) : undefined;
+    if (call === undefined) return sendTo(this.nodeUrl);
+    const route = this.leaders.get(call.app);
+    if (route?.methods.has(call.method) && route.toLeader()) {
+      // A leader that cannot be reached or refuses (`421`) is forgotten, and the call goes to
+      // the node in use when sending it twice is safe.
+      const started = Date.now();
+      try {
+        const response = await sendTo(route.leader);
+        if (response.status !== 421) {
+          route.record(true, Date.now() - started);
+          this.learnLeader(call.app, call.method, response);
+          return response;
+        }
+        this.leaders.delete(call.app);
+        if (!resendable(options.body)) return response;
+      } catch (error) {
+        this.leaders.delete(call.app);
+        if (!resendable(options.body) || options.signal?.aborted) throw error;
+      }
     }
+    const started = Date.now();
+    const response = await sendTo(this.nodeUrl);
+    this.learnLeader(call.app, call.method, response);
+    if (response.ok) this.leaders.get(call.app)?.record(false, Date.now() - started);
+    return response;
   }
 
   /**
@@ -859,12 +1024,20 @@ export async function directoryTransport(options: {
   fetch?: typeof fetch;
   retry?: RetryOptions;
   random?: () => number;
+  followLeaders?: boolean;
 }): Promise<NodeTransport> {
   const random = options.random ?? Math.random;
   const fetcher = options.fetch ?? ((input, init) => fetch(input, init));
   const listing = await readDirectory(options.directory, options.cluster, fetcher);
   const [baseUrl, ...nodes] = orderNodes(listing.nodes, options.zone, random);
-  const transport = new NodeTransport({ baseUrl, nodes, policy: options.policy, fetch: options.fetch, retry: options.retry });
+  const transport = new NodeTransport({
+    baseUrl,
+    nodes,
+    policy: options.policy,
+    fetch: options.fetch,
+    retry: options.retry,
+    followLeaders: options.followLeaders,
+  });
   transport.useDirectory({
     directory: options.directory,
     cluster: options.cluster,

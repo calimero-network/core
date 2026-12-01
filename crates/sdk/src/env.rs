@@ -332,7 +332,7 @@ pub fn fetch(request: &crate::action::Request) -> Result<crate::action::Response
 
 /// Start the `#[app::action]` `method` with `args`: logged as started with this run's
 /// entry, only if the run succeeds, then run by the leader outside the log with this run's
-/// caller. Calls and timers only. Returns the action's key.
+/// caller. Calls, timers and deliveries only. Returns the action's key.
 ///
 /// # Errors
 ///

@@ -179,7 +179,7 @@ pub fn fetch(
 ) -> std::result::Result<crate::action::Response, String> {
     use crate::bindings::wasi::http::outgoing_handler;
     use crate::bindings::wasi::http::types::{
-        Fields, IncomingBody, Method, OutgoingBody, OutgoingRequest, Scheme,
+        ErrorCode, Fields, IncomingBody, Method, OutgoingBody, OutgoingRequest, Scheme,
     };
     use crate::bindings::wasi::io::streams::StreamError;
 
@@ -235,7 +235,11 @@ pub fn fetch(
         .get()
         .ok_or_else(|| "no response".to_owned())?
         .map_err(|()| "response taken".to_owned())?
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| match e {
+            // The node's own refusal reason, which says what to change.
+            ErrorCode::InternalError(Some(why)) => why,
+            e => format!("{e:?}"),
+        })?;
     let status = response.status();
     let headers = response
         .headers()

@@ -574,7 +574,10 @@ async fn a_final_not_signed_by_the_assigned_job_node_changes_nothing() {
         id_term: 0,
         id_seq: 0,
     }));
-    let (_index, answer) = g.write(serde_json::to_vec(&forged).unwrap()).await.unwrap();
+    let (_index, answer) = g
+        .write(calimero_node::component::encode_entry(&forged))
+        .await
+        .unwrap();
     let answer: Value = serde_json::from_slice(&answer).unwrap();
     assert_eq!(
         answer["error"],
@@ -1033,7 +1036,10 @@ async fn a_cancel_ends_the_run_even_when_the_job_node_never_stops() {
     // The job node's own report for the attempt comes too late: the first final stands.
     let late = rig.signed_final(&run, 0, ReportStatus::Done);
     let g = rig.leader().hosted(&rig.app).unwrap();
-    let _answer = g.write(serde_json::to_vec(&late).unwrap()).await.unwrap();
+    let _answer = g
+        .write(calimero_node::component::encode_entry(&late))
+        .await
+        .unwrap();
     assert_eq!(rig.record(&run).final_, record.final_);
     let done = rig
         .alice
@@ -1633,7 +1639,7 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             base_index: base,
         };
         let _answer = g
-            .write(serde_json::to_vec(&upgrade).unwrap())
+            .write(calimero_node::component::encode_entry(&upgrade))
             .await
             .unwrap();
         let mut outcome = Outcome::default();
@@ -1664,7 +1670,10 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             outcome,
             xcall: None,
         }));
-        let _answer = g.write(serde_json::to_vec(&entry).unwrap()).await.unwrap();
+        let _answer = g
+            .write(calimero_node::component::encode_entry(&entry))
+            .await
+            .unwrap();
         let rec = until_ended(&rig, "old", 30).await;
         assert_eq!(
             rec.final_.unwrap().outcome,

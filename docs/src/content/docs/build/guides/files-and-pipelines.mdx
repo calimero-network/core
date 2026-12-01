@@ -508,7 +508,7 @@ In the test harness, `mock_app` plays the pipeline app: it is called with the me
 | `409 FEATURE_NOT_ACTIVE` | a calling app's start (`pipelineAppCaller`), or making a pipeline key (`pipelineKeyScope`), before every node runs a release that has it |
 | `409 STILL_RUNNING`, `400 LIMIT_EXCEEDS_CAP`, `400 BAD_LIMITS` | a retry of a running run, or with limits above the method's caps or for a step the pipeline lacks |
 | `409 RUN_NOT_ENDED` | a receipt asked for before the run ended |
-| `429 TOO_MANY_EXPORTS` | more than 30 exports a minute by one account on one node |
+| `429 TOO_MANY_EXPORTS` | more than 30 exports a minute by one account on one node; downloading or verifying a run is one export, however many files it made |
 
 A step that cannot be built fails with its own code in the run's record
 (`TOO_MANY_ITEMS`, `TOO_MANY_INPUTS`, `RUN_TOO_LARGE`, `COST_CAP`,

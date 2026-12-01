@@ -32,6 +32,8 @@ import os
 import re
 import sys
 import tarfile
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -41,6 +43,7 @@ API = f"https://api.github.com/repos/{REPO}"
 MAX_BUNDLE_BYTES = 64 * 1024 * 1024  # the fixture is about 0.2 MB packed
 MAX_MEMBER_BYTES = 64 * 1024 * 1024
 WIT = Path(__file__).resolve().parent.parent / "crates/app-wit/wit/calimero-app.wit"
+ATTEMPTS = 5  # a signed asset URL can expire (HTTP 618); asking again yields a fresh one
 
 
 def fail(message: str) -> None:
@@ -53,8 +56,15 @@ def get(url: str, accept: str = "application/vnd.github+json", limit: int = 8 * 
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if token and url.startswith(API):
         request.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(request, timeout=60) as response:
-        body = response.read(limit + 1)
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                body = response.read(limit + 1)
+            break
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == ATTEMPTS:
+                raise
+            time.sleep(2 * attempt)
     if len(body) > limit:
         fail(f"{url}: more than {limit} bytes")
     return body

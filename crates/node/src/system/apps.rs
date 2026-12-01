@@ -2047,6 +2047,32 @@ const APP_NOT_FOUND: Rejection = Rejection::new(RejectionKind::NotFound, "no suc
 /// What [`apply`] refuses of `cmd` for its actor's authority, judged read-only
 /// before it is proposed ([`super::prejudge`]). A refusal names the app
 /// missing to an actor who does not reach it.
+/// Whether `cmd` is a command [`prejudge`] judges whose actor cannot reach its instance on the
+/// records of the instance's organization alone, whatever root's records say: the actor holds
+/// no role in the organization, does not own the instance, and no grant names it, on the
+/// instance or on the one a guest's reach is judged on (`SystemState::guest_holder`); and the
+/// instance is not open to anyone. A guest, a personal organization's named account and an
+/// owner all appear there, so none of them is caught. `false` for an instance this state does
+/// not hold (one made a moment ago may not have applied here yet).
+pub(super) fn named_nowhere(s: &SystemState, cmd: &SystemCmd) -> bool {
+    let (app_id, actor) = match cmd {
+        SystemCmd::SetAppMetadata { app_id, actor, .. }
+        | SystemCmd::SetAccess { app_id, actor, .. }
+        | SystemCmd::DeleteApp { app_id, actor, .. } => (app_id, actor),
+        _ => return false,
+    };
+    let Some(app) = s.apps.get(app_id) else {
+        return false;
+    };
+    s.orgs
+        .get(&app.org)
+        .is_some_and(|o| o.role(actor).is_none())
+        && app.owner != *actor
+        && !app.access.anyone()
+        && !app.access.names(actor)
+        && !s.guest_holder(app).access.names(actor)
+}
+
 pub(super) fn prejudge(s: &SystemState, cmd: &SystemCmd) -> Result<(), Rejection> {
     let (app_id, actor, judged) = match cmd {
         SystemCmd::SetAppMetadata {

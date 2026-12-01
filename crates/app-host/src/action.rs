@@ -18,7 +18,7 @@ pub const MAX_HTTP_BODY_BYTES: usize = 1024 * 1024;
 pub const MAX_HTTP_REQUESTS: u32 = 8;
 /// `ctx.view` and `ctx.call` one action run may make.
 pub const MAX_ACTION_SUBCALLS: u32 = 1_000;
-/// Actions one call or timer may start.
+/// Actions one call, timer or delivery may start.
 pub const MAX_STARTED_ACTIONS: usize = 100;
 
 /// What the node lets an action do: its key, views, and calls of the app's methods as

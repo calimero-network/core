@@ -15,12 +15,12 @@ use calimero_client::receipt::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{may_handle_files, pipeline_gate, ApiResult};
+use super::{may_handle_files, pipeline_gate, ApiResult, Principal};
 use crate::attest::AttestationDoc;
 use crate::component::{PipelineRun, PipelineState, RunInputRef, StepState};
 use crate::error::ApiError;
 use crate::node::{secret_params_key, shown_params, Node, PIPELINE_VIEW};
-use crate::packages::pipelines::SELF_MODULE;
+use crate::packages::pipelines::{NO_OWN_COMPUTE, SELF_MODULE};
 
 const RUN_NOT_ENDED: &str = "RUN_NOT_ENDED";
 const BAD_VERSION: &str = "BAD_VERSION";
@@ -94,7 +94,9 @@ pub fn build_receipt(
     let run = &source.run;
     let proofs = &source.proofs;
     let mut modules = run.modules.clone();
-    let _prev = modules.insert(SELF_MODULE.to_owned(), run.compute_bundle.clone());
+    if run.compute_bundle != NO_OWN_COMPUTE {
+        let _prev = modules.insert(SELF_MODULE.to_owned(), run.compute_bundle.clone());
+    }
     PipelineReceipt {
         version,
         cluster: cluster.to_owned(),
@@ -139,6 +141,46 @@ pub fn build_receipt(
     }
 }
 
+/// The record of `app_id`'s ended pipeline run `run` as the app's leader holds it, with the
+/// proof of each run it started (and, with `evidence`, of each job); `409 RUN_NOT_ENDED` while
+/// it is running.
+pub(super) async fn ended_run(
+    node: &Node,
+    app_id: &str,
+    run: &str,
+    p: &Principal,
+    evidence: bool,
+) -> Result<ReceiptSource, ApiError> {
+    let answer = node
+        .view(&crate::node::ViewRequest {
+            app_id: app_id.to_owned(),
+            method: PIPELINE_VIEW.to_owned(),
+            args: json!({ "run": run, "files": true, "receipt": true, "evidence": evidence }),
+            caller: p.caller.clone(),
+            strong: true,
+            min_index: 0,
+            via: None,
+            action: None,
+        })
+        .await?;
+    if answer.result.is_null() {
+        return Err(ApiError::not_found("no such pipeline run"));
+    }
+    let source: ReceiptSource =
+        serde_json::from_value(answer.result).map_err(|e| ApiError::internal(&e.to_string()))?;
+    if !p.runs_pipeline(&source.run.pipeline) {
+        return Err(ApiError::not_found("no such pipeline run"));
+    }
+    if source.run.state == PipelineState::Running {
+        return Err(ApiError::new(
+            409,
+            RUN_NOT_ENDED,
+            "the pipeline run is still running; only a finished run has a receipt or an export",
+        ));
+    }
+    Ok(source)
+}
+
 /// The signed receipt of a pipeline run that has ended. Only those who may handle the app's files
 /// read it: it names every file's size and hash.
 pub(super) async fn receipt(
@@ -165,38 +207,8 @@ pub(super) async fn receipt(
             "only those who handle the app's files read a receipt",
         ));
     }
-    let answer = node
-        .view(&crate::node::ViewRequest {
-            app_id: app_id.clone(),
-            method: PIPELINE_VIEW.to_owned(),
-            args: json!({
-                "run": run,
-                "files": true,
-                "receipt": true,
-                "evidence": version == RECEIPT_VERSION_JOBS,
-            }),
-            caller: p.caller.clone(),
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-        })
-        .await?;
-    if answer.result.is_null() {
-        return Err(ApiError::not_found("no such pipeline run"));
-    }
-    let source: ReceiptSource =
-        serde_json::from_value(answer.result).map_err(|e| ApiError::internal(&e.to_string()))?;
-    if !p.runs_pipeline(&source.run.pipeline) {
-        return Err(ApiError::not_found("no such pipeline run"));
-    }
-    if source.run.state == PipelineState::Running {
-        return Err(ApiError::new(
-            409,
-            RUN_NOT_ENDED,
-            "the pipeline run is still running; a receipt covers a finished run",
-        ));
-    }
+    let evidence = version == RECEIPT_VERSION_JOBS;
+    let source = ended_run(&node, &app_id, &run, &p, evidence).await?;
     let receipt = build_receipt(
         version,
         &hex::encode(node.cluster_identity()),

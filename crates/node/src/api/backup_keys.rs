@@ -141,7 +141,7 @@ async fn org_backup_key(
 ) -> ApiResult<Json<BackupKeyAnswer>> {
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     if node
         .sys_with_org(&org, |_, o| o.and_then(|o| o.role(&actor)))
         .is_none()
@@ -162,7 +162,7 @@ async fn org_set_backup_key(
 ) -> ApiResult<Json<BackupKeyAnswer>> {
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     owner_holds(&node, |g| g.app_upgrades, "app upgrades")?;
     let holder = BackupHolder::Org(org.clone());
     if !node.sys(|s| s.may_set_backup_key(&holder, &actor)) {

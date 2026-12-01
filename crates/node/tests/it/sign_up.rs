@@ -320,7 +320,7 @@ async fn a_policy_change_needs_the_operators_signature() {
     let (_i, out) = leader
         .node
         .system
-        .write(serde_json::to_vec(&forged).unwrap())
+        .write(calimero_node::stored::entry(&forged).unwrap())
         .await
         .unwrap();
     assert!(calimero_node::system::output(&out).is_err());

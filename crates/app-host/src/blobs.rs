@@ -6,7 +6,7 @@
 //! retention). Files are an app's only bytes
 //! ([Files](https://calimero-network.github.io/core/protocol/blobs/)).
 
-use ciborium::Value;
+use calimero_cbor::Value;
 
 /// The CBOR tag of a `BlobRef` in a stored value: tag 51,739 (`0xCA1B`, unassigned in the
 /// IANA registry), content a byte string of 32 bytes (the blob's SHA-256). Part of the
@@ -47,7 +47,7 @@ pub fn blob_refs(value: &[u8]) -> Vec<[u8; 32]> {
     if !value.windows(REF_HEAD.len()).any(|w| w == REF_HEAD) {
         return Vec::new();
     }
-    let Ok(decoded) = ciborium::from_reader::<Value, _>(value) else {
+    let Ok(decoded) = calimero_cbor::from_slice::<Value>(value) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -79,23 +79,17 @@ mod tests {
     use super::*;
 
     fn tagged(id: [u8; 32]) -> Vec<u8> {
-        let mut out = Vec::new();
-        ciborium::into_writer(
-            &Value::Map(vec![(
-                Value::Text("file".into()),
-                Value::Tag(BLOB_REF_TAG, Box::new(Value::Bytes(id.to_vec()))),
-            )]),
-            &mut out,
-        )
-        .unwrap();
-        out
+        calimero_cbor::to_vec(&Value::Map(vec![(
+            Value::Text("file".into()),
+            Value::Tag(BLOB_REF_TAG, Box::new(Value::Bytes(id.to_vec()))),
+        )]))
+        .unwrap()
     }
 
     #[test]
     fn a_tagged_reference_is_found_and_plain_bytes_are_not() {
         assert_eq!(blob_refs(&tagged([7; 32])), vec![[7; 32]]);
-        let mut plain = Vec::new();
-        ciborium::into_writer(&Value::Bytes(vec![7; 32]), &mut plain).unwrap();
+        let plain = calimero_cbor::to_vec(&Value::Bytes(vec![7; 32])).unwrap();
         assert!(blob_refs(&plain).is_empty());
         assert!(blob_refs(b"\xD9\xCA\x1B\x58\x20 not cbor").is_empty());
     }

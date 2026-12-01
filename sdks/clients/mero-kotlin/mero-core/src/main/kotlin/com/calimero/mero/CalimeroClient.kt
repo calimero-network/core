@@ -1295,6 +1295,9 @@ class CalimeroClient(
                     channel.close()
                 } catch (e: IOException) {
                     if (isActive) channel.close(e)
+                } catch (e: IllegalStateException) {
+                    // okio reports a source closed under a read (the collector stopped) this way.
+                    if (isActive) throw e
                 }
             }
             awaitClose { response.close() }

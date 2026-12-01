@@ -20,16 +20,17 @@ pub use archive::{
     VerifiedBundle, VerifiedContents, VerifiedWasm, MAX_ARCHIVE_BYTES,
 };
 pub use frontend::{
-    mime_type, verify_frontend_file, BundleFrontend, FrontendError, FRONTEND_ROOT,
-    MAX_FRONTEND_BYTES,
+    is_connect_origin, mime_type, verify_frontend_file, BundleFrontend, FrontendError,
+    FRONTEND_ROOT, MAX_FRONTEND_BYTES, MAX_FRONTEND_CONNECT,
 };
 #[cfg(feature = "html")]
 pub use html::check_frontend_html;
 pub use secrets::{
     is_forbidden_header, is_secret_body_field, is_secret_format, is_secret_header, is_secret_name,
-    is_secret_path, path_covers, BundleSecret, SecretPlacement, SecretsError, FORBIDDEN_HEADERS,
-    MAX_SECRETS, MAX_SECRET_DESCRIPTION_BYTES, MAX_SECRET_FIELD_BYTES, MAX_SECRET_FORMAT_BYTES,
-    MAX_SECRET_NAME_BYTES, MAX_SECRET_PATHS, MAX_SECRET_PATH_BYTES, SECRET_FORMAT_SLOT,
+    is_secret_path, is_stream_text, path_covers, BundleSecret, BundleStream, SecretPlacement,
+    SecretsError, FORBIDDEN_HEADERS, MAX_SECRETS, MAX_SECRET_DESCRIPTION_BYTES,
+    MAX_SECRET_FIELD_BYTES, MAX_SECRET_FORMAT_BYTES, MAX_SECRET_NAME_BYTES, MAX_SECRET_PATHS,
+    MAX_SECRET_PATH_BYTES, MAX_STREAM_TEXT_BYTES, SECRET_FORMAT_SLOT,
 };
 pub use signature::{
     canonicalize_manifest, compute_bundle_hash, compute_signing_payload, decode_public_key,
@@ -50,6 +51,17 @@ pub const MAX_PIPELINES_PER_PACKAGE: usize = 16;
 
 /// A pipeline file is at most this large, the pipeline compiler's own source cap.
 pub const MAX_PIPELINE_BYTES: u64 = 64 * 1024;
+
+/// A package declares at most this many recipes.
+pub const MAX_RECIPES_PER_PACKAGE: usize = 32;
+
+/// A recipe file is at most this large.
+pub const MAX_RECIPE_BYTES: u64 = 64 * 1024;
+
+/// A recipe's archive path starts with this and ends with [`RECIPE_EXTENSION`].
+pub const RECIPES_DIR: &str = "recipes/";
+
+pub const RECIPE_EXTENSION: &str = ".yaml";
 
 /// `hash` binds the artifact bytes to the manifest signature, so a manifest that omits it is
 /// malformed rather than merely unhashed.
@@ -603,6 +615,12 @@ pub struct BundleManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pipelines: Vec<BundleArtifact>,
 
+    /// Pipeline recipes, `recipes/<name>.yaml`: signed and digest-checked like every artifact,
+    /// and never compiled or resolved at install, so one may name modules that are not
+    /// installed. An older node ignores them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recipes: Vec<BundleArtifact>,
+
     /// Named services. When present, each app instance names the service it runs.
     /// If empty/absent, the bundle is single-service and uses `wasm`/`abi` above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -670,7 +688,8 @@ pub struct BundleManifest {
 pub struct WasmArtifact<'a> {
     /// Service name. `None` for single-service bundles.
     pub name: Option<&'a str>,
-    /// The app component; `None` for a single-service bundle that ships only a compute component.
+    /// The app component; `None` for a single-service bundle that ships only a compute component or
+    /// only pipelines.
     pub wasm: Option<&'a BundleArtifact>,
     pub compute: Option<&'a BundleArtifact>,
     pub pipelines: &'a [BundleArtifact],
@@ -701,12 +720,14 @@ impl BundleManifest {
                     pipelines: &s.pipelines,
                 })
                 .collect(),
-            _ if self.wasm.is_some() || self.compute.is_some() => vec![WasmArtifact {
-                name: None,
-                wasm: self.wasm.as_ref(),
-                compute: self.compute.as_ref(),
-                pipelines: &self.pipelines,
-            }],
+            _ if self.wasm.is_some() || self.compute.is_some() || !self.pipelines.is_empty() => {
+                vec![WasmArtifact {
+                    name: None,
+                    wasm: self.wasm.as_ref(),
+                    compute: self.compute.as_ref(),
+                    pipelines: &self.pipelines,
+                }]
+            }
             _ => Vec::new(),
         }
     }
@@ -719,6 +740,7 @@ impl BundleManifest {
             abi,
             compute,
             pipelines,
+            recipes,
             services,
             frontend,
             version: _,
@@ -755,6 +777,9 @@ impl BundleManifest {
         }
         for (i, pipeline) in pipelines.iter().enumerate() {
             artifacts.push((format!("pipelines[{i}]"), pipeline));
+        }
+        for (i, recipe) in recipes.iter().enumerate() {
+            artifacts.push((format!("recipes[{i}]"), recipe));
         }
         for (i, service) in services.iter().flatten().enumerate() {
             artifacts.push((format!("services[{i}].wasm"), &service.wasm));
@@ -879,6 +904,49 @@ mod tests {
             "minRuntimeVersion": "0.1.0", "uses": uses,
         }))
         .unwrap()
+    }
+
+    /// A binding may say where a streamed answer from where it goes carries its text: a JSON
+    /// Pointer into each event's data, read back as written.
+    #[test]
+    fn a_secret_declares_where_a_streamed_answer_carries_its_text() {
+        let out = ["https://api.example.com/v1/"];
+        let with = |stream: Value| {
+            with_secrets(
+                &out,
+                serde_json::json!({ "K": { "host": "api.example.com", "paths": ["/v1/"],
+                    "header": "authorization", "stream": stream } }),
+            )
+        };
+        for text in ["/items/0/text", "/a~1b/~0c", "/"] {
+            let ok = with(serde_json::json!({ "text": text }));
+            assert_eq!(ok.check_secrets(), Ok(()), "{text}");
+            let declared = ok.secrets.as_ref().unwrap()["K"].stream.clone();
+            assert_eq!(declared.map(|s| s.text).as_deref(), Some(text));
+            let again: BundleManifest =
+                serde_json::from_value(serde_json::to_value(&ok).unwrap()).unwrap();
+            assert_eq!(again.secrets, ok.secrets);
+        }
+        let long = format!("/{}", "a".repeat(MAX_STREAM_TEXT_BYTES));
+        for bad in [
+            "",
+            "items/0",
+            "/a~2",
+            "/a~",
+            "/a b",
+            "/\u{e9}",
+            long.as_str(),
+        ] {
+            assert_eq!(
+                with(serde_json::json!({ "text": bad })).check_secrets(),
+                Err(SecretsError::BadStream("K".into())),
+                "{bad:?}"
+            );
+        }
+        let unknown = serde_json::json!({ "version": "1.0", "package": "p", "appVersion": "1.0.0",
+            "outbound": out, "secrets": { "K": { "host": "api.example.com", "paths": ["/v1/"],
+            "header": "authorization", "stream": { "text": "/t", "more": 1 } } } });
+        assert!(serde_json::from_value::<BundleManifest>(unknown).is_err());
     }
 
     /// A secret is a credential bound to one host the release sends to, path prefixes there
