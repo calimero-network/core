@@ -67,7 +67,8 @@ impl<'a> Ts<'a> {
                 let items: Vec<String> = items.iter().map(|t| self.ty(t)).collect();
                 format!("[{}]", items.join(", "))
             }
-            Type::Map(_, value) => format!("Record<string, {}>", self.ty(value)),
+            // An index signature, not `Record`: a type alias may recur through it (`Json`).
+            Type::Map(_, value) => format!("{{ [key: string]: {} }}", self.ty(value)),
             Type::Named(text) if self.params.contains(text) => text.clone(),
             Type::Named(text) => {
                 if let Some((entry, def, args)) = self.abi.shape_of(ty) {

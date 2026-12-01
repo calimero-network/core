@@ -76,6 +76,9 @@ _ItemOptional = TypedDict("_ItemOptional", {"note": Optional[str]}, total=False)
 class Item(_ItemRequired, _ItemOptional):
     """The app type `Item`."""
 
+Json = Union[None, str, List["Json"], Dict[str, "Json"]]
+"""The app type `Json`."""
+
 Marker = Literal[None]
 """The app type `Marker`."""
 
@@ -231,9 +234,9 @@ class KitchenSinkClient:
         args: Dict[str, Any] = {}
         return cast(str, self._call("secret", args, idempotency_key, passkey))
 
-    def shapes(self, status: Status, tagged: Tagged, adjacent: Adjacent, either: Either, id: Id, point: Point, marker: Marker, tree: Tree, expr: Expr, choice: Choice_Item, *, consistency: Optional[Literal["strong", "stale"]] = None, min_index: Optional[int] = None) -> Tree:
+    def shapes(self, status: Status, tagged: Tagged, adjacent: Adjacent, either: Either, id: Id, point: Point, marker: Marker, tree: Tree, expr: Expr, choice: Choice_Item, json: Json, *, consistency: Optional[Literal["strong", "stale"]] = None, min_index: Optional[int] = None) -> Tree:
         """view `shapes`."""
-        args: Dict[str, Any] = {"status": status, "tagged": tagged, "adjacent": adjacent, "either": either, "id": id, "point": point, "marker": marker, "tree": tree, "expr": expr, "choice": choice}
+        args: Dict[str, Any] = {"status": status, "tagged": tagged, "adjacent": adjacent, "either": either, "id": id, "point": point, "marker": marker, "tree": tree, "expr": expr, "choice": choice, "json": json}
         return cast(Tree, self._view("shapes", args, consistency, min_index))
 
     def wipe(self, reason: Optional[str] = None, *, passkey: Optional[SoftPasskey] = None, idempotency_key: Optional[str] = None) -> None:

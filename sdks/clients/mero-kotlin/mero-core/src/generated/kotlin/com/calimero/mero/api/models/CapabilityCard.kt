@@ -30,7 +30,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+ * `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
  *
  * @param `package` 
  * @param version 
@@ -48,6 +48,7 @@ import kotlinx.serialization.Contextual
  * @param abi Free-form JSON: its shape is not this API's (see the description around it for whose it is).
  * @param destinations 
  * @param members 
+ * @param connect 
  * @param fileGrants 
  */
 @Serializable
@@ -104,6 +105,9 @@ data class CapabilityCard (
 
     @Contextual @SerialName(value = "members")
     val members: kotlin.collections.Map<kotlin.String, UnitMember>?,
+
+    @SerialName(value = "connect")
+    val connect: kotlin.collections.List<kotlin.String>? = null,
 
     @SerialName(value = "fileGrants")
     val fileGrants: kotlin.collections.List<CapabilityCard.FileGrants>? = null

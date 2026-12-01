@@ -72,23 +72,27 @@ fn applied_refusal(a: &crate::component::Applied) -> Option<ApiError> {
 fn component_answer(
     node: &Node,
     app_id: &str,
-    caller: &Caller,
+    p: &Principal,
     a: crate::component::Applied,
 ) -> Response {
     if let Some(e) = applied_refusal(&a) {
         return e.into_response();
     }
-    let account = caller.account();
+    let account = p.caller.account();
     let org = node
         .sys(|s| s.apps.get(app_id).map(|a| a.org.clone()))
         .and_then(|o| node.org_of(&o));
     let events: Vec<AppEvent> = node.sys(|s| {
-        let Some(app) = s.apps.get(app_id) else {
+        let Some(app) = s
+            .apps
+            .get(app_id)
+            .filter(|app| p.reaches(s, app, org.as_ref()))
+        else {
             return Vec::new();
         };
         a.events
             .iter()
-            .filter(|e| s.receives(app, &e.audience, account, account, org.as_ref()))
+            .filter(|e| s.hears(app, &e.audience, account, account, org.as_ref()))
             .map(|e| AppEvent {
                 kind: e.kind.clone(),
                 data: e.data.clone(),
@@ -122,7 +126,6 @@ async fn component_intents(
         .methods
         .get(&body.method)
         .cloned();
-    let caller = p.caller.clone();
     // A declared view runs as one, whichever way it is invoked: it
     // reads the latest state and writes nothing.
     if method
@@ -134,7 +137,7 @@ async fn component_intents(
                 app_id: app_id.clone(),
                 method: body.method,
                 args: body.args,
-                caller: p.caller,
+                caller: p.caller.clone(),
                 strong: true,
                 min_index: 0,
                 via: None,
@@ -144,7 +147,7 @@ async fn component_intents(
         return Ok(component_answer(
             node,
             &app_id,
-            &caller,
+            &p,
             crate::component::Applied {
                 index: a.index,
                 status: a.status,
@@ -169,6 +172,7 @@ async fn component_intents(
             idempotency_key: body.idempotency_key,
             consent: consent_value,
             sys_index: p.sys_index,
+            site: p.site(),
             ..CallRequest::new(app_id.clone(), body.method, body.args, p.caller.clone())
         })
         .await
@@ -184,7 +188,12 @@ async fn component_intents(
         }
         other => other?,
     };
-    Ok(component_answer(node, &app_id, &caller, applied))
+    // A call (never a view, which a replica answers itself) names the app's leader.
+    Ok(with_leader_hint(
+        node,
+        app,
+        component_answer(node, &app_id, &p, applied),
+    ))
 }
 
 /// A confirm method's call under a consent already verified (an API key's
@@ -201,6 +210,7 @@ pub(super) async fn call_consented(
             idempotency_key: Some(idempotency_key),
             consent: Some(consent),
             sys_index: p.sys_index,
+            site: p.site(),
             ..CallRequest::new(
                 follow_up.app.clone(),
                 follow_up.method.clone(),
@@ -305,11 +315,24 @@ async fn views(
 pub(super) struct EventsQuery {
     #[serde(default)]
     from: u64,
+    /// A watch stream (`api::watches`) instead of the app's events.
+    #[serde(default)]
+    watch: bool,
+    /// The watch stream to resume.
+    #[serde(default)]
+    stream: Option<String>,
+    /// The index of the last notice seen, for a client that cannot set `Last-Event-ID`.
+    #[serde(default)]
+    last: Option<u64>,
 }
 
 /// A slot for one event or presence stream of `p` on `app_id`, released when the stream
 /// drops. A caller without an account counts toward the app's and the node's shares only.
-fn stream_slot(node: &Node, p: &Principal, app_id: &str) -> Result<StreamSlot, ApiError> {
+pub(super) fn stream_slot(
+    node: &Node,
+    p: &Principal,
+    app_id: &str,
+) -> Result<StreamSlot, ApiError> {
     node.event_streams
         .take(p.caller.account(), app_id)
         .map_err(|full| {
@@ -339,8 +362,21 @@ async fn events(
     let p = gate(&node, &headers, &app, "*", false).await?;
     let subscriber = p.caller.account().map(str::to_owned);
     let slot = stream_slot(&node, &p, &app_id)?;
-    if let Some(stream) = local_events(&node, &app_id, q.from, subscriber.clone(), Some(p.clone()))
-    {
+    if q.watch {
+        let last = q
+            .last
+            .or_else(|| super::watches::last_event_index(&headers));
+        return super::watches::watch_events(&node, &app, &p, q.stream.as_deref(), last, slot)
+            .await;
+    }
+    if let Some(stream) = local_events(
+        &node,
+        &app_id,
+        q.from,
+        subscriber.clone(),
+        Some(p.clone()),
+        false,
+    ) {
         let stream = stream.map(move |e| {
             let _held = &slot;
             e
@@ -360,9 +396,10 @@ async fn events(
         .peer_stream(
             &addr,
             &format!(
-                "internal/events?app={app_id}&from={}&subscriber={}",
+                "internal/events?app={app_id}&from={}&subscriber={}&reached={}",
                 q.from,
-                subscriber.unwrap_or_default()
+                subscriber.unwrap_or_default(),
+                p.site().is_some()
             ),
         )
         .await
@@ -692,6 +729,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/apps/{app}/intents", post(intents))
         .route("/apps/{app}/views", post(views))
         .route("/apps/{app}/events", get(events))
+        .route("/apps/{app}/actions/{id}/stream", get(actions::stream))
 }
 
 /// An event a call emitted that the caller is in the audience of: its kind and data (the

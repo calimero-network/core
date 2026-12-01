@@ -164,6 +164,10 @@ pub struct PackArgs {
     /// A pipeline YAML file to ship (repeatable).
     #[arg(long = "pipeline")]
     pub pipelines: Vec<PathBuf>,
+    /// A recipe YAML file to ship as `recipes/<name>.yaml` (repeatable): signed with the
+    /// package and listed by the node, never compiled at install.
+    #[arg(long = "recipe")]
+    pub recipes: Vec<PathBuf>,
     /// A static web build directory, shipped as `frontend/` and checked with the node's rules.
     #[arg(long)]
     pub frontend: Option<PathBuf>,
@@ -808,6 +812,21 @@ fn artifact(path: &str, data: &[u8]) -> BundleArtifact {
     }
 }
 
+/// `[package.metadata.calimero] frontend-connect`, the origins the served page may
+/// connect to; refused unless it is a list of strings. The node's rules for each
+/// origin (`BundleFrontend::validate`) are applied once it is on the frontend.
+fn frontend_connect(meta: &CrateMeta) -> eyre::Result<Vec<String>> {
+    let Some(value) = meta.table.get("frontend-connect") else {
+        return Ok(Vec::new());
+    };
+    value
+        .as_array()
+        .and_then(|v| v.iter().map(|x| x.as_str().map(str::to_owned)).collect())
+        .ok_or_else(|| {
+            eyre!("frontend-connect is a list of origins, e.g. [\"https://api.example.com\"]")
+        })
+}
+
 /// Every file under `root` as `frontend/<path>`, sorted, refused as the node
 /// would refuse the manifest (`BundleFrontend::validate`).
 fn frontend_files(root: &Path, entry: &str) -> eyre::Result<(BundleFrontend, Vec<ArchiveFile>)> {
@@ -841,6 +860,7 @@ fn frontend_files(root: &Path, entry: &str) -> eyre::Result<(BundleFrontend, Vec
     let frontend = BundleFrontend {
         entry: format!("{FRONTEND_ROOT}{entry}"),
         files: files.iter().map(|(p, d)| artifact(p, d)).collect(),
+        connect: Vec::new(),
     };
     frontend.validate().map_err(|e| eyre!("--frontend: {e}"))?;
     // The node only checks paths, sizes and types; the HTML rules (no remote or
@@ -1040,8 +1060,8 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
             wasm = Some(built.app.component);
             compute = built.compute.map(|c| c.component);
         }
-        if wasm.is_none() && compute.is_none() {
-            bail!("give --wasm, --compute or both, or the app's crate DIR");
+        if wasm.is_none() && compute.is_none() && a.pipelines.is_empty() {
+            bail!("give --wasm, --compute or both, or the app's crate DIR, or --pipeline files that name registry modules");
         }
         let mut components: Vec<ArchiveFile> = Vec::new();
         for (key, name, data) in [
@@ -1075,6 +1095,13 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         (components, pipelines)
     };
 
+    let recipe_paths: Vec<&Path> = a.recipes.iter().map(PathBuf::as_path).collect();
+    let recipes = pipeline_files("recipes", &recipe_paths, "--recipe")?;
+    if !recipes.is_empty() {
+        let list: Vec<_> = recipes.iter().map(|(n, d)| artifact(n, d)).collect();
+        fields.push(("recipes", serde_json::to_value(list)?));
+    }
+
     let frontend_dir = match (&a.frontend, a.no_frontend, meta.frontend_dir.clone()) {
         (Some(d), _, _) => Some(d.clone()),
         (None, false, Some(d)) if d.is_dir() => Some(d),
@@ -1087,9 +1114,22 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         }
         _ => None,
     };
-    let frontend = frontend_dir
+    let mut frontend = frontend_dir
         .map(|d| frontend_files(&d, &a.frontend_entry))
         .transpose()?;
+    // `frontend-connect = ["https://api.example.com", ...]`: origins the served page may
+    // also connect to, signed with the frontend and shown before install.
+    let connect = frontend_connect(&meta)?;
+    if !connect.is_empty() {
+        let Some((f, _)) = frontend.as_mut() else {
+            bail!("frontend-connect lists origins, but no frontend is packed: they only apply to a served page");
+        };
+        f.connect = connect;
+        f.validate().map_err(|e| eyre!("frontend-connect: {e}"))?;
+        for origin in &f.connect {
+            eprintln!("frontend connect: {origin}");
+        }
+    }
 
     for url in &a.outbound {
         if !is_outbound_url(url) {
@@ -1142,14 +1182,14 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         let _ = manifest.insert("outbound".into(), json!(outbound));
     }
     // `[package.metadata.calimero.secrets.NAME] host, paths, header (+ format) or
-    // bodyField, description, required`: each credential the app needs and where the node attaches
+    // bodyField, description, required, stream`: each credential the app needs and where the node attaches
     // it, so whoever deploys it knows what to supply and the app never places it. Checked
     // as a node checks it at install (`BundleManifest::check_secrets`), against the
     // outbound prefixes above.
     if !secrets.is_empty() {
         let secrets: std::collections::BTreeMap<String, calimero_bundle::BundleSecret> =
             serde_json::from_value(Value::Object(secrets))
-                .wrap_err("[package.metadata.calimero.secrets]: each NAME takes host, paths (path prefixes on it, [\"/\"] for all), then header (with an optional format, \"Bearer {}\") or bodyField, and description and required")?;
+                .wrap_err("[package.metadata.calimero.secrets]: each NAME takes host, paths (path prefixes on it, [\"/\"] for all), then header (with an optional format, \"Bearer {}\") or bodyField, and description, required and stream (where a streamed answer carries its text)")?;
         let probe = calimero_bundle::BundleManifest {
             outbound: outbound.clone(),
             secrets: Some(secrets.clone()),
@@ -1258,6 +1298,7 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
     let mut entries: Vec<(&str, &[u8])> = vec![("manifest.json", &signed)];
     entries.extend(components.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
     entries.extend(pipelines.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
+    entries.extend(recipes.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
     if let Some((_, files)) = &frontend {
         entries.extend(files.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
     }

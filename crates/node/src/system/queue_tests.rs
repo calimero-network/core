@@ -425,6 +425,7 @@ fn deleting_an_org_releases_the_runs_of_all_its_apps() {
         org: "x".into(),
         actor: "alice".into(),
         consent: serde_json::Value::Null,
+        at: 0,
     })
     .unwrap();
     assert_eq!(m.state.compute.keys().collect::<Vec<_>>(), ["b1"]);
@@ -1053,9 +1054,7 @@ fn a_zero_price_rate_is_refused_and_leaves_the_table_alone() {
 fn a_stored_price_table_survives_a_snapshot_and_an_old_snapshot_reads_none() {
     let mut m = machine();
     let without = m.snapshot().unwrap();
-    assert!(!String::from_utf8(without.clone())
-        .unwrap()
-        .contains("priceTable"));
+    assert!(!without.windows(10).any(|w| w == b"priceTable"));
     set_prices(&mut m, price_table(1)).unwrap();
     let mut restored = SystemMachine::default();
     restored.restore(&m.snapshot().unwrap()).unwrap();

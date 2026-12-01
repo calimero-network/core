@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::runs::RunInputRef;
-use super::{get_json, put_json};
+use super::{get_row, put_row};
 use crate::app::{rows, AppMachine};
 
 /// Entries per app; past it the oldest go.
@@ -72,7 +72,7 @@ impl AppMachine {
             .kv
             .group()?
             .get_hidden(rows::CCACHE, key.as_bytes())?;
-        serde_json::from_slice(&raw).ok()
+        crate::stored::read(&raw).ok()
     }
 
     /// Whether `key` has an entry whose outputs are all still held files of the app.
@@ -99,7 +99,7 @@ impl AppMachine {
         ts_ms: u64,
     ) {
         entry.ts_ms = entry.ts_ms.max(ts_ms);
-        put_json(tx, rows::CCACHE, key, &entry);
+        put_row(tx, rows::CCACHE, key, &entry);
         let order = &mut self.state.component.head.step_cache;
         order.retain(|k| k != key);
         order.push_back(key.to_owned());
@@ -114,7 +114,7 @@ impl AppMachine {
         entry: CacheEntry,
         ts_ms: u64,
     ) {
-        if let Some(old) = get_json::<CacheEntry>(tx, rows::CCACHE, key) {
+        if let Some(old) = get_row::<CacheEntry>(tx, rows::CCACHE, key) {
             self.touch_cache(tx, key, old, ts_ms);
             return;
         }
@@ -131,7 +131,7 @@ impl AppMachine {
     /// Removes the entry under `key`, releasing its holds.
     fn cache_drop(&mut self, tx: &mut StateTx<'_>, key: &str, ts_ms: u64) {
         self.state.component.head.step_cache.retain(|k| k != key);
-        if let Some(entry) = get_json::<CacheEntry>(tx, rows::CCACHE, key) {
+        if let Some(entry) = get_row::<CacheEntry>(tx, rows::CCACHE, key) {
             self.pin_files(tx, entry.outputs.iter().map(|o| &o.id), -1, ts_ms);
             tx.delete_hidden(rows::CCACHE, key.as_bytes());
         }
@@ -143,7 +143,7 @@ impl AppMachine {
             let Some(oldest) = self.state.component.head.step_cache.front().cloned() else {
                 return;
             };
-            let due = get_json::<CacheEntry>(tx, rows::CCACHE, &oldest)
+            let due = get_row::<CacheEntry>(tx, rows::CCACHE, &oldest)
                 .is_none_or(|e| e.ts_ms.saturating_add(CACHE_TTL_MS) <= now_ms);
             if !due {
                 return;

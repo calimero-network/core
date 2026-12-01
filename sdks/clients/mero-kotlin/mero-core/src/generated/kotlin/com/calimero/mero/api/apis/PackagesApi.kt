@@ -41,6 +41,7 @@ import com.calimero.mero.api.models.PackageInstalled
 import com.calimero.mero.api.models.PackageList
 import com.calimero.mero.api.models.PackageOrigin
 import com.calimero.mero.api.models.ReleasePipeline
+import com.calimero.mero.api.models.ReleaseRecipe
 import com.calimero.mero.api.models.Uninstalled
 
 import kotlinx.serialization.SerialName
@@ -817,6 +818,82 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
         return RequestConfig(
             method = RequestMethod.GET,
             path = "/packages/{package}/{version}/pipelines".replace("{"+"package"+"}", encodeURIComponent(`package`.toString())).replace("{"+"version"+"}", encodeURIComponent(version.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /packages/{package}/{version}/recipes
+     * A release&#39;s recipes
+     * The recipes the release ships, by name: the SHA-256 &#x60;hash&#x60; and the &#x60;source&#x60; of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. &#x60;404&#x60; for a release the caller may not see.  **Who:** signed in (a session or an API key).
+     * @param `package` 
+     * @param version 
+     * @return kotlin.collections.Map<kotlin.String, ReleaseRecipe>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun packageRecipes(`package`: kotlin.String, version: kotlin.String) : kotlin.collections.Map<kotlin.String, ReleaseRecipe> = withContext(Dispatchers.IO) {
+        val localVarResponse = packageRecipesWithHttpInfo(`package` = `package`, version = version)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlin.collections.Map<kotlin.String, ReleaseRecipe>
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /packages/{package}/{version}/recipes
+     * A release&#39;s recipes
+     * The recipes the release ships, by name: the SHA-256 &#x60;hash&#x60; and the &#x60;source&#x60; of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. &#x60;404&#x60; for a release the caller may not see.  **Who:** signed in (a session or an API key).
+     * @param `package` 
+     * @param version 
+     * @return ApiResponse<kotlin.collections.Map<kotlin.String, ReleaseRecipe>?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun packageRecipesWithHttpInfo(`package`: kotlin.String, version: kotlin.String) : ApiResponse<kotlin.collections.Map<kotlin.String, ReleaseRecipe>?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = packageRecipesRequestConfig(`package` = `package`, version = version)
+
+        return@withContext request<Unit, kotlin.collections.Map<kotlin.String, ReleaseRecipe>>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation packageRecipes
+     *
+     * @param `package` 
+     * @param version 
+     * @return RequestConfig
+     */
+    fun packageRecipesRequestConfig(`package`: kotlin.String, version: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/packages/{package}/{version}/recipes".replace("{"+"package"+"}", encodeURIComponent(`package`.toString())).replace("{"+"version"+"}", encodeURIComponent(version.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

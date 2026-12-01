@@ -9,6 +9,9 @@
 //!   (`calimero-outbound`);
 //! - **frontend origin and aliases**: an added origin is a new place a
 //!   sign-in callback is trusted to land (highlighted as `newLoginOrigins`);
+//! - **frontend connect**: the origins the served page may connect to
+//!   (`frontend.connect`, added to its `connect-src`), so data the page holds
+//!   may go there;
 //! - **file grants** (`files.grants`): whether the target's runs may let a caller export a
 //!   sealed file, which the current release's may not;
 //! - **interfaces** the bundle uses and exports;
@@ -109,13 +112,20 @@ fn side(s: &Side<'_>) -> Value {
     })
 }
 
-/// A release on its own: [`side`] plus its author, outbound prefixes and embedded ABI.
+/// A release on its own: [`side`] plus its author, outbound prefixes, the origins its page
+/// may connect to and embedded ABI.
 #[must_use]
 pub fn capability_card(s: &Side<'_>) -> Value {
     let mut card = side(s);
     // SAFETY: `side` builds an object, which string keys index.
     card["author"] = json!(s.manifest.metadata.as_ref().and_then(|m| m.author.clone()));
     card["outbound"] = json!(s.manifest.outbound.iter().collect::<BTreeSet<_>>());
+    card["connect"] = json!(s
+        .manifest
+        .frontend
+        .iter()
+        .flat_map(|f| f.connect.iter())
+        .collect::<BTreeSet<_>>());
     let secrets = s.manifest.secrets.clone().unwrap_or_default();
     // Each binding in one line, as the person approves it.
     card["secretBindings"] = json!(secrets
@@ -231,6 +241,12 @@ fn frontend(from: &BundleManifest, to: &BundleManifest) -> Value {
         to.frontend_aliases.iter().cloned().collect(),
     );
     let (before, after) = (login_origins(from), login_origins(to));
+    let connect = |m: &BundleManifest| -> BTreeSet<String> {
+        m.frontend
+            .iter()
+            .flat_map(|f| f.connect.iter().cloned())
+            .collect()
+    };
     json!({
         "from": link(from),
         "to": link(to),
@@ -238,6 +254,7 @@ fn frontend(from: &BundleManifest, to: &BundleManifest) -> Value {
         "aliases": aliases,
         "newLoginOrigins": after.difference(&before).collect::<Vec<_>>(),
         "droppedLoginOrigins": before.difference(&after).collect::<Vec<_>>(),
+        "connect": set_diff(connect(from), connect(to)),
         "ships": { "from": from.frontend.is_some(), "to": to.frontend.is_some() },
     })
 }
@@ -488,6 +505,41 @@ mod tests {
         let card = capability_card(&side("2.0.0", &to, None));
         assert_eq!(card["uses"]["calendar"]["mode"], json!("attach"));
         assert_eq!(card["uses"]["inference"]["mode"], json!("create"));
+    }
+
+    /// An origin the target's page may connect to that the current one's may not is
+    /// listed as added: data the page holds may go there.
+    #[test]
+    fn the_sheet_lists_the_origins_the_page_may_connect_to() {
+        let page = |connect: &[&str]| {
+            json!({
+                "entry": "frontend/index.html",
+                "files": [{ "path": "frontend/index.html", "hash": "00", "size": 1 }],
+                "connect": connect,
+            })
+        };
+        let base = |version: &str, connect: &[&str]| {
+            manifest(json!({
+                "version": "1.0", "package": "com.example.notes", "appVersion": version,
+                "minRuntimeVersion": "0.1.0",
+                "frontend": page(connect),
+            }))
+        };
+        let from = base("1.0.0", &["https://models.example.com"]);
+        let to = base(
+            "2.0.0",
+            &["https://models.example.com", "https://*.cdn.example.net"],
+        );
+        let sheet = capability_sheet(&side("1.0.0", &from, None), &side("2.0.0", &to, None));
+        assert_eq!(
+            sheet["frontend"]["connect"]["added"],
+            json!(["https://*.cdn.example.net"])
+        );
+        assert_eq!(
+            sheet["frontend"]["connect"]["kept"],
+            json!(["https://models.example.com"])
+        );
+        assert_eq!(sheet["frontend"]["connect"]["removed"], json!([]));
     }
 
     /// The fixture pair: 1.0.0 calls one host and has one alias; 2.0.0 calls

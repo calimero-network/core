@@ -21,7 +21,7 @@ pub const JOB_REPORT_DOMAIN: &[u8] = b"calimero.compute.report.v1\0";
 /// Tags the module log a report carries, after everything else it signs.
 pub const JOB_REPORT_LOG_DOMAIN: &[u8] = b"calimero.compute.report.log.v1\0";
 /// The reasons a job's own report gives for a failed run.
-pub const JOB_FAIL_REASONS: [&str; 6] = [
+pub const JOB_FAIL_REASONS: &[&str] = &[
     "fuel",
     "memory",
     "trap",
@@ -30,7 +30,7 @@ pub const JOB_FAIL_REASONS: [&str; 6] = [
     "cancelled",
 ];
 /// The reasons only the leader gives, with no report; any other reason is refused.
-pub const LEADER_FAIL_REASONS: [&str; 6] = [
+pub const LEADER_FAIL_REASONS: &[&str] = &[
     "lost",
     "refused",
     "timeout",

@@ -24,8 +24,8 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.PipelineRunCost
+import com.calimero.mero.api.models.PipelineRunOutput
 import com.calimero.mero.api.models.PipelineRunStep
-import com.calimero.mero.api.models.PipelineRunViewInputFilesValue
 import com.calimero.mero.api.models.PipelineRunViewLimitsValue
 
 import kotlinx.serialization.Serializable
@@ -120,7 +120,7 @@ data class PipelineRunView (
     val modules: kotlin.collections.Map<kotlin.String, kotlin.String>? = null,
 
     @Contextual @SerialName(value = "inputFiles")
-    val inputFiles: kotlin.collections.Map<kotlin.String, PipelineRunViewInputFilesValue>? = null,
+    val inputFiles: kotlin.collections.Map<kotlin.String, PipelineRunOutput>? = null,
 
     @SerialName(value = "cost")
     val cost: PipelineRunCost? = null,

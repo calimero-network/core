@@ -1083,7 +1083,7 @@ async fn pipelines_are_refused_when_malformed_duplicated_or_without_one_compute_
         )
         .await
         .unwrap_err();
-    assert_eq!(bad_pipeline(&e)[0]["code"], "NO_COMPUTE");
+    assert_eq!(bad_pipeline(&e)[0]["code"], "MISSING_MODULE");
 
     let named = mpk_named_service(
         "com.test.job",
@@ -1242,6 +1242,447 @@ async fn a_pipeline_step_names_a_module_from_another_installed_package() {
         let p1 = &s.packages["com.test.job"].versions["1.0.0"].pipelines["p1"];
         assert_eq!(p1.modules[&reference].compute, hash);
     });
+}
+
+/// `PIPELINE` with both steps in `module`.
+fn all_in_module(module: &str) -> String {
+    PIPELINE.replace("method:", &format!("module: {module}, method:"))
+}
+
+async fn install_pipelines_only(
+    owner: &Client,
+    source: &str,
+) -> Result<Value, Box<calimero_client::Error>> {
+    let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+    owner
+        .packages()
+        .upload(
+            mpk_with_pipelines(
+                "com.test.recipes",
+                "1.0.0",
+                None,
+                None,
+                &[("pipelines/p1.yaml", source)],
+                &key,
+            ),
+            Some(&home_org(owner).await),
+        )
+        .await
+        .map(wire)
+        .map_err(Box::new)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_package_of_only_pipelines_installs_when_every_step_names_an_installed_module() {
+    let (_c, owner, _pk) = compute_cluster().await;
+    install_module(&owner, "1.0.0", 1).await;
+    let reference = format!("{MODULE_PACKAGE}@1.0.0");
+    install_pipelines_only(&owner, &all_in_module(&reference))
+        .await
+        .unwrap();
+
+    let listed = owner
+        .packages()
+        .pipelines("com.test.recipes", "1.0.0")
+        .await
+        .map(wire)
+        .unwrap();
+    let hash = sha256_hex(&module_component(1));
+    assert_eq!(
+        listed["p1"]["modules"],
+        json!({ reference: { "package": MODULE_PACKAGE, "version": "1.0.0", "compute": hash } })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_package_of_only_pipelines_is_refused_for_a_step_that_names_no_module() {
+    let (_c, owner, _pk) = compute_cluster().await;
+    install_module(&owner, "1.0.0", 1).await;
+    let reference = format!("{MODULE_PACKAGE}@1.0.0");
+    let e = install_pipelines_only(&owner, &module_pipeline(&reference, ""))
+        .await
+        .unwrap_err();
+    let details = bad_pipeline(&e);
+    assert_eq!(details.len(), 1, "{details:?}");
+    assert_eq!(details[0]["path"], "steps.second.module");
+    assert_eq!(details[0]["code"], "MISSING_MODULE");
+
+    // `self` is a package's own component, which this one lacks.
+    let e = install_pipelines_only(&owner, &module_pipeline("self", ""))
+        .await
+        .unwrap_err();
+    let details = bad_pipeline(&e);
+    assert_eq!(details[0]["path"], "steps.first.module");
+    assert_eq!(details[0]["code"], "UNKNOWN_MODULE");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_package_of_only_pipelines_is_refused_for_a_module_that_is_not_installed() {
+    let (_c, owner, _pk) = compute_cluster().await;
+    let reference = format!("{MODULE_PACKAGE}@1.0.0");
+    let e = install_pipelines_only(&owner, &all_in_module(&reference))
+        .await
+        .unwrap_err();
+    let details = bad_pipeline(&e);
+    assert!(!details.is_empty());
+    assert!(
+        details.iter().all(|d| d["code"] == "UNKNOWN_MODULE"),
+        "{details:?}"
+    );
+}
+
+async fn get_status(owner: &Client, path: String) -> (u16, Value) {
+    let resp = owner
+        .transport()
+        .send(calimero_client::Request::new(reqwest::Method::GET, path))
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    (status, resp.json().await.unwrap_or(Value::Null))
+}
+
+async fn create_recipes_app(owner: &Client, version: &str) -> String {
+    owner
+        .apps()
+        .create(typed(
+            json!({ "name": "recipes", "package": "com.test.recipes", "version": version }),
+        ))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipelines_only_release_is_recorded_with_no_component_and_its_app_has_none() {
+    let (c, owner, _pk) = compute_cluster().await;
+    install_module(&owner, "1.0.0", 1).await;
+    let reference = format!("{MODULE_PACKAGE}@1.0.0");
+    install_pipelines_only(&owner, &all_in_module(&reference))
+        .await
+        .unwrap();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    node.sys(|s| {
+        let release = &s.packages["com.test.recipes"].versions["1.0.0"];
+        assert!(release.pipelines_only());
+        assert_eq!(release.components, Components::ComputeOnly);
+        assert_eq!(release.own_compute(), None);
+        assert!(release.app_compute().is_empty());
+    });
+
+    let app = create_recipes_app(&owner, "1.0.0").await;
+    let record = node.app(&app).await.unwrap();
+    assert_eq!(record.components, Components::ComputeOnly);
+    assert_eq!(
+        record.compute_bundle, None,
+        "no compute to run its own methods"
+    );
+
+    // No ABI and no OpenAPI document to read, answered, never a 500.
+    let (status, abi) = get_status(&owner, format!("apps/{app}/abi")).await;
+    assert_eq!(status, 200, "{abi}");
+    assert_eq!(abi["abi"], Value::Null);
+    let (status, _) = get_status(&owner, format!("apps/{app}/openapi.json")).await;
+    assert_eq!(status, 404);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipelines_only_package_cannot_be_named_as_a_module() {
+    let (_c, owner, _pk) = compute_cluster().await;
+    install_module(&owner, "1.0.0", 1).await;
+    let reference = format!("{MODULE_PACKAGE}@1.0.0");
+    install_pipelines_only(&owner, &all_in_module(&reference))
+        .await
+        .unwrap();
+    let e = install_user(
+        &owner,
+        "1.0.0",
+        &module_pipeline("com.test.recipes@1.0.0", ""),
+    )
+    .await
+    .unwrap_err();
+    let details = bad_pipeline(&e);
+    assert_eq!(details[0]["path"], "steps.first.module");
+    assert_eq!(details[0]["code"], "UNKNOWN_MODULE");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipelines_only_app_moves_between_replica_sets_and_releases() {
+    let c = Cluster::start_with(4, |cfg| cfg.allow_unsigned_bundles = false).await;
+    let (owner, mut pk) = signed_up(&c, 0, "owner").await;
+    install_module(&owner, "1.0.0", 1).await;
+    let reference = format!("{MODULE_PACKAGE}@1.0.0");
+    install_pipelines_only(&owner, &all_in_module(&reference))
+        .await
+        .unwrap();
+    let app = create_recipes_app(&owner, "1.0.0").await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+
+    // A node that never held it takes it as a replica: there are no bytes to hand over.
+    let held = sorted(node.app(&app).await.unwrap().replicas);
+    let fresh = (1..=4).find(|n| !held.contains(n)).unwrap();
+    let moved = sorted([&held[1..], &[fresh]].concat());
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    common::ops_signed(
+        &ops,
+        &format!("ops/apps/{app}/replicas"),
+        json!({ "replicas": moved }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sorted(node.app(&app).await.unwrap().replicas), moved);
+
+    // To a newer pipelines-only release, then to a release with a real compute component, and back.
+    let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+    let job = common::components("fixture-compute")
+        .compute
+        .clone()
+        .unwrap();
+    let home = home_org(&owner).await;
+    let publish = |version: &str, compute: Option<Vec<u8>>| {
+        let mpk = mpk_with_pipelines(
+            "com.test.recipes",
+            version,
+            None,
+            compute.as_deref(),
+            &[("pipelines/p1.yaml", all_in_module(&reference).as_str())],
+            &key,
+        );
+        (mpk, home.clone())
+    };
+    for (version, compute) in [("1.1.0", None), ("2.0.0", Some(job)), ("3.0.0", None)] {
+        let (mpk, org) = publish(version, compute);
+        let _ = owner.packages().upload(mpk, Some(&org)).await.unwrap();
+        let up = owner
+            .apps()
+            .upgrade(&app, typed(json!({ "version": version })), Some(&mut pk))
+            .await
+            .map(wire)
+            .unwrap();
+        assert_eq!(up["status"], "ok", "{version}: {up}");
+        let record = node.app(&app).await.unwrap();
+        let ships_compute = version == "2.0.0";
+        assert_eq!(record.compute_bundle.is_some(), ships_compute, "{version}");
+    }
+
+    // An older release no app runs uninstalls; the one the app runs is refused by name.
+    let _gone = owner
+        .packages()
+        .version_uninstall("com.test.recipes", "1.0.0")
+        .await
+        .unwrap();
+    let e = owner
+        .packages()
+        .version_uninstall("com.test.recipes", "3.0.0")
+        .await
+        .unwrap_err();
+    assert_ne!(e.code(), Some("INTERNAL"), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn restoring_a_pipelines_only_app_is_answered_not_crashed() {
+    let (c, owner, _pk) = compute_cluster().await;
+    install_module(&owner, "1.0.0", 1).await;
+    let reference = format!("{MODULE_PACKAGE}@1.0.0");
+    install_pipelines_only(&owner, &all_in_module(&reference))
+        .await
+        .unwrap();
+    let app = create_recipes_app(&owner, "1.0.0").await;
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let e = common::ops_signed(
+        &ops,
+        &format!("ops/apps/{app}/restore"),
+        json!({ "backup": "none" }),
+    )
+    .await
+    .unwrap_err();
+    assert_ne!(e.code(), Some("INTERNAL"), "{e}");
+}
+
+/// The compute fixture's package shipping `recipes` (file name, YAML source), declared in the
+/// signed manifest as `recipes`; `tamper` replaces the bytes of the first recipe after signing.
+fn mpk_with_recipes(
+    version: &str,
+    recipes: &[(&str, &[u8])],
+    tamper: Option<&str>,
+    with_compute: bool,
+) -> Vec<u8> {
+    let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+    let job = common::components("fixture-compute")
+        .compute
+        .clone()
+        .unwrap();
+    let artifact = |path: &str, bytes: &[u8]| json!({ "path": path, "hash": sha256_hex(bytes), "size": bytes.len() });
+    let mut manifest = json!({
+        "version": "1.0",
+        "package": "com.test.recipes",
+        "appVersion": version,
+        "signerId": calimero_bundle::derive_signer_id_did_key(key.verifying_key().as_bytes()),
+        "minRuntimeVersion": "0.1.0",
+        "recipes": recipes.iter().map(|(n, y)| artifact(n, y)).collect::<Vec<_>>(),
+    });
+    if with_compute {
+        manifest["compute"] = artifact("compute.wasm", &job);
+    }
+    calimero_bundle::sign_manifest_json(&mut manifest, &key).unwrap();
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::default(),
+    ));
+    let mut entries = vec![("manifest.json", serde_json::to_vec(&manifest).unwrap())];
+    if with_compute {
+        entries.push(("compute.wasm", job));
+    }
+    for (i, (name, yaml)) in recipes.iter().enumerate() {
+        let bytes = match (i, tamper) {
+            (0, Some(other)) => other.as_bytes().to_vec(),
+            _ => yaml.to_vec(),
+        };
+        entries.push((*name, bytes));
+    }
+    for (name, bytes) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_path(name).unwrap();
+        header.set_size(bytes.len() as u64);
+        header.set_cksum();
+        tar.append(&header, bytes.as_slice()).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+const RECIPE: &str = "name: digest-docs
+steps:
+  first: { module: com.test.not-installed@1.0.0, method: digest }
+";
+
+async fn release_recipes(owner: &Client, version: &str) -> (u16, Value) {
+    let req = calimero_client::Request::new(
+        reqwest::Method::GET,
+        format!("packages/com.test.recipes/{version}/recipes"),
+    );
+    let resp = owner.transport().send(req).await.unwrap();
+    let status = resp.status().as_u16();
+    (status, resp.json().await.unwrap_or(Value::Null))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_with_recipes_installs_though_a_recipe_names_an_uninstalled_module() {
+    let (_c, owner, _pk) = compute_cluster().await;
+    let _installed = owner
+        .packages()
+        .upload(
+            mpk_with_recipes(
+                "1.0.0",
+                &[("recipes/digest-docs.yaml", RECIPE.as_bytes())],
+                None,
+                true,
+            ),
+            Some(&home_org(&owner).await),
+        )
+        .await
+        .unwrap();
+
+    let (status, listed) = release_recipes(&owner, "1.0.0").await;
+    assert_eq!(status, 200, "{listed}");
+    assert_eq!(listed["digest-docs"]["source"], RECIPE);
+    assert_eq!(listed["digest-docs"]["hash"], sha256_hex(RECIPE.as_bytes()));
+    let (status, _) = release_recipes(&owner, "9.9.9").await;
+    assert_eq!(status, 404);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_whose_recipe_differs_from_its_signed_hash_is_refused() {
+    let (_c, owner, _pk) = compute_cluster().await;
+    let e = owner
+        .packages()
+        .upload(
+            mpk_with_recipes(
+                "1.0.0",
+                &[("recipes/digest-docs.yaml", RECIPE.as_bytes())],
+                Some("name: swapped\n"),
+                true,
+            ),
+            Some(&home_org(&owner).await),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("BAD_PACKAGE"), "{e}");
+    assert_eq!(release_recipes(&owner, "1.0.0").await.0, 404);
+}
+
+async fn upload_recipes(
+    owner: &Client,
+    recipes: &[(&str, &[u8])],
+    with_compute: bool,
+) -> Result<Value, Box<calimero_client::Error>> {
+    owner
+        .packages()
+        .upload(
+            mpk_with_recipes("1.0.0", recipes, None, with_compute),
+            Some(&home_org(owner).await),
+        )
+        .await
+        .map(wire)
+        .map_err(Box::new)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_with_a_recipe_that_is_not_text_is_refused() {
+    let (_c, owner, _pk) = compute_cluster().await;
+    let e = upload_recipes(
+        &owner,
+        &[("recipes/bin.yaml", &[0xff, 0xfe, 0x00][..])],
+        true,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code(), Some("BAD_PACKAGE"), "{e}");
+    assert_eq!(release_recipes(&owner, "1.0.0").await.0, 404);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_package_of_only_recipes_is_refused() {
+    let (_c, owner, _pk) = compute_cluster().await;
+    let e = upload_recipes(&owner, &[("recipes/a.yaml", RECIPE.as_bytes())], false)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("BAD_PACKAGE"), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_account_outside_the_releases_organization_does_not_see_its_recipes() {
+    let (c, owner, _pk) = compute_cluster().await;
+    let _installed = upload_recipes(&owner, &[("recipes/a.yaml", RECIPE.as_bytes())], true)
+        .await
+        .unwrap();
+    assert_eq!(release_recipes(&owner, "1.0.0").await.0, 200);
+    let (stranger, _spk) = signed_up(&c, 1, "stranger").await;
+    let (status, _) = release_recipes(&stranger, "1.0.0").await;
+    assert_eq!(status, 404);
+}
+
+/// The listing is written once, at install: a node that has lost the `.mpk` everywhere still
+/// answers it, and a request does not fetch or verify the package again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn recipes_are_read_from_what_install_kept_not_from_the_package() {
+    let (c, owner, _pk) = compute_cluster().await;
+    let _installed = upload_recipes(&owner, &[("recipes/a.yaml", RECIPE.as_bytes())], true)
+        .await
+        .unwrap();
+    let mpk = {
+        let node = &c.nodes[0].as_ref().unwrap().node;
+        node.sys(|s| s.packages["com.test.recipes"].versions["1.0.0"].mpk.clone())
+    };
+    for n in c.nodes.iter().flatten() {
+        let _ = n.node.engine.delete_blob(&mpk);
+    }
+    let (status, listed) = release_recipes(&owner, "1.0.0").await;
+    assert_eq!(status, 200, "{listed}");
+    assert_eq!(listed["a"]["source"], RECIPE);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

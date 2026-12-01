@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use calimero_client::{ExportedFile, RunExport};
 use clap::Subcommand;
 use eyre::WrapErr;
 use serde_json::{json, Value};
@@ -107,6 +108,18 @@ impl Drop for Part {
 pub async fn download(env: &Env, app: &str, id: &str, out: &Path) -> eyre::Result<Value> {
     let mut part = Part::create(out).await?;
     let done = env.client.export_file_to(app, id, &mut part.file).await?;
+    keep(part, id, done, out).await
+}
+
+/// [`download`] for one output of a run taken out under one export.
+pub async fn download_output(run: &RunExport<'_>, id: &str, out: &Path) -> eyre::Result<Value> {
+    let mut part = Part::create(out).await?;
+    let done = run.file_to(id, &mut part.file).await?;
+    keep(part, id, done, out).await
+}
+
+/// Moves the fully checked download onto `out`; answers what was written.
+async fn keep(part: Part, id: &str, done: ExportedFile, out: &Path) -> eyre::Result<Value> {
     part.commit(out).await?;
     Ok(json!({ "id": id, "size": done.size, "path": out.display().to_string() }))
 }

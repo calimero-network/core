@@ -185,6 +185,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             org,
             actor,
             consent,
+            ..
         } => org_consent_where(proofs, actor, consent, org, "__delete_org", &|args| {
             args["org"] == json!(org)
         }),
@@ -489,6 +490,18 @@ const TEAM_NOT_FOUND: Rejection = Rejection::new(RejectionKind::NotFound, "no su
 /// What [`apply`] refuses of `cmd` for its actor's authority, judged read-only
 /// before it is proposed ([`super::prejudge`]). A refusal names the
 /// organization (or team) missing to an actor who cannot see it.
+/// The organization and actor of a command only a role in that organization may make (the
+/// commands [`prejudge`] judges): `None` for any other.
+pub(super) fn role_bound(cmd: &SystemCmd) -> Option<(&str, &str)> {
+    match cmd {
+        SystemCmd::SetOrgMetadata { org, actor, .. }
+        | SystemCmd::SetMemberMetadata { org, actor, .. }
+        | SystemCmd::CreateTeam { org, actor, .. }
+        | SystemCmd::UpdateTeam { org, actor, .. } => Some((org, actor)),
+        _ => None,
+    }
+}
+
 pub(super) fn prejudge(s: &SystemState, cmd: &SystemCmd) -> Result<(), Rejection> {
     let (org, team, actor, judged) = match cmd {
         SystemCmd::SetOrgMetadata {
@@ -633,7 +646,7 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
     let state = &mut m.state;
     match cmd {
         cmd @ SystemCmd::CreateOrg { .. } => create_org(state, cmd),
-        SystemCmd::DeleteOrg { org, actor, .. } => delete_org(state, &org, &actor),
+        SystemCmd::DeleteOrg { org, actor, at, .. } => delete_org(state, &org, &actor, at),
         SystemCmd::RestoreTenant {
             org,
             invites,
@@ -891,7 +904,10 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
     if state.orgs.contains_key(&org_id) {
         return Err(ORG_EXISTS);
     }
-    check_org_allowance(state, &actor, personal)?;
+    check_org_allowance(state, &actor, personal, at)?;
+    if at > 0 {
+        forget_held_orgs(state, at);
+    }
     let mut org = new_org(org_id.clone(), name, actor.clone(), release, personal);
     org.recovery = recovery;
     // The default capabilities are set once the app team is made, so its rows
@@ -1037,7 +1053,20 @@ fn check_defined_capabilities(capabilities: Option<u32>) -> Result<(), Rejection
 /// organizations are not ordinary and they have none, any other within
 /// `maxOrgsPerAccount` (once organizations are ordinary, a personal one made
 /// before counts too).
-fn check_org_allowance(state: &SystemState, actor: &str, personal: bool) -> Result<(), Rejection> {
+/// Forget the deleted organizations held past [`super::DELETED_ORG_HOLD_SECS`]
+/// as of `at` (an entry's own time, so every replica forgets alike).
+fn forget_held_orgs(state: &mut SystemState, at: u64) {
+    state
+        .held_deleted_orgs
+        .retain(|_, held| held.at.saturating_add(super::DELETED_ORG_HOLD_SECS) > at);
+}
+
+fn check_org_allowance(
+    state: &SystemState,
+    actor: &str,
+    personal: bool,
+    at: u64,
+) -> Result<(), Rejection> {
     if personal && state.ordinary_orgs() {
         return Err(super::NO_PERSONAL_ORGS);
     }
@@ -1052,7 +1081,16 @@ fn check_org_allowance(state: &SystemState, actor: &str, personal: bool) -> Resu
         .values()
         .filter(|org| !state.acts_personal(org) && org.members.get(actor) == Some(&OrgRole::Owner))
         .count();
-    if owned >= state.quotas.max_orgs_per_account as usize {
+    // Its deleted organizations whose tenant groups may still be alive count
+    // too, until the hold passes.
+    let held = state
+        .held_deleted_orgs
+        .values()
+        .filter(|held| {
+            held.owner == actor && held.at.saturating_add(super::DELETED_ORG_HOLD_SECS) > at
+        })
+        .count();
+    if owned + held >= state.quotas.max_orgs_per_account as usize {
         return Err(Rejection::quota("organizations"));
     }
     Ok(())
@@ -1108,7 +1146,12 @@ fn make_app_team(
 
 /// Delete an organization (its owner's, owning no deployment) with its
 /// invites, publisher bindings and apps.
-fn delete_org(state: &mut SystemState, org: &str, actor: &str) -> Result<Value, Rejection> {
+fn delete_org(
+    state: &mut SystemState,
+    org: &str,
+    actor: &str,
+    at: u64,
+) -> Result<Value, Rejection> {
     let organization = state.orgs.get(org).ok_or(NO_SUCH_ORG)?;
     if organization.role(actor) != Some(OrgRole::Owner) {
         return Err(ONLY_OWNER_DELETES_ORG);
@@ -1117,7 +1160,22 @@ fn delete_org(state: &mut SystemState, org: &str, actor: &str) -> Result<Value, 
     if state.deployments.values().any(|d| d.owner == owner) {
         return Err(OWNS_A_DEPLOYMENT);
     }
+    // Counted against its owner while its tenant group is being dropped, as
+    // it was counted while it lived (a personal one never was).
+    let counted = !state.acts_personal(organization);
     let _gone = state.orgs.remove(org);
+    if at > 0 {
+        forget_held_orgs(state, at);
+        if counted {
+            let _prev = state.held_deleted_orgs.insert(
+                org.to_owned(),
+                super::HeldDeletedOrg {
+                    owner: actor.to_owned(),
+                    at,
+                },
+            );
+        }
+    }
     // Drop the org's tenant-group binding; its id is never reused
     // (`next_tenant_group` stays monotonic), so no new group can alias it.
     let _unbound = state.tenant_groups.remove(org);

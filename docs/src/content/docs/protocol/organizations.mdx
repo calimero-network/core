@@ -44,6 +44,7 @@ on its own, so an instance can be "team X plus two partners from outside":
 | `team { team }` | The team's members (direct rows, and inheritance into an open team); at most 16 teams |
 | `account { account, scope? }` | One person. A member of the organization is a **named member**; anyone else is a [guest](#guests), admitted only where the instance's release and its organization allow guests. For an instance of a package with an app team in its organization, a named member must also be in that app team. `scope` is the app's own (below); at most 1 000 accounts |
 | `anyone` | Any signed-in account, a member of the organization or not. Never a caller without an account (`401`): anonymous visitors come in only through public links |
+| `site` | The sessions opened on one of the instance's own [registered origins](/protocol/identities/#registered-origins), while that registration holds: a property of the session, not the account, so removing the origin ends it. Never a session of the cluster's own page or of another instance's origin. Needs cluster version `siteGrants` |
 
 No grant is the owner alone. The owner reaches their app too, except that an
 instance whose only member grants are teams is reached by its owner only while

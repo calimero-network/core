@@ -14,13 +14,7 @@ use calimero_node::attest::Mode;
 use calimero_node::rollback::{Counter, MemoryCounter, CHECKPOINT_EVERY};
 use calimero_node::{run, Config, Running};
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+use crate::harness::free_port;
 
 fn config(dir: &Path, node_id: u64, counter: Option<Arc<MemoryCounter>>) -> Config {
     let port = free_port();

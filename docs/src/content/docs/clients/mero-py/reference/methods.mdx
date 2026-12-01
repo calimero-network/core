@@ -45,6 +45,7 @@ Generated from core's `docs/public/openapi.json`.
 | `delete(app)` | `DELETE /apps/{app}` | Delete an app. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `409 UNIT_MEMBER` |
 | `egress(app)` | `GET /apps/{app}/egress` | Where an app's unit may send data |
 | `exports_export(app, id, grant=…)` | `POST /apps/{app}/files/{id}/export` | A file's record, to export it. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `429 TOO_MANY_EXPORTS` |
+| `exports_export_run(app, run)` | `POST /apps/{app}/pipeline-runs/{run}/export` | Export a pipeline run's outputs. *Refusals:* `409 RUN_NOT_ENDED`, `429 TOO_MANY_EXPORTS` |
 | `exports_segment(app, id, k, grant=…)` | `GET /apps/{app}/files/{id}/segments/{k}` | One segment of a file. *Refusals:* `404 NO_SUCH_SEGMENT` |
 | `file_info(app, id)` | `GET /apps/{app}/files/{id}` | One file |
 | `files_list(app)` | `GET /apps/{app}/files` | List an app's files |
@@ -108,6 +109,8 @@ Generated from core's `docs/public/openapi.json`.
 | `upload_status(app, upload)` | `GET /apps/{app}/files/uploads/{upload}` | Where an upload is |
 | `usage(app)` | `GET /apps/{app}/usage` | An app's runs per day |
 | `view(app, method, args=…, consistency=…, min_index=…)` | `POST /apps/{app}/views` | Read with a view method. *Refusals:* `422 APP_ERROR`, `422 TRAP`, `503 NOT_CAUGHT_UP`, `503 TIMEOUT` |
+| `watch_add(app, stream, view, args=…, interval_ms=…)` | `POST /apps/{app}/watches` | Watch a subscribable view. *Refusals:* `400 NOT_A_VIEW`, `400 NOT_SUBSCRIBABLE`, `404 UNKNOWN_STREAM`, `413 ARGS_TOO_LARGE`, `422 APP_ERROR`, `422 READ_SET_UNBOUNDED`, `422 TRAP`, `429 TOO_MANY_WATCHES`, `503 TIMEOUT` |
+| `watch_remove(app, sub)` | `DELETE /apps/{app}/watches/{sub}` | Stop watching a view. *Refusals:* `404 UNKNOWN_WATCH` |
 | `xcalls(app)` | `GET /apps/{app}/xcalls` | An app's cross-app calls |
 
 ## `client.auth`
@@ -130,7 +133,7 @@ Generated from core's `docs/public/openapi.json`.
 | `apikey_create(label=…, apps=…, methods=…, pipelines=…, read_only=…, allow_confirm=…, ttl_secs=…, upgrades=…, then=…, confirm=None)` | `POST /auth/apikeys` | Make an API key. **passkey**. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_PIPELINE_SCOPE`, `400 BAD_UPGRADE_KEY`, `400 RESERVED_METHOD`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `413 ARGS_TOO_LARGE`, `422 FOLLOW_UP_FAILED`, `429 QUOTA_EXCEEDED` |
 | `apikey_list()` | `GET /auth/apikeys` | The account's API keys |
 | `apikey_revoke(key, confirm=None)` | `DELETE /auth/apikeys/{key}` | Revoke an API key. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED` |
-| `login_begin(origin=…, holder_key=…)` | `POST /auth/passkey/login/begin` | Start a sign-in. *Refusals:* `400 BAD_HOLDER_KEY`, `409 FEATURE_NOT_ACTIVE` |
+| `login_begin(origin=…, holder_key=…, then=…)` | `POST /auth/passkey/login/begin` | Start a sign-in. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_HOLDER_KEY`, `409 FEATURE_NOT_ACTIVE` |
 | `login_finish(challenge_id, assertion)` | `POST /auth/passkey/login/finish` | Finish a sign-in. *Refusals:* `401 PASSKEY_UNKNOWN_HERE`, `403 SIGN_COUNT_REPLAYED` |
 | `logout()` | `POST /auth/logout` | End this session |
 | `logout_all()` | `POST /auth/logout-all` | End every session of the account |
@@ -295,6 +298,7 @@ Generated from core's `docs/public/openapi.json`.
 | `origins_list(package)` | `GET /package-origins/{package}` | A package's frontend origins |
 | `origins_remove(package, origin, confirm=None)` | `DELETE /package-origins/{package}` | Remove a frontend origin. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED` |
 | `pipelines(package, version)` | `GET /packages/{package}/{version}/pipelines` | A release's pipelines |
+| `recipes(package, version)` | `GET /packages/{package}/{version}/recipes` | A release's recipes |
 | `uninstall(package)` | `DELETE /packages/{package}` | Uninstall a package |
 | `upload(org=…, body)` | `POST /packages` | Upload a signed release. *Refusals:* `400 BAD_BUNDLE`, `400 BAD_PACKAGE`, `400 COMPUTE_ABI_MISMATCH`, `400 ORG_REQUIRED`, `400 UNSUPPORTED_BUNDLE`, `403 DEPLOY_NOT_GRANTED`, `403 UPLOADS_DISABLED`, `422 COMPILE_TIMEOUT`, `429 TOO_MANY_COMPILES`, `503 BUSY` |
 | `version_uninstall(package, version)` | `DELETE /packages/{package}/{version}` | Uninstall one version |

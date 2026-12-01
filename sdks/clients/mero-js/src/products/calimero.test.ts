@@ -65,6 +65,19 @@ describe('Calimero.fromEnv: a dev node', () => {
   });
 });
 
+describe('Calimero.kv deprecation', () => {
+  it('warns once per process and still works', async () => {
+    vi.resetModules();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fresh = (await import('./calimero.js')).Calimero;
+    const calimero = await fresh.fromEnv(devEnv());
+    expect(await calimero.kv().set({ bucket: 'default', key: 'k', value: 'v' })).toBe('7');
+    calimero.kv('kv-2');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain('@calimero-network/confidential-kv');
+  });
+});
+
 describe('Calimero.fromEnv: a cluster', () => {
   it('connects by name under the release floor, with the API key', async () => {
     const stand = new CalimeroClient({ baseUrl: node.url, policy: { allowMock: true } });

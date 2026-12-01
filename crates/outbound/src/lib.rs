@@ -74,7 +74,8 @@ use borsh::BorshDeserialize;
 use calimero_bundle::{is_forbidden_header, BundleSecret, SecretPlacement, SECRET_FORMAT_SLOT};
 use calimero_primitives::outbound::{
     OutboundMethod, OutboundRequest, OutboundResponse, MAX_HEADERS, MAX_HEADER_BYTES,
-    MAX_REQUEST_BODY, MAX_RESPONSE_BODY, MAX_URL, SECRETS_DOCS, SECRET_PLACEHOLDER, TIMEOUT_MS,
+    MAX_REQUEST_BODY, MAX_RESPONSE_BODY, MAX_URL, SECRETS_DOCS, SECRET_PLACEHOLDER, STREAM_HEADER,
+    STREAM_SSE, TIMEOUT_MS,
 };
 use eyre::{bail, eyre, Result as EyreResult};
 use serde::{Deserialize, Serialize};
@@ -82,10 +83,13 @@ use tracing::{info, warn};
 use zeroize::Zeroizing;
 
 mod audit;
+mod event_stream;
 mod redact;
 mod settings;
 
 pub use audit::*;
+pub use event_stream::{read_event_stream, MAX_STREAM_EVENT};
+use event_stream::{BadStream, Streamed};
 use redact::Redactor;
 pub use redact::{
     MAX_ENCODED_SECRET_BYTES, MAX_REDACTION_PATTERNS, MAX_SECRETS_PER_REQUEST,
@@ -430,6 +434,8 @@ pub struct Prepared {
     pub host: String,
     pub headers: Vec<(String, Zeroizing<String>)>,
     pub body: Zeroizing<Vec<u8>>,
+    /// How long the transport waits for the whole exchange: the run's, else `TIMEOUT_MS`.
+    pub timeout: Duration,
     /// The values of the credentials the node attached, once each.
     secrets: Vec<Zeroizing<String>>,
     /// The names of the credential bindings the node attached, in the order it
@@ -437,6 +443,10 @@ pub struct Prepared {
     attached: Vec<String>,
     /// Their redaction from the response.
     redactor: Redactor,
+    /// The app asked for its answer as an event stream ([`STREAM_HEADER`]).
+    stream: bool,
+    /// The JSON Pointer to a streamed event's text, which the attached bindings declare.
+    text: Option<String>,
 }
 
 /// Header names and sizes only: the values and the body carry secrets.
@@ -450,7 +460,9 @@ impl fmt::Debug for Prepared {
                 &self.headers.iter().map(|(n, _)| n).collect::<Vec<_>>(),
             )
             .field("body_len", &self.body.len())
+            .field("timeout", &self.timeout)
             .field("secrets", &self.secrets.len())
+            .field("stream", &self.stream)
             .finish()
     }
 }
@@ -460,6 +472,42 @@ pub trait Transport: Send + Sync + fmt::Debug {
     /// # Errors
     /// The request failed, timed out, or answered more than the limit.
     fn send(&self, request: &Prepared) -> EyreResult<(u16, Vec<u8>)>;
+
+    /// [`Self::send`], handing the response to `sink` as it arrives.
+    ///
+    /// # Errors
+    /// As [`Self::send`], or the sink's.
+    fn send_streamed(
+        &self,
+        request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        let (status, body) = self.send(request)?;
+        sink.head(status, false)?;
+        sink.chunk(&body)
+    }
+}
+
+/// Where a run's streamed answers go as the node reads them: the text at each binding's
+/// declared pointer, redacted, in the pieces the redaction releases.
+pub trait TextSink: Send + Sync + fmt::Debug {
+    /// The next piece of text.
+    fn text(&self, text: &str);
+}
+
+/// Where a streamed response goes as it arrives.
+pub trait ResponseSink {
+    /// The status, and whether the body is `text/event-stream`; before any chunk.
+    ///
+    /// # Errors
+    /// The sink stops reading.
+    fn head(&mut self, status: u16, event_stream: bool) -> EyreResult<()>;
+
+    /// The next bytes of the body.
+    ///
+    /// # Errors
+    /// The sink stops reading.
+    fn chunk(&mut self, bytes: &[u8]) -> EyreResult<()>;
 }
 
 /// Cloudflare Turnstile's token check. The node posts a client's token here, through
@@ -561,6 +609,18 @@ impl OutboundService {
         })
     }
 
+    /// Whether `hosts` holds `"*"`.
+    #[must_use]
+    pub const fn any_host(&self) -> bool {
+        self.any_host
+    }
+
+    /// How many hosts `hosts` names, `"*"` aside.
+    #[must_use]
+    pub fn host_count(&self) -> usize {
+        self.hosts.len()
+    }
+
     /// The client for one run of `app`, which declared the URL prefixes
     /// `declared`, whose approver approved `approval` for its publisher
     /// (`None`: nothing yet); `None` when it declared none this node can use.
@@ -582,6 +642,8 @@ impl OutboundService {
             context,
             Arc::default(),
             Arc::default(),
+            Duration::from_millis(TIMEOUT_MS),
+            None,
         )
     }
 
@@ -589,8 +651,13 @@ impl OutboundService {
     /// transport: a refused or malformed request left nothing and counts
     /// nothing. The node meters an app's outbound requests with it. Every
     /// request the run hands it, sent or refused, is recorded in `audit` under
-    /// `context` (the node's per-instance outbound audit).
+    /// `context` (the node's per-instance outbound audit). Each waits at most `timeout`, and
+    /// the redacted text of each streamed answer goes to `texts` as it is read.
     #[must_use]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one run's identity, policy and meters"
+    )]
     pub fn for_run_counted(
         self: &Arc<Self>,
         app: AppIdentity,
@@ -599,6 +666,8 @@ impl OutboundService {
         context: String,
         sent: Arc<AtomicU64>,
         audit: Arc<OutboundAudit>,
+        timeout: Duration,
+        texts: Option<Arc<dyn TextSink>>,
     ) -> Option<Arc<dyn OutboundHost>> {
         let declared: BTreeSet<String> = declared
             .into_iter()
@@ -615,6 +684,8 @@ impl OutboundService {
             context,
             sent,
             audit,
+            timeout,
+            texts,
         }))
     }
 
@@ -701,8 +772,16 @@ impl OutboundService {
             .collect();
         let mut headers = Vec::with_capacity(request.headers.len() + bound.len());
         let mut content_type = None;
+        let mut stream = false;
         for (name, value) in request.headers {
             let lower = name.to_ascii_lowercase();
+            if lower == STREAM_HEADER {
+                if value != STREAM_SSE {
+                    bail!("header {STREAM_HEADER} takes {STREAM_SSE:?}");
+                }
+                stream = true;
+                continue;
+            }
             if name.is_empty()
                 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 || name.len() + value.len() > MAX_HEADER_BYTES
@@ -795,6 +874,11 @@ impl OutboundService {
             used.push(value);
             attached.push(name.clone());
         }
+        let text = if stream {
+            stream_text(&app.secrets, &attached)?
+        } else {
+            None
+        };
         let redactor = Redactor::new(&used).map_err(secret_refused)?;
         Ok(Prepared {
             method: request.method,
@@ -802,9 +886,12 @@ impl OutboundService {
             host,
             headers,
             body,
+            timeout: Duration::from_millis(TIMEOUT_MS),
             secrets: used,
             attached,
             redactor,
+            stream,
+            text,
         })
     }
 
@@ -862,10 +949,7 @@ fn with_body_field(
     field: &str,
     value: &str,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
-    let media = content_type
-        .and_then(|c| c.split(';').next())
-        .map(|m| m.trim().to_ascii_lowercase())
-        .unwrap_or_default();
+    let media = media_type(content_type);
     let mut out = Zeroizing::new(Vec::with_capacity(
         body.len() + field.len() + value.len() + 8,
     ));
@@ -919,6 +1003,38 @@ fn with_body_field(
     Err("the request needs a form-urlencoded or JSON body, by its Content-Type".to_owned())
 }
 
+/// Where a streamed answer carries its text, by the `attached` bindings: each must say, and
+/// all alike, or a secret echoed across events would pass unredacted.
+fn stream_text(
+    bound: &BTreeMap<String, BundleSecret>,
+    attached: &[String],
+) -> EyreResult<Option<String>> {
+    let mut text = None;
+    for name in attached {
+        let Some(stream) = bound.get(name).and_then(|b| b.stream.as_ref()) else {
+            return Err(binding_refused(
+                name,
+                eyre!("secret {name}'s binding declares no stream.text, so a request carrying it may not ask for a stream"),
+            ));
+        };
+        if *text.get_or_insert(&stream.text) != &stream.text {
+            return Err(binding_refused(
+                name,
+                eyre!("secret {name}'s stream.text differs from another binding's on this request"),
+            ));
+        }
+    }
+    Ok(text.cloned())
+}
+
+/// A `Content-Type`'s media type, lower case.
+fn media_type(content_type: Option<&str>) -> String {
+    content_type
+        .and_then(|c| c.split(';').next())
+        .map(|m| m.trim().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
 /// One run's client: the service, bound to the run's app and its declared URLs.
 #[derive(Debug)]
 struct RunOutbound {
@@ -931,6 +1047,9 @@ struct RunOutbound {
     sent: Arc<AtomicU64>,
     /// The node's outbound audit, recorded under `context`.
     audit: Arc<OutboundAudit>,
+    timeout: Duration,
+    /// Where the run's streamed text goes as it is read.
+    texts: Option<Arc<dyn TextSink>>,
 }
 
 impl OutboundHost for RunOutbound {
@@ -955,7 +1074,10 @@ impl OutboundHost for RunOutbound {
                 .service
                 .prepare(&self.app, &self.declared, self.approval.as_ref(), request)
             {
-                Ok(prepared) => prepared,
+                Ok(prepared) => Prepared {
+                    timeout: self.timeout,
+                    ..prepared
+                },
                 Err(reason) => {
                     entry.failure = Some(audit::refusal_kind(&reason));
                     entry.secrets = audit::refused_binding(&reason);
@@ -975,14 +1097,7 @@ impl OutboundHost for RunOutbound {
                 }
             };
         entry.secrets = audit::secret_names(&prepared.attached);
-        let answer = self.service.transmit(
-            &self.app,
-            &self.context,
-            &self.sent,
-            &self.declared,
-            &prepared,
-            started,
-        );
+        let answer = self.service.transmit(self, &prepared, started);
         match answer {
             Ok((status, body)) => {
                 // The size the run gets: `transmit` already redacted the body.
@@ -1007,15 +1122,32 @@ impl OutboundService {
     /// the answer: every request ends here.
     fn transmit(
         &self,
-        app: &AppIdentity,
-        context: &str,
-        sent: &AtomicU64,
-        declared: &BTreeSet<String>,
+        run: &RunOutbound,
         prepared: &Prepared,
         started: Instant,
     ) -> Result<(u16, Vec<u8>), String> {
+        let RunOutbound {
+            app,
+            context,
+            sent,
+            declared,
+            texts,
+            ..
+        } = run;
         let _before = sent.fetch_add(1, Ordering::Relaxed);
-        let (status, body) = match self.transport.send(prepared) {
+        let answer = if prepared.stream {
+            let mut streamed = Streamed::new(
+                &prepared.redactor,
+                prepared.text.as_deref(),
+                texts.as_deref(),
+            );
+            self.transport
+                .send_streamed(prepared, &mut streamed)
+                .and_then(|()| streamed.finish())
+        } else {
+            self.transport.send(prepared)
+        };
+        let (status, body) = match answer {
             Ok(answer) => answer,
             Err(error) => {
                 // Only the kind the node names, never the transport's words: they can
@@ -1062,65 +1194,88 @@ struct HttpsTransport {
     resolver: Arc<dyn reqwest::dns::Resolve>,
     /// Roots trusted instead of the built-in ones; only tests set any.
     roots: Vec<reqwest::Certificate>,
-    timeout: Duration,
 }
 
 impl fmt::Debug for HttpsTransport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpsTransport")
             .field("roots", &self.roots.len())
-            .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
 }
 
 impl HttpsTransport {
-    /// What a node uses: public addresses only, the built-in roots,
-    /// `TIMEOUT_MS`.
+    /// What a node uses: public addresses only, the built-in roots.
     fn public() -> Self {
         Self {
             resolver: Arc::new(PublicOnly),
             roots: Vec::new(),
-            timeout: Duration::from_millis(TIMEOUT_MS),
         }
+    }
+}
+
+impl HttpsTransport {
+    /// `request` ready to send: no proxy, no redirect, this transport's resolver and roots.
+    fn request(&self, request: &Prepared) -> EyreResult<reqwest::RequestBuilder> {
+        let mut client = reqwest::Client::builder()
+            .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver2(Arc::clone(&self.resolver))
+            .connect_timeout(request.timeout)
+            .timeout(request.timeout);
+        if !self.roots.is_empty() {
+            client = client.tls_built_in_root_certs(false);
+            for root in &self.roots {
+                client = client.add_root_certificate(root.clone());
+            }
+        }
+        let client = client.build()?;
+        let method = match request.method {
+            OutboundMethod::Get => reqwest::Method::GET,
+            OutboundMethod::Post => reqwest::Method::POST,
+            OutboundMethod::Put => reqwest::Method::PUT,
+            OutboundMethod::Patch => reqwest::Method::PATCH,
+            OutboundMethod::Delete => reqwest::Method::DELETE,
+        };
+        let mut builder = client.request(method, request.url.clone());
+        if !request.body.is_empty() {
+            builder = builder.body(request.body.to_vec());
+        }
+        for (name, value) in &request.headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        Ok(builder)
     }
 }
 
 impl Transport for HttpsTransport {
     fn send(&self, request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
         run_blocking(async {
-            let mut client = reqwest::Client::builder()
-                .https_only(true)
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .dns_resolver2(Arc::clone(&self.resolver))
-                .connect_timeout(self.timeout)
-                .timeout(self.timeout);
-            if !self.roots.is_empty() {
-                client = client.tls_built_in_root_certs(false);
-                for root in &self.roots {
-                    client = client.add_root_certificate(root.clone());
-                }
-            }
-            let client = client.build()?;
-            let method = match request.method {
-                OutboundMethod::Get => reqwest::Method::GET,
-                OutboundMethod::Post => reqwest::Method::POST,
-                OutboundMethod::Put => reqwest::Method::PUT,
-                OutboundMethod::Patch => reqwest::Method::PATCH,
-                OutboundMethod::Delete => reqwest::Method::DELETE,
-            };
-            let mut builder = client.request(method, request.url.clone());
-            if !request.body.is_empty() {
-                builder = builder.body(request.body.to_vec());
-            }
-            for (name, value) in &request.headers {
-                builder = builder.header(name.as_str(), value.as_str());
-            }
-            let response = builder.send().await?;
+            let response = self.request(request)?.send().await?;
             let status = response.status().as_u16();
             let body = read_capped(response, MAX_RESPONSE_BODY).await?;
             Ok((status, body))
+        })?
+    }
+
+    fn send_streamed(
+        &self,
+        request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        run_blocking(async {
+            let mut response = self.request(request)?.send().await?;
+            let event_stream = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| media_type(Some(v)) == "text/event-stream");
+            sink.head(response.status().as_u16(), event_stream)?;
+            while let Some(chunk) = response.chunk().await? {
+                sink.chunk(&chunk)?;
+            }
+            Ok(())
         })?
     }
 }
@@ -1208,6 +1363,8 @@ pub enum FailureKind {
     TooLarge,
     /// The upstream answered with a redirect, which is never followed.
     Redirect,
+    /// A streamed answer the node could not read: cut short, malformed or an event too long.
+    Stream,
     /// Anything else.
     Other,
 }
@@ -1219,6 +1376,9 @@ impl FailureKind {
         for cause in error.chain() {
             if cause.downcast_ref::<ResponseTooLarge>().is_some() {
                 return Self::TooLarge;
+            }
+            if cause.downcast_ref::<BadStream>().is_some() {
+                return Self::Stream;
             }
             if let Some(e) = cause.downcast_ref::<reqwest::Error>() {
                 if e.is_timeout() {
@@ -1243,6 +1403,7 @@ impl FailureKind {
             Self::Connect => "connect",
             Self::TooLarge => "too large",
             Self::Redirect => "redirect",
+            Self::Stream => "bad stream",
             Self::Other => "other",
         }
     }
@@ -1250,7 +1411,7 @@ impl FailureKind {
 
 /// An answer longer than the cap.
 #[derive(Debug)]
-struct ResponseTooLarge(usize);
+pub(crate) struct ResponseTooLarge(pub(crate) usize);
 
 impl fmt::Display for ResponseTooLarge {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

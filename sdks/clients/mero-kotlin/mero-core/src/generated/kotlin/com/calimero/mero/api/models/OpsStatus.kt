@@ -27,6 +27,7 @@ import com.calimero.mero.api.models.Governance
 import com.calimero.mero.api.models.GroupStatus
 import com.calimero.mero.api.models.NodeRecord
 import com.calimero.mero.api.models.OpsStatusGroupsInner
+import com.calimero.mero.api.models.OpsStatusOutbound
 import com.calimero.mero.api.models.RollbackStatus
 
 import kotlinx.serialization.Serializable
@@ -34,7 +35,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, and its rollback counter (`null`: unprotected).
+ * `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret.
  *
  * @param node 
  * @param system 
@@ -44,6 +45,7 @@ import kotlinx.serialization.Contextual
  * @param apps 
  * @param accounts 
  * @param rollback 
+ * @param outbound 
  */
 @Serializable
 
@@ -71,7 +73,10 @@ data class OpsStatus (
     val accounts: kotlin.Long,
 
     @SerialName(value = "rollback")
-    val rollback: RollbackStatus?
+    val rollback: RollbackStatus?,
+
+    @SerialName(value = "outbound")
+    val outbound: OpsStatusOutbound? = null
 
 ) {
 
