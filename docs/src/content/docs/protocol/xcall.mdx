@@ -217,11 +217,57 @@ one, only once the logged cluster version brings `xcallBudget`
 budget (an earlier release's) starts a chain when it is delivered, or when its
 `onXcallFailed` runs.
 
+## Files in xcalls
+
+A message may carry files of the sending app (`env::xcall_with_files`, the WIT
+`xcall.send-with-files`, `calimero:app` 0.6.1). The target receives them as its
+own: the delivery's run sees them as files it holds (`files::info`, a `BlobRef`
+it may store in state), and they are the target's once that entry commits. The
+bytes do not pass through either app. Each app then keeps its file by its own
+references: the sender keeps its own until it drops them, and the target's is
+collected like any file it does not refer to.
+
+The send is refused, and nothing is queued, unless:
+
+- the run is a logged write (a call, timer, `init` or delivery), as for any
+  xcall;
+- each file is one the app holds (one this run made is not held yet), none is
+  named twice, and they are at most 16 and 2 GiB together, 64 files for all
+  the run's xcalls;
+- the target is another component app of the sender's organization;
+- the sender's release names the target in `uses` (an app it was created with)
+  or the sender's owner attached it, so the customer saw the link at install
+  or made it themselves;
+- the target's release lets no file out in a way the sender's does not: a
+  target declaring `files.grants` `export` or `public` takes files only from a
+  sender declaring the same ([Export grants](/protocol/blobs/#export-grants),
+  [Public files](/protocol/blobs/#public-files)), so sending a file never
+  opens a door the customer did not agree to for it;
+- the logged cluster version brings `filesInXcalls` (1.0.0-rc.40).
+
+Apply records each file's mark (its id, size, SHA-256, segments and content
+type) on the queued message and holds the sender's file from the send, as a new
+mark would, so it is kept at least as long as the message may be delivered (an
+hour). The rules are judged again at each delivery attempt, as the system
+stands then: a release changed or an app detached since stops the message, which
+goes to the dead letters. Then the sender's leader puts the file's segments on a
+majority of the target's replicas, only those whose release may hold the
+target's data, and asks the target to run the method. The target's leader runs
+it with the files as files it finished, so its entry records them as the
+target's, after pushing them to its own voters as it does a run's new files. A
+segment that cannot be placed or read back is retried with the message's
+backoff.
+
+Quota: the target is charged for the file when it records it, as for an upload,
+so a file held by two apps of one organization counts twice.
+
 ## Limits
 
 | Limit | Value |
 | --- | --- |
 | Messages one run sends | 100 |
+| Files one message carries (`MAX_XCALL_FILES`), and their bytes together (`MAX_XCALL_FILE_BYTES`) | 16, 2 GiB |
+| Files one run's messages carry together (`MAX_XCALL_FILES_PER_RUN`) | 64 |
 | Deliveries one chain takes (`MAX_XCALL_CHAIN`) | 128 |
 | Messages one outbox holds (`MAX_OUTBOX`) | 10,000 |
 | Retry window (`XCALL_WINDOW_MS`) | 1 hour from the send |
@@ -294,6 +340,15 @@ A full outbox: the run's leader sets `Outcome::keep_queue` on an entry that send
 `Feature::XcallKeepsQueue` is logged (`Node::keeps_xcall_queue`), and `XcallHead::send` then
 dead-letters one past `MAX_OUTBOX` without taking a sequence number; an entry without the flag
 replays as an earlier release applied it.
+
+Files in xcalls: `HostCore::xcall_send_with_files` (`calimero-app-host`) checks the files and asks
+the provider (`NodeFiles::may_send_to`, `xcall_files_refusal`); `XcallOut::files` carries their ids,
+and `XcallHead::send` turns them into `Outgoing::files` marks from the source's `BlobTable` and holds
+them (`BlobTable::hold`). `Node::deliver_one` judges `xcall_files_refusal` again, places the segments
+on the target's replicas (`Node::push_marks_to`) and passes the marks on `XcallFrom::files`; the
+target's leader hands them to the run as `RunExtras::delivered`, which `HostCore::with_delivered_files`
+adds to the run's new files, so `persist_files` pushes them and the entry's `files` record them.
+Gated by `Feature::FilesInXcalls`.
 
 ### Synchronous xcalls
 

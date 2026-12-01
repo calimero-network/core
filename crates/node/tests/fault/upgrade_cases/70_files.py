@@ -130,3 +130,7 @@ not_covered("Blobs and files", "The owner's switch of an app's file grants (`POS
             "`tests/it/public_files.rs`' `the_owner_turns_file_grants_off_and_sees_every_export`, "
             "`component::tests::runs`' `the_grants_switch_and_the_export_log_survive_a_restart_and_the_log_stays_bounded` "
             "and `system::cluster_version`'s feature list cover it on one build")
+not_covered("Blobs and files", "A file sent with an xcall (`xcall.send-with-files`) to an app the release uses",
+            "the release the upgrade path starts on cannot send one (`Feature::FilesInXcalls`, 1.0.0-rc.40), so no "
+            "message carrying files is queued across the roll. `tests/it/xcall_files.rs`' "
+            "`an_app_sends_a_file_to_an_app_its_release_uses_and_no_other` covers the send and the delivery on one build")

@@ -124,7 +124,7 @@ The `calimero:app` world (`crates/app-wit/wit/calimero-app.wit`):
 | `events` | Emit an event to an audience (`all`, the caller, listed accounts, a team, the org's members or admins); a removed member stops receiving at once |
 | `files` | The app's [files](/protocol/blobs/): make, read in a compute run, ask their size and hash |
 | `search` | The app's own full-text indexes, in views |
-| `xcall` | Send a call into another app (outbox), or call or view one synchronously |
+| `xcall` | Send a call into another app (outbox), with files of the app if it likes ([Files in xcalls](/protocol/xcall/#files-in-xcalls)), or call or view one synchronously |
 | `runs` | Start or cancel a [compute run](/protocol/compute-actions/) on a job node, the uploader of a file, an [export grant](/protocol/blobs/#export-grants) of a file for the run's caller (0.5.8; calls and views), and a request that a file be [public](/protocol/blobs/#public-files), or private again (0.5.9; logged writes only) |
 | `rebuild` | A migration's new key space; migrations are refused (`MigrationsNotSupported`), so no run gets it |
 | `action` | Inside an action: its key, and views and calls of the app |

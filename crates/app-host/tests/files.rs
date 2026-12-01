@@ -798,3 +798,85 @@ fn a_read_fills_to_max_whatever_the_provider_chunks() {
     assert!(h.reader_read(r, 3).unwrap().unwrap().is_empty());
     assert!(h.reader_read(r, 3).unwrap().unwrap().is_empty());
 }
+
+/// `xcall.send-with-files` from a logged run: the files the app holds, each once, at most
+/// `MAX_XCALL_FILES`, to a target the provider lets them reach; the xcall carries their ids.
+/// A view sends none.
+#[test]
+fn an_xcall_carries_files_the_app_holds_to_a_target_the_provider_allows() {
+    use calimero_app_host::{
+        MAX_XCALL_FILES, XCALL_DUPLICATE_FILE, XCALL_FILES_REFUSED, XCALL_TOO_MANY_FILES,
+    };
+    let files = MemoryFiles::default();
+    let held = files.insert(b"report");
+    let other = files.insert(b"payroll");
+    let send =
+        |h: &mut HostCore, ids: &[String]| h.xcall_send_with_files("sql", "take", b"{}", ids);
+
+    let mut h = call_host(&files);
+    assert_eq!(
+        send(&mut h, std::slice::from_ref(&held)),
+        Ok(Err(XCALL_FILES_REFUSED.to_owned())),
+        "a target the provider does not allow"
+    );
+    files.send_to("sql");
+    assert_eq!(
+        send(&mut h, &["0".repeat(64)]),
+        Ok(Err(NO_SUCH_FILE.to_owned()))
+    );
+    assert_eq!(
+        send(&mut h, &[held.clone(), held.clone()]),
+        Ok(Err(XCALL_DUPLICATE_FILE.to_owned()))
+    );
+    let many: Vec<String> = (0..=MAX_XCALL_FILES).map(|n| format!("{n:064}")).collect();
+    assert_eq!(
+        send(&mut h, &many),
+        Ok(Err(XCALL_TOO_MANY_FILES.to_owned()))
+    );
+    // A file this run made is not held yet.
+    let w = h.files_create().unwrap().unwrap();
+    h.writer_write(w, b"draft").unwrap().unwrap();
+    let made = h.writer_finish(w).unwrap().unwrap();
+    assert_eq!(send(&mut h, &[made]), Ok(Err(NO_SUCH_FILE.to_owned())));
+    assert_eq!(send(&mut h, &[held.clone(), other.clone()]), Ok(Ok(())));
+    let out = finish(h, Status::Ok);
+    assert_eq!(out.xcalls.len(), 1, "only the send that passed is queued");
+    assert_eq!(out.xcalls[0].files, vec![held.clone(), other]);
+
+    denied(send(
+        &mut host(inv(InvocationKind::View), Arc::new(files.clone())),
+        &[held],
+    ));
+}
+
+/// A delivery's files are the run's as if it had finished them: their info reads, a value may
+/// refer to them, and the outcome carries them as new files; any other kind ignores them.
+#[test]
+fn a_delivery_sees_the_files_it_was_sent_as_its_own() {
+    let delivered = || {
+        vec![NewFile {
+            id: "ab".repeat(32),
+            size: 6,
+            sha256: vec![9; 32],
+            segments: Vec::new(),
+            content_type: Some("text/csv".to_owned()),
+        }]
+    };
+    let files = MemoryFiles::default();
+    let id = "ab".repeat(32);
+    let mut h = host(inv(InvocationKind::XcallDeliver), Arc::new(files.clone()))
+        .with_delivered_files(delivered());
+    let info = h.files_info(&id).unwrap().unwrap();
+    assert_eq!((info.size, info.content_type.as_str()), (6, "text/csv"));
+    h.storage_put(b"kept", &blob_ref(&id)).unwrap().unwrap();
+    let out = finish(h, Status::Ok);
+    assert_eq!(out.new_files.len(), 1);
+    assert_eq!(out.new_files[0].id, id);
+
+    let call = call_host(&files).with_delivered_files(delivered());
+    assert_eq!(
+        call.files_info(&id).unwrap(),
+        None,
+        "a call is sent nothing"
+    );
+}

@@ -41,6 +41,10 @@ replicate with the app and are ordered with its calls.
   ([Who deletes segments](#who-deletes-segments)).
 - **Only compute runs read bytes.** Any run may ask for a file's size, SHA-256
   and content type (`files.info`); only a compute run opens one.
+- **Sent with an xcall.** An app may send its files to an app of its
+  organization that its release uses, which then holds them as its own; the
+  bytes stay on the nodes and no app copies them
+  ([Files in xcalls](/protocol/xcall/#files-in-xcalls)).
 
 ## Files of component apps
 

@@ -81,6 +81,7 @@ Events are delivered once the entry commits. See [Events](/build/guides/events/)
 | Function | Does |
 | --- | --- |
 | `env::xcall(app, method, &args)` | Sends a message delivered after this run commits, only if it succeeds, at least once and in order per sending app. The target must be in the same organization and allow this app. At most 100 per run. |
+| `env::xcall_with_files(app, method, &args, &[blob])` | `env::xcall` with files of this app, which the target receives as its own (a `BlobRef` it may store). The target must be named by this release's `uses` (or attached by the owner) and let no more files out than this release. At most 16 files and 2 GiB per message ([Files in xcalls](/protocol/xcall/#files-in-xcalls)). |
 | `env::xcall_call::<T>(app, method, &args)` | A future: calls the target (one call in its own log, not atomic with this run) and decodes its result as `T`. Calls, timers and actions. |
 | `env::xcall_view::<T>(app, method, &args)` | A future: reads the target's latest committed state. Calls, timers, views and actions. |
 | `app::join!(a, b, ..)`, `app::join_all(v)` | Awaits futures together: their xcalls go to the node in one batch, which it runs at once. `app::block_on(fut)` runs a future from a plain `fn`; an `async fn` app method needs none. |
@@ -152,7 +153,7 @@ system, a socket or the network except through these.
 | `events` | `env::emit`, `env::emit_raw` |
 | `search` | `Table::search` (`env::search_query`), views only |
 | `files` | `files::create`, `files::open`, `files::info` |
-| `xcall` (`send`, `batch`; `call` and `view` for components built before 0.5.4) | `env::xcall`; `env::xcall_call`, `env::xcall_view` and typed clients, awaited, through `batch` |
+| `xcall` (`send`, `send-with-files` (0.6.1), `batch`; `call` and `view` for components built before 0.5.4) | `env::xcall`, `env::xcall_with_files`; `env::xcall_call`, `env::xcall_view` and typed clients, awaited, through `batch` |
 | `action` | `ActionCtx::key`, `view`, `call` inside an `#[app::action]` |
 | `runs` | `compute::start`, `cancel`, `files::uploader`, `files::grant_export` (0.5.8), `files::request_public` and `files::make_private` (0.5.9) |
 | `wasi:clocks`, `wasi:random` | `env::time_now`, `env::random_bytes` (and `std`'s clock and `HashMap` seed), served by the host so a logged run is deterministic |
