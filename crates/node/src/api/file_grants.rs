@@ -111,7 +111,10 @@ pub(super) async fn exports(
 /// log row per file, so a busy public file costs one entry a minute per node, not one a read.
 /// A node that stops before its flush loses at most that minute's counts.
 #[derive(Default)]
-pub struct PublicReads(Mutex<HashMap<(String, [u8; 32]), (u64, u64)>>);
+pub struct PublicReads(Mutex<Counted>);
+
+/// Public reads by app and file: how many, and when the first was.
+type Counted = HashMap<(String, [u8; 32]), (u64, u64)>;
 
 impl PublicReads {
     /// Counts one read of `app`'s file `id` at `now_ms`; false when the node already counts
@@ -130,7 +133,7 @@ impl PublicReads {
         true
     }
 
-    fn take(&self) -> HashMap<(String, [u8; 32]), (u64, u64)> {
+    fn take(&self) -> Counted {
         std::mem::take(
             &mut *self
                 .0
