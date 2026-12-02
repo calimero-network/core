@@ -85,6 +85,7 @@ jobs:
     needs: changed
     if: needs.changed.outputs.targets != '[]' && needs.changed.outputs.targets != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -98,9 +99,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: nightly
+      # The sanitized dependencies of the target (wasmtime and rocksdb for system_apply),
+      # and cargo-fuzz in ~/.cargo/bin: most of a cold job's time. Saved by the nightly
+      # run on master, one entry per target, which pull requests only restore. The key
+      # carries the nightly's version, so it rolls daily; the copied lockfile makes a
+      # dependency change start a fresh entry instead of growing the old one.
+      - name: Copy the root lockfile in
+        run: cp Cargo.lock fuzz/Cargo.lock
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: v1-fuzz
+          shared-key: ${{ matrix.target }}
+          workspaces: fuzz -> target
+          save-if: ${{ false }}
       - name: Add swap
         # The sanitized build of calimero-node peaks near the runner's memory, and a runner
-        # out of memory is shut down mid-build with no error of the build's own.
+        # out of memory is shut down mid-build with no error of the build's own. Only
+        # system_apply builds it (fuzz/Cargo.toml).
+        if: matrix.target == 'system_apply'
         run: |
           sudo swapoff -a
           sudo rm -f /swapfile
@@ -118,7 +134,9 @@ jobs:
     name: Nightly (${{ matrix.target }})
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 30 minutes of fuzzing after a build that, for system_apply on a cold cache,
+    # takes most of an hour.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -136,9 +154,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: nightly
+      # The sanitized dependencies of the target (wasmtime and rocksdb for system_apply),
+      # and cargo-fuzz in ~/.cargo/bin: most of a cold job's time. Saved by the nightly
+      # run on master, one entry per target, which pull requests only restore. The key
+      # carries the nightly's version, so it rolls daily; the copied lockfile makes a
+      # dependency change start a fresh entry instead of growing the old one.
+      - name: Copy the root lockfile in
+        run: cp Cargo.lock fuzz/Cargo.lock
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: v1-fuzz
+          shared-key: ${{ matrix.target }}
+          workspaces: fuzz -> target
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Add swap
         # The sanitized build of calimero-node peaks near the runner's memory, and a runner
-        # out of memory is shut down mid-build with no error of the build's own.
+        # out of memory is shut down mid-build with no error of the build's own. Only
+        # system_apply builds it (fuzz/Cargo.toml).
+        if: matrix.target == 'system_apply'
         run: |
           sudo swapoff -a
           sudo rm -f /swapfile
