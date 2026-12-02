@@ -23,6 +23,8 @@ use calimero_node::types::Caller;
 use common::{signed_up, typed, wire, Cluster};
 use serde_json::{json, Value};
 
+mod bytes_bodies;
+
 const MIB: usize = 1024 * 1024;
 /// Not a multiple of the 64 KiB chunk, so the last chunk is a short one.
 const LEN: usize = 3 * MIB + MIB / 2 + 1000;

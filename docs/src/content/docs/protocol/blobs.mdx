@@ -213,6 +213,21 @@ A crash between the two can still leave an over-count.
 Below cluster version 1.0.0-rc.32, transferring an app from a personal organization to someone outside it, which moved it to their personal organization, was refused if its files would pass that organization's quota; from that version an app is transferred only within its organization.
 `GET /auth/usage` shows an account's file bytes per payer.
 
+### Byte bodies of calls
+
+A call may carry up to 16 MiB of bytes: `POST /apps/{app}/methods/{method}` with a `Content-Type` other than JSON takes the request's bytes as the call's body.
+The args travel in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB, else `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`.
+Only a method marked `#[app::accepts_body]` (`acceptsBody` in the ABI) takes a body; any other method, a view included, answers `400 NO_BODY_EXPECTED` before any byte is stored.
+The call's usual gate runs first, so a caller it refuses stores nothing, and only a person or an API key may send a body.
+A body over 16 MiB is `413 TOO_LARGE`.
+The node that got the request passes the body to the app's leader as an upload.
+The leader seals it as one segment, charges it to the organization's `maxFileBytesPerOrg`, stores it on a majority of the app's voters and commits its mark, which names the uploader, before it runs the method.
+In that run `bytes.body` (`files::body` in the Rust SDK) answers the file's id, and none in every other run: a view, a timer, an action, an xcall delivery and a call that carried no body.
+A body no majority took, or that would pass the node's 256 MiB budget for bytes not yet logged, is `503 BYTES_UNAVAILABLE` with `Retry-After`: the call is not run, nothing is logged and its idempotency key is not spent.
+A body past the quota is `429 QUOTA_EXCEEDED` and stores nothing.
+The file is named by its bytes, so a retried call with the same key and body charges them once and answers the first call's answer.
+The body is held like an uploaded file: for an hour, and for good only if the method stores the id as a `BlobRef`.
+
 ## Publishing a compute output
 
 Besides an export, which hands the file's bytes to the exporter over its sealed channel, an app's logged write can publish the output of one of its finished compute runs with `runs.publish` (`compute::publish` in the Rust SDK).
@@ -299,6 +314,8 @@ The owner and the organization's members always export a file, public or not.
 | Plain blob bytes one app holds (`MAX_APP_BLOB_BYTES`) | 10 GiB (`429 QUOTA_EXCEEDED` past it) |
 | Plaintext bytes of an organization's files and uploaded blobs | `maxFileBytesPerOrg`, 50 GB (`429 QUOTA_EXCEEDED` past it) |
 | New-file bytes all runs of a node hold before their entries | 256 MiB |
+| A call's byte body | 16 MiB (`413 TOO_LARGE`) |
+| The `X-Calimero-Args` header of a call with a body | 8 KiB (`400 BAD_ARGS_HEADER`) |
 | A grant | 1 s to 24 h |
 | An export grant (`MAX_EXPORT_GRANT_SECS`) | 1 s to 10 min |
 | Exports with grants, per app per node (`MAX_GRANT_EXPORTS_PER_MINUTE`) | 300 a minute (`429 TOO_MANY_EXPORTS`) |
@@ -496,6 +513,7 @@ Code: `node/component/uploads.rs`.
 - Ending a session answers unknown at once, then stops its pushes and deletes its segments here (`Node::end`).
 - A follower forwards session requests one hop over `internal/upload*`, raw bodies, within `PART_FORWARD_TIMEOUT`.
 - The single request is a one-part session run through the same steps (`Node::upload_file`).
+- A call's byte body is that single request (`Node::upload_body`, which answers `BYTES_UNAVAILABLE` where the route answers `FILES_UNAVAILABLE`); `CallRequest::body` carries the file's id to the leader's run, and `NodeFiles::body` answers `bytes.body` for an id the app holds.
 - `StorageStats::files` carries each file's id, size and SHA-256, and `internal/storage` sends it to a peer.
 - The uploader comes from the API's `principal` (`Principal::uploader`: the account, or `account#keyId` for a pipeline key); `internal/upload*` refuse anything but printable ASCII of at most 128 bytes (`valid_uploader`).
 - `BlobTable::add_uploaded` stores it as `FileSeal::uploader`, and `NodeFiles::uploader` answers `runs.uploader`.
