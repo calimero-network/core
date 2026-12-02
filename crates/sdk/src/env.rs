@@ -393,13 +393,13 @@ pub fn search_query(
 }
 
 /// The tag of `data` under this app's key: HMAC-SHA256, the same on every node of the cluster
-/// and never valid for another cluster or app. `Crypto` for data over 512 KiB.
+/// and never valid for another cluster or app. `Crypto` for data over 64 KiB.
 pub fn sign(data: &[u8]) -> Result<Vec<u8>> {
     backend::crypto_sign(data).map_err(|message| AppError::host_soft("Crypto", message))
 }
 
 /// Whether `tag` is [`sign`]'s tag of `data`, checked in constant time. `Crypto` for data
-/// over 512 KiB.
+/// over 64 KiB.
 pub fn verify(data: &[u8], tag: &[u8]) -> Result<bool> {
     backend::crypto_verify(data, tag).map_err(|message| AppError::host_soft("Crypto", message))
 }

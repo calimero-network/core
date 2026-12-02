@@ -215,7 +215,7 @@ The core adds to what the run owes; the engine takes it with `take_host_fuel()` 
 ### Crypto
 
 - `HostCore::with_mac_key(key)` gives a run the app's key (the node derives it from the cluster key and the app id); `crypto_sign` and `crypto_verify` are HMAC-SHA256 (`ring`, verified in constant time) in every kind but a migration, `HostDenied` in a compute run and without a key.
-- Data over `MAX_CRYPTO_DATA_BYTES` (512 KiB) is the soft `CRYPTO_DATA_TOO_LARGE`, and both pay fuel for the bytes they were handed first.
+- Data over `MAX_CRYPTO_DATA_BYTES` (64 KiB) is the soft `CRYPTO_DATA_TOO_LARGE`, and both pay fuel for the bytes they were handed first.
 
 ### Search
 

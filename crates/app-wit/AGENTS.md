@@ -144,7 +144,7 @@ Each patch only adds; nothing existing changes.
 | 0.5.7 | `storage.put-checked`, `delete-checked`, `add-checked`: a write past `MAX_WRITES` or `MAX_RUN_BYTES` answers `limit-exceeded` instead of trapping |
 | 0.5.8 | `runs.grant-export` |
 | 0.5.9 | `files.create-typed`, `runs.request-public`, `runs.make-private` |
-| 0.5.10 | `crypto.sign` and `crypto.verify`: an HMAC-SHA256 tag under a key derived from the cluster key and the app's id, so every node of the cluster checks a tag and no other cluster or app can make one; calls, views, timers and actions, never a compute run |
+| 0.5.10 | `crypto.sign` and `crypto.verify`: an HMAC-SHA256 tag under a key derived from the cluster key and the app's id, so every node of the cluster checks a tag and no other cluster or app can make one; every run but a migration, never a compute run |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
 (`crates/app-host/src/types.rs`), which answers none by default.

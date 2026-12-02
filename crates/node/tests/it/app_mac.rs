@@ -97,3 +97,32 @@ async fn another_clusters_tag_does_not_verify() {
     assert!(!verifies(&alice, &here, DATA, &foreign).await);
     assert!(verifies(&alice, &here, DATA, &own).await);
 }
+
+/// An action signs too: the tag it stores verifies in a view.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_action_signs_and_its_tag_verifies_in_a_view() {
+    let c = Cluster::start(1).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let app = open_kv(&alice, "kv").await;
+    alice
+        .apps()
+        .call(
+            &app,
+            "macSignAction",
+            Some(json!({ "key": "t", "data": DATA })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let stored = crate::component_cluster::eventually(
+        &alice,
+        &app,
+        "enrichment",
+        json!({ "key": "t" }),
+        |v| v.is_string(),
+    )
+    .await;
+    let tag: Vec<u8> = serde_json::from_str(stored.as_str().unwrap()).unwrap();
+    assert!(verifies(&alice, &app, DATA, &json!(b64(&tag))).await);
+}

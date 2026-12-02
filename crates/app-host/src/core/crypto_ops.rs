@@ -4,16 +4,13 @@ use ring::hmac;
 
 use super::HostCore;
 use crate::types::{HostDenied, InvocationKind};
-use crate::xcall::MAX_SYNC_XCALL_ARGS_BYTES;
 
-/// The most data one `crypto.sign` or `crypto.verify` takes.
-pub const MAX_CRYPTO_DATA_BYTES: usize = MAX_SYNC_XCALL_ARGS_BYTES;
+pub const MAX_CRYPTO_DATA_BYTES: usize = 64 * 1024; // the most data one `crypto.sign` or `crypto.verify` takes
 pub const CRYPTO_DATA_TOO_LARGE: &str = "data too large";
 
 impl HostCore {
-    /// HMAC-SHA256 of `data` under the app's key, so any node of the cluster can verify it.
-    /// Calls, views, timers and actions (`HostDenied` in a migration, a compute run and a
-    /// host without a key); data over [`MAX_CRYPTO_DATA_BYTES`] is the WIT result's error.
+    /// HMAC-SHA256 of `data` under the app's key; `HostDenied` in a migration, a compute run or without
+    /// a key, and data over [`MAX_CRYPTO_DATA_BYTES`] is the WIT result's error.
     pub fn crypto_sign(&mut self, data: &[u8]) -> Result<Result<Vec<u8>, String>, HostDenied> {
         let Some(key) = self.mac_key_for("crypto.sign", data.len())? else {
             return Ok(Err(CRYPTO_DATA_TOO_LARGE.to_owned()));
