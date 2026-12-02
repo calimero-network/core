@@ -1788,6 +1788,59 @@ fn a_streamed_answer_counts_every_byte_the_host_sent() {
     assert_eq!(bytes.sent_answered(), [3, 0, 0, 0]);
 }
 
+/// Streams a 2xx event stream's `body` in pieces, then fails as a reset connection does.
+#[derive(Debug)]
+struct CutOff(Vec<u8>);
+
+impl Transport for CutOff {
+    fn send(&self, _request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
+        bail!("a streamed request is sent streamed")
+    }
+
+    fn send_streamed(
+        &self,
+        _request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        sink.head(200, true)?;
+        for piece in self.0.chunks(7) {
+            sink.chunk(piece)?;
+        }
+        bail!("connection reset")
+    }
+}
+
+/// A streamed answer that fails part-way was still answered: what the host sent of it
+/// counts as received, and the request's bytes by the status that came.
+#[test]
+fn a_streamed_answer_cut_off_counts_what_came_by_its_status() {
+    let sent_by_host = text_events(&["a", "b"]);
+    let bytes = Arc::new(OutboundBytes::default());
+    let run = OutboundService::with_parts(
+        &["api.example.com"],
+        None,
+        Arc::new(CutOff(sent_by_host.clone().into_bytes())),
+    )
+    .for_run_metered(
+        streaming_app(&[]),
+        vec![STREAM_URL.to_owned()],
+        Some(approving(&BTreeSet::from([STREAM_URL.to_owned()]))),
+        "ctx".to_owned(),
+        Arc::default(),
+        Arc::clone(&bytes),
+        Arc::default(),
+        Duration::from_millis(TIMEOUT_MS),
+        None,
+    )
+    .expect("the app declares a URL");
+    let _failed = run
+        .send(&borsh::to_vec(&streamed_request(&[], "abc")).unwrap())
+        .unwrap_err();
+    assert_eq!(bytes.received(), sent_by_host.len() as u64);
+    assert_eq!(bytes.sent_answered(), [3, 0, 0, 0]);
+    assert_eq!(bytes.sent_unanswered(), 0);
+}
+
 /// A header binding of `/v1/` on the stream's host, declaring its text at `text`.
 fn stream_binding(header: &str, text: Option<&str>) -> BundleSecret {
     BundleSecret {

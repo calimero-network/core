@@ -122,7 +122,8 @@ pub const MAX_OUTBOUND_APPROVALS: usize = 64;
 #[derive(Debug, Default)]
 pub struct OutboundBytes {
     /// Bytes sent, by the answer's class: `2xx`, `3xx`, `4xx`, `5xx`, and no
-    /// answer (the connection, the timeout or the response's size failed it).
+    /// answer (no status came: the connection or the timeout failed it first). A
+    /// streamed answer whose body failed after its status counts by that status.
     sent: [AtomicU64; 5],
     received: AtomicU64,
 }
@@ -142,7 +143,8 @@ impl OutboundBytes {
         self.sent[4].load(Ordering::Relaxed)
     }
 
-    /// Body bytes the hosts answered, before redaction.
+    /// Body bytes the hosts answered, before redaction: a streamed body that
+    /// failed part-way counts what was read of it.
     #[must_use]
     pub fn received(&self) -> u64 {
         self.received.load(Ordering::Relaxed)
@@ -1225,34 +1227,34 @@ impl OutboundService {
             ..
         } = run;
         let _before = sent.fetch_add(1, Ordering::Relaxed);
-        // The answer and the body bytes the host sent: an event stream's run gets only the
-        // text its events carry, but every byte the host sent was received.
-        let answer = if prepared.stream {
+        // The answer, the body bytes the host sent and the status it answered: an event
+        // stream's run gets only the text its events carry, but every byte the host sent
+        // was received, a body that failed part-way (the timeout, its size, a reset)
+        // included, and its request was answered once the status came.
+        let (answer, read, head) = if prepared.stream {
             let mut streamed = Streamed::new(
                 &prepared.redactor,
                 prepared.text.as_deref(),
                 texts.as_deref(),
             );
-            self.transport
-                .send_streamed(prepared, &mut streamed)
-                .and_then(|()| {
-                    let read = streamed.read();
-                    streamed.finish().map(|answer| (answer, read))
-                })
+            let done = self.transport.send_streamed(prepared, &mut streamed);
+            let (read, head) = (streamed.read(), streamed.status());
+            (done.and_then(|()| streamed.finish()), read, head)
         } else {
-            self.transport.send(prepared).map(|answer| {
-                let read = answer.1.len();
-                (answer, read)
-            })
+            let answer = self.transport.send(prepared);
+            let (read, head) = answer
+                .as_ref()
+                .map_or((0, None), |(status, body)| (body.len(), Some(*status)));
+            (answer, read, head)
         };
+        bytes.add_received(read);
         let (status, body) = match answer {
-            Ok((answer, read)) => {
+            Ok(answer) => {
                 bytes.add_sent(Some(answer.0), prepared.body.len());
-                bytes.add_received(read);
                 answer
             }
             Err(error) => {
-                bytes.add_sent(None, prepared.body.len());
+                bytes.add_sent(head, prepared.body.len());
                 // Only the kind the node names, never the transport's words: they can
                 // quote what was sent (a secret, in any encoding), and this line ships
                 // to the operator's log while the reason goes to the guest.

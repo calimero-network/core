@@ -257,6 +257,15 @@ impl<'r> Streamed<'r> {
         self.read
     }
 
+    /// The status the host answered, once its head came: known even when the body
+    /// failed part-way.
+    pub(crate) const fn status(&self) -> Option<u16> {
+        match self.answer {
+            Answer::Waiting => None,
+            Answer::Whole(status, _) | Answer::Events(status, _) => Some(status),
+        }
+    }
+
     /// The status and body the run gets, before the whole-body redaction.
     ///
     /// # Errors
