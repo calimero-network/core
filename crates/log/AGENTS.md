@@ -269,12 +269,15 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   ticker (`heartbeat_ticker`, every `heartbeat_ms`) triggers every group's heartbeats at
   once (`RpcTarget::tick`); the burst to a peer waits up to `HEARTBEAT_BATCH_WINDOW`
   (5 ms) to coalesce and goes in one `Transport::send_batch` of at most
-  `MAX_HEARTBEATS_PER_BATCH` (1024). The wait is only for that burst: the ticker marks
-  each firing (`HeartbeatPacing::mark_tick`) and a heartbeat within
-  `TICK_COALESCE_GRACE` (10 ms) of a mark waits the window, while any other empty append
-  — a read-index confirm on a hot group's write path, which openraft sends as an empty
-  append between ticks — sees a zero window and goes at once (`HeartbeatPacing::window`).
-  So idle heartbeats still batch (one message per peer per tick at any group count) but a
+  `MAX_HEARTBEATS_PER_BATCH` (1024). Only the tick's heartbeats wait: the ticker opens a
+  burst as it fires (`HeartbeatPacing::begin_burst`, until its next firing), and a group's
+  first empty append to a peer within it waits the window, while a later one from the same
+  group in the same burst — a read-index confirm on a hot group's write path, which
+  openraft sends as an empty append between ticks — goes at once (`Queues::holds`). The
+  burst is the whole interval, not a grace after the tick: each group's core sends its
+  heartbeat on its own task, so with thousands of groups they arrive tens of ms after the
+  tick (a 10 ms grace sent 3,577 messages a tick to one peer at 5,000 idle groups; now 15).
+  So idle heartbeats still batch (about one message per peer per tick up to some thousand groups) but a
   write no longer pays the batching delay once per read-index round. A batch not answered
   as a whole (unreachable,
   refused, the wrong number of answers) is sent again item by item, so each group gets
@@ -311,12 +314,14 @@ queued appends into one storage append, up to `max_append_entries`); and one Roc
 unit a commit's latency is made of.
 
 Bench: `cargo bench -p calimero-log --bench heartbeats` (`benches/heartbeats.rs`):
-1, 100 and 1,000 idle groups (`HEARTBEAT_GROUPS`) on 3 engines, all led by
+1, 100 and 1,000 idle groups (`HEARTBEAT_GROUPS`, any list) on 3 engines, all led by
 node 1, on `Config::default()`; it prints the messages node 1 sends one follower per
 second and per heartbeat interval, the heartbeats each carries, and the process CPU per
-Raft message. Batched, a peer gets about one message per 200 ms tick (1.6 at 1,000
-groups, ~610 heartbeats each); before batching, one per shared group per 300 ms (663 per
-200 ms at 1,000 groups).
+Raft message. Batched, a peer gets about one message per 200 ms tick (1.2 at 1,000
+groups, ~800 heartbeats each; 15 at 5,000); before batching, one per shared group per
+300 ms (663 per 200 ms at 1,000 groups). At 10,000 groups on three engines in one
+process (30,000 Raft cores) the cores fall behind the ticker and it degrades (700 a
+tick); the process holds about 76 KB per group per engine.
 Routing a message is a hash lookup here (`Engine::handle_rpc`) and in the node
 (`SystemMachine::app_of_group`), so the CPU per message stays flat with the
 groups.

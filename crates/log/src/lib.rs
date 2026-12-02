@@ -2212,9 +2212,9 @@ async fn heartbeat_ticker(
         let Some(groups) = groups.upgrade() else {
             return;
         };
-        // Mark the firing so the batcher coalesces the heartbeats these ticks
-        // trigger; a read-index confirm between ticks is sent at once.
-        pacing.mark_tick();
+        // Open the burst so the batcher coalesces the heartbeats these ticks trigger
+        // (`network::HeartbeatPacing`); a read-index confirm is sent at once.
+        pacing.begin_burst(every);
         let targets: Vec<_> = groups
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
