@@ -38,6 +38,7 @@ pub use blobs::{blob_refs, parse_blob_id, BlobHost, NoBlobs, BLOB_REF_TAG, MAX_G
 pub use core::action_ops::ACTION_RESERVED_METHOD;
 pub use core::compute_ops::{MAX_COMPUTE_RESULT_BYTES, MAX_PROGRESS_STEP_BYTES};
 pub use core::context::MAX_LOG_BYTES;
+pub use core::crypto_ops::{CRYPTO_DATA_TOO_LARGE, MAX_CRYPTO_DATA_BYTES};
 pub use core::events::{
     EMIT_BAD_AUDIENCE, EMIT_DATA_TOO_LARGE, EMIT_FOREIGN_ORG, EMIT_NAME_TOO_LONG, EMIT_TOO_MANY,
     EMIT_TOO_MANY_ACCOUNTS, EMIT_UNKNOWN_TEAM, MAX_AUDIENCE_ACCOUNTS, MAX_EVENTS,
