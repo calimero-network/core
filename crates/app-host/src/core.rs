@@ -9,6 +9,7 @@ use std::time::Instant;
 use calimero_cbor::Value;
 use rand::Rng;
 use rand_chacha::ChaCha20Rng;
+use ring::hmac;
 use sha2::{Digest, Sha256};
 
 use crate::abi::{Abi, MethodKind};
@@ -168,6 +169,9 @@ pub const MAX_XCALL_NAME_BYTES: usize = 128;
 /// `xcall.send`'s soft errors (the WIT `result<_, string>`).
 pub const XCALL_TOO_MANY: &str = "too many xcalls";
 pub const XCALL_BAD_TARGET: &str = "malformed xcall target";
+/// The most data one `crypto.sign` or `crypto.verify` takes.
+pub const MAX_CRYPTO_DATA_BYTES: usize = crate::xcall::MAX_SYNC_XCALL_ARGS_BYTES;
+pub const CRYPTO_DATA_TOO_LARGE: &str = "data too large";
 /// An action's `view` or `call` of a reserved `__` method: the node's own views
 /// (`__secrets`, `__run`, `__pipeline_run`) and commands are its routes', never
 /// an app's (security review: an action read its app's secret fingerprints).
@@ -194,6 +198,8 @@ pub struct HostCore {
     via: Option<String>,
     dir: Arc<dyn Directory>,
     blobs: Arc<dyn BlobHost>,
+    /// The app's signing key ([`HostCore::with_mac_key`]); never handed to the guest.
+    mac_key: Option<hmac::Key>,
     search: Arc<dyn SearchHost>,
     action: Option<Arc<dyn ActionHost>>,
     http: Arc<dyn HttpHost>,
@@ -280,6 +286,7 @@ impl HostCore {
             via: None,
             dir,
             blobs: Arc::new(NoBlobs),
+            mac_key: None,
             search: Arc::new(NoSearch),
             action: None,
             http: Arc::new(NoHttp),
@@ -380,6 +387,14 @@ impl HostCore {
     #[must_use]
     pub fn with_blobs(mut self, blobs: Arc<dyn BlobHost>) -> Self {
         self.blobs = blobs;
+        self
+    }
+
+    /// The key `crypto.sign` and `crypto.verify` use, derived from the cluster key and the
+    /// app; without it both are refused.
+    #[must_use]
+    pub fn with_mac_key(mut self, key: [u8; 32]) -> Self {
+        self.mac_key = Some(hmac::Key::new(hmac::HMAC_SHA256, &key));
         self
     }
 
@@ -1395,6 +1410,43 @@ impl HostCore {
             .wall_ms()
             .saturating_add(u64::from(ttl_seconds).saturating_mul(1_000));
         Ok(self.blobs.grant(&id, expires_ms))
+    }
+
+    /// HMAC-SHA256 of `data` under the app's key, so any node of the cluster can verify it.
+    /// Calls, views, timers and actions (`HostDenied` in a migration, a compute run and a
+    /// host without a key); data over [`MAX_CRYPTO_DATA_BYTES`] is the WIT result's error.
+    pub fn crypto_sign(&mut self, data: &[u8]) -> Result<Result<Vec<u8>, String>, HostDenied> {
+        let Some(key) = self.mac_key_for("crypto.sign", data.len())? else {
+            return Ok(Err(CRYPTO_DATA_TOO_LARGE.to_owned()));
+        };
+        Ok(Ok(hmac::sign(&key, data).as_ref().to_vec()))
+    }
+
+    /// Whether `tag` is the tag of `data` under the app's key, compared in constant time.
+    /// Allowed and refused as [`Self::crypto_sign`] is.
+    pub fn crypto_verify(
+        &mut self,
+        data: &[u8],
+        tag: &[u8],
+    ) -> Result<Result<bool, String>, HostDenied> {
+        self.burn_bytes(tag.len());
+        let Some(key) = self.mac_key_for("crypto.verify", data.len())? else {
+            return Ok(Err(CRYPTO_DATA_TOO_LARGE.to_owned()));
+        };
+        Ok(Ok(hmac::verify(&key, data, tag).is_ok()))
+    }
+
+    /// The app's key for a call handed `bytes` of data, which it pays for first; `None` when `bytes`
+    /// is over [`MAX_CRYPTO_DATA_BYTES`].
+    fn mac_key_for(&mut self, what: &str, bytes: usize) -> Result<Option<hmac::Key>, HostDenied> {
+        self.burn_bytes(bytes);
+        let Some(key) = &self.mac_key else {
+            return Err(self.denied(what));
+        };
+        if self.inv.kind == InvocationKind::Migrate || self.inv.compute.is_some() {
+            return Err(self.denied(what));
+        }
+        Ok((bytes <= MAX_CRYPTO_DATA_BYTES).then(|| key.clone()))
     }
 
     /// Queries a table's full-text index: views only, the index brought
