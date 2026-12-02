@@ -33,7 +33,10 @@ that implements it. A module's own detail is in its `//!` doc. Read
   collections that grow with people (`accounts`, `activity`, `credentials`, `refresh`,
   `used_proofs`, `proof_expiry`) are `Rows`/`RowSet`, one row per entry (`r/<collection>/<key>`,
   count `n/<collection>`), read from the store (`get` answers an owned value; `get_mut` and
-  `entry` answer a guard that writes back as it drops; `iter`/`keys`/`values` scan); every
+  `entry` answer a guard that writes back as it drops; `iter`/`keys`/`values` scan); `orgs`
+  is a `TrackedMap`: held decoded (read as a `BTreeMap`), one row per organization
+  (`r/orgs/<id>`), its methods that change it (`get_mut`, `insert`, `remove`, `entry`,
+  `values_mut`, `retain`, `replace`) noting the keys whose rows the entry writes; every
   other field is a `Tracked` small field, decoded in memory and one row (`f/<field>`),
   rewritten when an entry took it through `DerefMut` and its bytes changed (so assign through
   `*`: `*s.next_group += 1`). An entry's writes stay decoded in each collection's `pending`

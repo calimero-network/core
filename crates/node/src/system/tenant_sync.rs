@@ -317,6 +317,18 @@ fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mu
     }
 }
 
+/// [`put`] for an organization's record, which is its own row ([`super::OrgRows`]).
+fn put_org(s: &mut SystemState, id: OrgId, record: Option<Org>) {
+    match record {
+        Some(o) => {
+            let _prev = s.orgs.insert(id, o);
+        }
+        None => {
+            let _gone = s.orgs.remove(&id);
+        }
+    }
+}
+
 fn put<K: Ord, V>(map: &mut BTreeMap<K, V>, key: K, record: Option<V>) {
     match record {
         Some(v) => {
@@ -357,7 +369,7 @@ pub fn apply_sync(
             RootRecord::Org { id, record } => {
                 // Never the tenant's own record, which this tenant writes.
                 if id != own {
-                    put(&mut s.orgs, id, record.map(|o| *o));
+                    put_org(s, id, record.map(|o| *o));
                 }
             }
             RootRecord::Account { id, record } => match record {
@@ -518,7 +530,7 @@ pub fn apply_mirror(
     }
     for record in records {
         match record {
-            TenantRecord::Org { record } => put(&mut s.orgs, org.clone(), record.map(|o| *o)),
+            TenantRecord::Org { record } => put_org(s, org.clone(), record.map(|o| *o)),
             TenantRecord::App {
                 id,
                 record: None,
