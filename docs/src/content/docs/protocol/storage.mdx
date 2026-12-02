@@ -29,6 +29,7 @@ The database is opened with tuned column and table options
 cache (128 MiB). Log appends, votes and blobs are synced writes; RocksDB shares
 one WAL sync between the groups writing at once, and groups never queue behind
 one another.
+The `blobs` column keeps values of 64 KiB and up in RocksDB blob files, uncompressed, so compaction moves pointers and not the bytes.
 
 ## Columns
 
