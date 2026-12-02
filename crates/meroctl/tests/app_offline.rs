@@ -1268,6 +1268,42 @@ fn pack_refuses_a_listed_connector_it_cannot_find() {
     );
 }
 
+/// `managed-secrets` signs the secrets it names as managed, a connector's included, and only
+/// those; a name no declaration binds is refused.
+#[test]
+fn pack_marks_the_secrets_the_app_names_managed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    fixture_crate(d, "conn", &connector_with("Bearer {}"));
+    let own = "\n[package.metadata.calimero.secrets.OWN]\nhost = \"api.example.com\"\n\
+               paths = [\"/v1/own/\"]\nheader = \"x-own\"\n";
+
+    fixture_crate(
+        d,
+        "app",
+        &app_with(
+            &["conn"],
+            &["conn"],
+            &format!("managed-secrets = [\"KEY\"]\n{own}"),
+        ),
+    );
+    let (m, _) = pack_app(d).unwrap();
+    assert_eq!(m["secrets"]["KEY"]["managed"], true, "{m}");
+    assert!(m["secrets"]["OWN"].get("managed").is_none(), "{m}");
+    assert!(m.get("managedSecrets").is_none(), "{m}");
+
+    fixture_crate(
+        d,
+        "app",
+        &app_with(&["conn"], &["conn"], "managed-secrets = [\"NONE\"]\n"),
+    );
+    let err = pack_app(d).unwrap_err();
+    assert!(
+        err.contains("managed-secrets") && err.contains("NONE"),
+        "{err}"
+    );
+}
+
 /// A secret declared twice, by the app and a connector or by two connectors, is refused unless
 /// both bindings are the same.
 #[test]

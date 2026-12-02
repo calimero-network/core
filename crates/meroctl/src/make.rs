@@ -1006,6 +1006,32 @@ fn pack_services(
     Ok((Value::Array(list), components, pipelines))
 }
 
+/// `managed-secrets = [NAME]`: marks each named secret, the app's own or a connector's,
+/// `managed`, so only a deployment or the operator supplies it.
+fn mark_managed(meta: &CrateMeta, secrets: &mut Map<String, Value>) -> eyre::Result<()> {
+    let Some(list) = meta.table.get("managed-secrets") else {
+        return Ok(());
+    };
+    let names = list
+        .as_array()
+        .and_then(|l| {
+            l.iter()
+                .map(toml::Value::as_str)
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or_else(|| eyre!("managed-secrets is a list of secret names"))?;
+    for name in names {
+        let binding = secrets
+            .get_mut(name)
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| {
+                eyre!("managed-secrets: {name} is not a secret the app or a connector declares")
+            })?;
+        let _ = binding.insert("managed".into(), Value::Bool(true));
+    }
+    Ok(())
+}
+
 /// `app pack`: the manifest the node reads, signed, and every file it names, as a `.mpk`.
 /// The package `pack` writes a release of: `--package`, else DIR's metadata.
 fn package_of(a: &PackArgs, meta: &CrateMeta) -> eyre::Result<String> {
@@ -1166,6 +1192,7 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
             .wrap_err("[package.metadata.calimero.secrets] is a table of NAME = binding")?,
     };
     connectors::merge(&meta, &mut outbound, &mut secrets)?;
+    mark_managed(&meta, &mut secrets)?;
     for url in &a.outbound {
         if !outbound.contains(url) {
             outbound.push(url.clone());

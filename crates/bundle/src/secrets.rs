@@ -115,6 +115,10 @@ pub struct BundleSecret {
     /// value split across events. A request carrying it may ask for a stream only with this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<BundleStream>,
+    /// Only the deployment it runs under or the operator supplies it: an instance's owner
+    /// may not set a value of their own, and one set before is never sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed: bool,
 }
 
 /// Where a server-sent event carries a streamed answer's text ([`BundleSecret::stream`]).

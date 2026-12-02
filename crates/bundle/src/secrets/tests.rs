@@ -132,6 +132,31 @@ fn unreadable(secrets: Value) -> bool {
         .is_err()
 }
 
+#[test]
+fn a_secret_may_say_only_its_provider_sets_it() {
+    let out = ["https://api.example.com/v1/"];
+    let with = |managed: Value| {
+        with_secrets(
+            &out,
+            json!({ "K": { "host": "api.example.com", "paths": ["/v1/"],
+                "header": "authorization", "managed": managed } }),
+        )
+    };
+    let managed = with(json!(true));
+    assert_eq!(managed.check_secrets(), Ok(()));
+    assert!(managed.secrets.as_ref().unwrap()["K"].managed);
+    let written = serde_json::to_value(&managed).unwrap();
+    assert_eq!(written["secrets"]["K"]["managed"], json!(true));
+    // Left out when false, so a release that does not use it signs the bytes it did before.
+    let plain = with(json!(false));
+    assert!(!plain.secrets.as_ref().unwrap()["K"].managed);
+    let written = serde_json::to_value(&plain).unwrap();
+    assert!(
+        written["secrets"]["K"].get("managed").is_none(),
+        "{written}"
+    );
+}
+
 /// A binding may say where a streamed answer from where it goes carries its text: a JSON
 /// Pointer into each event's data, read back as written.
 #[test]
