@@ -19,9 +19,7 @@ CALLER = "com.calimero.upgrade.pipeline-caller"
 SIZES = (300_000, 120_000, 70_000)
 LIVE_SIZES = (50_000, 40_000, 30_000)  # new content, so the step cache cannot answer the in-flight run
 REFUSED = ("FORBIDDEN", "NOT_FOUND")
-AMPLE_FUEL = 1_000_000_000_000_000  # a budget no run here reaches: an app and an API key must give one
-AMPLE_WALL_MS = 1_000_000_000_000
-AMPLE_USAGE = {"fuel": str(AMPLE_FUEL), "wallMs": str(AMPLE_WALL_MS)}
+AMPLE_USAGE = {"fuel": "1000000000000000", "wallMs": "1000000000000"}  # a budget no run here reaches: an app and an API key must give one
 RECIPIENT = "09" + "00" * 31  # a usable X25519 public key (the base point); the answer is only listed
 # The first release that logs each job's evidence (its report) with a run (#5077): a run seeded on an older
 # release has none, and this tree's meroctl will not call its receipt verified.
@@ -266,7 +264,7 @@ class AppPipelineRuns(DeepCase):
 
     def _call(self, p, s, app, key):
         args = {"app": s["pipes"], "pipeline": PIPELINE, "inputs": {"docs": s["files"]}, "key": key,
-                "maxFuel": AMPLE_FUEL, "maxWallMs": AMPLE_WALL_MS}
+                "maxUsage": AMPLE_USAGE}
         return p.call(app, "pipelineStart", args)["result"]
 
     def _start(self, p, s, key):
