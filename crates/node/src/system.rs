@@ -9969,7 +9969,8 @@ impl Machine for SystemMachine {
         // far from here, with nothing logged where it happened.
         let bytes = crate::stored::row(&self.state)
             .map_err(|e| eyre::eyre!("the system state does not serialize: {e}"))?;
-        crate::metrics::system_state_bytes(bytes.len());
+        let (family, group) = self.role.metric_family();
+        crate::metrics::system_state_bytes(family, group, bytes.len());
         Ok(bytes)
     }
 
@@ -9981,7 +9982,8 @@ impl Machine for SystemMachine {
             crate::stored::read(data)?
         };
         self.state.own_org = self.role.tenant_org();
-        crate::metrics::system_state_bytes(data.len());
+        let (family, group) = self.role.metric_family();
+        crate::metrics::system_state_bytes(family, group, data.len());
         self.routing.forget();
         self.registries_epoch = next_registries_epoch();
         self.effects.send(self.index, effects::SysEffect::All);
