@@ -175,6 +175,16 @@ impl Files {
         calimero_sdk::files::grant_export(&id, ttl)
     }
 
+    /// Asks that the file `id` be readable by anyone, once a person approves.
+    pub fn request_public(&mut self, id: BlobRef) -> app::Result<()> {
+        calimero_sdk::files::request_public(&id)
+    }
+
+    /// Makes the file `id` private again.
+    pub fn make_private(&mut self, id: BlobRef) -> app::Result<()> {
+        calimero_sdk::files::make_private(&id)
+    }
+
     /// Asks for a download grant of the id; a sealed file is refused.
     #[app::view]
     pub fn share_file(&self, id: BlobRef) -> app::Result<String> {

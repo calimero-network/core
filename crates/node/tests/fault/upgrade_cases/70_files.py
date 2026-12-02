@@ -252,3 +252,10 @@ not_covered("Blobs and files", "An export grant (`runs.grant-export`) of a relea
             "(`Feature::FileGrants`), and the upgrade path packs no release that declares it yet. "
             "`tests/it/file_grants.rs`, `system::cluster_version`'s per-feature entries and "
             "`calimero_bundle::update`'s `moving_into_a_release_that_grants_exports_is_red` cover it on one build")
+
+not_covered("Blobs and files", "A public file: a run's `runs.request-public` of a release declaring `files.grants` `public`, "
+            "the owner's passkey approval (`POST /apps/{app}/files/{id}/public`) and anyone's read of it",
+            "the request and approval are stored on the file's record, but only from cluster version 1.0.0-rc.41 "
+            "(`Feature::PublicFiles`), so the release the upgrade path starts on cannot seed one, and it packs no "
+            "release that declares it yet. `tests/it/public_files.rs`, `component::blobs`' record round trips and "
+            "`system::cluster_version`'s per-feature entries cover it on one build")

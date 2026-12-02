@@ -95,6 +95,10 @@ struct StatsWire {
     #[serde(default)]
     files: Vec<(String, u64, String)>,
     #[serde(default)]
+    public: Vec<crate::app::PublicRow>,
+    #[serde(default)]
+    content_types: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
     hidden_files: u64,
 }
 
@@ -121,6 +125,8 @@ impl From<StatsWire> for crate::app::StorageStats {
                     Some((id, size, hex::decode(sha256).ok()?.try_into().ok()?))
                 })
                 .collect(),
+            public: w.public,
+            content_types: w.content_types,
         }
     }
 }
@@ -427,6 +433,8 @@ pub const HOST_METHODS: &[&str] = &[
     "__blob",
     "__blob_forget",
     "__blob_revoke",
+    "__file_public",
+    "__file_private",
     "__pipeline_start",
     "__pipeline_cancel",
     "__secret_set",
@@ -2485,6 +2493,45 @@ impl Node {
         ]
     }
 
+    /// The control-plane groups this node hosts, as `(family, key, status)` in group-id
+    /// order: root (`key` empty), each tenant group (its organization) and each session group
+    /// (its shard); at most `limit` of them after group `after`, and the group to page from
+    /// next while more are left. Only the page's groups are read. `GET /ops/groups` answers it.
+    pub(crate) fn control_groups(
+        &self,
+        after: Option<GroupId>,
+        limit: usize,
+    ) -> (
+        Vec<(&'static str, String, calimero_log::Status)>,
+        Option<GroupId>,
+    ) {
+        let mut all: Vec<(&'static str, String, Arc<Group<SystemMachine>>)> =
+            vec![("root", String::new(), Arc::clone(&self.system))];
+        all.extend(
+            self.tenants
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|(org, g)| ("tenant", org.to_string(), Arc::clone(g))),
+        );
+        all.extend(
+            self.sessions
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|(k, g)| ("session", k.to_string(), Arc::clone(g))),
+        );
+        all.retain(|(_, _, g)| after.is_none_or(|a| g.id() > a));
+        all.sort_by_key(|(_, _, g)| g.id());
+        let next = (all.len() > limit).then(|| all[limit - 1].2.id());
+        all.truncate(limit);
+        let page = all
+            .into_iter()
+            .map(|(family, key, g)| (family, key, g.status()))
+            .collect();
+        (page, next)
+    }
+
     /// Test hook: whether this node hosts organization `org`'s tenant group.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -4243,6 +4290,9 @@ impl Node {
     }
 
     pub async fn reconcile(&self) {
+        // Idle groups go quiet once every node decodes the quiet-group notices
+        // (`Feature::QuietGroups`; calimero_log's `quiet` module).
+        self.engine.set_quiet(self.quiets_groups());
         // App groups take the read lease once the cluster version brings it (and drop it if
         // the operator, or a node's clock, no longer allows it).
         if self.app_read_lease.is_none() {
@@ -4816,6 +4866,11 @@ impl Node {
             if mirrored || tokio::time::Instant::now() >= deadline {
                 return;
             }
+            // Deleted meanwhile: root refuses every mirror of it
+            // (`tenant_sync::MIRROR_OF_DELETED_ORG`), so stop rather than retry.
+            if !self.sys(|s| s.tenant_groups.contains_key(org)) {
+                return;
+            }
         }
     }
 
@@ -4936,6 +4991,18 @@ impl Node {
             })
             .map(|g| g.id())
             .collect()
+    }
+
+    /// Whether idle Raft groups go quiet here: from the logged cluster version that brings
+    /// `Feature::QuietGroups` (every node decodes the notices).
+    fn quiets_groups(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::QuietGroups],
+            )
+            .is_ok()
+        })
     }
 
     /// Keep tenant or session group `g`'s voters, on its leader: from `PlacedSystemGroups` on,
@@ -6150,7 +6217,7 @@ impl Node {
             && req.host
             && matches!(
                 req.method.as_str(),
-                "__blob" | "__blob_forget" | "__blob_revoke"
+                "__blob" | "__blob_forget" | "__blob_revoke" | "__file_public" | "__file_private"
             )
         {
             return self.component_blob_cmd(g, req).await;

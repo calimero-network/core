@@ -269,12 +269,15 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   ticker (`heartbeat_ticker`, every `heartbeat_ms`) triggers every group's heartbeats at
   once (`RpcTarget::tick`); the burst to a peer waits up to `HEARTBEAT_BATCH_WINDOW`
   (5 ms) to coalesce and goes in one `Transport::send_batch` of at most
-  `MAX_HEARTBEATS_PER_BATCH` (1024). The wait is only for that burst: the ticker marks
-  each firing (`HeartbeatPacing::mark_tick`) and a heartbeat within
-  `TICK_COALESCE_GRACE` (10 ms) of a mark waits the window, while any other empty append
-  — a read-index confirm on a hot group's write path, which openraft sends as an empty
-  append between ticks — sees a zero window and goes at once (`HeartbeatPacing::window`).
-  So idle heartbeats still batch (one message per peer per tick at any group count) but a
+  `MAX_HEARTBEATS_PER_BATCH` (1024). Only the tick's heartbeats wait: the ticker opens a
+  burst as it fires (`HeartbeatPacing::begin_burst`, until its next firing), and a group's
+  first empty append to a peer within it waits the window, while a later one from the same
+  group in the same burst — a read-index confirm on a hot group's write path, which
+  openraft sends as an empty append between ticks — goes at once (`Queues::holds`). The
+  burst is the whole interval, not a grace after the tick: each group's core sends its
+  heartbeat on its own task, so with thousands of groups they arrive tens of ms after the
+  tick (a 10 ms grace sent 3,577 messages a tick to one peer at 5,000 idle groups; now 15).
+  So idle heartbeats still batch (about one message per peer per tick up to some thousand groups) but a
   write no longer pays the batching delay once per read-index round. A batch not answered
   as a whole (unreachable,
   refused, the wrong number of answers) is sent again item by item, so each group gets
@@ -286,6 +289,28 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `batched_heartbeats_keep_every_leader_and_fall_back_when_a_peer_refuses_them`
   (batched, then a peer refusing batches, then taking them again: no group changes
   leader or term; without the item-by-item fallback it fails).
+- Quiet groups (`quiet.rs`, [design note](https://github.com/calimero-network/core/blob/master/docs/design/quiet-groups.md)), off until
+  `Engine::set_quiet` (the node turns it on with its cluster version): a leader whose group's
+  log has not grown for `QUIET_AFTER` ticks, applied in full and matched by every follower,
+  sends each follower a `Quiet` notice (`RpcRequest::Quiet`, batched per peer); a follower
+  that knows the same leader, term and last index turns the group's elections off
+  (`runtime_config().elect(false)`) and says yes, and once all have, the ticker skips the
+  group. An empty append from that leader (a read-index confirm) leaves a follower quiet;
+  any other message for the group wakes it (`Quiet::touch`), and the leader's tick wakes it
+  when its log grows, or sends `Wake` when its core stopped or it no longer leads. Liveness:
+  a node that leads quiet groups sends each of their members one `Alive` a tick
+  (`quiet::ALIVE_GROUP`); a follower that hears nothing from a quiet group's leader for
+  `election_max_ms` wakes every group it quieted, and `Alive` carries the sender's start
+  time, so a leader that sees a follower restarted wakes the groups they share before its
+  fresh cores campaign. openraft's CheckQuorum refuses a write on a leader whose last quorum
+  acknowledgement is older than `election_timeout_max`, which a silent leader's is, so a
+  write or membership change first runs one confirmation round when it lapsed
+  (`Group::renew_quorum_if_lapsed`). The ticker also skips every group this node does not
+  lead (a follower's core ignores the trigger). Regressions (`tests/quiet.rs`):
+  `idle_groups_go_quiet_keep_their_leaders_and_wake_on_a_write` (the write failed with
+  `NotLeader` before the renewal), `a_silent_leaders_quiet_groups_elect_new_leaders`,
+  `a_restarted_follower_does_not_start_elections_in_quiet_groups` (without the restart check
+  the restarted node took a group over). Bench: `HEARTBEAT_QUIET=1` (below).
 - Network: `Transport` trait; the node supplies an attested channel, tests an in-memory one.
   openraft takes the sender an RPC names (`vote.leader_id`) on trust and a
   follower accepts an append from any node with a higher term:
@@ -311,12 +336,17 @@ queued appends into one storage append, up to `max_append_entries`); and one Roc
 unit a commit's latency is made of.
 
 Bench: `cargo bench -p calimero-log --bench heartbeats` (`benches/heartbeats.rs`):
-1, 100 and 1,000 idle groups (`HEARTBEAT_GROUPS`) on 3 engines, all led by
+1, 100 and 1,000 idle groups (`HEARTBEAT_GROUPS`, any list) on 3 engines, all led by
 node 1, on `Config::default()`; it prints the messages node 1 sends one follower per
 second and per heartbeat interval, the heartbeats each carries, and the process CPU per
-Raft message. Batched, a peer gets about one message per 200 ms tick (1.6 at 1,000
-groups, ~610 heartbeats each); before batching, one per shared group per 300 ms (663 per
-200 ms at 1,000 groups).
+Raft message. Batched, a peer gets about one message per 200 ms tick (1.2 at 1,000
+groups, ~800 heartbeats each; 15 at 5,000); before batching, one per shared group per
+300 ms (663 per 200 ms at 1,000 groups). At 10,000 groups on three engines in one
+process (30,000 Raft cores) the cores fall behind the ticker and it degrades (700 a
+tick); the process holds about 76 KB per group per engine. With `HEARTBEAT_QUIET=1` the
+groups go quiet first: one message per peer per tick (an `Alive`) and no heartbeat at any
+group count, and the process's CPU over the window falls from 0.43 / 2.28 / 3.48 cores at
+1,000 / 5,000 / 10,000 groups to 0.03 / 0.12 / 0.25 (0.47 at 20,000).
 Routing a message is a hash lookup here (`Engine::handle_rpc`) and in the node
 (`SystemMachine::app_of_group`), so the CPU per message stays flat with the
 groups.

@@ -881,6 +881,71 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Approve a public file.
+    ///
+    /// `POST /apps/{app}/files/{id}/public` (`public_files_approve`). Who: signed in (a session or an API key).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn public_files_approve(
+        self,
+        app: &str,
+        id: &str,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Logged> {
+        let body = Value::Object(Map::new());
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/files/{}/public",
+                route::segment(app),
+                route::segment(id)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// An app's public files.
+    ///
+    /// `GET /apps/{app}/files/public` (`public_files_list`). Who: signed in (a session or an API key).
+    pub async fn public_files_list(self, app: &str) -> Result<PublicFiles> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/files/public", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Make a file private.
+    ///
+    /// `DELETE /apps/{app}/files/{id}/public` (`public_files_make_private`). Who: signed in (a session or an API key).
+    pub async fn public_files_make_private(self, app: &str, id: &str) -> Result<Logged> {
+        let req = Request::new(
+            Method::DELETE,
+            format!(
+                "apps/{}/files/{}/public",
+                route::segment(app),
+                route::segment(id)
+            ),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Read a public file.
+    ///
+    /// `GET /apps/{app}/files/{id}/public` (`public_files_read`). Who: anyone.
+    pub async fn public_files_read(self, app: &str, id: &str) -> Result<Vec<u8>> {
+        let req = Request::new(
+            Method::GET,
+            format!(
+                "apps/{}/files/{}/public",
+                route::segment(app),
+                route::segment(id)
+            ),
+        );
+        route::bytes(self.client.transport(), req).await
+    }
+
     /// Make a public link of an instance.
     ///
     /// `POST /apps/{app}/public-links` (`public_link_create`). Who: an account holder (a passkey session not bound to an app's frontend).
@@ -1222,9 +1287,15 @@ impl Apps<'_> {
     /// Begin a file upload.
     ///
     /// `POST /apps/{app}/files/uploads` (`upload_begin`). Who: signed in (a session or an API key).
-    pub async fn upload_begin(self, app: &str, size: u64) -> Result<UploadView> {
+    pub async fn upload_begin(
+        self,
+        app: &str,
+        size: u64,
+        content_type: Option<&str>,
+    ) -> Result<UploadView> {
         let mut fields = Map::new();
         route::put(&mut fields, "size", &size)?;
+        route::put_some(&mut fields, "contentType", content_type)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
@@ -2371,6 +2442,20 @@ impl Ops<'_> {
         let body = Value::Object(Map::new());
         let req = Request::new(Method::POST, "ops/deployments/granted").json(body);
         route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// The control-plane groups on this node.
+    ///
+    /// `GET /ops/groups` (`ops_groups`). Who: the ops token.
+    pub async fn groups(self, after: Option<&str>, limit: Option<u64>) -> Result<OpsGroups> {
+        let mut req = Request::new(Method::GET, "ops/groups");
+        if let Some(v) = after {
+            req = req.query("after", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
+        route::json(self.client.transport(), req, None, None, false).await
     }
 
     /// Whether the cluster accepts a job node.

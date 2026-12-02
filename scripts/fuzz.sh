@@ -30,8 +30,17 @@ echo "fuzz.sh: built $target in ${SECONDS}s"
 SECONDS=0
 run=(cargo +nightly fuzz run "${build[@]}" "fuzz/corpus/$target" ${seeds[@]+"${seeds[@]}"} --
     -max_total_time="$seconds" "${@:3}")
-# With FUZZ_LOG set, the run's output, which shows any failing input, goes there instead.
+# With FUZZ_LOG set, the run's output, which shows any failing input, goes there instead,
+# each line led by the seconds since the run began, plain (no colour), with cargo's
+# reasons for any crate it would rebuild: what scripts/fuzz-ci.sh needs to show where
+# the run's time went without showing an input.
+stamp() { while IFS= read -r line; do printf '[%5d s] %s\n' "$SECONDS" "$line"; done; }
 status=0
-if [ -n "${FUZZ_LOG:-}" ]; then "${run[@]}" >"$FUZZ_LOG" 2>&1 || status=$?; else "${run[@]}" || status=$?; fi
+if [ -n "${FUZZ_LOG:-}" ]; then
+    CARGO_TERM_COLOR=never CARGO_LOG=cargo::compiler::fingerprint=info \
+        "${run[@]}" 2>&1 | stamp >"$FUZZ_LOG" || status=$?
+else
+    "${run[@]}" || status=$?
+fi
 echo "fuzz.sh: ran $target for ${SECONDS}s"
 exit "$status"

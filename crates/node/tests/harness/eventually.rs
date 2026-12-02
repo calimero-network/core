@@ -55,3 +55,31 @@ pub async fn found<T>(timeout: Duration, what: &str, mut find: impl FnMut() -> O
     })
     .await
 }
+
+/// Polls `read` until it answers `expect`; once `timeout` has passed, panics naming
+/// `what`, `expect` and the last answer. For what a node reads from its own replica
+/// (an app's record, a group's applied state): a write that another node answered
+/// for is committed there, but this node applies it a moment later
+/// ([reads](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/reads.mdx)),
+/// so an assertion made at once can see the state before it.
+pub async fn settles<T, F, Fut>(timeout: Duration, what: &str, expect: T, mut read: F)
+where
+    T: PartialEq + Debug,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = T>,
+{
+    let expect = &expect;
+    let what = format!("{what} (expecting {expect:?})");
+    eventually(timeout, &what, || {
+        let answer = read();
+        async move {
+            let got = answer.await;
+            if got == *expect {
+                Ok(())
+            } else {
+                Err(got)
+            }
+        }
+    })
+    .await;
+}

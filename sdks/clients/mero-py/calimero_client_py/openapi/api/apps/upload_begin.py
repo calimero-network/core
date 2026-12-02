@@ -43,6 +43,11 @@ def _parse_response(
 
         return response_200
 
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
+
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
 
@@ -88,7 +93,8 @@ def sync_detailed(
 ) -> Response[Union[Error, UploadView]]:
     """Begin a file upload
 
-     A session for a file of `size` bytes, sent in parts of `partBytes`.
+     A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII,
+    at most 127 bytes) is the file's.
 
     **Who:** signed in (a session or an API key).
 
@@ -124,7 +130,8 @@ def sync(
 ) -> Optional[Union[Error, UploadView]]:
     """Begin a file upload
 
-     A session for a file of `size` bytes, sent in parts of `partBytes`.
+     A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII,
+    at most 127 bytes) is the file's.
 
     **Who:** signed in (a session or an API key).
 
@@ -155,7 +162,8 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, UploadView]]:
     """Begin a file upload
 
-     A session for a file of `size` bytes, sent in parts of `partBytes`.
+     A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII,
+    at most 127 bytes) is the file's.
 
     **Who:** signed in (a session or an API key).
 
@@ -189,7 +197,8 @@ async def asyncio(
 ) -> Optional[Union[Error, UploadView]]:
     """Begin a file upload
 
-     A session for a file of `size` bytes, sent in parts of `partBytes`.
+     A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII,
+    at most 127 bytes) is the file's.
 
     **Who:** signed in (a session or an API key).
 

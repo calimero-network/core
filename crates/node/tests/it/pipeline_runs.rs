@@ -1094,13 +1094,13 @@ async fn a_pipeline_keys_uploads_are_bounded() {
     let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
     let key = rig.key_client(body).await.unwrap();
     let over = 2u64 << 30;
-    let e = key.apps().upload_begin(&rig.app, over).await;
+    let e = key.apps().upload_begin(&rig.app, over, None).await;
     assert_eq!(
         refused(e),
         (429, "KEY_UPLOAD_LIMIT".to_owned()),
         "past the key's bytes"
     );
-    let begun = rig.alice.apps().upload_begin(&rig.app, over).await;
+    let begun = rig.alice.apps().upload_begin(&rig.app, over, None).await;
     assert_ne!(
         begun
             .map(|_| ())
@@ -1163,7 +1163,7 @@ async fn concurrent_begins_of_one_key_stay_within_its_cap() {
     let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
     let key = rig.key_client(body).await.unwrap();
     let size = 400u64 << 20;
-    let begins = (0..4).map(|_| key.apps().upload_begin(&rig.app, size));
+    let begins = (0..4).map(|_| key.apps().upload_begin(&rig.app, size, None));
     let results = futures_util::future::join_all(begins).await;
     let admitted = results.iter().filter(|r| r.is_ok()).count();
     assert!(
@@ -4678,7 +4678,9 @@ async fn subscribers_are_bounded() {
     drop(open.pop());
     tokio::time::sleep(Duration::from_secs(1)).await;
     let _again = rig.alice.pipeline_run_events(&rig.app, &run).await.unwrap();
-    let _c = rig.alice.cancel_pipeline_run(&rig.app, &run).await.unwrap();
+    // Cleanup only: `spin` ends at its 2 s wall cap with no retry, so on a loaded runner the
+    // run may already have ended (404) by now.
+    let _c = rig.alice.cancel_pipeline_run(&rig.app, &run).await;
 }
 
 /// A run's event stream ends when its app is deleted and gives its subscriber slot back, instead of

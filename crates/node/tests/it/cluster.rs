@@ -5382,6 +5382,185 @@ async fn the_control_planes_share_of_a_node_is_on_its_metrics() {
     );
 }
 
+/// Idle groups go quiet once the cluster version brings `QuietGroups`: an organization's
+/// tenant group and an app's group stop heartbeating on every node, keeping their leaders and
+/// terms. A write to each still commits at once (the leader renews openraft's quorum lease
+/// first, which a silent leader lets lapse), and the groups go quiet again after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn idle_groups_go_quiet_and_a_write_still_commits() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Quiet", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({ "org": org })).await;
+    set_through(&alice, &app, "a", "1").await.unwrap();
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let tenant = node(0).sys(|s| s.tenant_groups[&org]);
+    let app_group = node(0).sys(|s| s.apps[&app].group);
+    let quiet = |g: u64| (0..3).all(|i| node(i).engine.is_quiet(g));
+    harness::poll::until(
+        Duration::from_secs(30),
+        "the tenant and app groups go quiet on every node",
+        || quiet(tenant) && quiet(app_group),
+    )
+    .await;
+    let led = |g: u64| (0..3).find_map(|i| node(i).engine.lead_term(g).map(|term| (i, term)));
+    let before = (led(tenant), led(app_group));
+
+    let _ok = alice
+        .orgs()
+        .metadata(&org, json!({ "after": "quiet" }))
+        .await
+        .unwrap();
+    set_through(&alice, &app, "b", "2").await.unwrap();
+    assert_eq!(
+        (led(tenant), led(app_group)),
+        before,
+        "a leader or term changed"
+    );
+    harness::poll::until(Duration::from_secs(30), "the groups go quiet again", || {
+        quiet(tenant) && quiet(app_group)
+    })
+    .await;
+}
+
+/// `GET /ops/groups` lists the control-plane groups a node hosts: root, the organization's
+/// tenant group (keyed by the organization) and the four session groups, each with this node's
+/// role, its leader and members (none yet while it hosts a group it has not joined); across
+/// the three nodes each group has exactly one leader,
+/// and its pages, read `limit` at a time, add up to the whole list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn each_node_lists_its_control_plane_groups_for_the_operator() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Grouped", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let mut ops_on = Vec::new();
+    for i in 0..3 {
+        let cl = c.client(i);
+        cl.use_api_key("ops-secret").await;
+        ops_on.push(cl);
+    }
+    // Every node hosts the new organization's tenant group once it formed, and has joined
+    // every group it hosts.
+    let listed = harness::poll::eventually(
+        harness::poll::EVENTUALLY,
+        "every node lists the tenant group with a leader",
+        || async {
+            let mut all = Vec::new();
+            for cl in &ops_on {
+                let page = cl.ops().groups(None, None).await.map(wire).unwrap();
+                all.push(page);
+            }
+            let led = all
+                .iter()
+                .flat_map(|p| p["groups"].as_array().unwrap().clone())
+                .filter(|g| g["family"] == json!("tenant") && g["key"] == json!(org))
+                .filter(|g| g["role"] == json!("leader"))
+                .count();
+            // A node hosts a group before it joins it (no members yet, `role: none`).
+            let joined = all
+                .iter()
+                .flat_map(|p| p["groups"].as_array().unwrap().clone())
+                .all(|g| !g["voters"].as_array().unwrap().is_empty());
+            if led == 1 && joined {
+                Ok(all)
+            } else {
+                Err(format!(
+                    "{led} leaders of the tenant group, all joined: {joined}"
+                ))
+            }
+        },
+    )
+    .await;
+    let mut leaders: BTreeMap<u64, usize> = BTreeMap::new();
+    for page in &listed {
+        assert_eq!(page["next"], Value::Null, "{page}");
+        let groups = page["groups"].as_array().unwrap();
+        let of = |family: &str| {
+            groups
+                .iter()
+                .filter(|g| g["family"] == json!(family))
+                .count()
+        };
+        assert_eq!(of("root"), 1, "{page}");
+        assert_eq!(of("session"), 4, "{page}");
+        assert!(
+            groups
+                .iter()
+                .any(|g| g["family"] == json!("tenant") && g["key"] == json!(org)),
+            "{page}"
+        );
+        let ids: Vec<u64> = groups
+            .iter()
+            .map(|g| g["group"].as_u64().unwrap())
+            .collect();
+        assert!(ids.windows(2).all(|w| w[0] < w[1]), "by group id: {ids:?}");
+        for g in groups {
+            assert!(!g["voters"].as_array().unwrap().is_empty(), "{g}");
+            assert!(g["applied"].as_u64().unwrap() <= g["lastLog"].as_u64().unwrap_or(0) + 1);
+            if g["role"] == json!("leader") {
+                *leaders.entry(g["group"].as_u64().unwrap()).or_default() += 1;
+            }
+        }
+    }
+    assert!(
+        leaders.values().all(|n| *n == 1),
+        "one leader per group: {leaders:?}"
+    );
+    assert_eq!(
+        leaders.len(),
+        6,
+        "root, the tenant and four session groups: {leaders:?}"
+    );
+
+    // Paged two at a time, node 0's list is the same groups in the same order.
+    let whole: Vec<u64> = listed[0]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["group"].as_u64().unwrap())
+        .collect();
+    let mut paged = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = ops_on[0]
+            .ops()
+            .groups(after.as_deref(), Some(2))
+            .await
+            .map(wire)
+            .unwrap();
+        paged.extend(
+            page["groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|g| g["group"].as_u64().unwrap()),
+        );
+        match page["next"].as_str() {
+            Some(n) => after = Some(n.to_owned()),
+            None => break,
+        }
+    }
+    assert_eq!(paged, whole);
+    let err = ops_on[0]
+        .ops()
+        .groups(Some("not-a-group"), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Some("BAD_REQUEST"), "{err}");
+    // An account is not the operator.
+    assert!(alice.ops().groups(None, None).await.is_err());
+}
+
 /// The value of the `metric{labels}` series in a Prometheus text, if present.
 /// `labels` is the inside of the braces, in the order the node writes them.
 fn sample(text: &str, metric: &str, labels: &str) -> Option<f64> {
