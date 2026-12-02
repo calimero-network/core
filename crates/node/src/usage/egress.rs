@@ -3,7 +3,7 @@
 //!
 //! `calimero_app_egress_bytes_total{via,status}` counts response body bytes as
 //! the node hands them to the connection (a body's frames as they are polled,
-//! never a declared length; a large frame in slices of [`MAX_SLICE`], so an
+//! never a declared length; a large frame in slices of 64 KiB (`MAX_SLICE`), so an
 //! abandoned download counts about what was written), error responses included
 //! (an unauthenticated caller's `4xx` too: the layer runs before auth), by the
 //! class of the response's status (`2xx`, `3xx`, `4xx`, `5xx`; an informational
