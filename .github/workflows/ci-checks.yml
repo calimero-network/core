@@ -417,6 +417,7 @@ jobs:
       # target/tests/trybuild). Most of the slowest tests' time was these builds. Saved from
       # master below, with the commit they were built from (next step).
       - name: Restore the test apps' builds
+        id: test-apps
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -436,12 +437,28 @@ jobs:
       # workspace crates' builds but keeps their dependencies' (a cold build of those is
       # over refused_declarations' time limit), and target/tmp starts fresh;
       # app-components is keyed by source hash, never by mtime.
+      #
+      # target/tmp holds app-build's own test builds, which the tests of every shard make
+      # but only shard 1 saves, after a run that may not have run them (a push to master
+      # runs only the tests the queue did not): its parts can be older than the commit
+      # recorded below, so the touch cannot make them fresh. Its builds are reused only
+      # on an exact key, which hashes what they are built from, and only from a cache
+      # that kept this rule (the stamp); else it starts fresh. A stale part built a guest
+      # against an older WIT (`unexpected import calimero:app/types@0.5.7`).
       - name: Mark what changed since the cached test apps
         shell: bash
+        env:
+          EXACT: ${{ steps.test-apps.outputs.cache-hit }}
         run: |
           set -uo pipefail
           # A local run (scripts/check-like-ci.py) restored no cache: nothing to mark.
           [ -n "${GITHUB_ACTIONS:-}" ] || exit 0
+          stamp=target/tmp/.ci-exact-key
+          if [ "$EXACT" != true ] || [ ! -e "$stamp" ]; then
+            rm -rf target/tmp
+            echo "target/tmp starts fresh (exact key: ${EXACT:-false})"
+          fi
+          mkdir -p target/tmp && touch "$stamp"
           marker=target/tests/trybuild/.ci-test-apps-commit
           base=$(cat "$marker" 2>/dev/null || true)
           if [ -n "$base" ] && { git cat-file -e "$base^{commit}" 2>/dev/null \
