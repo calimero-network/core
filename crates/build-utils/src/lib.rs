@@ -127,18 +127,31 @@ pub fn git_details(pkg_dir: &str) -> Result<GitInfo, Box<dyn Error>> {
         }
     }
 
-    let git_describe = run_command(
+    // Not `describe --dirty`: it refreshes the index and writes it back when the
+    // index's file stat data is stale (a fresh checkout, files re-dated by a cache
+    // restore), and the index is a file this script names above, so cargo would run
+    // the script again on its next command and recompile every crate above it. A
+    // read-only `status` refreshes in memory only.
+    let describe = run_command(
+        "git",
+        &["describe", "--always", "--tags", "--match", "[0-9]*"],
+        Some(pkg_path),
+    )?;
+    let changes = run_command(
         "git",
         &[
-            "describe",
-            "--always",
-            "--dirty=-modified",
-            "--tags",
-            "--match",
-            "[0-9]*",
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
         ],
         Some(pkg_path),
     )?;
+    let git_describe = if changes.trim().is_empty() {
+        describe
+    } else {
+        format!("{}-modified\n", describe.trim_end())
+    };
     let git_commit = run_command("git", &["rev-parse", "--short", "HEAD"], Some(pkg_path))?;
 
     Ok(GitInfo {
@@ -186,9 +199,11 @@ pub fn set_version_env_vars(prefix: &str) -> Result<(), Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::{
-        git_details_or_unknown, parse_workspace_metadata_version, read_workspace_version_for_dir,
-        run_command,
+        git_details, git_details_or_unknown, parse_workspace_metadata_version,
+        read_workspace_version_for_dir, run_command,
     };
 
     #[test]
@@ -271,6 +286,64 @@ version = "3.4.5"
         let message = err.to_string();
 
         assert!(message.contains("stderr"));
+    }
+
+    /// A repository with one commit of `file`, whose index entry is then stale: the file
+    /// touched, its content unchanged, as on a fresh CI checkout whose files a cache
+    /// step re-dated.
+    fn repo_with_stale_index() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("temp dir must be creatable");
+        let git = |args: &[&str]| {
+            let mut all = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            all.extend_from_slice(args);
+            run_command("git", &all, Some(dir.path())).expect("git must run");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.path().join("file"), "a").expect("file must be writable");
+        git(&["add", "file"]);
+        git(&["commit", "-q", "-m", "one"]);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.path().join("file"))
+            .expect("file must open");
+        file.set_modified(std::time::SystemTime::now())
+            .expect("mtime must be settable");
+        dir
+    }
+
+    fn index_mtime(dir: &Path) -> std::time::SystemTime {
+        std::fs::metadata(dir.join(".git/index"))
+            .and_then(|m| m.modified())
+            .expect("index must exist")
+    }
+
+    // A build script that rewrites a file it names in `rerun-if-changed` reruns on the
+    // next cargo command, and so recompiles every crate above it: `git describe
+    // --dirty` refreshes and writes the index on a checkout whose stat data is stale.
+    #[test]
+    fn git_details_leaves_the_index_it_watches_unwritten() {
+        let dir = repo_with_stale_index();
+        let before = index_mtime(dir.path());
+        let info = git_details(dir.path().to_str().expect("utf-8 path")).expect("a git repo");
+        assert_eq!(index_mtime(dir.path()), before, "the index was rewritten");
+        assert!(
+            !info.describe.trim_end().ends_with("-modified"),
+            "{}",
+            info.describe
+        );
+    }
+
+    #[test]
+    fn git_details_still_names_a_modified_tree() {
+        let dir = repo_with_stale_index();
+        std::fs::write(dir.path().join("file"), "b").expect("file must be writable");
+        let info = git_details(dir.path().to_str().expect("utf-8 path")).expect("a git repo");
+        assert!(
+            info.describe.trim_end().ends_with("-modified"),
+            "{}",
+            info.describe
+        );
     }
 
     #[test]
