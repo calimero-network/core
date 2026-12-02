@@ -235,9 +235,9 @@ describe('limits', () => {
     await expect(pack({ pipelines: [p, p] })()).rejects.toThrow(/same path/);
   });
 
-  it('refuses a missing compute component and a core module', async () => {
-    await expect(pack({ compute: undefined })()).rejects.toThrow('the package ships no WASM');
-    await expect(pack({ compute: new Uint8Array() })()).rejects.toThrow('the package ships no WASM');
+  it('refuses a missing compute component with no pipelines, and a core module', async () => {
+    await expect(pack({ compute: undefined, pipelines: [] })()).rejects.toThrow('the package ships no WASM');
+    await expect(pack({ compute: new Uint8Array(), pipelines: [] })()).rejects.toThrow('the package ships no WASM');
     await expect(pack({ compute: Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]) })()).rejects.toThrow(
       /not a WASM component/,
     );
