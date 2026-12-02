@@ -1,17 +1,16 @@
-import CryptoKit
 import Foundation
 
 // Sealed files: uploading one, and downloading one as core's
-// `Client::export_file_to` does: the node answers only ciphertext and the
-// file's data key wrapped to a key made here for this call, and nothing it
-// says is believed until it checks out. Port of mero-js `client/files.ts`
-// and `CalimeroClient.uploadFile`.
+// `Client::export_file_to` does: over the sealed channel the node answers the
+// file's segment list, then each segment's bytes, and nothing it says is
+// believed until it checks out against the requested id. Port of mero-js
+// `client/files.ts` and `CalimeroClient.uploadFile`.
 
 /// What an export wrote, as proven against the file's mark. (== mero-js `ExportedFile`.)
 public struct ExportedFile: Sendable, Equatable {
-    /// The plaintext's size in bytes.
+    /// The file's size in bytes.
     public var size: Int
-    /// The plaintext's SHA-256, hex.
+    /// The file's SHA-256, hex.
     public var sha256: String
 
     public init(size: Int, sha256: String) {
@@ -27,8 +26,6 @@ struct ExportAnswer {
     let named: Data
     let segments: [Data]
     let sha256: String
-    let ephemeral: Data
-    let wrapped: Data
 
     init(_ answer: JSONValue) throws {
         guard case .object(let a) = answer else { throw ExportError(.badAnswer, "the node answered a bad export") }
@@ -43,16 +40,13 @@ struct ExportAnswer {
         named = try Self.hex(a["id"], "file id", 32)
         self.segments = try segments.map { try Self.hex($0, "segment hash", 32) }
         sha256 = Hex.encode(try Self.hex(a["sha256"], "sha256", 32))
-        ephemeral = try Self.hex(a["ephemeral"], "ephemeral key", 32)
-        wrapped = try Self.hex(a["wrapped"], "wrapped key", nil)
     }
 
-    private static func hex(_ value: JSONValue?, _ label: String, _ bytes: Int?) throws -> Data {
+    private static func hex(_ value: JSONValue?, _ label: String, _ bytes: Int) throws -> Data {
         let bad = ExportError(.badAnswer, "the node answered a bad \(label)")
         guard case .string(let text)? = value else { throw bad }
         do {
-            if let bytes { return try Hex.decode(text, label: label, bytes: bytes) }
-            return try Hex.decodeUnsized(text, label: label)
+            return try Hex.decode(text, label: label, bytes: bytes)
         } catch {
             throw bad
         }
@@ -139,38 +133,22 @@ extension CalimeroClient {
         return next
     }
 
-    /// Write the plaintext of sealed file `id` (64 hex) of component app
-    /// `app` to `sink`, in order, one segment at a time, in chunks of at most
-    /// 64 KiB. Each segment is checked against its hash before it is opened,
-    /// and the segment list, size and plaintext hash against the file's id and
-    /// mark at the end. When this throws, discard what `sink` received: it is
-    /// authentic but may be a prefix of the file. A failed check is an
-    /// ``ExportError``; a refusal by the node is its typed error
-    /// (``NotFound`` to someone the file is not shared with). Cancelling the
-    /// task stops the download (``ExportError/Code/aborted``).
+    /// Write the content of file `id` (64 hex) of component app `app` to
+    /// `sink`, in order, one segment (at most 16 MiB) at a time. The segment
+    /// list is checked to hash to `id` first, each segment against its hash
+    /// and length before any of it reaches `sink`, and the size and SHA-256 of
+    /// the whole against the file's record at the end. When this throws,
+    /// discard what `sink` received: it is authentic but may be a prefix of the
+    /// file. A failed check is an ``ExportError``; a refusal by the node is its
+    /// typed error (``NotFound`` to someone the file is not shared with).
+    /// Cancelling the task stops the download (``ExportError/Code/aborted``).
     /// (== mero-js `exportFileTo`.)
     @discardableResult
     public func exportFile(
         _ app: String, _ id: String, to sink: @Sendable (Data) async throws -> Void
     ) async throws -> ExportedFile {
-        try await exportFile(app, id, to: sink, recipientSecret: nil)
-    }
-
-    /// The plaintext of sealed file `id` of component app `app`, in memory;
-    /// use ``exportFile(_:_:to:)`` for a large one. (== mero-js `exportFile`.)
-    public func exportFile(_ app: String, _ id: String) async throws -> Data {
-        let out = ExportBuffer()
-        try await exportFile(app, id, to: { out.append($0) })
-        return out.data
-    }
-
-    /// ``exportFile(_:_:to:)`` with the export key pinned to
-    /// `recipientSecret`: for the published vectors only.
-    func exportFile(
-        _ app: String, _ id: String, to sink: @Sendable (Data) async throws -> Void, recipientSecret: Data?
-    ) async throws -> ExportedFile {
         do {
-            return try await exportChecked(app, id, sink, recipientSecret)
+            return try await exportChecked(app, id, sink)
         } catch let error as ExportError {
             throw error
         } catch {
@@ -179,16 +157,21 @@ extension CalimeroClient {
         }
     }
 
+    /// The content of file `id` of component app `app`, in memory;
+    /// use ``exportFile(_:_:to:)`` for a large one. (== mero-js `exportFile`.)
+    public func exportFile(_ app: String, _ id: String) async throws -> Data {
+        let out = ExportBuffer()
+        try await exportFile(app, id, to: { out.append($0) })
+        return out.data
+    }
+
     private func exportChecked(
-        _ app: String, _ id: String, _ sink: @Sendable (Data) async throws -> Void, _ recipientSecret: Data?
+        _ app: String, _ id: String, _ sink: @Sendable (Data) async throws -> Void
     ) async throws -> ExportedFile {
         let aborted = ExportError(.aborted, "the export was aborted")
         if Task.isCancelled { throw aborted }
-        let recipient = try NoiseDH.keyPair(recipientSecret)
         let path = "apps/\(Self.seg(app))/files/\(Self.seg(id))"
-        let raw = try await json(
-            "POST", "\(path)/export",
-            body: CanonicalJSON.data(["recipient": .string(Hex.encode(recipient.publicKey.rawRepresentation))]))
+        let raw = try await json("POST", "\(path)/export")
         let parsed: JSONValue
         do {
             parsed = try MeroJSON.decode(JSONValue.self, from: raw)
@@ -200,16 +183,14 @@ extension CalimeroClient {
         guard !answer.segments.isEmpty, Hex.encode(SealedFile.fileId(answer.segments)) == named, named == id else {
             throw ExportError(.notTheFile, "the node answered segments that are not the file \(id)")
         }
-        let dataKey = try SealedFile.unwrapExport(
-            recipient: recipient, ephemeral: answer.ephemeral, appId: answer.app, fileId: id, wrapped: answer.wrapped)
-        var reader = SegmentReader(dataKey: dataKey, segments: answer.segments)
+        var reader = SegmentReader(segments: answer.segments)
         for k in answer.segments.indices {
             if Task.isCancelled { throw aborted }
             let response = try await exchange("GET", "\(path)/segments/\(k)", body: nil, headers: [:])
-            for chunk in try reader.push(try await Self.readSegment(response)) { try await sink(chunk) }
+            let segment = try reader.push(try await Self.readSegment(response))
+            if !segment.isEmpty { try await sink(segment) }
         }
-        let last = try reader.finish(expectingSize: answer.size, sha256: answer.sha256)
-        if !last.isEmpty { try await sink(last) }
+        try reader.finish(expectingSize: answer.size, sha256: answer.sha256)
         return ExportedFile(size: answer.size, sha256: answer.sha256)
     }
 
@@ -231,7 +212,7 @@ extension CalimeroClient {
     }
 }
 
-/// The plaintext ``CalimeroClient/exportFile(_:_:)`` gathers.
+/// The bytes ``CalimeroClient/exportFile(_:_:)`` gathers.
 private final class ExportBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var bytes = Data()

@@ -8,7 +8,6 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.error import Error
-from ...models.exports_export_run_body import ExportsExportRunBody
 from ...models.pipeline_run_export import PipelineRunExport
 from typing import cast
 
@@ -16,10 +15,7 @@ from typing import cast
 def _get_kwargs(
     app: str,
     run: str,
-    *,
-    body: ExportsExportRunBody,
 ) -> dict[str, Any]:
-    headers: dict[str, Any] = {}
 
     _kwargs: dict[str, Any] = {
         "method": "post",
@@ -29,11 +25,6 @@ def _get_kwargs(
         ),
     }
 
-    _kwargs["json"] = body.to_dict()
-
-    headers["Content-Type"] = "application/json"
-
-    _kwargs["headers"] = headers
     return _kwargs
 
 
@@ -102,20 +93,18 @@ def sync_detailed(
     run: str,
     *,
     client: AuthenticatedClient,
-    body: ExportsExportRunBody,
 ) -> Response[Union[Error, PipelineRunExport]]:
     """Export a pipeline run's outputs
 
-     The owner and the organization's members. For an ended run: every file its steps made, cached ones
-    included, each with its data key wrapped to `recipient` as a file export answers it. However many
-    files, one export of the account's 30 a minute.
+     The owner and the organization's members. For an ended run: the record of every file its steps made,
+    cached ones included, as a file export answers it; the client fetches and checks each file's
+    segments as for a file export. However many files, one export of the account's 30 a minute.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
         run (str):
-        body (ExportsExportRunBody):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -128,7 +117,6 @@ def sync_detailed(
     kwargs = _get_kwargs(
         app=app,
         run=run,
-        body=body,
     )
 
     response = client.get_httpx_client().request(
@@ -143,20 +131,18 @@ def sync(
     run: str,
     *,
     client: AuthenticatedClient,
-    body: ExportsExportRunBody,
 ) -> Optional[Union[Error, PipelineRunExport]]:
     """Export a pipeline run's outputs
 
-     The owner and the organization's members. For an ended run: every file its steps made, cached ones
-    included, each with its data key wrapped to `recipient` as a file export answers it. However many
-    files, one export of the account's 30 a minute.
+     The owner and the organization's members. For an ended run: the record of every file its steps made,
+    cached ones included, as a file export answers it; the client fetches and checks each file's
+    segments as for a file export. However many files, one export of the account's 30 a minute.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
         run (str):
-        body (ExportsExportRunBody):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -170,7 +156,6 @@ def sync(
         app=app,
         run=run,
         client=client,
-        body=body,
     ).parsed
 
 
@@ -179,20 +164,18 @@ async def asyncio_detailed(
     run: str,
     *,
     client: AuthenticatedClient,
-    body: ExportsExportRunBody,
 ) -> Response[Union[Error, PipelineRunExport]]:
     """Export a pipeline run's outputs
 
-     The owner and the organization's members. For an ended run: every file its steps made, cached ones
-    included, each with its data key wrapped to `recipient` as a file export answers it. However many
-    files, one export of the account's 30 a minute.
+     The owner and the organization's members. For an ended run: the record of every file its steps made,
+    cached ones included, as a file export answers it; the client fetches and checks each file's
+    segments as for a file export. However many files, one export of the account's 30 a minute.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
         run (str):
-        body (ExportsExportRunBody):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -205,7 +188,6 @@ async def asyncio_detailed(
     kwargs = _get_kwargs(
         app=app,
         run=run,
-        body=body,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -218,20 +200,18 @@ async def asyncio(
     run: str,
     *,
     client: AuthenticatedClient,
-    body: ExportsExportRunBody,
 ) -> Optional[Union[Error, PipelineRunExport]]:
     """Export a pipeline run's outputs
 
-     The owner and the organization's members. For an ended run: every file its steps made, cached ones
-    included, each with its data key wrapped to `recipient` as a file export answers it. However many
-    files, one export of the account's 30 a minute.
+     The owner and the organization's members. For an ended run: the record of every file its steps made,
+    cached ones included, as a file export answers it; the client fetches and checks each file's
+    segments as for a file export. However many files, one export of the account's 30 a minute.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
         run (str):
-        body (ExportsExportRunBody):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -246,6 +226,5 @@ async def asyncio(
             app=app,
             run=run,
             client=client,
-            body=body,
         )
     ).parsed

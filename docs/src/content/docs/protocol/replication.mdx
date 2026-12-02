@@ -27,9 +27,10 @@ The engine orders opaque command bytes. The node gives them meaning:
 | `componentCall` | A client's call, an xcall delivery, or an action's `ctx.call` ran | Applies the outcome; remembers the idempotency answer |
 | `componentTick` | A timer fired | Applies the outcome if the slot is later than the timer's last applied one |
 | `componentUpgrade` | An upgrade (code only) | Switches the bundle and its compute component |
-| `componentBlob`, `componentFile` | A blob or a sealed file was uploaded for the app (its bytes are in the blob store already) | The app holds it, idle until a value refers to it |
+| `componentBlob`, `componentFile` | A blob or a file was uploaded for the app (its bytes are in the blob store already) | The app holds it, idle until a value refers to it |
 | `componentBlobForget`, `componentBlobRevoke`, `componentBlobsCollected` | The owner deleted a blob or revoked its grants; the leader collected forgotten bytes | Drops the hold, the grants, or the queue entry |
-| `componentActionEnd`, `componentXcallDone` | An action ended or timed out; the leader delivered or dead-lettered the outbox's head | Records it; a failed action runs `onActionFailed` |
+| `componentActionEnd`, `componentXcallDone` | An action ended or timed out; the leader delivered or dead-lettered the outbox's head | Records it; a failed action runs `onActionFailed`; an action attempt's usage goes into the usage book |
+| `componentUnloggedRun` | A call or tick the leader ran timed out | Adds what it used to the usage book; nothing else |
 | `componentBarrier` | The leader settles which earlier entries stand | Nothing |
 | `componentRestored` | A restored group's first entry after the backup's rows | Ids continue past every term the backup carries |
 | `computeAttempt`, `computeFinal` | The leader assigned a compute run to a job node; the run ended | Records the attempt; registers the outputs and applies the result method's outcome ([Compute actions](/protocol/compute-actions/)) |

@@ -122,10 +122,10 @@ The `calimero:app` world (`crates/app-wit/wit/calimero-app.wit`):
 | `storage` | The app's replicated state: `get`, `put`, `delete`, the commutative `add`, ordered `range` |
 | `context` | The caller, the app's id and owner, its organization, the caller's role and teams there (`org-role-strict` answers as `org-role`, from the node's replica of the system state), the applied index, unique ids, and starting an [action](#actions-component-apps) |
 | `events` | Emit an event to an audience (`all`, the caller, listed accounts, a team, the org's members or admins); a removed member stops receiving at once |
-| `blobs`, `files` | The app's [blobs](/protocol/blobs/) and sealed files |
+| `blobs`, `files` | The app's [blobs](/protocol/blobs/) and files |
 | `search` | The app's own full-text indexes, in views |
 | `xcall` | Send a call into another app (outbox), or call or view one synchronously |
-| `runs` | Start or cancel a [compute run](/protocol/compute-actions/) on a job node, the uploader of a sealed file, publish a done run's output (logged writes only) |
+| `runs` | Start or cancel a [compute run](/protocol/compute-actions/) on a job node, the uploader of a file, publish a done run's output (logged writes only), an [export grant](/protocol/blobs/#export-grants) of a file for the run's caller (0.5.8; calls and views) |
 | `rebuild` | A migration's new key space; migrations are refused (`MigrationsNotSupported`), so no run gets it |
 | `action` | Inside an action: its key, and views and calls of the app |
 | `wasi:clocks`, `wasi:random` | The run's clock and randomness, served by the host ([Time and randomness](#time-and-randomness)) |
@@ -164,7 +164,7 @@ the run may do. A host call the kind does not allow traps `HostDenied`.
 | `action` | Whoever started it | Its calls are | No state: `action.view`, `action.call`, synchronous xcalls, outbound HTTP |
 
 `blobs.*` work in every kind but an action; `files.info` and `runs.uploader` in
-every kind; `files.open` only in a compute run, which is an `action` run on a
+every kind; `runs.grant-export` in every kind but an action and a migration; `files.open` only in a compute run, which is an `action` run on a
 job node ([Compute actions](/protocol/compute-actions/)). A method's kind and
 whom it admits come from the [ABI](/build/app-abi/#what-the-node-enforces), which
 the node checks before it calls `handle`: a view never runs as a write, and a
@@ -265,6 +265,11 @@ method that runs outside the log, on the app's leader. A call can also make reco
   The end is logged. A failure sends an `ActionFailed { actionId, method, reason }`
   event to the starter and runs the app's `onActionFailed` as the starter. A
   new leader resumes every action that has not ended, with the same key.
+- **Usage**. Each attempt's end carries what the attempt used, so it is in the
+  app's [usage book](#the-usage-book) as one run and counts toward the developer's
+  daily fuel cap; the node that ran it counts it in
+  `calimero_app_calls_total{kind="action"}`. An attempt counts once: a second
+  leader's end of an attempt that ended already applies as nothing.
 
 ### Watching an action
 
@@ -464,9 +469,10 @@ The stream (`api::local_events`, or a peer's `internal/events`) and a call's ans
 Code: `component::RunUsage`, `DayUsage`.
 
 - `componentInit`, `componentCall` and `componentTick` outcomes carry `usage { fuel, wallMs, writes, bytesWritten, events }`, measured by the leader (`Outcome::from_host`); a `HostDenied` replacement keeps fuel, wall time and writes.
-- Apply adds it to `ComponentHead::usage` (a `UsageBook`) per UTC day of the entry's `ts_ms`; followers never measure, so every replica's book is the same.
+- From `Feature::MeteredRuns` (rc.41), so does each action attempt's `componentActionEnd` ([Actions](#actions)), and a call or timer tick that hit its wall-clock deadline (`Trap(Timeout)`) leaves `componentUnloggedRun { tsMs, usage }`, logged after it by the leader that ran it (`Node::log_unlogged_run`): the fuel it burned up to its deadline. It is one entry per run: a proposal that builds again (a reply built ahead of the log, or on a state older than the read index) runs the call again, and each run that timed out leaves its own, whatever the last build came to, while a run whose outcome is in a logged entry leaves none. Nothing of the run applies and its key is not spent; a leader deposed before it logs it, a run that used nothing, and a run the node could not serve (`Trap(Unavailable)`: no instance, memory or file bytes, the node's shortfall, not the app's) log none.
+- Apply adds it to `ComponentHead::usage` (a `UsageBook`) per UTC day of the entry's `ts_ms`, one run per entry; followers never measure, so every replica's book is the same.
 - Pruning keeps `USAGE_DAYS` back from the earlier of that day and the day after the newest held, so a far-future stamp never erases real days.
-- Not counted: timeouts (never logged), views, actions and compute runs.
+- Not counted: views (counted only in `calimero_app_calls_total{kind="view"}` and the WASM CPU and memory counters, on the node that ran them), compute runs (their own `calimero_app_compute_*` counters and run records), a timed-out `init` (run again by reconcile), and, below `MeteredRuns`, timeouts and actions.
 - The API gives every figure as a decimal string, so no client loses precision on a 64-bit value.
 - The API reads a book at its app group's read index, so it counts every call acknowledged before the read ([Reads](/protocol/reads/#usage)).
 
@@ -493,8 +499,9 @@ Code: `component/action.rs`.
 - `attempt_action` runs on a blocking thread with `kind = action`, `Budget::action(wall_secs)` from `MethodKind::Action`, the same timeout for its outbound requests, and a monotonic clock from the start.
 - `NodeAction` serves `view` (`Node::view`, strong, with `ViewRequest::action`) and `call` (`call_component` with the key derived from the action's key, method, arguments and occurrence and `CallRequest::action`); the action's key in either is what alone reaches `allow(action)` methods, and only the node's action runner sets it.
 - The end is `componentActionEnd`; a timeout retries (`action_retry`, `retry_after_ms`) until `MAX_ATTEMPTS`, except for an action that declared more than `DEFAULT_ACTION_WALL_SECS` (`action::attempt_end`).
+- From `Feature::MeteredRuns` (rc.41) the end names its `attempt` (`ActionRecord::attempts` when it ran) and carries its `usage` (a `RunUsage`; none when the method is gone and nothing ran); apply adds the usage to the book only when the end takes.
 - `ActionFailed` is an event with an `Accounts` audience.
-- An end another leader logged first changes nothing.
+- An end another leader logged first changes nothing: an end of an action no longer pending, and, from `MeteredRuns`, an end of an attempt the action is past (`that attempt ended already`).
 - `ActionStreams` (`action_streams.rs`) keeps each action's stream by `(app, id)`: `attempt_action` opens it with `begin` (a retry's buffer starts with `reset`) and hands its sink to the outbound gate (`TextSink`); `run_action` ends it (`end`), waits for a retry (`pause`) or, when another leader logged the end or this node no longer leads, drops it (`forget`); `api/actions.rs` serves it, forwarding through `/internal/action-stream`.
 
 ### Outbound HTTP from calls

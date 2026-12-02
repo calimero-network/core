@@ -449,6 +449,37 @@ impl GuestPolicy {
     }
 }
 
+/// Who may take an instance's sealed files out of the cluster (`files.grants`), as the manifest
+/// declares. Absent: only the instance's owner and its organization's members export a file. An
+/// older node ignores the field; a node that keeps it installs such a release only from the
+/// cluster version that brings file grants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileGrants {
+    /// The app's runs may grant one caller the export of one file for a few minutes
+    /// (`runs.grant-export`): the caller then exports it as the owner would, ciphertext and
+    /// its key wrapped to a key the caller holds.
+    Export,
+}
+
+impl FileGrants {
+    /// The manifest's word for it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Export => "export",
+        }
+    }
+}
+
+/// What the release declares about its instances' sealed files (`files`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BundleFiles {
+    /// Who may export a file beyond its owner and organization ([`FileGrants`]).
+    pub grants: FileGrants,
+}
+
 /// Where an instance goes (`instanceOrg`): the organization it is created in. Absent means
 /// [`Self::Either`]; an older node ignores the field (the signature is over the raw manifest).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -602,6 +633,12 @@ pub struct BundleManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<Lineage>,
 
+    /// What it declares about its instances' sealed files ([`BundleFiles`]); absent: nothing
+    /// beyond the defaults. Signed with the rest; an unknown value fails to parse. An older node
+    /// ignores the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<BundleFiles>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<BundleSignature>,
 }
@@ -684,6 +721,7 @@ impl BundleManifest {
             instance_org: _,
             guests: _,
             lineage: _,
+            files: _,
             signature: _,
         } = self;
 
@@ -1405,6 +1443,22 @@ mod tests {
         assert!(verify_manifest_signature(&signed).is_ok());
         signed["lineage"] = serde_json::json!("free");
         assert!(verify_manifest_signature(&signed).is_err());
+    }
+
+    /// `files.grants` takes `export` only: a release cannot declare a way out this node does
+    /// not know, nor anything else under `files`.
+    #[test]
+    fn file_grants_are_export_only() {
+        let parse = |block: &str| serde_json::from_str::<BundleManifest>(&manifest_json(block));
+        assert_eq!(parse("").unwrap().files, None);
+        assert_eq!(
+            parse(r#""files": { "grants": "export" },"#).unwrap().files,
+            Some(BundleFiles {
+                grants: FileGrants::Export
+            })
+        );
+        assert!(parse(r#""files": { "grants": "plain" },"#).is_err());
+        assert!(parse(r#""files": { "grants": "export", "more": 1 },"#).is_err());
     }
 
     #[test]

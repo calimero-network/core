@@ -163,7 +163,6 @@ impl FileWrite for Writer {
             id: hex::encode(&sha256),
             size: self.size,
             sha256,
-            wrapped_key: Vec::new(),
             segments: Vec::new(),
         })
     }

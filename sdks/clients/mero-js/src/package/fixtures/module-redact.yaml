@@ -1,0 +1,12 @@
+apiVersion: compute.calimero.network/v1
+kind: Pipeline
+name: redact
+inputs:
+  files: { kind: files, maxItems: 50 }
+steps:
+  redact:
+    module: com.calimero.modules.redact-pii@0.1.0
+    method: redact
+    forEach: inputs.files
+    maxItems: 50
+outputs: [redact.outputs]

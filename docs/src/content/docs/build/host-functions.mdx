@@ -100,7 +100,7 @@ starts an `#[app::action]` method and returns its key. See
 
 ## Files, blobs and search
 
-`calimero_sdk::files` writes and reads sealed files (`files::create()`,
+`calimero_sdk::files` writes and reads files (`files::create()`,
 `files::open(&BlobRef)`); `BlobRef::info` and `BlobRef::grant` wrap
 `env::blob_info` and `env::blob_grant`. `Table::search` wraps
 `env::search_query`. See [Blobs](/build/guides/blobs/) and
@@ -113,7 +113,10 @@ starts an `#[app::action]` method and returns its key. See
 done run's output (`compute::publish(&output)`), and, inside an
 `#[app::compute]` method, lists the run's inputs (`compute::inputs()`) and
 reports progress (`compute::progress(percent, step)`).
-`files::uploader(&file)` names the account that uploaded a sealed file (`account#keyId` for one a pipeline key uploaded). See
+`files::uploader(&file)` names the account that uploaded a file (`account#keyId` for one a pipeline key uploaded), and
+`files::grant_export(&file, ttl_secs)` gives the run's caller an
+[export grant](/protocol/blobs/#export-grants) for it (a release declaring
+`files.grants = "export"` only). See
 [Compute actions](/build/guides/compute-actions/).
 
 ## Logging
@@ -136,7 +139,7 @@ To diagnose a production app, reproduce the call on a development node.
 
 ## The world underneath
 
-An app is a component of the world `calimero:app@0.5.7`
+An app is a component of the world `calimero:app@0.5.8`
 (`crates/app-wit/wit/calimero-app.wit`). It exports one function,
 `handle(kind, method, args) -> result<list<u8>, app-error>`, which
 `#[app::logic]` generates, and imports the interfaces below. The node refuses at
@@ -154,7 +157,7 @@ system, a socket or the network except through these.
 | `files` | `files::create`, `files::open`, `files::info` |
 | `xcall` (`send`, `batch`; `call` and `view` for components built before 0.5.4) | `env::xcall`; `env::xcall_call`, `env::xcall_view` and typed clients, awaited, through `batch` |
 | `action` | `ActionCtx::key`, `view`, `call` inside an `#[app::action]` |
-| `runs` | `compute::start`, `cancel`, `publish`, `files::uploader` |
+| `runs` | `compute::start`, `cancel`, `publish`, `files::uploader`, `files::grant_export` (0.5.8) |
 | `wasi:clocks`, `wasi:random` | `env::time_now`, `env::random_bytes` (and `std`'s clock and `HashMap` seed), served by the host so a logged run is deterministic |
 | `wasi:cli/stdout`, `stderr` | `env::log` |
 | `wasi:http` | `env::fetch`, `ActionCtx::fetch` |

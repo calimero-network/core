@@ -8,18 +8,24 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.error import Error
-from ...models.exports_export_body import ExportsExportBody
 from ...models.file_export import FileExport
+from ...types import UNSET, Unset
 from typing import cast
+from typing import Union
 
 
 def _get_kwargs(
     app: str,
     id: str,
     *,
-    body: ExportsExportBody,
+    grant: Union[Unset, str] = UNSET,
 ) -> dict[str, Any]:
-    headers: dict[str, Any] = {}
+
+    params: dict[str, Any] = {}
+
+    params["grant"] = grant
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
     _kwargs: dict[str, Any] = {
         "method": "post",
@@ -27,13 +33,9 @@ def _get_kwargs(
             app=app,
             id=id,
         ),
+        "params": params,
     }
 
-    _kwargs["json"] = body.to_dict()
-
-    headers["Content-Type"] = "application/json"
-
-    _kwargs["headers"] = headers
     return _kwargs
 
 
@@ -64,6 +66,11 @@ def _parse_response(
         response_404 = Error.from_dict(response.json())
 
         return response_404
+
+    if response.status_code == 409:
+        response_409 = Error.from_dict(response.json())
+
+        return response_409
 
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
@@ -97,21 +104,25 @@ def sync_detailed(
     id: str,
     *,
     client: AuthenticatedClient,
-    body: ExportsExportBody,
+    grant: Union[Unset, str] = UNSET,
 ) -> Response[Union[Error, FileExport]]:
-    """Export a sealed file's key
+    """A file's record, to export it
 
-     The owner and the organization's members. `recipient` is an X25519 public key (64 hex characters);
-    the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and
-    `ephemeral` public key. The node never answers plaintext or a key in the clear. 30 a minute per
-    account.
+     The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant
+    one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for
+    the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a
+    minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409
+    FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the
+    client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole
+    against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed
+    channel.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
         id (str):
-        body (ExportsExportBody):
+        grant (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -124,7 +135,7 @@ def sync_detailed(
     kwargs = _get_kwargs(
         app=app,
         id=id,
-        body=body,
+        grant=grant,
     )
 
     response = client.get_httpx_client().request(
@@ -139,21 +150,25 @@ def sync(
     id: str,
     *,
     client: AuthenticatedClient,
-    body: ExportsExportBody,
+    grant: Union[Unset, str] = UNSET,
 ) -> Optional[Union[Error, FileExport]]:
-    """Export a sealed file's key
+    """A file's record, to export it
 
-     The owner and the organization's members. `recipient` is an X25519 public key (64 hex characters);
-    the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and
-    `ephemeral` public key. The node never answers plaintext or a key in the clear. 30 a minute per
-    account.
+     The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant
+    one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for
+    the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a
+    minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409
+    FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the
+    client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole
+    against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed
+    channel.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
         id (str):
-        body (ExportsExportBody):
+        grant (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -167,7 +182,7 @@ def sync(
         app=app,
         id=id,
         client=client,
-        body=body,
+        grant=grant,
     ).parsed
 
 
@@ -176,21 +191,25 @@ async def asyncio_detailed(
     id: str,
     *,
     client: AuthenticatedClient,
-    body: ExportsExportBody,
+    grant: Union[Unset, str] = UNSET,
 ) -> Response[Union[Error, FileExport]]:
-    """Export a sealed file's key
+    """A file's record, to export it
 
-     The owner and the organization's members. `recipient` is an X25519 public key (64 hex characters);
-    the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and
-    `ephemeral` public key. The node never answers plaintext or a key in the clear. 30 a minute per
-    account.
+     The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant
+    one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for
+    the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a
+    minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409
+    FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the
+    client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole
+    against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed
+    channel.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
         id (str):
-        body (ExportsExportBody):
+        grant (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -203,7 +222,7 @@ async def asyncio_detailed(
     kwargs = _get_kwargs(
         app=app,
         id=id,
-        body=body,
+        grant=grant,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -216,21 +235,25 @@ async def asyncio(
     id: str,
     *,
     client: AuthenticatedClient,
-    body: ExportsExportBody,
+    grant: Union[Unset, str] = UNSET,
 ) -> Optional[Union[Error, FileExport]]:
-    """Export a sealed file's key
+    """A file's record, to export it
 
-     The owner and the organization's members. `recipient` is an X25519 public key (64 hex characters);
-    the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and
-    `ephemeral` public key. The node never answers plaintext or a key in the clear. 30 a minute per
-    account.
+     The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant
+    one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for
+    the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a
+    minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409
+    FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the
+    client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole
+    against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed
+    channel.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         app (str):
         id (str):
-        body (ExportsExportBody):
+        grant (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -245,6 +268,6 @@ async def asyncio(
             app=app,
             id=id,
             client=client,
-            body=body,
+            grant=grant,
         )
     ).parsed

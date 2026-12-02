@@ -16,7 +16,7 @@ use calimero_pipeline::{priced_cost, run_cost, Caps, Limits, PriceTable};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::run_keys::RunKeyGrant;
+use super::run_scope::RunScopeGrant;
 use super::runs::{
     FailedReason, FinalOutcome, PipelineLink, RunCaps, RunInputRef, RunRecord, RunState,
 };
@@ -399,10 +399,10 @@ pub struct Retention {
     /// Set once the holds on the final outputs were released.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub finals_released: bool,
-    /// The run keys the run holds until its inputs are released or its record is dropped
-    /// ([`super::run_keys`]); on the record only.
+    /// The run scopes the run holds until its inputs are released or its record is dropped
+    /// ([`super::run_scope`]); on the record only.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub run_keys: BTreeSet<String>,
+    pub run_scopes: BTreeSet<String>,
 }
 
 /// The record of one pipeline run.
@@ -551,10 +551,10 @@ pub struct PipelineStartEntry {
     /// that has `final_steps`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<Retention>,
-    /// The run's own key and its inputs wrapped under it, set by the leader once the cluster
+    /// The run's own scope and the inputs moved into it, set by the leader once the cluster
     /// brings `Feature::RunScopedFiles`; only with `retention`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_key: Option<RunKeyGrant>,
+    pub run_scope: Option<RunScopeGrant>,
     pub ts_ms: u64,
 }
 
@@ -837,15 +837,15 @@ impl AppMachine {
         let Some(held) = self.file_refs(files.iter().copied()) else {
             return no_op(INPUT_NOT_HELD);
         };
-        let mut run_keys = BTreeSet::new();
+        let mut run_scopes = BTreeSet::new();
         if let (Some(grant), Some(_), Some(_)) =
-            (&entry.run_key, &entry.retention, &entry.final_steps)
+            (&entry.run_scope, &entry.retention, &entry.final_steps)
         {
-            match self.grant_run_key(tx, &entry.id, grant, &files) {
-                Ok(held) => run_keys = held,
+            match self.grant_run_scope(tx, &entry.id, grant, &files) {
+                Ok(held) => run_scopes = held,
                 Err(why) => return no_op(why),
             }
-        } else if self.any_keyed(files.iter().copied()) {
+        } else if self.any_scoped(files.iter().copied()) {
             return no_op(INPUT_NOT_HELD);
         }
         let record = PipelineRun {
@@ -885,7 +885,7 @@ impl AppMachine {
                 .as_ref()
                 .filter(|_| entry.final_steps.is_some())
                 .map(|_| Retention {
-                    run_keys,
+                    run_scopes,
                     ..Retention::default()
                 }),
         };
@@ -1586,7 +1586,7 @@ impl AppMachine {
                     let inputs: BTreeSet<&String> = dropped.inputs.values().flatten().collect();
                     self.pin_files(tx, inputs, -1, ts_ms);
                 }
-                Self::release_run_keys(tx, &dropped);
+                Self::release_run_scopes(tx, &dropped);
                 if let Some(key) = &dropped.key {
                     tx.delete_hidden(rows::CPKEY, key.as_bytes());
                 }
@@ -1682,10 +1682,10 @@ impl AppMachine {
             if !r.inputs_released && due(INPUT_RETRY_WINDOW_MS) {
                 let inputs: BTreeSet<&String> = run.inputs.values().flatten().collect();
                 self.pin_files(tx, inputs, -1, now_ms);
-                Self::release_run_keys(tx, &run);
+                Self::release_run_scopes(tx, &run);
                 run.retention.iter_mut().for_each(|r| {
                     r.inputs_released = true;
-                    r.run_keys.clear();
+                    r.run_scopes.clear();
                 });
             }
             if !r.finals_released && due(final_ms) {

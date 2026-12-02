@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A sealed file of an app: its ids, plaintext size and SHA-256 (hex), never its key.
+ * A file of an app: its ids, size and SHA-256 (hex).
  *
  * @param blobId 
  * @param id 

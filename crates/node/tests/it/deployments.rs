@@ -70,6 +70,7 @@ fn mpk_using(
         upgrades: None,
         instance_org: None,
         guests: None,
+        files: None,
         lineage: None,
         outbound: Vec::new(),
         secrets: None,
@@ -161,14 +162,14 @@ fn forged_offer(
 ) -> Value {
     let args = json!({ "app": app, "package": package, "version": version });
     json!({
-        "op": "offerApp",
+        "op": "offerApp", "args": {
         "deployment": deployment,
         "app": app,
         "package": package,
         "version": version,
         "actor": actor,
         "at": 1_900_000_000u64,
-        "consent": consent_of(pk, &format!("deployment:{deployment}"), "__offer_app", &args),
+        "consent": consent_of(pk, &format!("deployment:{deployment}"), "__offer_app", &args) }
     })
 }
 
@@ -588,7 +589,7 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
         "com.test.notes",
         "1.0.0",
     );
-    bare["consent"] = Value::Null;
+    bare["args"]["consent"] = Value::Null;
     assert!(append(&c, &bare).await.is_err());
 
     // Public by id: the name, the owner's kind and name, the offers.

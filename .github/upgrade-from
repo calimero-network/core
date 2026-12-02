@@ -12,3 +12,5 @@
 # it with `!`, and add it to mdma's release_compat CUTOVERS. The job then
 # reports the cutover instead of running, until the next release puts a version back.
 hard-cutover: 5691 openraft 0.10: an rc.40 node and a later one share no group (the Raft messages change shape), and the stored vote and snapshot record change (store format 5): clusters are recreated, not rolled
+hard-cutover: 5721 app and system log entries name their command first and carry its fields under "args" (app entry format 3): an entry of the earlier shape stops its group, so clusters are recreated, not rolled
+hard-cutover: 5688 files are stored as their bytes (within the rc.41 cutover above, which reads no rc.40 data): an export answers no wrapped data key, so a client before rc.41 cannot export a file from an rc.41 node

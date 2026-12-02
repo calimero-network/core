@@ -27,13 +27,13 @@ which version it is, and how a change that cannot keep it is declared.
 | Surface | Version now | Where it is declared | Who reads it |
 | --- | --- | --- | --- |
 | Node release (`merod`, `meroctl`, the SDK) | `1.0.0-rc.40` | `[workspace.metadata.workspaces] version` in `Cargo.toml` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
-| App world (WIT) | `calimero:app@0.5.7` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@0.5.z` with `z` up to the world's links; anything else is refused at install |
+| App world (WIT) | `calimero:app@0.5.8` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@0.5.z` with `z` up to the world's links; anything else is refused at install |
 | App ABI | `abiVersion` 1 | the SDK's `ABI_VERSION` (`crates/sdk-macros`), the host's `SUPPORTED_ABI_VERSIONS` (`crates/app-host`) | The host, when it loads a component's ABI |
 | App package (`.mpk`) | manifest `version` `1.0`, `minRuntimeVersion` | the bundle's `manifest.json` (`crates/bundle`) | The node at install: it refuses a package whose `minRuntimeVersion` is above its release |
 | Node API | none in the path | the routes of `crates/node/src/api.rs` and `api/`; deprecations in `crates/node/api-deprecations.toml` | mero-js, calimero-client-py, `meroctl`, app frontends |
 | Sealed channel and attestation | the envelope's version | `crates/sealed`, `crates/client/src/attest.rs` (mirrored by mero-js) | Every client and every peer |
 | Peer protocol | the node release | `/internal/*` and a job node's `/job/*` routes, Raft RPCs | The other nodes of a cluster, on this release or the one before |
-| Stored formats | store 2, snapshot 2 (1 written unless a row spans frames), app entry 1, sealed files v1 | `calimero_log::STORE_FORMAT`, `SNAPSHOT_FORMAT`, `component::ENTRY_FORMAT`, the file domain strings ([Storage schema](/protocol/storage/)) | The node that opens a data directory, installs a snapshot or applies an entry |
+| Stored formats | store 2, snapshot 2 (1 written unless a row spans frames), app entry 1, app files' segment list v2 (`calimero.file.segments.v2`) | `calimero_log::STORE_FORMAT`, `SNAPSHOT_FORMAT`, `component::ENTRY_FORMAT`, the file domain strings ([Storage schema](/protocol/storage/)) | The node that opens a data directory, installs a snapshot or applies an entry |
 | Clients | mero-js `35.x`, calimero-client-py | their own repositories | Developers; `e2e.yml`'s `clients` job runs both against every PR's `merod` |
 | Operator tooling | mdma | `shared/mdma_common/release_compat.py` (`CUTOVERS`, `FEATURES`) | mdma, which refuses a rollout across a cutover |
 
@@ -85,6 +85,28 @@ stored vote and snapshot record change shape too, and the store format is 5: a n
 does not start on an rc.40 data directory. A cluster on rc.40 is recreated on
 1.0.0-rc.41, not rolled (`.github/upgrade-from`, mdma's `CUTOVERS`). Clients
 change nothing.
+
+**1.0.0-rc.41: files are stored as their bytes.** An app's files have no key of
+their own ([#5688](https://github.com/calimero-network/core/pull/5688),
+[Files](/protocol/blobs/#files-of-component-apps)). It rides the cutover above
+and adds no epoch of its own:
+
+- **Data.** rc.41 reads no rc.40 data, so every file an rc.41 node holds was
+  written as its bytes: there is no file in the earlier sealed format to read or
+  migrate.
+- **Apps.** Nothing changes: a file id stays opaque, and `calimero:app/files`
+  is as it was.
+- **Clients.** `POST /apps/{app}/files/{id}/export` takes no `recipient` and
+  answers no wrapped data key (`[[cutover]]` entries for `recipient`,
+  `ephemeral` and `wrapped`). A client before rc.41 checks an export against the
+  hashes of sealed segments, which no rc.41 node can answer, so it cannot
+  export from one: clients move to their rc.41 release (calimero-client and
+  meroctl, mero-js, mero-py, mero-kotlin, mero-swift) with the cluster.
+- **Job nodes.** A job node runs on any image: on its mero-kms data disk where
+  the image opens one, else with its run files sealed under a key in its memory
+  ([The job node](/protocol/compute-actions/#the-job-node)). The peer route
+  `GET /job/runs/{app}/{run}/{attempt}/outputs/{i}/key` is gone, which no
+  rc.41 leader asks.
 
 **1.0.0-rc.40: the system group is sharded.** The control plane is a root group
 (the fleet, packages, accounts and their passkeys, the organization directory),
@@ -171,7 +193,7 @@ A hard cutover is declared in the PR that ships it, before the release:
    `Hard cutover: <what breaks and for whom>`.
 2. The PR title has `!` (`feat(node)!: ...`), so the release's generated notes
    list it as breaking, and the body says what operators must do (for example:
-   clusters holding sealed files are recreated).
+   clusters holding app files are recreated).
 3. An API, WIT or ABI removal gets a `[[cutover]]` entry in
    `crates/node/api-deprecations.toml` (`route`, `field`, `wit` or `abi`, with
    `pr` and `why`).

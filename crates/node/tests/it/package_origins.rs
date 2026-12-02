@@ -86,6 +86,7 @@ fn release_with(package: &str, version: &str, frontend: &[(&str, &[u8])]) -> Vec
         upgrades: None,
         instance_org: None,
         guests: None,
+        files: None,
         lineage: None,
         outbound: Vec::new(),
         secrets: None,
@@ -233,7 +234,7 @@ async fn a_registered_origin_signs_people_in_to_its_package_only() {
         &json!({ "origin": SITE, "rpId": SITE_RP }),
     );
     let forged = json!({
-        "op": "addPackageOrigin",
+        "op": "addPackageOrigin", "args": {
         "package": NOTES,
         "origin": SITE,
         "rp_id": SITE_RP,
@@ -243,7 +244,7 @@ async fn a_registered_origin_signs_people_in_to_its_package_only() {
             assertion: bob_pk.assert(&statement.challenge().unwrap()),
             statement,
             at: 0,
-        },
+        } }
     });
     let leader = c
         .nodes

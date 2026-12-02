@@ -210,11 +210,15 @@ struct Registry {
     raft_misaddressed: BTreeMap<&'static str, u64>,
     /// Log entries this node could not decode (its group stopped on each), by [`LogKind`].
     undecodable: [u64; LogKind::ALL.len()],
-    /// The system state's serialized size when it was last checkpointed or restored.
+    /// The root system state's serialized size when it was last checkpointed or restored.
     system_state_bytes: u64,
+    /// Each tenant and session group's serialized state size, when it was last checkpointed
+    /// or restored here, by family (`tenant`, `session`) and group: rendered summed per family.
+    family_state_bytes: BTreeMap<(&'static str, String), u64>,
     /// Client requests answered `503` at once because the node served as many
     /// as it takes (`api::admit`).
     requests_shed: u64,
+    job_scratch_refused: u64,
     /// Live views' runs and answers, by [`LiveView`].
     live_views: [u64; LiveView::ALL.len()],
     /// `(group, peer)` → the index at which this leader last found that
@@ -330,6 +334,12 @@ pub fn request_shed() {
     registry().requests_shed += 1;
 }
 
+/// Count one job node this node sent no work to because its attestation does not keep its runs'
+/// files from the host (no mero-kms disk record, and not in memory).
+pub fn job_scratch_refused() {
+    registry().job_scratch_refused += 1;
+}
+
 /// What happened to a watched view due a run ([`crate::watch::Runs`]).
 #[derive(Clone, Copy, Debug)]
 pub enum LiveView {
@@ -361,10 +371,27 @@ pub fn live_view(what: LiveView) {
     registry().live_views[what as usize] += 1;
 }
 
-/// Note the system state's serialized size: what its checkpoint row and its
-/// snapshot hold, as last checkpointed or restored here.
-pub fn system_state_bytes(bytes: usize) {
-    registry().system_state_bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+/// Note a system-family group's serialized state size: what its checkpoint row and its
+/// snapshot hold, as last checkpointed or restored here. `family` is `root`, `tenant` or
+/// `session`, and `group` names the tenant's organization or the session shard (empty for
+/// root). Root's goes to `calimero_system_state_bytes`, as before the control plane was
+/// sharded; every family's to `calimero_system_family_state_bytes`, summed per family, so
+/// the series stay a handful however many organizations there are.
+pub fn system_state_bytes(family: &'static str, group: String, bytes: usize) {
+    let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+    let mut r = registry();
+    if family == "root" {
+        r.system_state_bytes = bytes;
+    }
+    let _prev = r.family_state_bytes.insert((family, group), bytes);
+}
+
+/// Forget a tenant group's state size: this node stopped hosting it (its organization was
+/// deleted).
+pub fn forget_family_state(family: &'static str, group: &str) {
+    let _gone = registry()
+        .family_state_bytes
+        .remove(&(family, group.to_owned()));
 }
 
 /// Note how a group's state digest compared with a replica's
@@ -614,6 +641,11 @@ pub fn render(out: &mut String) {
     );
     let _w = writeln!(
         out,
+        "# HELP calimero_job_nodes_refused_unprotected_scratch_total Job node attestations this node refused because the job node keeps its runs' files in the clear on a disk no mero-kms key encrypts (neither --kms-disk-evidence, memory, nor sealed scratch): no work goes to it. Anything but zero is a job node that does not keep its runs' files from the host.\n# TYPE calimero_job_nodes_refused_unprotected_scratch_total counter\ncalimero_job_nodes_refused_unprotected_scratch_total {}",
+        r.job_scratch_refused
+    );
+    let _w = writeln!(
+        out,
         "# HELP calimero_log_undecodable_entries_total Log entries this node could not decode, by log (system, app): the group stopped on each rather than skip it. Feature gates keep it at zero; anything else is a node on an older release than the log.\n# TYPE calimero_log_undecodable_entries_total counter"
     );
     for log in LogKind::ALL {
@@ -638,9 +670,25 @@ pub fn render(out: &mut String) {
     }
     let _w = writeln!(
         out,
-        "# HELP calimero_system_state_bytes The system state's serialized size (one checkpoint row, carried by every system snapshot and backup), as last checkpointed or restored here; 0 before either.\n# TYPE calimero_system_state_bytes gauge\ncalimero_system_state_bytes {}",
+        "# HELP calimero_system_state_bytes The root system group's serialized state size (one checkpoint row, carried by every root snapshot and backup), as last checkpointed or restored here; 0 before either.\n# TYPE calimero_system_state_bytes gauge\ncalimero_system_state_bytes {}",
         r.system_state_bytes
     );
+    let mut by_family: BTreeMap<&'static str, (u64, u64)> = BTreeMap::new();
+    for ((family, _), bytes) in &r.family_state_bytes {
+        let e = by_family.entry(family).or_default();
+        e.0 = e.0.saturating_add(*bytes);
+        e.1 += 1;
+    }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_system_family_state_bytes The serialized state this node holds of each system-family group (root, every tenant group, every session group), as last checkpointed or restored here, summed by family: how the control plane's size here grows with organizations and sessions.\n# TYPE calimero_system_family_state_bytes gauge"
+    );
+    for (family, (bytes, _)) in &by_family {
+        let _w = writeln!(
+            out,
+            "calimero_system_family_state_bytes{{family=\"{family}\"}} {bytes}"
+        );
+    }
     let _w = writeln!(
         out,
         "# HELP calimero_group_diverged The index at which this node, leading the group, last found the replica's state different from its own at the same index; present only while the latest comparison differs. Anything here is a bug or a disk fault: see the runbook.\n# TYPE calimero_group_diverged gauge"
@@ -1126,6 +1174,34 @@ mod tests {
         digest_compared(group, peer, Comparison::Agree { index: 1 });
         digest_compared(group, peer, Comparison::Agree { index: 2 });
         assert_eq!(count(), Some(2));
+    }
+
+    /// Root's state size is root's: a tenant or session group's checkpoint, which every node
+    /// makes for each one it hosts, leaves `calimero_system_state_bytes` alone and adds to its
+    /// family's sum instead. Before, each group's checkpoint overwrote the one gauge, so it
+    /// showed whichever group checkpointed last.
+    #[test]
+    fn a_tenant_checkpoint_leaves_roots_size_and_sums_into_its_family() {
+        let value = |series: &str| {
+            let mut out = String::new();
+            render(&mut out);
+            out.lines()
+                .find_map(|l| l.strip_prefix(&format!("{series} "))?.parse::<u64>().ok())
+        };
+        system_state_bytes("root", String::new(), 9_000);
+        system_state_bytes("tenant", "metrics-test-a".into(), 300);
+        system_state_bytes("tenant", "metrics-test-b".into(), 200);
+        system_state_bytes("tenant", "metrics-test-a".into(), 400);
+        assert_eq!(value("calimero_system_state_bytes"), Some(9_000));
+        let tenants = value("calimero_system_family_state_bytes{family=\"tenant\"}").unwrap();
+        assert!(
+            tenants >= 600,
+            "the two tenants' last sizes, summed: {tenants}"
+        );
+        forget_family_state("tenant", "metrics-test-a");
+        forget_family_state("tenant", "metrics-test-b");
+        let after = value("calimero_system_family_state_bytes{family=\"tenant\"}").unwrap_or(0);
+        assert_eq!(tenants - after, 600, "a dropped group no longer counts");
     }
 
     #[test]

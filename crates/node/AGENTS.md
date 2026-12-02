@@ -56,9 +56,11 @@ that implements it. A module's own detail is in its `//!` doc. Read
   `internal/read-index` (`Node::leader_index`, `node/read_index.rs`), and a leader shares one
   confirmation among the peers asking (`led_read_index`); each index is still from a round begun
   after the request arrived. A peer that answers `404` is asked group by group.
-- **Entry format** (`component::ENTRY_FORMAT`, 2). An app entry is its format as one byte (a
+- **Entry format** (`component::ENTRY_FORMAT`, 3). An app entry is its format as one byte (a
   CBOR integer below 24), then the command as CBOR (`component::encode_entry`,
-  `decode_entry`); a JSON entry (format 1, `{` first) is from before the cutover. An entry this
+  `decode_entry`), adjacently tagged (`{ "op": <name>, "args": <its fields> }`, the name first,
+  so it decodes in one pass; system entries alike); format 2 (fields beside `op`) and a JSON
+  entry (format 1, `{` first) are from before the cutovers. An entry this
   release cannot decode, or of another format, stops the group on that replica
   (`StateTx::fail`), never a partial or skipped apply. A release that raises the format writes
   it only once every replica of the group reads it, or declares a cutover.
@@ -167,7 +169,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 | The consent page | [consent page](../../docs/src/content/docs/protocol/consent-page.mdx) | `consent_page.rs` |
 | Component runs, actions, outbound | [execution](../../docs/src/content/docs/protocol/execution.mdx) | `node/component.rs`, `component/action.rs`, `action_streams.rs` |
 | Xcalls and delegation | [xcall](../../docs/src/content/docs/protocol/xcall.mdx) | `component/xcall.rs` |
-| Blobs and sealed files | [blobs](../../docs/src/content/docs/protocol/blobs.mdx) | `component/blobs.rs`, `node/component/files.rs` |
+| Blobs and files | [blobs](../../docs/src/content/docs/protocol/blobs.mdx) | `component/blobs.rs`, `node/component/files.rs` |
 | Compute, job nodes, pipelines | [compute actions](../../docs/src/content/docs/protocol/compute-actions.mdx) | `component/runs.rs`, `job_node.rs` |
 | Quotes, receipts, peer trust | [TEE attestation](../../docs/src/content/docs/protocol/tee-attestation.mdx) | `attest.rs`, `signing_key.rs` |
 | K_r and K_c | [encryption](../../docs/src/content/docs/protocol/encryption.mdx) | `kms.rs`, `cluster_key.rs` |

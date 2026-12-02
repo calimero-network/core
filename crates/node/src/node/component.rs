@@ -62,8 +62,8 @@ use crate::component::xcall::{
     backoff_ms, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
 use crate::component::{
-    utc_day, Applied, CallEntry, ComponentCmd, DayUsage, Outcome, SysDirectory, TickEntry,
-    UsageBook, SWEEP_EVERY_MS,
+    utc_day, Applied, CallEntry, ComponentCmd, DayUsage, Outcome, RunUsage, SysDirectory,
+    TickEntry, UsageBook, SWEEP_EVERY_MS,
 };
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
@@ -365,7 +365,8 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::Barrier
         | ComponentCmd::Restored { .. }
         | ComponentCmd::XcallDone { .. }
-        | ComponentCmd::ActionEnd { .. } => {}
+        | ComponentCmd::ActionEnd { .. }
+        | ComponentCmd::UnloggedRun { .. } => {}
     }
     (crate::component::encode_entry(cmd), true)
 }
@@ -512,25 +513,6 @@ impl Node {
         self.clock.advance(ms);
     }
 
-    /// The key `app`'s file data keys are wrapped under.
-    pub(crate) fn file_key_of(&self, app: &str) -> zeroize::Zeroizing<[u8; 32]> {
-        zeroize::Zeroizing::new(crate::backup::file_key(&self.cluster_key, app))
-    }
-
-    /// The key that opens the data key of `seal`, a file of `app`: the app's file key, or for a
-    /// file under a run key the key derived from it. None when that run key is gone.
-    pub(crate) fn wrap_key_of(
-        &self,
-        app: &str,
-        seal: &crate::component::blobs::FileSeal,
-    ) -> Option<zeroize::Zeroizing<[u8; 32]>> {
-        let Some(scope) = &seal.scope else {
-            return Some(self.file_key_of(app));
-        };
-        self.hosted(app)?
-            .read_local(|m, _| m.run_wrap_key(app, scope))
-    }
-
     /// The key `app`'s file data keys are wrapped under. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -581,6 +563,27 @@ impl Node {
     #[cfg(feature = "testing")]
     pub fn fail_next_barrier(&self) {
         self.probes.barrier_fault.store(true, Ordering::Relaxed);
+    }
+
+    /// Holds development (mock) job nodes to the rule a TDX one is held to: no work to one that
+    /// keeps its runs' files on a disk no mero-kms key encrypts. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn require_protected_job_scratch(&self) {
+        self.probes
+            .strict_job_scratch
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`Self::require_protected_job_scratch`] was asked for: never outside tests.
+    pub(crate) fn strict_job_scratch(&self) -> bool {
+        #[cfg(feature = "testing")]
+        {
+            self.probes.strict_job_scratch.load(Ordering::Relaxed)
+        }
+        #[cfg(not(feature = "testing"))]
+        {
+            false
+        }
     }
 
     /// Fails the next segment an upload session stores here. Tests only.
@@ -984,6 +987,31 @@ impl Node {
         grant_key(self.cluster_key())
     }
 
+    /// The key export grants of sealed files are signed under
+    /// ([`crate::files::export_grant`]).
+    #[must_use]
+    pub fn export_grant_key(&self) -> [u8; 32] {
+        crate::files::export_grant_key(self.cluster_key())
+    }
+
+    /// Whether a run of `app_id` on `bundle` may mint export grants: the app's record runs
+    /// `bundle` from the release it names, which declares `files.grants = export`, and the
+    /// cluster version brings them. Never a release guessed from the bundle: releases may
+    /// share a WASM, and an instance from a raw bundle, or from a release declaring nothing,
+    /// must not borrow another release's grants.
+    pub(crate) fn grants_exports(&self, app_id: &str, bundle: &str) -> bool {
+        if !self.sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::FileGrants)) {
+            return false;
+        }
+        self.sys(|s| {
+            let app = s.apps.get(app_id).filter(|a| a.bundle == bundle)?;
+            let at = app.release.as_ref()?;
+            let version = s.packages.get(&at.package)?.versions.get(&at.version)?;
+            Some(version.file_grants == Some(calimero_bundle::FileGrants::Export))
+        })
+        .unwrap_or(false)
+    }
+
     /// Run one invocation of `app_id` against `state` and its blobs at `applied`.
     fn run_component(
         &self,
@@ -1054,7 +1082,8 @@ impl Node {
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
         let directory = Arc::new(SysDirectory::new(this, app_id.to_owned()));
         let held = Arc::clone(&blobs);
-        let files = NodeFiles::new(self, app_id, Arc::clone(&blobs), invocation.kind);
+        let files = NodeFiles::new(self, app_id, Arc::clone(&blobs), invocation.kind)
+            .running(&prepared.hash);
         let pending = files.pending();
         let files = Arc::new(files);
         let blobs = Arc::new(RunBlobs {
@@ -1163,9 +1192,12 @@ impl Node {
         invocation: Invocation,
         extras: RunExtras,
     ) -> Ran {
-        self.metered(meter, invocation.kind, || {
-            self.run_component(prepared, app_id, state, applied, invocation, extras)
-        })
+        self.metered(
+            meter,
+            invocation.kind,
+            || self.run_component(prepared, app_id, state, applied, invocation, extras),
+            |ran| ran.outcome.peak_memory,
+        )
     }
 
     /// The entry that logs `cmd`, once the files it marks are on a majority of the voters and
@@ -1650,7 +1682,10 @@ impl Node {
     ) -> Result<(), WriteError> {
         let meter = self.meter(app_id, &prepared.hash);
         let mut persisted = Stored::default();
-        let p = g
+        // What each run that timed out used, a rebuild's included: a rebuild burns fuel again
+        // and does not give back what the run before it burned.
+        let mut timed_out = Vec::new();
+        let proposed = g
             .propose_led_staged(|stage, leadership| {
                 let (m, applied) = match stage {
                     Stage::Read(m, applied) => (m, applied),
@@ -1705,6 +1740,9 @@ impl Node {
                         let outcome = ran.outcome;
                         if outcome.is_retryable() {
                             debug!(app = %app_id, timer, slot, "tick hit its wall clock or the node was unavailable; proposed again");
+                            if outcome.timed_out() {
+                                timed_out.push(outcome.usage);
+                            }
                             return Staged::Done(Proposal::Reply(Vec::new()));
                         }
                         let cmd = ComponentCmd::Tick(Box::new(TickEntry {
@@ -1752,9 +1790,15 @@ impl Node {
                     secrets: m.instance_secrets(),
                 }, previous_ms))
             })
-            .await
+            .await;
+        // A tick that was retryable (wall clock or node unavailable) was not logged and runs
+        // again; what each run that timed out used is logged on its own, whatever the proposal
+        // came to.
+        for usage in timed_out {
+            self.log_unlogged_run(g, app_id, usage).await;
+        }
+        let p = proposed
             .inspect_err(|e| self.discard_failed(app_id, std::mem::take(&mut persisted), e))?;
-        // A tick that was retryable (wall clock or node unavailable) was not logged and runs again.
         if p.appended {
             self.usage.called(&meter, RunKind::FollowUp);
             let applied: Applied = serde_json::from_slice(&p.output)
@@ -1866,6 +1910,11 @@ impl Node {
         let mut ran_for = None;
         let mut proposed_at = None;
         let mut moved_runs = false;
+        // What each run that timed out used: not logged as the call, logged on its own after
+        // it. A rebuild (a reply built ahead of the log, or on a state older than the read
+        // index) runs the call again and burns fuel again, and does not give back what the run
+        // before it burned, so every run is kept.
+        let mut timed_out = Vec::new();
         // Built before the calls ahead of it commit, once every replica refuses such a call on
         // a state it did not run on (`CallEntry::base_digest`).
         let pipelined = self.pipelines_calls();
@@ -1973,6 +2022,9 @@ impl Node {
                     // A retryable run (wall clock or node unavailable) is not logged and does not spend the
                     // key.
                     if outcome.is_retryable() {
+                        if outcome.timed_out() {
+                            timed_out.push(outcome.usage);
+                        }
                         let a = Applied::unlogged(applied, outcome);
                         return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
                             a.index, &a,
@@ -2104,7 +2156,7 @@ impl Node {
                 secrets: m.instance_secrets(),
             })
         };
-        let p = if pipelined {
+        let proposed = if pipelined {
             g.propose_pipelined(&mut build).await
         } else {
             g.propose_led_staged(|stage, leadership| {
@@ -2118,8 +2170,12 @@ impl Node {
                 )
             })
             .await
+        };
+        for usage in timed_out {
+            self.log_unlogged_run(g, &req.app_id, usage).await;
         }
-        .inspect_err(|e| self.discard_failed(&req.app_id, std::mem::take(&mut persisted), e))?;
+        let p = proposed
+            .inspect_err(|e| self.discard_failed(&req.app_id, std::mem::take(&mut persisted), e))?;
         if let Some(e) = refused {
             return Err(LocalError::Refused(e));
         }
@@ -2692,7 +2748,7 @@ impl Node {
             })
         });
         let (out, read_set) = (out.outcome, out.read_set);
-        self.usage.ran(&meter, run);
+        self.usage.ran(&meter, run, out.peak_memory);
         crate::metrics::wasm_run(InvocationKind::View, run.wall);
         if !out.is_retryable() {
             self.usage.called(&meter, RunKind::View);
@@ -2863,16 +2919,22 @@ impl Node {
     ) {
         use crate::component::action::{attempt_end, retry_after_ms};
         let app_id = g.read_local(|m, _| m.app_id.clone());
-        let (failed, retry) = match (refused, wall_secs) {
-            (Some(why), _) => (Some(why), false),
+        let (failed, retry, used) = match (refused, wall_secs) {
+            (Some(why), _) => (Some(why), false, None),
             (None, Some(wall_secs)) => {
                 let out = self
                     .attempt_action(&app_id, prepared, &record, wall_secs)
                     .await;
-                attempt_end(&out, record.attempts, wall_secs)
+                // An attempt the node could not serve (`Unavailable`) is the node's shortfall: it
+                // is retried like a timeout, but neither charged nor counted.
+                let used = (!out.is_retryable() || out.timed_out()).then_some(out.usage);
+                let (failed, retry) = attempt_end(&out, record.attempts, wall_secs);
+                (failed, retry, used)
             }
-            (None, None) => (Some("method removed".to_owned()), false),
+            (None, None) => (Some("method removed".to_owned()), false, None),
         };
+        // The end names its attempt and carries its usage once every replica reads them.
+        let metered = self.meters_runs();
         let id = record.id.clone();
         let ended = g
             .propose_led(|m, _, _| {
@@ -2885,14 +2947,29 @@ impl Node {
                     failed: failed.clone(),
                     retry,
                     ts_ms: self.stamp(m),
+                    attempt: metered.then_some(record.attempts),
+                    usage: used.filter(|_| metered),
                 }))
             })
             .await;
-        match &ended {
-            Ok(p) if p.appended && retry => self.action_streams.pause(&app_id, &id),
-            Ok(p) if p.appended => self.action_streams.end(&app_id, &id, failed.clone()),
+        // The end stood: the entry applied and was this attempt's (not one another leader
+        // ended first). Then an attempt that ran counts as an action call on this node.
+        let stood = ended.as_ref().is_ok_and(|p| {
+            p.appended
+                && serde_json::from_slice::<Applied>(&p.output)
+                    .is_ok_and(|a| a.status == Status::Ok)
+        });
+        if stood && used.is_some() {
+            self.usage
+                .called(&self.meter(&app_id, &prepared.hash), RunKind::Action);
+        }
+        if stood && retry {
+            self.action_streams.pause(&app_id, &id);
+        } else if stood {
+            self.action_streams.end(&app_id, &id, failed.clone());
+        } else {
             // Ended by another leader, or this node no longer leads: its watchers go there.
-            _ => self.action_streams.forget(&app_id, &id),
+            self.action_streams.forget(&app_id, &id);
         }
         let key = (app_id.clone(), id.clone());
         if let Ok(mut r) = self.action_retry.lock() {
@@ -2902,11 +2979,11 @@ impl Node {
                 let _was = r.remove(&key);
             }
         }
-        if let (Ok(p), Some(why)) = (ended, failed) {
-            if p.appended {
-                self.on_action_failed(&app_id, prepared, &record, &why)
-                    .await;
-            }
+        // Only an end that took tells the app: one of an attempt another leader ended first
+        // (now refused at apply) left the action pending.
+        if let (true, Some(why)) = (stood, failed) {
+            self.on_action_failed(&app_id, prepared, &record, &why)
+                .await;
         }
     }
 
@@ -3016,7 +3093,7 @@ impl Node {
         .await;
         match ran {
             Ok((mut out, run)) => {
-                self.usage.ran(&meter, run);
+                self.usage.ran(&meter, run, out.peak_memory);
                 crate::metrics::wasm_run(InvocationKind::Action, run.wall);
                 out.keep_queue = self.keeps_xcall_queue(&out);
                 out
@@ -3540,9 +3617,9 @@ impl Node {
         })
     }
 
-    /// Whether a pipeline run starting now gets a run key: from the logged cluster version that
-    /// brings `Feature::RunScopedFiles` on.
-    pub(super) fn holds_run_keys(&self) -> bool {
+    /// Whether a pipeline run starting now gets a scope of its own: from the logged cluster
+    /// version that brings `Feature::RunScopedFiles` on.
+    pub(super) fn holds_run_scopes(&self) -> bool {
         self.sys(|s| {
             crate::system::cluster_version::check(
                 s.cluster_version.as_deref(),
@@ -3576,6 +3653,43 @@ impl Node {
             )
             .is_ok()
         })
+    }
+
+    /// Whether the leader logs action attempts' usage and the usage of calls and ticks that
+    /// timed out (`ComponentCmd::ActionEnd::usage`, `ComponentCmd::UnloggedRun`): from the
+    /// logged cluster version that brings `Feature::MeteredRuns` on, so every replica adds them
+    /// to the same usage book.
+    fn meters_runs(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::MeteredRuns],
+            )
+            .is_ok()
+        })
+    }
+
+    /// Log what a call or tick that hit its wall-clock deadline used, as
+    /// `componentUnloggedRun`, so the app's usage book, and with it the developer's daily fuel
+    /// cap, counts it ([#4736](https://github.com/calimero-network/core/issues/4736)). Only
+    /// this node ran it, so only this node logs it, once; nothing is logged for a run that
+    /// used nothing, before `Feature::MeteredRuns`, or when this node is no longer the leader
+    /// (the run's CPU and memory are in this node's counters either way).
+    async fn log_unlogged_run(&self, g: &Group<AppMachine>, app_id: &str, usage: RunUsage) {
+        if usage == RunUsage::default() || !self.meters_runs() {
+            return;
+        }
+        let logged = g
+            .propose_led(|m, _, _| {
+                Proposal::Append(crate::component::encode_entry(&ComponentCmd::UnloggedRun {
+                    ts_ms: self.stamp(m),
+                    usage,
+                }))
+            })
+            .await;
+        if let Err(e) = logged {
+            debug!(app = %app_id, error = %e, "a timed-out run's usage was not logged");
+        }
     }
 
     /// Whether a run's entry marks its xcalls to keep the outbox's queue when it is full
@@ -4161,7 +4275,6 @@ mod tests {
             id: "ab".repeat(32),
             size,
             sha256: calimero_log::Bytes(vec![1; 32]),
-            wrapped_key: calimero_log::Bytes(vec![2; 60]),
             segments: vec!["cd".repeat(32)],
             scope: None,
         };
@@ -4199,7 +4312,6 @@ mod tests {
             id: format!("{i:064x}"),
             size: 10,
             sha256: calimero_log::Bytes(vec![1; 32]),
-            wrapped_key: calimero_log::Bytes(vec![2; 60]),
             segments: vec!["cd".repeat(32)],
             scope: None,
         };

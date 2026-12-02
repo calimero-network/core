@@ -6,23 +6,20 @@ import XCTest
 @testable import MeroKit
 
 /// ``CalimeroClient/exportFile(_:_:to:)`` against ``FakeCloudNode`` holding
-/// one of core's Rust vectors: the export answer and its one segment through
-/// the real sealed channel. Port of mero-js `client/export-file.test.ts`.
+/// one file: the export answer and its segments through the real sealed
+/// channel. Port of mero-js `client/export-file.test.ts`.
 final class ExportFileTests: XCTestCase {
-    private var v: SealedFileVectors!
+    private static let small = TestFile(70_000)
+    private static let empty = TestFile(0)
+    private static let big = TestFile(SealedFile.segmentBytes + 5)
 
-    override func setUpWithError() throws {
-        v = try SealedFileVectors.load()
-    }
+    private var small: TestFile { Self.small }
+    private var empty: TestFile { Self.empty }
 
     override func tearDown() {
         MockURLProtocol.reset()
         super.tearDown()
     }
-
-    private var three: SealedFileVector { v.vectors[0] }
-    private var full: SealedFileVector { v.vectors[1] }
-    private var empty: SealedFileVector { v.vectors[2] }
 
     private func client() -> CalimeroClient {
         CalimeroClient(
@@ -36,24 +33,26 @@ final class ExportFileTests: XCTestCase {
         stride(from: 0, to: data.count, by: 32 * 1024).map { Data(data[$0..<min(data.count, $0 + 32 * 1024)]) }
     }
 
-    /// A node holding `vector`: its export answer (changed by `change`) and its segment.
+    /// A node holding `file`: its export answer (changed by `change`) and its
+    /// segments (each replaced by `segment`, when given).
     @discardableResult
     private func node(
-        _ vector: SealedFileVector, change: @escaping @Sendable (inout [String: JSONValue]) -> Void = { _ in },
-        segment: Data? = nil, segmentAnswer: (@Sendable () -> FakeCloudAnswer)? = nil
+        _ file: TestFile, change: @escaping @Sendable (inout [String: JSONValue]) -> Void = { _ in },
+        segment: (@Sendable (Int) -> Data)? = nil, segmentAnswer: (@Sendable () -> FakeCloudAnswer)? = nil
     ) -> FakeCloudNode {
         var answer: [String: JSONValue] = [
-            "app": .string(vector.app), "id": .string(vector.id), "size": .number(Double(vector.size)),
-            "sha256": .string(vector.plaintextSha256), "segments": .array(vector.segments.map { .string($0) }),
-            "ephemeral": .string(vector.ephemeral), "wrapped": .string(vector.wrapped),
+            "app": .string(file.app), "id": .string(file.id), "size": .number(Double(file.size)),
+            "sha256": .string(file.sha256), "segments": .array(file.hashes.map { .string($0) }),
         ]
         change(&answer)
-        let body = segment ?? hexBytes(vector.segment0)
         let fixed = answer
+        let segments = file.segments
         let node = FakeCloudNode { request in
             if request.path.hasSuffix("/export") { return .json(.object(fixed)) }
-            if request.path.contains("/segments/") {
-                return segmentAnswer?() ?? FakeCloudAnswer(status: 200, chunks: Self.frames(body))
+            if let at = request.path.range(of: "/segments/") {
+                if let segmentAnswer { return segmentAnswer() }
+                let k = Int(request.path[at.upperBound...].prefix { $0.isNumber }) ?? 0
+                return FakeCloudAnswer(status: 200, chunks: Self.frames(segment?(k) ?? segments[k]))
             }
             return .error(404, "NOT_FOUND")
         }
@@ -61,21 +60,15 @@ final class ExportFileTests: XCTestCase {
         return node
     }
 
-    private func run(
-        _ vector: SealedFileVector, app: String? = nil, id: String? = nil
-    ) async throws -> (
-        ExportedFile, [Data]
-    ) {
+    private func run(_ file: TestFile, id: String? = nil) async throws -> (ExportedFile, [Data]) {
         let sink = Sink()
-        let done = try await client().exportFile(
-            app ?? vector.app, id ?? vector.id, to: { sink.append($0) },
-            recipientSecret: hexBytes(vector.recipientSecret))
+        let done = try await client().exportFile(file.app, id ?? file.id, to: { sink.append($0) })
         return (done, sink.chunks)
     }
 
-    private func refusal(_ vector: SealedFileVector, id: String? = nil) async -> String {
+    private func refusal(_ file: TestFile, id: String? = nil) async -> String {
         do {
-            _ = try await run(vector, id: id)
+            _ = try await run(file, id: id)
             return "passed"
         } catch let error as ExportError {
             return "\(error.code.rawValue): \(error.message)"
@@ -84,53 +77,51 @@ final class ExportFileTests: XCTestCase {
         }
     }
 
-    func testDecryptsTheRustVectorsToExactlyTheirPlaintext() async throws {
-        for vector in v.vectors {
-            let node = node(vector)
-            let (done, chunks) = try await run(vector)
-            XCTAssertEqual(done, ExportedFile(size: vector.size, sha256: vector.plaintextSha256), vector.name)
-            XCTAssertEqual(chunks.reduce(Data(), +), plaintext(vector.plaintextLen), vector.name)
-            XCTAssertEqual(
-                node.requests.map { "\($0.method) \($0.path)" },
-                [
-                    "POST /apps/\(vector.app)/files/\(vector.id)/export",
-                    "GET /apps/\(vector.app)/files/\(vector.id)/segments/0",
-                ]
-            )
-            XCTAssertEqual(node.requests[0].json, ["recipient": .string(vector.recipientPublic)])
-            MockURLProtocol.reset()
-        }
+    func testWritesAOneSegmentFileAndProvesIt() async throws {
+        let node = node(small)
+        let (done, chunks) = try await run(small)
+        XCTAssertEqual(done, ExportedFile(size: small.size, sha256: small.sha256))
+        XCTAssertEqual(chunks.reduce(Data(), +), small.content)
+        XCTAssertEqual(
+            node.requests.map { "\($0.method) \($0.path)" },
+            [
+                "POST /apps/\(small.app)/files/\(small.id)/export",
+                "GET /apps/\(small.app)/files/\(small.id)/segments/0",
+            ]
+        )
+        XCTAssertTrue(node.requests[0].body.isEmpty, "the export sends no body")
     }
 
-    func testHandsTheSinkChunksOfAtMost64KiBInOrderAndNothingForAnEmptyFile() async throws {
-        node(three)
-        let sizes = try await run(three).1.map(\.count)
-        XCTAssertEqual(sizes, [65536, 65536, 5])
-        MockURLProtocol.reset()
+    func testWritesAFileOfSeveralSegmentsOneSegmentAtATime() async throws {
+        let big = Self.big
+        node(big)
+        let (done, chunks) = try await run(big)
+        XCTAssertEqual(done, ExportedFile(size: big.size, sha256: big.sha256))
+        XCTAssertEqual(chunks.map(\.count), [SealedFile.segmentBytes, 5])
+        XCTAssertEqual(Hex.encode(SHA256.hash(data: chunks.reduce(Data(), +))), big.sha256)
+    }
+
+    func testWritesNothingForAnEmptyFile() async throws {
         node(empty)
-        let none = try await run(empty).1
-        XCTAssertEqual(none, [])
+        let (done, chunks) = try await run(empty)
+        XCTAssertEqual(done, ExportedFile(size: 0, sha256: empty.sha256))
+        XCTAssertEqual(chunks, [])
     }
 
-    func testAFreshExportKeyCannotOpenAWrapMadeForAnother() async throws {
-        node(three)
-        do {
-            _ = try await client().exportFile(three.app, three.id)
-            XCTFail("expected a refusal")
-        } catch let error as ExportError {
-            XCTAssertEqual(error.code, .tampered)
-            XCTAssertTrue(error.message.contains("does not open"))
-        }
+    func testExportFileReturnsTheBytes() async throws {
+        node(small)
+        let bytes = try await client().exportFile(small.app, small.id)
+        XCTAssertEqual(bytes, small.content)
     }
 
-    func testFailsATamperedSegmentBeforeAnyOfItsBytesReachTheSink() async throws {
-        var tampered = hexBytes(three.segment0)
-        tampered[3] ^= 1
-        node(three, segment: tampered)
+    func testRefusesASegmentWithWrongBytesBeforeAnyOfThemReachTheSink() async throws {
+        var tampered = small.segments[0]
+        tampered[tampered.startIndex + 3] ^= 1
+        let wrong = tampered
+        node(small, segment: { _ in wrong })
         let sink = Sink()
         do {
-            _ = try await client().exportFile(
-                three.app, three.id, to: { sink.append($0) }, recipientSecret: hexBytes(three.recipientSecret))
+            _ = try await client().exportFile(small.app, small.id, to: { sink.append($0) })
             XCTFail("expected a refusal")
         } catch let error as ExportError {
             XCTAssertEqual(error.code, .tampered)
@@ -139,62 +130,46 @@ final class ExportFileTests: XCTestCase {
         XCTAssertEqual(sink.chunks, [])
     }
 
-    func testFailsSegmentsThatAreNotTheFile() async throws {
-        let n = node(three, change: { $0["segments"] = [.string(String(repeating: "07", count: 32))] })
-        let refused = await refusal(three)
+    func testRefusesAShortSegmentBeforeTheLast() async throws {
+        let big = Self.big
+        let short = Data(big.segments[0].prefix(10))
+        let rest = big.segments
+        node(big, segment: { $0 == 0 ? short : rest[$0] })
+        let refused = await refusal(big)
+        XCTAssertTrue(refused.hasPrefix("TAMPERED") && refused.contains("not the length"), refused)
+    }
+
+    func testRefusesSegmentsThatAreNotTheFile() async throws {
+        let n = node(small, change: { $0["segments"] = [.string(String(repeating: "07", count: 32))] })
+        let refused = await refusal(small)
         XCTAssertTrue(refused.hasPrefix("NOT_THE_FILE") && refused.contains("are not the file"), refused)
         XCTAssertEqual(n.requests.count, 1)
         MockURLProtocol.reset()
 
-        node(three)
-        let other = await refusal(three, id: full.id)
+        node(empty)
+        let other = await refusal(empty, id: small.id)
         XCTAssertTrue(other.hasPrefix("NOT_THE_FILE"), other)
         MockURLProtocol.reset()
 
         let emptyId = Hex.encode(SealedFile.fileId([]))
         node(
-            three,
+            small,
             change: {
                 $0["segments"] = []; $0["id"] = .string(emptyId)
             })
-        let none = await refusal(three, id: emptyId)
+        let none = await refusal(small, id: emptyId)
         XCTAssertTrue(none.hasPrefix("NOT_THE_FILE"), none)
-        MockURLProtocol.reset()
-
-        let another = Data(repeating: 9, count: 32)
-        let anotherId = Hex.encode(SealedFile.fileId([another]))
-        node(
-            three,
-            change: {
-                $0["segments"] = [.string(Hex.encode(another))]; $0["id"] = .string(anotherId)
-            })
-        let consistent = await refusal(three)
-        XCTAssertTrue(consistent.hasPrefix("NOT_THE_FILE"), consistent)
     }
 
-    func testFailsAWrongFinalSizeWithholdingTheLastChunkAndAWrongHash() async throws {
-        let wrongSize = Double(three.size + 1)
-        node(three, change: { $0["size"] = .number(wrongSize) })
-        let sink = Sink()
-        do {
-            _ = try await client().exportFile(
-                three.app, three.id, to: { sink.append($0) }, recipientSecret: hexBytes(three.recipientSecret))
-            XCTFail("expected a refusal")
-        } catch let error as ExportError {
-            XCTAssertTrue(error.message.contains("not the one that was sealed"))
-        }
-        XCTAssertEqual(sink.chunks.reduce(0) { $0 + $1.count }, 2 * 65536)
+    func testRefusesAWrongTotalSizeOrSha256() async throws {
+        let wrongSize = Double(small.size + 1)
+        node(small, change: { $0["size"] = .number(wrongSize) })
+        let size = await refusal(small)
+        XCTAssertTrue(size.hasPrefix("TAMPERED") && size.contains("size and hash"), size)
         MockURLProtocol.reset()
-        node(three, change: { $0["sha256"] = .string(String(repeating: "00", count: 32)) })
-        let refused = await refusal(three)
-        XCTAssertTrue(refused.contains("not the one that was sealed"), refused)
-    }
-
-    func testFailsAWrapMadeForAnotherApp() async throws {
-        let n = node(three, change: { $0["app"] = "another-app" })
-        let refused = await refusal(three)
-        XCTAssertTrue(refused.hasPrefix("TAMPERED") && refused.contains("does not open"), refused)
-        XCTAssertEqual(n.requests.count, 1)
+        node(small, change: { $0["sha256"] = .string(String(repeating: "00", count: 32)) })
+        let hash = await refusal(small)
+        XCTAssertTrue(hash.hasPrefix("TAMPERED") && hash.contains("size and hash"), hash)
     }
 
     func testTurnsAMalformedAnswerIntoBadAnswer() async throws {
@@ -210,14 +185,10 @@ final class ExportFileTests: XCTestCase {
             { $0["size"] = .number(pow(2, 60)) },
             { $0["sha256"] = .null },
             { $0["sha256"] = "ab" },
-            { $0["ephemeral"] = "ab" },
-            { $0["ephemeral"] = "zz" },
-            { $0["wrapped"] = "abc" },
-            { $0["wrapped"] = nil },
         ]
         for (i, change) in bad.enumerated() {
-            node(three, change: change)
-            let refused = await refusal(three)
+            node(small, change: change)
+            let refused = await refusal(small)
             XCTAssertTrue(refused.hasPrefix("BAD_ANSWER"), "case \(i): \(refused)")
             MockURLProtocol.reset()
         }
@@ -226,7 +197,7 @@ final class ExportFileTests: XCTestCase {
     func testLeavesTheNodesOwnRefusalAsItsTypedError() async throws {
         FakeCloudNode { _ in .error(404, "NOT_FOUND", message: "no such file") }.install()
         do {
-            _ = try await client().exportFile(three.app, three.id)
+            _ = try await client().exportFile(small.app, small.id)
             XCTFail("expected a refusal")
         } catch let error as CalimeroError {
             XCTAssertEqual(error.code, "NOT_FOUND")
@@ -235,30 +206,29 @@ final class ExportFileTests: XCTestCase {
 
     func testRefusesASegmentDeclaredOrStreamedPastAWholeSegment() async throws {
         node(
-            three,
+            small,
             segmentAnswer: {
                 FakeCloudAnswer(
                     status: 200, headers: [("content-length", String(SealedFile.segmentBytes + 1))], chunks: [Data()])
             })
-        let declared = await refusal(three)
+        let declared = await refusal(small)
         XCTAssertTrue(declared.hasPrefix("TOO_LARGE"), declared)
         MockURLProtocol.reset()
 
         let piece = Data(count: 64 * 1024)
         let pieces = Array(repeating: piece, count: SealedFile.segmentBytes / piece.count + 2)
-        node(three, segmentAnswer: { FakeCloudAnswer(status: 200, chunks: pieces) })
-        let streamed = await refusal(three)
+        node(small, segmentAnswer: { FakeCloudAnswer(status: 200, chunks: pieces) })
+        let streamed = await refusal(small)
         XCTAssertTrue(streamed.hasPrefix("TOO_LARGE"), streamed)
     }
 
     func testACancelledExportIsAborted() async throws {
-        node(three)
+        node(small)
         let cloud = client()
-        let secret = hexBytes(three.recipientSecret)
-        let (app, id) = (three.app, three.id)
+        let (app, id) = (small.app, small.id)
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await cloud.exportFile(app, id, to: { _ in }, recipientSecret: secret)
+            return try await cloud.exportFile(app, id, to: { _ in })
         }
         do {
             _ = try await task.value

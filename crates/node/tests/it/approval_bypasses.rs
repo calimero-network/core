@@ -381,8 +381,8 @@ async fn forged_decisions_are_refused_where_they_apply_on_every_node() {
         .sys(|s| s.apps[&app].org.clone());
     let approve = |consent: Value| {
         json!({
-            "op": "setReleaseApproval", "scope": { "kind": "org", "org": mine },
-            "version": "2.0.0", "approved": true, "actor": alice, "consent": consent,
+            "op": "setReleaseApproval", "args": { "scope": { "kind": "org", "org": mine },
+            "version": "2.0.0", "approved": true, "actor": alice, "consent": consent }
         })
     };
     let subject = format!("org:{mine}");
@@ -414,19 +414,19 @@ async fn forged_decisions_are_refused_where_they_apply_on_every_node() {
         (
             "an upgrade without consent",
             json!({
-                "op": "upgradeApp", "app_id": app, "bundle": bundle, "by_operator": false,
-                "actor": alice, "consent": null,
+                "op": "upgradeApp", "args": { "app_id": app, "bundle": bundle, "by_operator": false,
+                "actor": alice, "consent": null }
             }),
         ),
         (
             "a transfer without consent",
-            json!({ "op": "transferApp", "app_id": app, "to": bob, "actor": alice, "consent": null }),
+            json!({ "op": "transferApp", "args": { "app_id": app, "to": bob, "actor": alice, "consent": null } }),
         ),
         (
             "a transfer with bob's passkey",
             json!({
-                "op": "transferApp", "app_id": app, "to": bob, "actor": alice,
-                "consent": consent(&mut bob_pk, &app, "__transfer", &json!({ "to": bob })),
+                "op": "transferApp", "args": { "app_id": app, "to": bob, "actor": alice,
+                "consent": consent(&mut bob_pk, &app, "__transfer", &json!({ "to": bob })) }
             }),
         ),
     ];
@@ -730,30 +730,30 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
     let forged = [
         (
             "a refresh token of the leader's own for alice",
-            json!({ "op": "createRefresh", "hash": refresh_hash(theirs), "record": record }),
+            json!({ "op": "createRefresh", "args": { "hash": refresh_hash(theirs), "record": record } }),
         ),
         (
             "alice's refresh token exchanged for the leader's",
             json!({
-                "op": "useRefresh", "old_hash": refresh_hash(&alices_refresh),
+                "op": "useRefresh", "args": { "old_hash": refresh_hash(&alices_refresh),
                 "new_hash": refresh_hash(also_theirs), "record": record,
-                "now": calimero_node::types::now_secs(),
+                "now": calimero_node::types::now_secs() }
             }),
         ),
         (
             "alice's passkey counter at its maximum",
-            json!({ "op": "setSignCount", "credential_id": alice_pk.credential_id(), "count": u32::MAX }),
+            json!({ "op": "setSignCount", "args": { "credential_id": alice_pk.credential_id(), "count": u32::MAX } }),
         ),
         (
             "alice's API key revoked",
-            json!({ "op": "revokeApiKey", "key_id": key_id, "actor": alice }),
+            json!({ "op": "revokeApiKey", "args": { "key_id": key_id, "actor": alice } }),
         ),
         (
             "an account for the victim's new passkey, on the leader's release",
-            json!({ "op": "createAccount", "account": {
+            json!({ "op": "createAccount", "args": { "account": {
                 "accountId": "made-by-the-leader", "name": "victim", "createdAt": 0,
                 "passkeys": [victims], "approvedReleases": ["2.0.0"],
-            } }),
+            } } }),
         ),
     ];
     for (what, cmd) in &forged {
@@ -911,12 +911,12 @@ async fn forged_bindings_deadlines_and_publisher_runs_are_refused() {
     // the publisher's consent or with one over another version: refused.
     let run = |version: &str, consent: Value| {
         json!({
-            "op": "startUpgradeRun", "org": org, "consent": consent,
+            "op": "startUpgradeRun", "args": { "org": org, "consent": consent,
             "run": {
                 "runId": format!("r-{version}"), "package": "com.test.p", "version": version,
                 "team": null, "cascade": false, "by": alice, "startedAt": 1,
                 "apps": [], "done": [], "failed": {}, "finished": false,
-            },
+            } }
         })
     };
     let published =
@@ -993,7 +993,7 @@ async fn operator_decisions_need_the_operator_signature() {
     assert_eq!(e.code(), Some("BAD_OPERATOR_SIGNATURE"), "{e}");
 
     // Logged directly, without or with a wrong proof: refused at apply.
-    let forged = |proof: Value| json!({ "op": "setOperatorRelease", "version": "2.0.0", "approved": true, "proof": proof });
+    let forged = |proof: Value| json!({ "op": "setOperatorRelease", "args": { "version": "2.0.0", "approved": true, "proof": proof } });
     assert!(append(&c, &forged(Value::Null)).await.is_err());
     let wrong = json!({
         "subject": "cluster", "method": "__approve_release", "args": d["args"],

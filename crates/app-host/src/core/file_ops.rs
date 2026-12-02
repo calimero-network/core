@@ -6,13 +6,13 @@ use super::HostCore;
 use crate::files::{
     FileError, FileInfo, FileRead, FileWrite, NewFile, PublishedFile, ReadError, FILE_CORRUPT,
     FILE_FAILED, FILE_FINISHED, FILE_TOO_LARGE, FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN,
-    FILE_UNAVAILABLE, MAX_COMPUTE_FILE_BYTES, MAX_FILE_BYTES, MAX_NEW_FILES, MAX_OPEN_FILES,
-    MAX_PUBLISHED_BYTES, MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES,
-    RUN_PUBLISHED_TOO_MUCH, RUN_WROTE_TOO_MUCH,
+    FILE_UNAVAILABLE, GRANT_NO_HOLDER, GRANT_TTL, MAX_COMPUTE_FILE_BYTES, MAX_EXPORT_GRANT_SECS,
+    MAX_FILE_BYTES, MAX_NEW_FILES, MAX_OPEN_FILES, MAX_PUBLISHED_BYTES, MAX_PUBLISHED_PER_RUN,
+    MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, NO_SUCH_FILE, RUN_PUBLISHED_TOO_MUCH, RUN_WROTE_TOO_MUCH,
 };
 use crate::fuel::{per_byte, FUEL_HOST_CALL};
 use crate::read_set::ReadSet;
-use crate::types::{HostDenied, InvocationKind};
+use crate::types::{Caller, HostDenied, InvocationKind};
 
 /// A file writer handed to the guest; the WIT `writer` resource maps onto it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -180,7 +180,13 @@ impl HostCore {
         match sink.finish() {
             Ok(file) => {
                 let id = file.id.clone();
-                self.files.created.push(file);
+                // A file is named by its content: one this run made already, or (outside a
+                // compute run, whose outputs are each reported) one the app holds, is that file.
+                let known = self.files.created.iter().any(|f| f.id == id)
+                    || (!compute && self.provider.info(&id).is_some());
+                if !known {
+                    self.files.created.push(file);
+                }
                 Ok(Ok(id))
             }
             Err(FileError::Failed(reason)) => {
@@ -337,6 +343,39 @@ impl HostCore {
         }
         self.may_read_files("runs.uploader", None)?;
         Ok(self.provider.uploader(id))
+    }
+
+    /// A grant for the run's caller to export the sealed file `id` (one the app holds, not one
+    /// this run made) for `ttl_secs`, bound to that caller: `account:<id>` for a person,
+    /// `key:<id>` for an API key. Calls, views, timers, `init` and deliveries; a timer, `init` or
+    /// another app's call has no such caller and gets the soft [`GRANT_NO_HOLDER`]. An action,
+    /// a compute run and a migration are denied.
+    pub fn files_grant_export(
+        &self,
+        id: &str,
+        ttl_secs: u32,
+    ) -> Result<Result<String, String>, HostDenied> {
+        self.burn(per_byte(id.len()));
+        if matches!(
+            self.inv.kind,
+            InvocationKind::Action | InvocationKind::Migrate
+        ) {
+            return Err(self.denied("runs.grant-export"));
+        }
+        if !(1..=MAX_EXPORT_GRANT_SECS).contains(&ttl_secs) {
+            return Ok(Err(GRANT_TTL.to_owned()));
+        }
+        let holder = match &self.inv.caller {
+            Caller::Account(account) => format!("account:{account}"),
+            Caller::ApiKey { key_id, .. } => format!("key:{key_id}"),
+            Caller::Public | Caller::System | Caller::App(_) | Caller::Visitor { .. } => {
+                return Ok(Err(GRANT_NO_HOLDER.to_owned()));
+            }
+        };
+        if self.provider.info(id).is_none() {
+            return Ok(Err(NO_SUCH_FILE.to_owned()));
+        }
+        Ok(self.provider.grant_export(id, &holder, ttl_secs))
     }
 
     /// A sealed file's metadata: one the provider holds or this run finished.

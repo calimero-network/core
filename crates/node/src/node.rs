@@ -867,6 +867,16 @@ pub struct Node {
     pub outbound_audit: Arc<calimero_outbound::OutboundAudit>,
 }
 
+/// How many groups of one system family a node votes in, holds as a learner and leads, and
+/// their applied indexes summed (`Node::family_metrics`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FamilyCounts {
+    pub voter: u64,
+    pub learner: u64,
+    pub leader: u64,
+    pub applied: u64,
+}
+
 /// One read-index round on the system group at a time. A caller may take the
 /// answer of a round that began after it arrived, never of one already under
 /// way (that round could predate a write the caller must see), so callers
@@ -2441,6 +2451,40 @@ impl Node {
             .collect()
     }
 
+    /// What `/metrics` reports of the tenant and session groups this node hosts: per family,
+    /// how many it votes in, holds as a learner and leads, and their applied indexes summed
+    /// (rising with the entries this node applies of that family).
+    pub(crate) fn family_metrics(&self) -> Vec<(&'static str, FamilyCounts)> {
+        let tenants: Vec<Arc<Group<SystemMachine>>> = self
+            .tenants
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        let me = self.config.node_id;
+        let count = |groups: &[Arc<Group<SystemMachine>>]| {
+            let mut c = FamilyCounts::default();
+            for g in groups {
+                let st = g.status();
+                if st.voters.contains(&me) {
+                    c.voter += 1;
+                } else if st.learners.contains(&me) {
+                    c.learner += 1;
+                }
+                if st.is_leader {
+                    c.leader += 1;
+                }
+                c.applied = c.applied.saturating_add(st.applied);
+            }
+            c
+        };
+        vec![
+            ("tenant", count(&tenants)),
+            ("session", count(&self.hosted_sessions())),
+        ]
+    }
+
     /// Test hook: whether this node hosts organization `org`'s tenant group.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -3794,6 +3838,24 @@ impl Node {
         found.ok_or_else(|| ApiError::not_found("no such app"))
     }
 
+    /// App `app_id`'s record as of a read-index round of its organization's tenant group
+    /// ([`Node::org_fresh`]), and whether that round was applied here. The record is read
+    /// again once the round is in, so a change committed before the request (a transfer, a
+    /// grant) is in the record a route judges and answers, not only in the organization
+    /// it reads beside it ([reads](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/reads.mdx)).
+    pub(crate) async fn fresh_app(&self, app_id: &str) -> Result<(AppRecord, bool), ApiError> {
+        let org = self.app(app_id).await?.org;
+        let caught_up = self.org_fresh(&org).await;
+        Ok((self.app(app_id).await?, caught_up))
+    }
+
+    /// [`Node::fresh_app`], or `503` when this node could not apply the round in time.
+    pub(crate) async fn app_caught_up(&self, app_id: &str) -> Result<AppRecord, ApiError> {
+        let (app, caught_up) = self.fresh_app(app_id).await?;
+        require_caught_up(caught_up)?;
+        Ok(app)
+    }
+
     async fn start_app_group_if_replica(&self, group: GroupId) -> bool {
         let app = self.sys(|s| s.apps.values().find(|a| a.group == group).cloned());
         match app {
@@ -4454,6 +4516,7 @@ impl Node {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&org);
                 let _r = self.engine.remove_group(group).await;
+                crate::metrics::forget_family_state("tenant", &org.to_string());
                 info!(
                     group,
                     "stopped hosting a deleted organization's tenant group"
@@ -4664,22 +4727,40 @@ impl Node {
     }
 
     /// Drop `invite_key` from root's routing directory once its tenant no longer holds the
-    /// invite (used up or revoked): the directory names live invites only. Best effort: a
-    /// stale entry admits no one (`accounts::reserved_org`) and routes a redemption to a
-    /// tenant that refuses it.
+    /// invite (used up or revoked) and every member the tenant admitted to `org` has an
+    /// account on root: the directory names live invites only, and root admits a sign-up's
+    /// account by it (`accounts::reserved_org`). A sign-up whose use was spent but whose
+    /// `CreateAccount` has not committed yet keeps it bound, and its own call here unbinds
+    /// it once its account is made; the tenant's state is read before root's, so the last of
+    /// them to commit its account sees every other's. Best effort: a stale entry admits no
+    /// one and routes a redemption to a tenant that refuses it, so a member left without an
+    /// account by a sign-up that never finishes, which keeps every invite of `org` spent
+    /// meanwhile bound, is harmless.
     pub(crate) async fn unbind_if_spent(&self, invite_key: &str, org: &str) {
         let _fresh = self.org_fresh(org).await;
-        let gone = self
-            .hosted_tenant(org)
-            .is_some_and(|g| g.read_local(|m, _| !m.state.invites.contains_key(invite_key)));
-        if gone {
-            let _unbound = self
-                .sys_write(&SystemCmd::UnbindInvite {
-                    invite_key: invite_key.to_owned(),
-                    org: org.to_owned(),
+        let Some(admitted) = self.hosted_tenant(org).and_then(|g| {
+            g.read_local(|m, _| {
+                (!m.state.invites.contains_key(invite_key)).then(|| {
+                    m.state
+                        .orgs
+                        .get(org)
+                        .map(|o| o.members.keys().cloned().collect::<Vec<_>>())
+                        .unwrap_or_default()
                 })
-                .await;
+            })
+        }) else {
+            return;
+        };
+        let _caught_up = self.sys_fresh().await;
+        if !self.sys(|s| admitted.iter().all(|a| s.accounts.contains_key(a))) {
+            return;
         }
+        let _unbound = self
+            .sys_write(&SystemCmd::UnbindInvite {
+                invite_key: invite_key.to_owned(),
+                org: org.to_owned(),
+            })
+            .await;
     }
 
     /// Bring root's mirror of organization `org`'s records to its tenant group
@@ -5369,8 +5450,8 @@ impl Node {
         })
     }
 
-    /// Removes this node's bytes of the sealed files of an app that was deleted. Files are per
-    /// app and never shared; plain blobs are content-addressed and may be another app's.
+    /// Removes this node's bytes of the files of an app that was deleted (its group no longer
+    /// hosted), but a segment another app hosted here lists too: a file is named by its content.
     fn drop_deleted_files(&self, g: &Group<AppMachine>) {
         let segments: Vec<String> = g.read_local(|m, _| {
             (m.state.component.blobs.records.values())
@@ -5378,10 +5459,7 @@ impl Node {
                 .flat_map(|f| f.segments.clone())
                 .collect()
         });
-        self.disk()
-            .delete_segments(segments.iter().map(String::as_str), |hash, e| {
-                warn!(segment = %hash, error = %e, "file bytes not deleted");
-            });
+        self.delete_unheld_segments(segments.iter().map(String::as_str));
     }
 
     /// Whether `hash` is code (a bundle, a package release): any node may fetch it, and it is
@@ -5972,17 +6050,18 @@ impl Node {
     }
 
     /// Run `f`, one WASM run of `kind`, off the async workers ([`off_workers`]),
-    /// add the CPU and memory it took to `meter`'s app and its wall time to
-    /// `calimero_wasm_run_duration_seconds`: on the thread that runs it, on this
-    /// node, whatever becomes of its result.
+    /// add the CPU and memory it took (its `peak` memory, [`crate::usage::Usage::ran`])
+    /// to `meter`'s app and its wall time to `calimero_wasm_run_duration_seconds`: on
+    /// the thread that runs it, on this node, whatever becomes of its result.
     pub(crate) fn metered<R>(
         &self,
         meter: &Meter,
         kind: calimero_app_host::InvocationKind,
         f: impl FnOnce() -> R,
+        peak: impl FnOnce(&R) -> Option<u64>,
     ) -> R {
         let (out, run) = off_workers(|| crate::usage::measure(f));
-        self.usage.ran(meter, run);
+        self.usage.ran(meter, run, peak(&out));
         crate::metrics::wasm_run(kind, run.wall);
         out
     }

@@ -1560,20 +1560,18 @@ class CalimeroClientTest {
         }
 
     @Test
-    fun `exports a sealed file through the sealed channel, segment bytes streamed`() =
+    fun `exports a file through the sealed channel, segment bytes streamed`() =
         runBlocking {
-            val v = SealedFileTest.three
+            val f = SealedFileTest.file(70_000)
             val answer =
                 buildJsonObject {
-                    put("app", v.app)
-                    put("id", v.id)
-                    put("size", v.size)
-                    put("sha256", v.plaintextSha256)
-                    put("segments", JsonArray(v.segments.map(::JsonPrimitive)))
-                    put("ephemeral", Hex.encode(v.ephemeral))
-                    put("wrapped", Hex.encode(v.wrapped))
+                    put("app", f.app)
+                    put("id", f.id)
+                    put("size", f.size)
+                    put("sha256", f.sha256)
+                    put("segments", JsonArray(f.hashes.map(::JsonPrimitive)))
                 }.toString()
-            val pieces = (v.segment0.indices step 60_000).map { v.segment0.copyOfRange(it, minOf(v.segment0.size, it + 60_000)) }
+            val pieces = (f.content.indices step 60_000).map { f.content.copyOfRange(it, minOf(f.content.size, it + 60_000)) }
             val cluster =
                 Cluster({ head, _ ->
                     if (path(head).endsWith("/export")) {
@@ -1583,21 +1581,12 @@ class CalimeroClientTest {
                     }
                 })
             val out = java.io.ByteArrayOutputStream()
-            val done = cluster.client().exportFileTo(v.app, v.id, { out.write(it) }, v.recipientSecret)
-            assertEquals(com.calimero.mero.ExportedFile(v.size, v.plaintextSha256), done)
-            assertArrayEquals(SealedFileTest.plain(v.plaintextLen), out.toByteArray())
+            val done = cluster.client().exportFileTo(f.app, f.id, { out.write(it) })
+            assertEquals(com.calimero.mero.ExportedFile(f.size, f.sha256), done)
+            assertArrayEquals(f.content, out.toByteArray())
             val requests = cluster.nodes[0].requests
-            assertEquals(listOf("/apps/${v.app}/files/${v.id}/export", "/apps/${v.app}/files/${v.id}/segments/0"), requests.map { path(it.first) })
-            assertEquals(
-                64,
-                Json
-                    .parseToJsonElement(requests[0].second)
-                    .jsonObject["recipient"]!!
-                    .jsonPrimitive.content.length,
-            )
-            // A fresh export key cannot open the vector's wrap: the check runs on the client's own key.
-            val refused = runCatching { cluster.client().exportFile(v.app, v.id) }.exceptionOrNull()
-            assertTrue("$refused", refused is com.calimero.mero.ExportError && "does not open" in refused.message.orEmpty())
+            assertEquals(listOf("/apps/${f.app}/files/${f.id}/export", "/apps/${f.app}/files/${f.id}/segments/0"), requests.map { path(it.first) })
+            assertTrue("the export sends no recipient: ${requests[0].second}", "recipient" !in requests[0].second)
         }
 
     @Test

@@ -7,16 +7,22 @@
 //! sums the nodes. A run whose result was thrown away (a leader race's entry
 //! applied as a conflict, a deposed leader's entry, a component's timeout)
 //! adds its CPU and memory but no call: the call is counted once, by the run
-//! whose answer stood.
+//! whose answer stood. An action counts once per attempt, on the leader that ran
+//! it, once the attempt's end entry applied as that attempt's (another leader's
+//! run of the same attempt adds its CPU and memory only).
 //!
 //! - CPU is the run's thread CPU time (`CLOCK_THREAD_CPUTIME_ID` around it, on
 //!   the one thread it runs on; [`THREAD_CPU`]), elsewhere its wall time. An
 //!   outbound request waits on a thread of its own, so its wait is not CPU.
-//! - Memory is byte-seconds: the run's linear memory times its wall time (memory
-//!   is held while a run waits). The node cannot read how far an instance grew
-//!   without the runtime saying (the runtime makes the instance and drops it), so
-//!   the bytes are the linear memory the module declares at instantiation
-//!   ([`declared_memory`]): a floor of the peak.
+//! - Memory is byte-seconds: the run's peak linear memory times its wall time
+//!   (memory is held while a run waits). The peak is the most the engine granted
+//!   the instance (`Usage::peak_memory`, from its resource limiter), the module's
+//!   initial memory and every growth after it, as compute runs bill it. Peak ×
+//!   wall is an upper bound of the byte-seconds held: a run that sits near its
+//!   peak only briefly is overcharged, since integrating the curve would need the
+//!   limiter to timestamp each growth. A run the engine never ran (a fault before
+//!   it started) has no peak and is billed the linear memory its module declares
+//!   ([`declared_memory`]).
 //! - State and blob bytes are gauges, sampled every [`SAMPLE_EVERY`] from the
 //!   replica's own state ([`crate::app::AppMachine::storage_stats`]); every
 //!   replica reports the same app, so a scraper takes one, never the sum.
@@ -24,11 +30,18 @@
 //! Labels are opaque ids only: `app`, its payer `org` ([`payer`]), the
 //! `developer` billed for it ([`developer`]), and `kind`. `org` and
 //! `developer` are functions of `app` (one value each per app at a time), so
-//! they add no series: a node exports at most 12 series per app it hosts (4
-//! call kinds, CPU, memory, 3 compute, outbound, state, blobs), and an app that changes
+//! they add no series: a node exports at most 14 series per app it hosts (5
+//! call kinds, CPU, memory, 4 compute, outbound, state, blobs), and an app that changes
 //! payer or developer starts over under the new values (`Usage::entry`).
 //! An app's series go once it leaves this node (deleted, or its replica moved).
 //! Counters start at zero when the process starts.
+//!
+//! A compute run's usage is what its job nodes signed they used, for every
+//! attempt that left a signed report however the run ended, counted by the one
+//! node that built the entry leaving that attempt behind (the leader of its
+//! term), once that entry is applied there. An attempt left behind with no
+//! signed report (a job node that went silent) has no known usage: it adds to
+//! `calimero_app_compute_unaccounted_attempts_total` instead of to nothing.
 //!
 //! Egress ([`egress`]) adds at most 22 series per app the cluster knows: 20 of
 //! `calimero_app_egress_bytes_total` (`via` api, events, blobs, frontend and
@@ -36,7 +49,7 @@
 //! (sent, received); at most 4 per deployment and per package (their frontend's).
 //! They go once the cluster forgets the app, deployment or package
 //! ([`Usage::retain_egress`]): a node answers an app's clients whether or not it
-//! hosts a replica. With the 12 above, an app this node hosts costs at most 34
+//! hosts a replica. With the 14 above, an app this node hosts costs at most 36
 //! `calimero_app_*` series on it, and an app it only answers clients for at most 22.
 
 pub mod egress;
@@ -66,12 +79,21 @@ pub enum Kind {
     /// A run the node made for the app: an event handler, a timer, an xcall
     /// (counted on the app it called).
     FollowUp,
-    /// A compute run on a job node that ended with its signed report.
+    /// A compute run on a job node whose last attempt left its signed report.
     Compute,
+    /// One attempt at an `#[app::action]`, run by the app's leader outside the log, whose
+    /// end (done, failed, or timed out and retried) applied.
+    Action,
 }
 
 impl Kind {
-    const ALL: [Self; 4] = [Self::Mutation, Self::View, Self::FollowUp, Self::Compute];
+    const ALL: [Self; 5] = [
+        Self::Mutation,
+        Self::View,
+        Self::FollowUp,
+        Self::Compute,
+        Self::Action,
+    ];
 
     const fn label(self) -> &'static str {
         match self {
@@ -79,6 +101,7 @@ impl Kind {
             Self::View => "view",
             Self::FollowUp => "followup",
             Self::Compute => "compute",
+            Self::Action => "action",
         }
     }
 }
@@ -182,13 +205,16 @@ struct AppUsage {
     stored: Option<(u64, u64)>,
     /// What the compute runs this node ended for the app measured.
     compute: ReportUsage,
+    /// Compute attempts this node left behind with no signed report.
+    unaccounted: u64,
 }
 
 /// Every app's usage on this node, in memory.
 #[derive(Default)]
 pub struct Usage {
     apps: Mutex<HashMap<String, AppUsage>>,
-    /// The declared linear memory per bundle hash ([`declared_memory`]).
+    /// The declared linear memory per bundle hash ([`declared_memory`]), for a run
+    /// with no peak.
     memories: Mutex<HashMap<String, u64>>,
     /// Every app's egress on this node, by series key ([`egress`]).
     egress: Mutex<HashMap<String, egress::AppEgress>>,
@@ -226,12 +252,16 @@ impl Usage {
         let _prev = lock(&self.memories).insert(bundle.to_owned(), bytes);
     }
 
-    /// Add a run's CPU and memory.
-    pub fn ran(&self, meter: &Meter, run: Run) {
-        let memory = lock(&self.memories)
-            .get(&meter.bundle)
-            .copied()
-            .unwrap_or(0);
+    /// Add a run's CPU and memory: `peak` (the most linear memory the engine granted
+    /// it) × its wall time, or the bundle's declared memory for a run the engine
+    /// never ran (`None`).
+    pub fn ran(&self, meter: &Meter, run: Run, peak: Option<u64>) {
+        let memory = peak.unwrap_or_else(|| {
+            lock(&self.memories)
+                .get(&meter.bundle)
+                .copied()
+                .unwrap_or(0)
+        });
         let mut apps = lock(&self.apps);
         let usage = Self::entry(&mut apps, &meter.app, &meter.billed);
         usage.cpu = usage.cpu.saturating_add(run.cpu);
@@ -248,8 +278,8 @@ impl Usage {
         *n = n.saturating_add(1);
     }
 
-    /// Add what a compute run this node ended measured; a run that ended with a job's signed
-    /// report also counts as a compute call.
+    /// Add what compute attempts this node left behind signed they used; `reported`: a run's last
+    /// attempt among them, which counts as a compute call.
     pub fn computed(&self, meter: &Meter, usage: &ReportUsage, reported: bool) {
         let mut apps = lock(&self.apps);
         let app = Self::entry(&mut apps, &meter.app, &meter.billed);
@@ -260,6 +290,13 @@ impl Usage {
             let n = &mut app.calls[Kind::Compute as usize];
             *n = n.saturating_add(1);
         }
+    }
+
+    /// Count compute attempts this node left behind with no signed report: their usage is unknown.
+    pub fn unaccounted(&self, meter: &Meter, attempts: u64) {
+        let mut apps = lock(&self.apps);
+        let app = Self::entry(&mut apps, &meter.app, &meter.billed);
+        app.unaccounted = app.unaccounted.saturating_add(attempts);
     }
 
     /// The counter of `app`'s outbound requests, for its run's client.
@@ -309,7 +346,7 @@ impl Usage {
         family(
             "calimero_app_calls_total",
             "counter",
-            "WASM calls this node ran for an app whose answer stood, by kind (mutation, view, followup, compute).",
+            "WASM calls this node ran for an app whose answer stood, by kind (mutation, view, followup, compute, action).",
             rows.iter()
                 .flat_map(|(app, u)| {
                     Kind::ALL.iter().filter_map(move |k| {
@@ -336,7 +373,7 @@ impl Usage {
         family(
             "calimero_app_wasm_memory_byte_seconds_total",
             "counter",
-            "Linear memory bytes times wall seconds of this node's WASM runs for an app (the memory each module declares, a floor of its peak).",
+            "Peak linear memory bytes times wall seconds of this node's WASM runs for an app (an upper bound of the byte-seconds held).",
             rows.iter()
                 .filter(|(_, u)| u.memory > 0)
                 .map(|(app, u)| (labels(app, u), (u.memory as f64 / 1e9).to_string()))
@@ -372,6 +409,15 @@ impl Usage {
             rows.iter()
                 .filter(|(_, u)| u.compute.fuel > 0)
                 .map(|(app, u)| (labels(app, u), u.compute.fuel.to_string()))
+                .collect(),
+        );
+        family(
+            "calimero_app_compute_unaccounted_attempts_total",
+            "counter",
+            "Compute attempts this node ended for an app with no signed report from their job node (silent, lost or stopped unanswered): their usage is unknown and in no compute total.",
+            rows.iter()
+                .filter(|(_, u)| u.unaccounted > 0)
+                .map(|(app, u)| (labels(app, u), u.unaccounted.to_string()))
                 .collect(),
         );
         family(
@@ -492,16 +538,19 @@ mod tests {
                 cpu: Duration::from_millis(250),
                 wall: Duration::from_secs(2),
             },
+            None,
         );
         u.called(&m, Kind::Mutation);
         u.called(&m, Kind::Mutation);
         u.called(&m, Kind::View);
+        u.called(&m, Kind::Action);
         let text = rendered(&u);
         for line in [
             "calimero_app_calls_total{app=\"app1\",org=\"org1\",developer=\"org1\",kind=\"mutation\"} 2",
             "calimero_app_calls_total{app=\"app1\",org=\"org1\",developer=\"org1\",kind=\"view\"} 1",
+            "calimero_app_calls_total{app=\"app1\",org=\"org1\",developer=\"org1\",kind=\"action\"} 1",
             "calimero_app_wasm_cpu_seconds_total{app=\"app1\",org=\"org1\",developer=\"org1\"} 0.25",
-            // 2 pages × 2 s.
+            // No peak (a run the engine never ran): the declared 2 pages × 2 s.
             "calimero_app_wasm_memory_byte_seconds_total{app=\"app1\",org=\"org1\",developer=\"org1\"} 262144",
             "# TYPE calimero_app_state_bytes gauge",
         ] {
@@ -519,6 +568,27 @@ mod tests {
     }
 
     #[test]
+    fn a_runs_memory_is_its_peak_not_its_modules_declared_memory() {
+        let u = Usage::default();
+        u.learn("b", &module(2));
+        let (grown, flat) = (meter("grown", "o"), meter("flat", "o"));
+        let run = Run {
+            cpu: Duration::from_millis(10),
+            wall: Duration::from_secs(1),
+        };
+        // Grew from the declared 2 pages to 40; one that never grew is billed its 2.
+        u.ran(&grown, run, Some(40 * 65_536));
+        u.ran(&flat, run, Some(2 * 65_536));
+        let text = rendered(&u);
+        for line in [
+            "calimero_app_wasm_memory_byte_seconds_total{app=\"grown\",org=\"o\",developer=\"o\"} 2621440",
+            "calimero_app_wasm_memory_byte_seconds_total{app=\"flat\",org=\"o\",developer=\"o\"} 131072",
+        ] {
+            assert!(text.lines().any(|l| l == line), "no `{line}` in\n{text}");
+        }
+    }
+
+    #[test]
     fn compute_runs_render_their_usage_and_count_as_calls_only_with_a_report() {
         let u = Usage::default();
         let m = meter("app1", "org1");
@@ -529,8 +599,14 @@ mod tests {
         };
         u.computed(&m, &usage, true);
         u.computed(&m, &ReportUsage::default(), false);
+        assert!(
+            !rendered(&u).contains("calimero_app_compute_unaccounted_attempts_total{"),
+            "none yet"
+        );
+        u.unaccounted(&m, 2);
         let text = rendered(&u);
         for line in [
+            "calimero_app_compute_unaccounted_attempts_total{app=\"app1\",org=\"org1\",developer=\"org1\"} 2",
             "calimero_app_calls_total{app=\"app1\",org=\"org1\",developer=\"org1\",kind=\"compute\"} 1",
             "calimero_app_compute_cpu_seconds_total{app=\"app1\",org=\"org1\",developer=\"org1\"} 1.5",
             "calimero_app_compute_gib_seconds_total{app=\"app1\",org=\"org1\",developer=\"org1\"} 2",

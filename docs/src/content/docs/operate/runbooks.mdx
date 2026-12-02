@@ -331,7 +331,9 @@ disk`. The disk holds, per holder, `{recovery-dir}/operator/` or
 `{recovery-dir}/org-<id>/`: `app-<app>.<index>.<time>.rbak` per app (its
 state), `code-<hash>.rbak`, the holder's slice of the system state (`system`
 for the operator, the whole state; `holder` for an organization) and the
-segments of the apps' sealed files; the newest 3 of each are kept.
+segments of the apps' files (`seg-<app>.<hash>`, each sealed under a key from
+the app's file key, which only its `app-` file carries); the newest 3 of each
+are kept.
 
 ### After: the operator recovers the cluster
 
@@ -396,8 +398,10 @@ segments of the apps' sealed files; the newest 3 of each are kept.
      --recovery-key-file operator-backup.key            # the app's newest file
    ```
 
-   Sealed files (uploads) come back with it, their data keys wrapped again
-   under the new cluster's key.
+   The app's files (uploads, compute outputs) come back with it: the node
+   opens their segments beside the app's file with the old cluster's file key
+   the app's file carries, checks each against its hash and stores it as it is
+   (`409 RECOVERY_SEGMENTS_MISSING` while one is missing or altered).
 
 5. Check the backup key the restored state names (`meroctl ops backup-key`),
    and give the new nodes a recovery disk of their own (`--recovery-dir`).

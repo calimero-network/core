@@ -1,6 +1,6 @@
 //! Compute runs on job nodes: the test plays the leader of a cluster, signs assignments with
-//! the real node's receipt key, wraps keys with the files crypto and checks the signed reports.
-//! The input is a real sealed file of the `files` fixture; the runs are the `compute` fixture's.
+//! the real node's receipt key, wraps the noise seed with the files crypto and checks the signed
+//! reports. The input is a real file of the `files` fixture; the runs are the `compute` fixture's.
 
 use crate::common;
 
@@ -10,8 +10,7 @@ use std::time::Duration;
 use calimero_client::Client;
 use calimero_node::backup::cluster_identity_key;
 use calimero_node::files::{
-    file_id, noise_seed, run_token, unwrap_key, wrap_for_job, FileOpener, JobWrap, WrapKind,
-    SEGMENT_BYTES,
+    file_id, noise_seed, run_token, wrap_for_job, JobWrap, WrapKind, SEGMENT_BYTES,
 };
 use calimero_node::job_node::{MAX_PIPELINE_RUN_INPUTS, TOKEN_HEADER};
 use calimero_node::job_wire::{
@@ -141,7 +140,7 @@ impl JobClient {
         self.json(Method::POST, "job/runs", None, body).await
     }
 
-    /// Segment `k` of the i-th input's ciphertext.
+    /// Segment `k` of the i-th input.
     async fn put_segment(
         &self,
         a: &Assignment,
@@ -155,7 +154,7 @@ impl JobClient {
             .await
     }
 
-    /// The i-th input's ciphertext, segment by segment in order: the first answer that is not
+    /// The i-th input, segment by segment in order: the first answer that is not
     /// `200`, else the last answer.
     async fn put_input(&self, a: &Assignment, i: usize, token: &str, bytes: &[u8]) -> (u16, Value) {
         let mut last = (200, Value::Null);
@@ -212,10 +211,10 @@ impl JobClient {
         }
     }
 
-    /// The output's ciphertext, segment by segment, and its data key.
-    async fn output(&self, a: &Assignment, token: &str, i: usize) -> (Vec<u8>, [u8; 32]) {
+    /// The output's bytes, segment by segment.
+    async fn output(&self, a: &Assignment, token: &str, i: usize) -> Vec<u8> {
         let base = format!("job/runs/{}/outputs/{i}", run_path(a));
-        let mut ciphertext = Vec::new();
+        let mut bytes = Vec::new();
         for k in 0.. {
             let (status, segment) = self
                 .request(Method::GET, &format!("{base}/{k}"), Some(token), Vec::new())
@@ -225,14 +224,9 @@ impl JobClient {
             }
             assert_eq!(status, 200);
             assert!(segment.len() <= SEGMENT_BYTES);
-            ciphertext.extend(segment);
+            bytes.extend(segment);
         }
-        let (status, key) = self
-            .json(Method::GET, &format!("{base}/key"), Some(token), Vec::new())
-            .await;
-        assert_eq!(status, 200, "{key}");
-        let key = hex::decode(key["key"].as_str().unwrap()).unwrap();
-        (ciphertext, key.try_into().unwrap())
+        bytes
     }
 }
 
@@ -247,15 +241,15 @@ struct Input {
     segments: Vec<String>,
     size: u64,
     sha256: [u8; 32],
-    ciphertext: Vec<u8>,
-    key: [u8; 32],
+    /// What the leader sends: the file's bytes, or bytes a test altered.
+    stored: Vec<u8>,
     plain: Vec<u8>,
 }
 
 impl Input {
-    /// Names the ciphertext by its own segments, as the leader would send it.
+    /// Names the stored bytes by their own segments, as the leader would send it.
     fn rename(&mut self) {
-        let hashes: Vec<[u8; 32]> = (self.ciphertext.chunks(SEGMENT_BYTES))
+        let hashes: Vec<[u8; 32]> = (self.stored.chunks(SEGMENT_BYTES))
             .map(calimero_identity::sha256)
             .collect();
         self.segments = hashes.iter().map(hex::encode).collect();
@@ -397,11 +391,10 @@ impl Rig {
             .read_local(|m, _| m.state.component.blobs.records.get(&raw).cloned())
             .unwrap();
         let seal = record.file.expect("a sealed file");
-        let key = unwrap_key(&self.file_key, &self.app, &seal.wrapped_key.0).unwrap();
         let plain = stream(len, seed);
         assert_eq!(hex::encode(&seal.sha256.0), sha256_hex(&plain));
         Input {
-            ciphertext: seal
+            stored: seal
                 .segments
                 .iter()
                 .flat_map(|hash| node.engine.get_segment(hash).unwrap().unwrap())
@@ -409,13 +402,12 @@ impl Rig {
             segments: seal.segments.clone(),
             sha256: seal.sha256.0.as_slice().try_into().unwrap(),
             size: record.size,
-            key: *key,
             plain,
             id,
         }
     }
 
-    /// The signed assignment of `method` to `job`, its keys wrapped to that node.
+    /// The signed assignment of `method` to `job`, its seed wrapped to that node.
     fn assignment(
         &self,
         job: &JobClient,
@@ -461,18 +453,11 @@ impl Rig {
             budget,
             inputs: inputs
                 .iter()
-                .enumerate()
-                .map(|(i, input)| RunInput {
+                .map(|input| RunInput {
                     id: input.id.clone(),
                     size: input.size,
                     sha256: hex::encode(input.sha256),
                     segments: input.segments.clone(),
-                    wrapped: wrap_for_job(
-                        &job.transport_key,
-                        &wrap(WrapKind::FileKey, i as u32),
-                        &input.key,
-                    )
-                    .unwrap(),
                 })
                 .collect(),
             seed: wrap_for_job(
@@ -505,7 +490,7 @@ impl Rig {
         assert_eq!(status, 200, "{answer}");
         let token = self.token(a);
         for (i, input) in inputs.iter().enumerate() {
-            let (status, answer) = job.put_input(a, i, &token, &input.ciphertext).await;
+            let (status, answer) = job.put_input(a, i, &token, &input.stored).await;
             assert_eq!(status, 200, "{answer}");
         }
         job.finish(a, &token).await
@@ -538,13 +523,6 @@ fn failed(answer: &Value, job: &JobClient, a: &Assignment, reason: FailReason) {
     assert_eq!(report.status, ReportStatus::Failed, "{answer}");
     assert_eq!(report.reason, Some(reason), "{answer}");
     assert!(report.outputs.is_empty() && report.result.is_empty());
-}
-
-fn open(ciphertext: &[u8], key: &[u8; 32], size: u64, sha256: &[u8; 32]) -> Vec<u8> {
-    let mut opener = FileOpener::new(key);
-    let mut plain = opener.push(ciphertext).unwrap();
-    plain.extend(opener.finish_expecting(size, sha256).unwrap());
-    plain
 }
 
 /// The output the `digest` fixture writes: the input XOR the run's seeded random stream.
@@ -603,11 +581,11 @@ async fn a_run_streams_its_input_and_seals_its_output_and_a_second_node_writes_t
     );
     assert!(report_a.usage.fuel > 0 && report_a.usage.gib_micros > 0);
 
-    // The output is sealed on the job node; the leader fetches it with its key and opens it.
+    // The output is held on the job node; the leader fetches it segment by segment.
     let token_a = rig.token(&a);
     let out = &report_a.outputs[0];
-    let (ciphertext, key) = job_a.output(&a, &token_a, 0).await;
-    let hashes: Vec<[u8; 32]> = (ciphertext.chunks(SEGMENT_BYTES))
+    let plain_a = job_a.output(&a, &token_a, 0).await;
+    let hashes: Vec<[u8; 32]> = (plain_a.chunks(SEGMENT_BYTES))
         .map(calimero_identity::sha256)
         .collect();
     assert_eq!(out.id, hex::encode(file_id(&hashes)));
@@ -615,12 +593,8 @@ async fn a_run_streams_its_input_and_seals_its_output_and_a_second_node_writes_t
         out.segments,
         hashes.iter().map(hex::encode).collect::<Vec<_>>()
     );
-    let plain_a = open(
-        &ciphertext,
-        &key,
-        out.size,
-        &hex::decode(&out.sha256).unwrap().try_into().unwrap(),
-    );
+    assert_eq!(out.size, plain_a.len() as u64);
+    assert_eq!(out.sha256, sha256_hex(&plain_a));
     assert_eq!(plain_a.len(), INPUT_LEN);
     assert_eq!(
         plain_a,
@@ -654,21 +628,11 @@ async fn a_run_streams_its_input_and_seals_its_output_and_a_second_node_writes_t
     let b = rig.assignment(&job_b, run, 1, "digest", DIGEST, &[&input]);
     let answer = rig.run(&job_b, &b, &[&input]).await;
     let report_b = report(&answer, &job_b, &b);
-    let (ciphertext_b, key_b) = job_b.output(&b, &rig.token(&b), 0).await;
-    let plain_b = open(
-        &ciphertext_b,
-        &key_b,
-        report_b.outputs[0].size,
-        &hex::decode(&report_b.outputs[0].sha256)
-            .unwrap()
-            .try_into()
-            .unwrap(),
-    );
+    let plain_b = job_b.output(&b, &rig.token(&b), 0).await;
     assert_eq!(plain_a, plain_b);
     assert_eq!(report_a.result, report_b.result);
-    assert_eq!(report_a.outputs[0].sha256, report_b.outputs[0].sha256);
-    // The ciphertexts differ: each node seals under a data key of its own.
-    assert_ne!(ciphertext, ciphertext_b);
+    // The same bytes are the same file: both nodes name it alike.
+    assert_eq!(report_a.outputs[0], report_b.outputs[0]);
 
     // Nothing of the cluster's usage series moved: a compute run is counted nowhere yet.
     assert_eq!(wasm_series(&rig.c).await, metered);
@@ -684,7 +648,7 @@ async fn the_segments_of_an_input_arrive_in_any_order_and_a_wrong_one_is_refused
     assert_eq!(rig.push(&job).await.0, 200);
     assert_eq!(job.post(&a).await.0, 200);
     let token = rig.token(&a);
-    let segment = |k: usize| input.ciphertext.chunks(SEGMENT_BYTES).nth(k).unwrap();
+    let segment = |k: usize| input.stored.chunks(SEGMENT_BYTES).nth(k).unwrap();
 
     // Another segment's bytes, a segment the file has not, a short last segment.
     let (status, e) = job.put_segment(&a, 0, 0, &token, segment(1)).await;
@@ -720,7 +684,7 @@ async fn a_retry_after_a_failed_input_finish_completes_the_input() {
     assert_eq!(rig.push(&job).await.0, 200);
     assert_eq!(job.post(&a).await.0, 200);
     let token = rig.token(&a);
-    let segment = |k: usize| input.ciphertext.chunks(SEGMENT_BYTES).nth(k).unwrap();
+    let segment = |k: usize| input.stored.chunks(SEGMENT_BYTES).nth(k).unwrap();
 
     assert_eq!(job.put_segment(&a, 0, 0, &token, segment(0)).await.0, 200);
     node.running.fail_next_input_finish();
@@ -743,7 +707,7 @@ async fn an_assignment_whose_segment_count_does_not_fit_its_size_is_refused_not_
     assert_eq!(rig.push(&job).await.0, 200);
     assert_eq!(job.post(&a).await.0, 200);
     let token = rig.token(&a);
-    let last = input.ciphertext.chunks(SEGMENT_BYTES).nth(2).unwrap();
+    let last = input.stored.chunks(SEGMENT_BYTES).nth(2).unwrap();
     let (status, e) = job.put_segment(&a, 0, 2, &token, last).await;
     assert_eq!((status, e["error"].as_str()), (400, Some("BAD_SEGMENT")));
 }
@@ -753,8 +717,8 @@ async fn segments_that_match_their_list_but_not_the_declared_file_end_the_run_as
     let rig = Rig::start().await;
     let (_a, job) = rig.job(JOB_A).await;
     let mut tampered = rig.input_len(40 * MIB, 22).await;
-    let middle = tampered.ciphertext.len() / 2;
-    tampered.ciphertext[middle] ^= 1;
+    let middle = tampered.stored.len() / 2;
+    tampered.stored[middle] ^= 1;
     tampered.rename();
     let a = rig.assignment(&job, "tamper3", 1, "digest", DIGEST, &[&tampered]);
     let answer = rig.run(&job, &a, &[&tampered]).await;
@@ -827,8 +791,10 @@ async fn a_run_that_breaks_its_limits_fails_with_the_reason_and_a_signed_report(
     }
 }
 
+/// A run that outlasts its wall clock is reported failed with `timeout`, signed, with what it
+/// used up to the kill (its leader charges that and ends the run `timeout`), and keeps no output.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_run_that_outlasts_its_wall_clock_is_a_lost_attempt_and_no_failure() {
+async fn a_run_that_outlasts_its_wall_clock_signs_what_it_used() {
     let rig = Rig::start().await;
     let (_a, job) = rig.job(JOB_A).await;
     let budget = RunBudget {
@@ -838,7 +804,11 @@ async fn a_run_that_outlasts_its_wall_clock_is_a_lost_attempt_and_no_failure() {
     };
     let a = rig.assignment(&job, "slow", 1, "spin", budget, &[]);
     let answer = rig.run(&job, &a, &[]).await;
-    assert_eq!(answer, json!({ "state": "lost" }));
+    failed(&answer, &job, &a, FailReason::Timeout);
+    let usage = report(&answer, &job, &a).usage;
+    assert!(usage.fuel > 0, "{answer}");
+    assert!(usage.cpu_micros > 0, "{answer}");
+    assert!(usage.gib_micros > 0, "{answer}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -847,8 +817,8 @@ async fn an_altered_input_fails_the_run_as_integrity_and_a_malformed_one_is_refu
     let (_a, job) = rig.job(JOB_A).await;
     let input = rig.input(3).await;
     let mut tampered = rig.input(3).await;
-    let middle = tampered.ciphertext.len() / 2;
-    tampered.ciphertext[middle] ^= 1;
+    let middle = tampered.stored.len() / 2;
+    tampered.stored[middle] ^= 1;
     // What the leader sent is named by its own hash, so it arrives; it is not what the record says.
     tampered.rename();
 
@@ -873,19 +843,19 @@ async fn an_altered_input_fails_the_run_as_integrity_and_a_malformed_one_is_refu
     assert_eq!(status, 200);
     assert_eq!(job.post(&a).await.0, 200);
     let token = rig.token(&a);
-    let short = &input.ciphertext[..input.ciphertext.len() - 1];
+    let short = &input.stored[..input.stored.len() - 1];
     let (status, e) = job.put_input(&a, 0, &token, short).await;
     assert_eq!((status, e["error"].as_str()), (400, Some("BAD_SEGMENT")));
     let (status, e) = job
-        .put_input(&a, 0, &hex::encode([1u8; 32]), &input.ciphertext)
+        .put_input(&a, 0, &hex::encode([1u8; 32]), &input.stored)
         .await;
     assert_eq!((status, e["error"].as_str()), (404, Some("UNKNOWN_RUN")));
-    assert_eq!(job.put_input(&a, 1, &token, &input.ciphertext).await.0, 404);
+    assert_eq!(job.put_input(&a, 1, &token, &input.stored).await.0, 404);
     assert_eq!(job.status(&a, &token).await.1["state"], "awaiting");
-    assert_eq!(job.put_input(&a, 0, &token, &input.ciphertext).await.0, 200);
+    assert_eq!(job.put_input(&a, 0, &token, &input.stored).await.0, 200);
     assert_eq!(job.finish(&a, &token).await["state"], "done");
     // A late copy of an input a started run already has changes nothing.
-    assert_eq!(job.put_input(&a, 0, &token, &input.ciphertext).await.0, 200);
+    assert_eq!(job.put_input(&a, 0, &token, &input.stored).await.0, 200);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -945,7 +915,7 @@ async fn a_job_node_takes_work_only_from_its_cluster_leader_with_its_runs_token_
     // A job node of another cluster refuses what this cluster signed.
     assert_eq!(code(job_c.post(&good).await), (403, "BAD_SIGNATURE".into()));
 
-    // Keys wrapped for another node, or for another attempt, do not open.
+    // A seed wrapped for another node, or for another attempt, does not open.
     let for_a = rig.assignment(
         &job_a,
         "wraps",
@@ -967,10 +937,6 @@ async fn a_job_node_takes_work_only_from_its_cluster_leader_with_its_runs_token_
         (400, "BAD_WRAP".into())
     );
     let (input, second) = (rig.input(5).await, rig.input(8).await);
-    let mut one_key = rig.assignment(&job_a, "swap", 1, "digest", DIGEST, &[&input, &second]);
-    one_key.inputs[1].wrapped = one_key.inputs[0].wrapped.clone();
-    resign(&mut one_key);
-    assert_eq!(code(job_a.post(&one_key).await), (400, "BAD_WRAP".into()));
 
     // An input named twice.
     let mut twice = rig.assignment(&job_a, "twice", 1, "digest", DIGEST, &[&input, &second]);
@@ -1032,7 +998,6 @@ async fn a_job_node_takes_work_only_from_its_cluster_leader_with_its_runs_token_
                     size,
                     sha256: "00".repeat(32),
                     segments: vec![hex::encode(segment)],
-                    wrapped: Vec::new(),
                 }
             })
             .collect();
@@ -1165,6 +1130,92 @@ async fn failed_after_cancel(job: &JobClient, a: &Assignment, token: &str) {
     let (status, ended) = job.cancel(a, token).await;
     assert_eq!(status, 200);
     failed(&ended, job, a, FailReason::Cancelled);
+}
+
+/// A mero-kms disk record as `merod kms disk-key --evidence-out` writes one (a mock KMS's).
+fn disk_record() -> calimero_tee_attestation::KmsEvidence {
+    serde_json::from_value(json!({
+        "kmsHost": "kms.test:443",
+        "release": "1.0.0",
+        "mrtd": "00".repeat(48),
+        "rtmr0": "00".repeat(48),
+        "rtmr1": "00".repeat(48),
+        "rtmr2": "00".repeat(48),
+        "rtmr3": "00".repeat(48),
+        "quoteSha256": "11".repeat(32),
+        "verifiedAt": 1,
+        "mock": true,
+    }))
+    .unwrap()
+}
+
+/// A job node holds a run's files where the host cannot read them, so the leader sends work only
+/// to one that keeps them on a disk the TD encrypts with a key from mero-kms (its quote binds the
+/// record), in memory, or sealed under a key in its memory: one that keeps them in the clear on a
+/// plain disk is refused, counted, and given nothing, and one whose image opens no mero-kms disk
+/// for it seals them and is given work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_leader_sends_no_work_to_a_job_node_whose_files_are_on_a_plain_disk() {
+    let rig = Rig::start().await;
+    rig.leader().require_protected_job_scratch();
+    let record = rig.leader().sys(|s| s.apps[&rig.app].clone());
+
+    // Not under /tmp, which may be tmpfs: this job node's data directory is on a plain disk.
+    let plain_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let plain_path = plain_dir.path().to_owned();
+    let plain = rig
+        .c
+        .start_job_node(JOB_A, |cfg| {
+            cfg.data_dir = plain_path.clone();
+            cfg.seal_scratch = false;
+        })
+        .await;
+    rig.c.register_job_node(JOB_A, &plain.url).await;
+    let e = rig.leader().attest_job(JOB_A, &record).await.unwrap_err();
+    assert!(e.to_string().contains("no mero-kms key encrypts"), "{e:#}");
+    let mut metrics = String::new();
+    calimero_node::metrics::render(&mut metrics);
+    assert!(
+        metrics.lines().any(|l| l
+            .starts_with("calimero_job_nodes_refused_unprotected_scratch_total ")
+            && !l.ends_with(" 0")),
+        "the refusal is counted"
+    );
+
+    let encrypted_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let encrypted_path = encrypted_dir.path().to_owned();
+    let encrypted = rig
+        .c
+        .start_job_node(JOB_B, |cfg| {
+            cfg.data_dir = encrypted_path.clone();
+            cfg.disk = Some(disk_record());
+        })
+        .await;
+    rig.c.register_job_node(JOB_B, &encrypted.url).await;
+    let peer = rig.leader().attest_job(JOB_B, &record).await.unwrap();
+    assert_eq!(
+        peer.doc.scratch.as_deref(),
+        Some(calimero_client::attest::JOB_SCRATCH_DISK)
+    );
+    assert_eq!(
+        peer.doc.kms.as_ref().and_then(|k| k.disk.clone()),
+        Some(disk_record()),
+        "the quote binds the disk's record"
+    );
+
+    // A job node as merod starts it, on a plain disk without the record: it seals its files.
+    let sealed_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let sealed_path = sealed_dir.path().to_owned();
+    let sealed = rig
+        .c
+        .start_job_node(JOB_C, |cfg| cfg.data_dir = sealed_path.clone())
+        .await;
+    rig.c.register_job_node(JOB_C, &sealed.url).await;
+    let peer = rig.leader().attest_job(JOB_C, &record).await.unwrap();
+    assert_eq!(
+        peer.doc.scratch.as_deref(),
+        Some(calimero_client::attest::JOB_SCRATCH_SEALED)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -1385,12 +1436,12 @@ async fn an_input_must_be_the_file_it_is_named_by_and_an_oversized_assignment_is
     assert_eq!(job.post(&a).await.0, 200);
     let token = rig.token(&a);
     // Bytes of the right length that are not the file the assignment names.
-    swapped.ciphertext.truncate(input.ciphertext.len());
-    swapped.ciphertext.resize(input.ciphertext.len(), 0);
-    let (status, e) = job.put_input(&a, 0, &token, &swapped.ciphertext).await;
+    swapped.stored.truncate(input.stored.len());
+    swapped.stored.resize(input.stored.len(), 0);
+    let (status, e) = job.put_input(&a, 0, &token, &swapped.stored).await;
     assert_eq!((status, e["error"].as_str()), (400, Some("BAD_SEGMENT")));
     assert_eq!(job.status(&a, &token).await.1["state"], "awaiting");
-    assert_eq!(job.put_input(&a, 0, &token, &input.ciphertext).await.0, 200);
+    assert_eq!(job.put_input(&a, 0, &token, &input.stored).await.0, 200);
     assert_eq!(job.finish(&a, &token).await["state"], "done");
 
     let big = vec![b' '; calimero_node::job_node::MAX_ASSIGNMENT_BYTES + 1];
@@ -1402,9 +1453,14 @@ async fn an_input_must_be_the_file_it_is_named_by_and_an_oversized_assignment_is
 async fn an_input_that_changes_on_the_job_nodes_disk_loses_the_run_and_never_blames_the_leader() {
     let rig = Rig::start().await;
     let kept: Mutex<Option<JobConfig>> = Mutex::new(None);
+    // Not under /tmp, which may be tmpfs: the job node seals its files on a plain disk.
+    let plain_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let job = rig
         .c
-        .start_job_node(JOB_A, |cfg| *kept.lock().unwrap() = Some(cfg.clone()))
+        .start_job_node(JOB_A, |cfg| {
+            cfg.data_dir = plain_dir.path().to_owned();
+            *kept.lock().unwrap() = Some(cfg.clone());
+        })
         .await;
     rig.c.register_job_node(JOB_A, &job.url).await;
     let client = rig.attest(JOB_A, &job.url).await;
@@ -1420,10 +1476,7 @@ async fn an_input_that_changes_on_the_job_nodes_disk_loses_the_run_and_never_bla
     assert_eq!(rig.push(&client).await.0, 200);
     assert_eq!(client.post(&a).await.0, 200);
     let token = rig.token(&a);
-    assert_eq!(
-        client.put_input(&a, 0, &token, &one.ciphertext).await.0,
-        200
-    );
+    assert_eq!(client.put_input(&a, 0, &token, &one.stored).await.0, 200);
     // The first input is on the disk of the job node, which is not trusted: a byte changes.
     let stored = std::fs::read_dir(&scratch)
         .unwrap()
@@ -1431,13 +1484,15 @@ async fn an_input_that_changes_on_the_job_nodes_disk_loses_the_run_and_never_bla
         .find(|p| p.exists())
         .unwrap();
     let mut bytes = std::fs::read(&stored).unwrap();
+    let plain = &one.plain[..64.min(one.plain.len())];
+    assert!(
+        !bytes.windows(plain.len()).any(|w| w == plain),
+        "the job node's disk holds the input sealed, never as it is"
+    );
     let middle = bytes.len() / 2;
     bytes[middle] ^= 1;
     std::fs::write(&stored, bytes).unwrap();
-    assert_eq!(
-        client.put_input(&a, 1, &token, &two.ciphertext).await.0,
-        200
-    );
+    assert_eq!(client.put_input(&a, 1, &token, &two.stored).await.0, 200);
     let answer = client.finish(&a, &token).await;
     assert_eq!(answer, json!({ "state": "lost" }));
     // Putting a file back mid-run cannot be timed from here: the reader's unit test covers
@@ -1469,9 +1524,7 @@ async fn an_input_for_a_run_whose_directory_is_gone_is_a_conflict_not_a_server_e
     for entry in std::fs::read_dir(&scratch).unwrap() {
         std::fs::remove_dir_all(entry.unwrap().path()).unwrap();
     }
-    let (status, e) = client
-        .put_input(&a, 0, &rig.token(&a), &input.ciphertext)
-        .await;
+    let (status, e) = client.put_input(&a, 0, &rig.token(&a), &input.stored).await;
     assert_eq!((status, e["error"].as_str()), (409, Some("NOT_AWAITING")));
 }
 
@@ -1484,11 +1537,9 @@ async fn an_input_that_is_not_its_record_declares_ends_the_run_at_once_as_integr
         rig.input(14).await,
         rig.input(15).await,
     );
-    // The ciphertext is the file named and opens under its key, but the declared plaintext
-    // hash is another file's.
+    // The bytes are the file named, but the declared hash is another file's.
     let mut liar = Input {
-        ciphertext: good.ciphertext.clone(),
-        key: good.key,
+        stored: good.stored.clone(),
         plain: good.plain.clone(),
         id: good.id.clone(),
         segments: good.segments.clone(),
@@ -1499,13 +1550,13 @@ async fn an_input_that_is_not_its_record_declares_ends_the_run_at_once_as_integr
     assert_eq!(rig.push(&job).await.0, 200);
     assert_eq!(job.post(&a).await.0, 200);
     let token = rig.token(&a);
-    let (status, answer) = job.put_input(&a, 0, &token, &liar.ciphertext).await;
+    let (status, answer) = job.put_input(&a, 0, &token, &liar.stored).await;
     assert_eq!(status, 200, "{answer}");
     // The run ended on that input alone, without waiting for the rest, and says so, signed.
     assert_eq!(answer["state"], "done", "{answer}");
     failed(&answer, &job, &a, FailReason::Integrity);
     assert_eq!(job.load().await["running"], 0);
-    let (status, e) = job.put_input(&a, 1, &token, &third.ciphertext).await;
+    let (status, e) = job.put_input(&a, 1, &token, &third.stored).await;
     assert_eq!((status, e["error"].as_str()), (409, Some("NOT_AWAITING")));
 }
 

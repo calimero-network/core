@@ -5,54 +5,6 @@ import XCTest
 
 @testable import MeroKit
 
-/// The vectors core's Rust reference (crates/sealed: `SegmentWriter`,
-/// `file_id`, `wrap_export`) produced, as mero-js checks them
-/// (`sealed/file.test.ts`, `sealed/file-multi-segment.test.ts`); copied from
-/// mero-js `src/sealed/fixtures/` as JSON.
-struct SealedFileVector: Decodable {
-    let app: String
-    let dataKey: String
-    let ephemeral: String
-    let id: String
-    let name: String
-    let plaintextLen: Int
-    let plaintextSha256: String
-    let recipientPublic: String
-    let recipientSecret: String
-    let segment0: String
-    let segments: [String]
-    let size: Int
-    let wrapped: String
-}
-
-struct SealedFileVectors: Decodable {
-    struct FileIdVector: Decodable {
-        let id: String
-        let segments: [String]
-    }
-
-    let chunkBytes: Int
-    let segmentBytes: Int
-    let fileIds: [FileIdVector]
-    let vectors: [SealedFileVector]
-
-    static func load() throws -> SealedFileVectors {
-        try JSONDecoder().decode(SealedFileVectors.self, from: try fixture("sealed-file/sealed-file-vectors.json"))
-    }
-}
-
-struct MultiSegmentVector: Decodable {
-    let name: String
-    let len: Int
-    let more: Bool
-    let key: String
-    let id: String
-    let sha256: String
-    let size: Int
-    let segments: [String]
-    let lastLen: Int
-}
-
 func fixture(_ name: String) throws -> Data {
     guard let root = Bundle.module.resourceURL else { throw CocoaError(.fileNoSuchFile) }
     return try Data(contentsOf: root.appendingPathComponent("Fixtures/\(name)"))
@@ -63,7 +15,7 @@ func hexBytes(_ value: String) -> Data {
     try! Hex.decodeUnsized(value, label: "vector")
 }
 
-/// `byte i = i % 251`, the plaintext rule of every vector.
+/// `byte i = i % 251`, the content of every test file.
 func plaintext(_ length: Int) -> Data {
     let cycle = Data((0..<251).map { UInt8($0) })
     var out = Data(capacity: length + 251)
@@ -71,20 +23,38 @@ func plaintext(_ length: Int) -> Data {
     return out.prefix(length)
 }
 
+/// A file as a node holds it: its content cut into 16 MiB segments, and its id.
+struct TestFile {
+    let app: String
+    let content: Data
+    let segments: [Data]
+    let hashes: [String]
+    let id: String
+    let sha256: String
+
+    init(_ length: Int, app: String = "app-1") {
+        self.app = app
+        let bytes = plaintext(length)
+        let parts =
+            length == 0
+            ? [Data()]
+            : stride(from: 0, to: length, by: SealedFile.segmentBytes).map {
+                Data(bytes[$0..<min(length, $0 + SealedFile.segmentBytes)])
+            }
+        content = bytes
+        segments = parts
+        let raw = parts.map { Data(SHA256.hash(data: $0)) }
+        hashes = raw.map { Hex.encode($0) }
+        id = Hex.encode(SealedFile.fileId(raw))
+        sha256 = Hex.encode(SHA256.hash(data: content))
+    }
+
+    var size: Int { content.count }
+}
+
+/// The file id and ``SegmentReader`` against core's `crates/sealed/src/file.rs`.
+/// Port of mero-js `sealed/file.test.ts`.
 final class SealedFileTests: XCTestCase {
-    private var v: SealedFileVectors!
-
-    override func setUpWithError() throws {
-        v = try SealedFileVectors.load()
-    }
-
-    private var three: SealedFileVector { v.vectors[0] }
-    private var full: SealedFileVector { v.vectors[1] }
-
-    private func reader(_ vector: SealedFileVector, _ list: [Data]? = nil, segment: Data) -> SegmentReader {
-        SegmentReader(dataKey: hexBytes(vector.dataKey), segments: list ?? [Data(SHA256.hash(data: segment))])
-    }
-
     private func code(_ body: () throws -> Void) -> String {
         do {
             try body()
@@ -96,185 +66,87 @@ final class SealedFileTests: XCTestCase {
         }
     }
 
-    // MARK: - Constants and ids
+    private func filled(_ count: Int, _ byte: UInt8) -> Data { Data(repeating: byte, count: count) }
 
-    func testSegmentSizeAndChunkSizeMatchTheRustReference() {
-        XCTAssertEqual(SealedFile.segmentBytes, v.segmentBytes)
-        XCTAssertEqual(SealedFile.chunkBytes, v.chunkBytes)
+    private func sha(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
+
+    func testTheIdMatchesTheRustKnownAnswer() {
+        // core's crates/sealed/src/file.rs `the_id_matches_its_known_answer`:
+        // SHA-256(domain || u32 BE count || hashes) over [[1; 32], [2; 32]].
+        XCTAssertEqual(
+            Hex.encode(SealedFile.fileId([filled(32, 1), filled(32, 2)])),
+            "8605aa3dd12dc35441095cde7cb283a339f1899894de0b0698454e0d3bdb4920")
     }
 
-    func testDerivesFileIdsOverOneToThreeSegmentsOrderIncluded() {
-        for entry in v.fileIds {
-            XCTAssertEqual(Hex.encode(SealedFile.fileId(entry.segments.map(hexBytes))), entry.id)
-        }
-        for vector in v.vectors {
-            XCTAssertEqual(Hex.encode(SealedFile.fileId(vector.segments.map(hexBytes))), vector.id, vector.name)
-        }
+    func testTheIdChangesWithAnyChangeOfTheList() {
+        let (a, b, c) = (filled(32, 1), filled(32, 2), filled(32, 3))
+        let id = SealedFile.fileId([a, b, c])
+        XCTAssertNotEqual(id, SealedFile.fileId([a, b]))
+        XCTAssertNotEqual(id, SealedFile.fileId([b, a, c]))
+        XCTAssertNotEqual(id, SealedFile.fileId([a, b, c, c]))
     }
 
-    // MARK: - unwrapExport
-
-    private func open(_ vector: SealedFileVector, app: String? = nil, file: String? = nil) throws -> Data {
-        try SealedFile.unwrapExport(
-            recipient: try NoiseDH.keyPair(hexBytes(vector.recipientSecret)), ephemeral: hexBytes(vector.ephemeral),
-            appId: app ?? vector.app, fileId: file ?? vector.id, wrapped: hexBytes(vector.wrapped))
+    func testASegmentIs16MiB() {
+        XCTAssertEqual(SealedFile.segmentBytes, 16 * 1024 * 1024)
     }
 
-    func testOpensTheRustWrapToTheDataKey() throws {
-        for vector in v.vectors {
-            XCTAssertEqual(Hex.encode(try open(vector)), vector.dataKey, vector.name)
-            let recipient = try NoiseDH.keyPair(hexBytes(vector.recipientSecret))
-            XCTAssertEqual(Hex.encode(recipient.publicKey.rawRepresentation), vector.recipientPublic)
-        }
+    func testPassesSegmentsThatCheckOutAndProvesTheWhole() throws {
+        let one = filled(SealedFile.segmentBytes, 7)
+        let two = filled(5, 8)
+        var reader = SegmentReader(segments: [sha(one), sha(two)])
+        let first = try reader.push(one)
+        let second = try reader.push(two)
+        XCTAssertEqual(first, one)
+        XCTAssertEqual(second, two)
+        try reader.finish(expectingSize: SealedFile.segmentBytes + 5, sha256: Hex.encode(sha(one + two)))
     }
 
-    func testDoesNotOpenForAnotherAppFileIdKeyOrSplit() throws {
-        XCTAssertTrue(code { _ = try open(three, app: "other") }.contains("does not open"))
-        XCTAssertTrue(code { _ = try open(three, file: full.id) }.contains("does not open"))
-        XCTAssertTrue(
-            code { _ = try open(three, app: "\(three.app)\0\(three.id)", file: "") }.contains("does not open"))
-        XCTAssertThrowsError(
-            try SealedFile.unwrapExport(
-                recipient: try NoiseDH.keyPair(), ephemeral: hexBytes(three.ephemeral), appId: three.app,
-                fileId: three.id, wrapped: hexBytes(three.wrapped)))
+    func testTakesTheOneEmptySegmentOfAnEmptyFile() throws {
+        var reader = SegmentReader(segments: [sha(Data())])
+        let only = try reader.push(Data())
+        XCTAssertEqual(only, Data())
+        try reader.finish(expectingSize: 0, sha256: Hex.encode(sha(Data())))
     }
 
-    func testRefusesATruncatedTamperedOrLowOrderWrap() throws {
-        let k = try NoiseDH.keyPair(hexBytes(three.recipientSecret))
-        let wrapped = hexBytes(three.wrapped)
-        let unwrap = { (ephemeral: Data, wrapped: Data) in
-            try SealedFile.unwrapExport(
-                recipient: k, ephemeral: ephemeral, appId: self.three.app, fileId: self.three.id, wrapped: wrapped)
-        }
-        XCTAssertTrue(code { _ = try unwrap(hexBytes(three.ephemeral), wrapped.prefix(5)) }.contains("truncated"))
-        var flipped = wrapped
-        flipped[flipped.count - 1] ^= 1
-        XCTAssertTrue(code { _ = try unwrap(hexBytes(three.ephemeral), flipped) }.contains("does not open"))
-        XCTAssertThrowsError(try unwrap(Data(count: 32), wrapped))
+    func testRefusesASegmentWhoseBytesAreNotItsHash() {
+        var reader = SegmentReader(segments: [sha(filled(5, 1))])
+        let refused = code { _ = try reader.push(filled(5, 2)) }
+        XCTAssertTrue(refused.hasPrefix("TAMPERED") && refused.contains("is not the one the file lists"), refused)
     }
 
-    // MARK: - SegmentReader
-
-    func testOpensEachRustVectorToItsPlaintextSizeAndHash() throws {
-        for vector in v.vectors {
-            let segment = hexBytes(vector.segment0)
-            var r = reader(vector, segment: segment)
-            var out = Data()
-            for chunk in try r.push(segment) { out += chunk }
-            out += try r.finish(expectingSize: vector.size, sha256: vector.plaintextSha256)
-            XCTAssertEqual(out, plaintext(vector.plaintextLen), vector.name)
-        }
+    func testRefusesAShortSegmentBeforeTheLastEvenOneThatMatchesItsHash() {
+        let short = filled(10, 1)
+        var reader = SegmentReader(segments: [sha(short), sha(short)])
+        let refused = code { _ = try reader.push(short) }
+        XCTAssertTrue(refused.contains("not the length"), refused)
     }
 
-    func testHoldsTheLastChunkBackEvenWhenItIsFull() throws {
-        let segment = hexBytes(full.segment0)
-        var r = reader(full, segment: segment)
-        XCTAssertEqual(try r.push(segment), [])
+    func testRefusesAnEmptyLastSegmentAfterOthers() throws {
+        let full = filled(SealedFile.segmentBytes, 1)
+        var reader = SegmentReader(segments: [sha(full), sha(Data())])
+        _ = try reader.push(full)
+        let refused = code { _ = try reader.push(Data()) }
+        XCTAssertTrue(refused.contains("not the length"), refused)
     }
 
-    func testRefusesASegmentThatIsNotTheOneListedBeforeOpeningAnyOfIt() {
-        let segment = hexBytes(three.segment0)
-        var r = reader(three, segment: segment)
-        var tampered = segment
-        tampered[tampered.count - 1] ^= 1
-        XCTAssertTrue(code { _ = try r.push(tampered) }.contains("is not the one the file lists"))
-    }
+    func testRefusesASegmentPastTheListAMissingOneAndAWrongSizeOrHash() throws {
+        let data = filled(5, 1)
+        var reader = SegmentReader(segments: [sha(data)])
+        _ = try reader.push(data)
+        let past = code { _ = try reader.push(data) }
+        XCTAssertTrue(past.contains("has no segment 1"), past)
+        var wrongSize = SegmentReader(segments: [sha(data)])
+        _ = try wrongSize.push(data)
+        let size = code { try wrongSize.finish(expectingSize: 6, sha256: Hex.encode(sha(data))) }
+        XCTAssertTrue(size.contains("size and hash"), size)
 
-    func testRefusesAShortNonLastSegmentAndASegmentPastTheList() throws {
-        let segment = hexBytes(three.segment0)
-        let hash = Data(SHA256.hash(data: segment))
-        var two = reader(three, [hash, hash], segment: segment)
-        XCTAssertTrue(code { _ = try two.push(segment) }.contains("not a whole segment"))
-        var single = reader(three, [hash], segment: segment)
-        _ = try single.push(segment)
-        XCTAssertTrue(code { _ = try single.push(segment) }.contains("no segment 1"))
-    }
+        var twice = SegmentReader(segments: [sha(data), sha(data)])
+        let missing = code { try twice.finish(expectingSize: 0, sha256: String(repeating: "00", count: 32)) }
+        XCTAssertTrue(missing.contains("missing segments"), missing)
 
-    func testRefusesAMissingSegment() {
-        var r = reader(three, [Data(count: 32), Data(count: 32)], segment: Data())
-        XCTAssertTrue(code { _ = try r.finish(expectingSize: 0, sha256: "") }.contains("missing segments"))
-    }
-
-    func testRefusesAWrongSizeOrPlaintextHash() throws {
-        let segment = hexBytes(three.segment0)
-        func attempt(_ size: Int, _ sha: String) throws {
-            var r = reader(three, segment: segment)
-            _ = try r.push(segment)
-            _ = try r.finish(expectingSize: size, sha256: sha)
-        }
-        try attempt(three.size, three.plaintextSha256)
-        XCTAssertTrue(
-            code { try attempt(three.size + 1, three.plaintextSha256) }.contains("not the one that was sealed"))
-        XCTAssertTrue(
-            code { try attempt(three.size, String(repeating: "00", count: 32)) }.contains("not the one that was sealed")
-        )
-    }
-
-    func testRefusesAFileCutAfterAChunkADroppedChunkOrShorterThanATag() throws {
-        let sealed = 65536 + 16
-        let segment = hexBytes(three.segment0)
-        for keep in [2 * sealed, sealed] {
-            let cut = segment.prefix(keep)
-            var r = reader(three, segment: cut)
-            _ = try r.push(cut)
-            XCTAssertTrue(code { _ = try r.finish(expectingSize: 0, sha256: "") }.contains("does not open"))
-        }
-        let dropped = segment.prefix(sealed) + segment.dropFirst(2 * sealed)
-        var r = reader(three, segment: dropped)
-        _ = try r.push(dropped)
-        XCTAssertTrue(code { _ = try r.finish(expectingSize: 0, sha256: "") }.contains("does not open"))
-        var empty = reader(three, segment: Data())
-        _ = try empty.push(Data())
-        XCTAssertTrue(code { _ = try empty.finish(expectingSize: 0, sha256: "") }.contains("truncated"))
-    }
-
-    // MARK: - Multi-segment files
-
-    /// The sealed stream the Rust writer makes: whole chunks, and `more` seals a full final chunk as not last.
-    private func seal(_ key: Data, _ len: Int, more: Bool) throws -> Data {
-        let plain = plaintext(len)
-        let chunk = SealedFile.chunkBytes
-        let count = max(1, (len + chunk - 1) / chunk + (more && len % chunk == 0 ? 1 : 0))
-        var out = Data()
-        out.reserveCapacity(len + count * 16)
-        for i in 0..<count {
-            let nonce = try AES.GCM.Nonce(data: Data(count: 4) + BigEndian.u64(UInt64(i)))
-            let piece = plain[min(len, i * chunk)..<min(len, (i + 1) * chunk)]
-            let aad = Data("calimero.file.v1".utf8) + Data([i == count - 1 ? 1 : 0])
-            let box = try AES.GCM.seal(piece, using: SymmetricKey(data: key), nonce: nonce, authenticating: aad)
-            out += box.ciphertext + box.tag
-        }
-        return out
-    }
-
-    func testMultiSegmentFilesMatchTheRustReference() throws {
-        let vectors = try JSONDecoder().decode(
-            [MultiSegmentVector].self, from: try fixture("sealed-file/sealed-file-multi-segment-vectors.json"))
-        XCTAssertEqual(vectors.count, 4)
-        for vector in vectors {
-            let key = hexBytes(vector.key)
-            let all = try seal(key, vector.len, more: vector.more)
-            let segments = stride(from: 0, to: all.count, by: SealedFile.segmentBytes).map {
-                all[$0..<min(all.count, $0 + SealedFile.segmentBytes)]
-            }
-            XCTAssertEqual(segments.map { Hex.encode(SHA256.hash(data: $0)) }, vector.segments, vector.name)
-            XCTAssertEqual(segments.last?.count, vector.lastLen, vector.name)
-            XCTAssertEqual(Hex.encode(SealedFile.fileId(vector.segments.map(hexBytes))), vector.id, vector.name)
-
-            var r = SegmentReader(dataKey: key, segments: vector.segments.map(hexBytes))
-            var hasher = SHA256()
-            var length = 0
-            for segment in segments {
-                for chunk in try r.push(Data(segment)) {
-                    hasher.update(data: chunk)
-                    length += chunk.count
-                }
-            }
-            let last = try r.finish(expectingSize: vector.size, sha256: vector.sha256)
-            hasher.update(data: last)
-            length += last.count
-            XCTAssertEqual(length, vector.len, vector.name)
-            XCTAssertEqual(Hex.encode(hasher.finalize()), Hex.encode(SHA256.hash(data: plaintext(vector.len))))
-        }
+        var wrongHash = SegmentReader(segments: [sha(data)])
+        _ = try wrongHash.push(data)
+        let hash = code { try wrongHash.finish(expectingSize: 5, sha256: String(repeating: "00", count: 32)) }
+        XCTAssertTrue(hash.contains("size and hash"), hash)
     }
 }

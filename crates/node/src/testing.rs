@@ -6,8 +6,8 @@ use std::time::Duration;
 /// The tag of the state rows that hold a blob record.
 pub const BLOB_ROWS: u8 = crate::app::rows::CBLOB;
 
-/// The tag of the state rows that hold a run key.
-pub const RUN_KEY_ROWS: u8 = crate::app::rows::CRUNKEY;
+/// The tag of the state rows that hold a run scope.
+pub const RUN_SCOPE_ROWS: u8 = crate::app::rows::CRUNSCOPE;
 
 /// Nodes whose `/attestation` answers late, by public URL.
 static SLOW_ATTESTATION: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
@@ -401,6 +401,47 @@ pub(crate) fn raft_held(public_url: &str, group: u64) -> bool {
     HELD_RAFT
         .lock()
         .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
+}
+
+/// Sign-ups held between their organization invite's redemption and their account, by the
+/// node's public URL and the account name, each with whether one waits there now.
+static HELD_SIGN_UPS: Mutex<Vec<(String, String, bool)>> = Mutex::new(Vec::new());
+
+/// Make a sign-up as `name` on the node at `public_url` wait, once its organization invite is
+/// redeemed and before it asks root for its account (`CreateAccount`), until `hold` is
+/// `false`, as a sign-up does whose node is slow between the two writes.
+/// [`sign_up_waiting`] says whether one waits meanwhile.
+pub fn hold_sign_up(public_url: &str, name: &str, hold: bool) {
+    if let Ok(mut h) = HELD_SIGN_UPS.lock() {
+        h.retain(|(u, n, _)| !(u == public_url && n == name));
+        if hold {
+            h.push((public_url.to_owned(), name.to_owned(), false));
+        }
+    }
+}
+
+/// Whether a sign-up as `name` waits now where [`hold_sign_up`] holds it.
+#[must_use]
+pub fn sign_up_waiting(public_url: &str, name: &str) -> bool {
+    HELD_SIGN_UPS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|(u, n, w)| u == public_url && n == name && *w))
+}
+
+/// Where a sign-up as `name` has redeemed its organization invite: waits while
+/// [`hold_sign_up`] holds it, returns at once otherwise.
+pub(crate) async fn sign_up_redeemed(public_url: &str, name: &str) {
+    let held = || {
+        let mut h = HELD_SIGN_UPS.lock().ok()?;
+        let e = h
+            .iter_mut()
+            .find(|(u, n, _)| u == public_url && n == name)?;
+        e.2 = true;
+        Some(())
+    };
+    while held().is_some() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 #[cfg(test)]

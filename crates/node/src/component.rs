@@ -21,7 +21,9 @@
 //! app sees ([Storage](https://calimero-network.github.io/core/protocol/execution/#storage)).
 //!
 //! Usage: every logged `init`, call and tick carries what its run cost
-//! ([`RunUsage`]), measured by the leader. A replica adds the entry's figures to the
+//! ([`RunUsage`]), measured by the leader, and so does each action attempt's end
+//! (`componentActionEnd`) and the entry that records a call or tick that timed out
+//! (`componentUnloggedRun`). A replica adds the entry's figures to the
 //! app's usage book ([`ComponentHead::usage`], a [`UsageBook`], per UTC day of the entry's timestamp)
 //! as it applies the entry and never measures anything itself, so every replica holds
 //! the same totals, wall-clock time included.
@@ -30,7 +32,7 @@ pub mod action;
 pub mod blobs;
 mod pipelines;
 mod proofs;
-pub mod run_keys;
+pub mod run_scope;
 mod runs;
 pub mod search;
 mod step_cache;
@@ -130,6 +132,11 @@ pub struct Outcome {
     /// ([Outbox](https://calimero-network.github.io/core/protocol/xcall/#outbox)).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_queue: bool,
+    /// The most linear memory the engine granted the run, in bytes, for this node's memory
+    /// meter ([`crate::usage`]); `None` for a run the engine never ran (a fault before it
+    /// started). Never in the entry: only the node that ran it bills it.
+    #[serde(skip)]
+    pub peak_memory: Option<u64>,
 }
 
 /// One outbound request of a logged run and its response, as the entry records it:
@@ -181,7 +188,7 @@ impl From<host::HttpExchange> for HttpRecord {
     }
 }
 
-/// What a run finished of a file, as the log carries it (ciphertext lives outside the log, by
+/// What a run finished of a file, as the log carries it (its bytes live outside the log, by
 /// `id`); applying it records the file as a blob of the app.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -190,13 +197,11 @@ pub struct FileMark {
     pub id: String,
     /// Plaintext bytes.
     pub size: u64,
-    /// SHA-256 of the plaintext.
+    /// SHA-256 of the content.
     pub sha256: Bytes,
-    /// The data key, wrapped under the app's file key.
-    pub wrapped_key: Bytes,
-    /// Hex SHA-256 of each segment of the ciphertext, in order; at least one.
+    /// Hex SHA-256 of each segment, in order; at least one.
     pub segments: Vec<String>,
-    /// The run key the data key is wrapped under instead of the app's file key.
+    /// The pipeline run the file goes with; only a path that judged it may take it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
 }
@@ -228,7 +233,6 @@ impl FileMark {
             id: hex::encode(Self::fixture_id(n)),
             size,
             sha256: Bytes(vec![n + 1; 32]),
-            wrapped_key: Bytes(vec![2; 60]),
             segments: vec![hex::encode([n; 32])],
             scope: None,
         }
@@ -252,7 +256,10 @@ pub struct PublishedMark {
 /// `wall_ms` and `writes` are the run's whatever its status (`writes` is the host
 /// core's count of `put`s and `delete`s); `bytes_written` (keys and values of the
 /// diff) and `events` are what the entry commits, so nothing unless it is `Ok`.
-/// A run that timed out is not logged, so it is not counted (charging it is [#4736](https://github.com/calimero-network/core/issues/4736)).
+/// A call or tick that timed out is not logged as a call; from
+/// [`Feature::MeteredRuns`](crate::system::cluster_version::Feature::MeteredRuns) its leader
+/// logs what it used after it (`ComponentCmd::UnloggedRun`), as an action attempt's end
+/// carries its own (`ComponentCmd::ActionEnd::usage`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunUsage {
@@ -268,7 +275,8 @@ pub struct RunUsage {
 }
 
 /// One UTC day of an app's usage: the sum of the [`RunUsage`] of the entries
-/// stamped that day, and how many runs (`init`, calls, ticks) they were.
+/// stamped that day, and how many runs (`init`, calls, ticks, action attempts, and calls and
+/// ticks that timed out) they were.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DayUsage {
@@ -397,6 +405,9 @@ impl Outcome {
                 .sum(),
             events: u32::try_from(outcome.events.len()).unwrap_or(u32::MAX),
         };
+        // 0: the engine never instantiated the module (not prepared, or its initial memory
+        // refused), which bills the declared memory as a run it never started.
+        outcome.peak_memory = (measured.peak_memory > 0).then_some(measured.peak_memory);
         outcome
     }
 
@@ -411,6 +422,7 @@ impl Outcome {
                 events: 0,
                 ..self.usage
             },
+            peak_memory: self.peak_memory,
             ..Self::trap(host::TrapKind::HostDenied, detail)
         }
     }
@@ -496,7 +508,15 @@ impl Outcome {
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             keep_queue: false,
+            peak_memory: None,
         }
+    }
+
+    /// Whether the run hit its wall-clock deadline: the app's own doing, so what it used is
+    /// charged (`ComponentCmd::UnloggedRun`), unlike a run the node could not serve.
+    #[must_use]
+    pub fn timed_out(&self) -> bool {
+        self.status == Status::Trap && self.error["kind"] == trap_name(host::TrapKind::Timeout)
     }
 
     /// Whether the run hit its wall-clock deadline or the node could not serve it (no
@@ -526,7 +546,6 @@ impl From<host::NewFile> for FileMark {
             id: file.id,
             size: file.size,
             sha256: Bytes(file.sha256),
-            wrapped_key: Bytes(file.wrapped_key),
             segments: file.segments.iter().map(|s| hex::encode(s.hash)).collect(),
             scope: None,
         }
@@ -593,12 +612,14 @@ pub struct TickEntry {
 }
 
 /// The entry format this release writes, and the only one it reads ([`entry_format`]).
-/// Format 1 was JSON; format 2 is CBOR (`crate::stored::entry`) after a one-byte marker, a hard
-/// cutover: a format 1 entry stops the group, as any format this release does not read does. A
-/// change to what an entry holds that a replica on the release before cannot apply as the
-/// leader meant it raises it, as a gated rollout or a declared cutover
+/// Format 1 was JSON; format 2 CBOR (`crate::stored::entry`) after a one-byte marker, its
+/// command internally tagged (fields beside `op`); format 3 the same marker and CBOR, the
+/// command adjacently tagged (`{ "op", "args" }`, its name first) so it decodes in one pass.
+/// Each was a hard cutover: an entry of an earlier format stops the group, as any format this
+/// release does not read does. A change to what an entry holds that a replica on the release
+/// before cannot apply as the leader meant it raises it, as a gated rollout or a declared cutover
 /// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions)).
-pub const ENTRY_FORMAT: u32 = 2;
+pub const ENTRY_FORMAT: u32 = 3;
 // The marker is one byte: a CBOR unsigned integer below 24.
 const _: () = assert!(ENTRY_FORMAT < 24);
 
@@ -659,9 +680,10 @@ pub fn decode_entry(command: &[u8]) -> Result<ComponentCmd, calimero_cbor::Error
 
 /// A component app's entries. Their `op` names are not a wasmer app's
 /// (`app::AppCmd`), so neither executor's entries decode as the other's. Their format is
-/// [`ENTRY_FORMAT`], which also covers what they carry ([`Outcome`], [`FileMark`]).
+/// [`ENTRY_FORMAT`], which also covers what they carry ([`Outcome`], [`FileMark`]): the name
+/// first, then its fields under `args`, so a replica decodes an entry in one pass.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase")]
+#[serde(tag = "op", content = "args", rename_all = "camelCase")]
 pub enum ComponentCmd {
     /// The first entry: `init` ran. It also records the executor.
     #[serde(rename = "componentInit")]
@@ -757,7 +779,25 @@ pub enum ComponentCmd {
         #[serde(default)]
         retry: bool,
         ts_ms: u64,
+        /// The attempt that ended (`ActionRecord::attempts` when it started): an end of an
+        /// attempt the action is past (another leader logged it first) applies as nothing.
+        /// Absent in an entry an earlier release logged, which applied whichever came.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<u32>,
+        /// What the attempt cost, measured by the leader that ran it: applied, it goes into
+        /// the usage book as one run. Absent where the attempt never ran (its method is
+        /// gone), where the node could not serve it (`Unavailable`), and in an entry an
+        /// earlier release logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<RunUsage>,
     },
+    /// A call or tick the leader ran that hit its wall-clock deadline: not logged as a call, so nothing of it applies, but what it used goes into the usage book
+    /// as one run, so the developer's daily fuel cap counts it
+    /// ([#4736](https://github.com/calimero-network/core/issues/4736)). Logged after the run,
+    /// by the leader that ran it, from
+    /// [`Feature::MeteredRuns`](crate::system::cluster_version::Feature::MeteredRuns).
+    #[serde(rename = "componentUnloggedRun")]
+    UnloggedRun { ts_ms: u64, usage: RunUsage },
     /// The leader finished with the outbox's head message: delivered, or
     /// dead-lettered with `dead`'s reason
     /// ([Retries and dead letters](https://calimero-network.github.io/core/protocol/xcall/#retries-and-dead-letters)).
@@ -1055,7 +1095,8 @@ pub struct ComponentHead {
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub result_days: u32,
     /// The app's usage book: the summed [`RunUsage`] of its applied `init`,
-    /// calls and ticks, per UTC day of their entry timestamps ([`utc_day`]).
+    /// calls, ticks, action attempts and calls and ticks that timed out, per UTC day of their
+    /// entry timestamps ([`utc_day`]).
     /// Outside the app's keyspace; a snapshot carries it with the rest of the
     /// head.
     #[serde(default, skip_serializing_if = "UsageBook::is_empty")]
@@ -1352,8 +1393,8 @@ impl AppMachine {
         if outcome.status == Status::Ok && !self.publishes_only_outputs(&outcome.published) {
             return host_answer(index, false, host::NOT_A_RUN_OUTPUT);
         }
-        if outcome.status == Status::Ok && self.refers_to_keyed(&outcome.diff) {
-            return host_answer(index, false, run_keys::REFERS_TO_KEYED);
+        if outcome.status == Status::Ok && self.refers_to_scoped(&outcome.diff) {
+            return host_answer(index, false, run_scope::REFERS_TO_SCOPED);
         }
         let mut touched = Vec::new();
         let c = &mut self.state.component;
@@ -1596,8 +1637,8 @@ impl AppMachine {
                          entry format {ENTRY_FORMAT}"
                     ),
                     Some(f) => format!(
-                        "entry format {f}, from before a hard cutover (format {ENTRY_FORMAT}: \
-                         CBOR entries); this release reads entry format {ENTRY_FORMAT}"
+                        "entry format {f}, from before a hard cutover (format {ENTRY_FORMAT}: CBOR, \
+                         each command's name first); this release reads entry format {ENTRY_FORMAT}"
                     ),
                 };
                 return crate::app::applied_bytes(
@@ -1630,7 +1671,8 @@ impl AppMachine {
                 | ComponentCmd::File { ts_ms, .. }
                 | ComponentCmd::Sweep { ts_ms }
                 | ComponentCmd::XcallDone { ts_ms, .. }
-                | ComponentCmd::ActionEnd { ts_ms, .. },
+                | ComponentCmd::ActionEnd { ts_ms, .. }
+                | ComponentCmd::UnloggedRun { ts_ms, .. },
             ) => Some(*ts_ms),
             Ok(
                 ComponentCmd::Upgrade { .. }
@@ -1792,7 +1834,10 @@ impl AppMachine {
             }) => {
                 let c = &mut self.state.component;
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                let raw = parse_hex32(&mark.id).filter(|id| !c.blobs.records.contains_key(id));
+                // A file the app holds already is this one (a file is named by its bytes); any
+                // other record of the id refuses it.
+                let raw = parse_hex32(&mark.id)
+                    .filter(|id| c.blobs.records.get(id).is_none_or(|r| r.file.is_some()));
                 let a = if raw.is_some() {
                     c.blobs.add_uploaded(tx, &mark, ts_ms, uploader);
                     c.head.note_write(ts_ms);
@@ -1857,23 +1902,44 @@ impl AppMachine {
                 failed,
                 retry,
                 ts_ms,
+                attempt,
+                usage,
             }) => {
                 let c = &mut self.state.component;
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                match action_in(tx, &id) {
-                    None => host_answer(index, false, "no such pending action"),
+                // Each attempt ends once, so its usage counts once, whichever leaders ran it.
+                let ended = match action_in(tx, &id) {
+                    None => Err("no such pending action"),
+                    Some(record) if attempt.is_some_and(|a| a != record.attempts) => {
+                        Err("that attempt ended already")
+                    }
                     Some(record) if retry => {
                         self.state.component.head.actions.retried(tx, record);
-                        host_answer(index, true, "")
+                        Ok(())
                     }
                     Some(record) => {
                         let _was = self.state.component.head.actions.ended(tx, &id);
                         if let Some(why) = &failed {
                             self.action_failed(tx, index, &record.caller, &id, &record.method, why);
                         }
+                        Ok(())
+                    }
+                };
+                match ended {
+                    Ok(()) => {
+                        if let Some(usage) = &usage {
+                            self.state.component.head.usage.note(ts_ms, usage);
+                        }
                         host_answer(index, true, "")
                     }
+                    Err(why) => host_answer(index, false, why),
                 }
+            }
+            Ok(ComponentCmd::UnloggedRun { ts_ms, usage }) => {
+                let head = &mut self.state.component.head;
+                head.last_ts_ms = head.last_ts_ms.max(ts_ms);
+                head.usage.note(ts_ms, &usage);
+                host_answer(index, true, "")
             }
             Ok(ComponentCmd::XcallDone { seq, dead, ts_ms }) => {
                 let head = outgoing_in(tx, seq);
@@ -2647,7 +2713,6 @@ mod tests {
                 id: fid(1),
                 size: 5,
                 sha256: vec![1; 32],
-                wrapped_key: vec![2; 60],
                 segments: vec![calimero_app_host::NewSegment {
                     hash: [1; 32],
                     bytes: vec![3; 21],
@@ -2737,10 +2802,12 @@ mod tests {
             }
         }
         // An entry that carries a `logs` field (as entries once did) reads, the field ignored.
-        let old = raw_entry(&json!({"op":"componentCall","method":"m","args":null,
+        let old = raw_entry(
+            &json!({"op":"componentCall", "args": { "method":"m","args":null,
             "caller":{"kind":"account","account":"a"},"tsMs":1,"baseIndex":1,"idTerm":1,"idSeq":1,
             "outcome":{"status":"ok","result":null,"error":null,"diff":[],"events":[],
-            "logs":["user typed: my secret diagnosis"]}}));
+            "logs":["user typed: my secret diagnosis"]} }}),
+        );
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
         assert!(!r.apply(2, &old).conflict);
@@ -3055,10 +3122,10 @@ mod tests {
         sorted(r.machine.state.component.head.collect.clone())
     }
 
-    /// This release writes and applies format 2 only. A format 1 entry (JSON, from before the
-    /// cutover), one a later release marks newer, and one whose first byte is no marker each
-    /// stop the group, so a replica never applies part of one; the next entry of format 2 then
-    /// applies.
+    /// This release writes and applies format 3 only. A format 1 entry (JSON), a format 2 one
+    /// (CBOR, fields beside `op`), such a body behind this release's marker, one a later release
+    /// marks newer, and one whose first byte is no marker each stop the group, so a replica never
+    /// applies part of one; the next entry of this release's format then applies.
     #[test]
     fn an_entry_of_another_format_stops_the_group() {
         assert_eq!(entry_format(&init(0)), Some(ENTRY_FORMAT));
@@ -3066,10 +3133,29 @@ mod tests {
         let _i = r.apply(1, &init(0));
         let current = file_call(1, 1, Status::Ok, vec![mark(1)], vec![]);
         let json = br#"{"op":"componentBarrier"}"#;
+        // Format 2 (1.0.0-rc.40): CBOR, the command's fields beside `op`.
+        let calimero_cbor::Value::Map(tagged) =
+            calimero_cbor::from_slice::<calimero_cbor::Value>(&current[1..]).unwrap()
+        else {
+            panic!("an entry is a map");
+        };
+        let mut fields = Vec::new();
+        for (k, v) in tagged {
+            match (k.as_text(), v) {
+                (Some("args"), calimero_cbor::Value::Map(args)) => fields.extend(args),
+                (_, v) => fields.push((k, v)),
+            }
+        }
+        let flat = calimero_cbor::to_vec_in_order(&calimero_cbor::Value::Map(fields)).unwrap();
+        let format_2 = [&[2_u8][..], &flat].concat();
+        // The same body behind this release's marker: it does not decode, so it stops too.
+        let mismarked = [&[ENTRY_FORMAT as u8][..], &flat].concat();
         let newer = [&[ENTRY_FORMAT as u8 + 1][..], &current[1..]].concat();
         let garbled = [&[0xff][..], &current[1..]].concat();
         for (entry, format) in [
             (&json[..], Some(1)),
+            (&format_2, Some(2)),
+            (&mismarked, Some(ENTRY_FORMAT)),
             (&newer, Some(ENTRY_FORMAT + 1)),
             (&garbled, None),
         ] {
@@ -3092,7 +3178,8 @@ mod tests {
     fn an_entry_this_replica_cannot_decode_stops_the_group() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let later = raw_entry(&json!({ "op": "aCommandOfALaterRelease", "baseIndex": 1 }));
+        let later =
+            raw_entry(&json!({ "op": "aCommandOfALaterRelease", "args": { "baseIndex": 1 } }));
         assert!(
             r.apply_stops(2, &later),
             "the batch committed: the replica skipped the entry and goes on"
@@ -3111,7 +3198,7 @@ mod tests {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
         let mut entry = entry_value(&init(1));
-        entry["base_index"] = json!(USER);
+        entry["args"]["base_index"] = json!(USER);
         let entry = raw_entry(&entry);
         let (committed, log) = crate::log_safe::tests::logged(|| {
             let state = r.engine.group_state(5);
@@ -3124,7 +3211,9 @@ mod tests {
             log.contains("an app entry this node cannot decode"),
             "{log}"
         );
-        assert!(log.contains("a CBOR data error"), "{log}");
+        // Decoded in one pass, a field of the wrong type is the codec's error at its byte (the
+        // buffered path of an internally tagged entry reported a data error).
+        assert!(log.contains("a CBOR syntax error at byte"), "{log}");
         assert!(
             !log.contains(USER),
             "the operator's log carries the entry:\n{log}"
@@ -3213,11 +3302,7 @@ mod tests {
         let who = |r: &Rig, n: u8| r.machine.file_uploader(&FileMark::fixture_id(n));
         assert_eq!(who(&r, 1), Some("bob".to_owned()));
         let again = r.apply(3, &file_by(1, 6, None, Some("cy")));
-        assert_eq!(
-            again.status,
-            Status::AppError,
-            "the same id is the same file"
-        );
+        assert_eq!(again.status, Status::Ok, "the same bytes are the same file");
         assert_eq!(who(&r, 1), Some("bob".to_owned()));
         let _a = r.apply(4, &file_by(2, 7, None, None));
         assert_eq!(who(&r, 2), None);
@@ -3245,7 +3330,7 @@ mod tests {
     }
 
     #[test]
-    fn an_uploaded_file_is_held_idle_and_a_second_under_its_id_is_refused() {
+    fn an_uploaded_file_is_held_idle_and_a_second_under_its_id_is_held_again() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
         let up = r.apply(2, &file_cmd(1, 5, Some("node:k")));
@@ -3260,10 +3345,14 @@ mod tests {
             .component_replay(&Caller::System, "node:k")
             .unwrap();
         assert_eq!(kept.result["mark"]["id"], json!(fid(1)));
+        // The same bytes uploaded again are that file, held idle from the second upload.
         assert_eq!(
             r.apply(3, &file_cmd(1, 6, Some("node:k2"))).status,
-            Status::AppError
+            Status::Ok
         );
+        let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
+        assert!((record.refs, record.idle_since_ms) == (0, 6));
+        assert_eq!(held(&r), [fid(1)]);
     }
 
     #[test]
@@ -3353,7 +3442,7 @@ mod tests {
             &file_call(1, 1, Status::Ok, vec![mark(1), mark(2)], vec![]),
         );
         let stats = r.machine.storage_stats();
-        assert_eq!(stats.blob_bytes, 2 * (5 + 16));
+        assert_eq!(stats.blob_bytes, 2 * 5);
         assert!(stats.blobs.is_empty());
     }
 
@@ -3369,7 +3458,6 @@ mod tests {
         let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
         let seal = record.file.as_ref().expect("the seal is kept");
         assert_eq!(seal.sha256, mark(1).sha256);
-        assert_eq!(seal.wrapped_key, mark(1).wrapped_key);
         assert_eq!((record.size, record.refs), (5, 1));
     }
 
@@ -3481,9 +3569,11 @@ mod tests {
 
     #[test]
     fn an_entry_without_files_decodes_and_applies() {
-        let old = raw_entry(&json!({"op":"componentCall","method":"m","args":null,
+        let old = raw_entry(
+            &json!({"op":"componentCall", "args": { "method":"m","args":null,
             "caller":{"kind":"account","account":"a"},"tsMs":1,"baseIndex":1,"idTerm":1,"idSeq":1,
-            "outcome":{"status":"ok","result":null,"error":null,"diff":[],"events":[]}}));
+            "outcome":{"status":"ok","result":null,"error":null,"diff":[],"events":[]} }}),
+        );
         let ComponentCmd::Call(entry) = decode_entry(&old).unwrap() else {
             panic!("not a call");
         };
@@ -4137,7 +4227,10 @@ mod tests {
     fn an_entry_written_before_usage_counts_a_run_of_nothing() {
         let mut r = Rig::new();
         let mut old = entry_value(&init(0));
-        let _gone = old["outcome"].as_object_mut().unwrap().remove("usage");
+        let _gone = old["args"]["outcome"]
+            .as_object_mut()
+            .unwrap()
+            .remove("usage");
         assert!(!r.apply(1, &raw_entry(&old)).conflict);
         let day = r.machine.state.component.head.usage.on(utc_day(1));
         assert_eq!(
@@ -4199,7 +4292,7 @@ mod tests {
         let _ = rig.apply(3, &upgrade("b3", Some("c3"), 2));
         assert_eq!(pair(&rig), (Some("b3".into()), Some("c3".into())));
         // An entry logged before the field existed names no compute component.
-        let old = json!({ "op": "componentUpgrade", "bundle": "b4", "base_index": 3 });
+        let old = json!({ "op": "componentUpgrade", "args": { "bundle": "b4", "base_index": 3 } });
         let _ = rig.apply(4, &raw_entry(&old));
         assert_eq!(pair(&rig), (Some("b4".into()), None));
     }
@@ -4386,6 +4479,8 @@ mod tests {
                 failed: failed.map(str::to_owned),
                 retry,
                 ts_ms: 2,
+                attempt: None,
+                usage: None,
             })
         };
         let retried = applies_alike_in_one_batch(&[
@@ -4423,6 +4518,192 @@ mod tests {
             file_cmd(1, 3, Some("k")),
         ]);
         assert_eq!(r["remembered"]["status"], json!("ok"), "{r}");
+    }
+
+    /// An end of action `a1`'s attempt `attempt` that cost `usage`, as a leader past
+    /// `Feature::MeteredRuns` logs it.
+    fn action_end(
+        failed: Option<&str>,
+        retry: bool,
+        attempt: Option<u32>,
+        usage: Option<RunUsage>,
+    ) -> Vec<u8> {
+        host_cmd(&ComponentCmd::ActionEnd {
+            id: "a1".into(),
+            failed: failed.map(str::to_owned),
+            retry,
+            ts_ms: 2,
+            attempt,
+            usage,
+        })
+    }
+
+    fn started_action(base: u64) -> Vec<u8> {
+        sending(
+            base,
+            vec![],
+            vec![ActionOut {
+                id: "a1".into(),
+                method: "work".into(),
+                args: json!({}),
+            }],
+        )
+    }
+
+    /// Day 0's usage in a replica's state, as `replica_after` gives it.
+    fn day0(r: &Value) -> DayUsage {
+        serde_json::from_value(r["head"]["usage"]["0"].clone()).unwrap_or_default()
+    }
+
+    /// Day 0 of a replica after only `init` and the call that started `a1`: two runs that
+    /// cost nothing.
+    fn before_the_action() -> DayUsage {
+        let r = replica_after(&[init(0), started_action(1)], false);
+        assert_eq!(
+            day0(&r),
+            DayUsage {
+                runs: 2,
+                ..DayUsage::default()
+            }
+        );
+        day0(&r)
+    }
+
+    /// Each attempt of an action goes into the usage book once, with what its leader
+    /// measured: two attempts that timed out and the one that failed with an app error, so
+    /// three runs and their fuel, alike in a batch. A second leader's end of an attempt
+    /// already ended (a leader change mid-attempt) applies as nothing: no run, no fuel, no
+    /// extra attempt.
+    #[test]
+    fn each_action_attempt_goes_into_the_usage_book_once() {
+        let r = applies_alike_in_one_batch(&[
+            init(0),
+            started_action(1),
+            action_end(None, true, Some(0), Some(cost(5, 1))),
+            // Another leader ran attempt 0 too and logged its end second.
+            action_end(None, true, Some(0), Some(cost(1_000, 1))),
+            action_end(None, true, Some(1), Some(cost(7, 2))),
+            action_end(Some("boom"), false, Some(2), Some(cost(11, 3))),
+            // The action ended: an end of it now changes nothing either.
+            action_end(None, false, Some(2), Some(cost(1_000, 1))),
+        ]);
+        let answers = r["answers"].as_array().unwrap();
+        assert_eq!(answers[3]["status"], json!("appError"), "{r}");
+        assert_eq!(answers[3]["error"], json!("that attempt ended already"));
+        assert_eq!(answers[6]["error"], json!("no such pending action"));
+        assert_eq!(r["pendingActions"], json!([]), "{r}");
+        assert!(r["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == json!("ActionFailed")));
+        assert_eq!(
+            day0(&r),
+            DayUsage {
+                // `init`, the call that started it, and its three attempts.
+                runs: before_the_action().runs + 3,
+                fuel: 5 + 7 + 11,
+                wall_ms: 6,
+                writes: 6,
+                bytes_written: 30,
+                events: 3,
+            },
+            "{r}"
+        );
+    }
+
+    /// An action done on its first attempt is one run; an end with no usage (its method was
+    /// gone, so nothing ran) and an end an earlier release logged (no attempt, no usage)
+    /// count nothing, and the earlier release's end still applies as it did.
+    #[test]
+    fn an_action_end_without_usage_counts_nothing() {
+        let done = replica_after(
+            &[
+                init(0),
+                started_action(1),
+                action_end(None, false, Some(0), Some(cost(9, 4))),
+            ],
+            false,
+        );
+        assert_eq!(day0(&done).runs, before_the_action().runs + 1, "{done}");
+        assert_eq!(day0(&done).fuel, 9, "{done}");
+        let removed = replica_after(
+            &[
+                init(0),
+                started_action(1),
+                action_end(Some("method removed"), false, Some(0), None),
+            ],
+            false,
+        );
+        assert_eq!(removed["pendingActions"], json!([]), "{removed}");
+        assert_eq!(day0(&removed), before_the_action(), "{removed}");
+        let earlier = replica_after(
+            &[
+                init(0),
+                started_action(1),
+                action_end(None, true, None, None),
+                action_end(None, true, None, None),
+            ],
+            false,
+        );
+        assert_eq!(earlier["pendingActions"][0]["attempts"], json!(2));
+        assert_eq!(day0(&earlier), before_the_action(), "{earlier}");
+    }
+
+    /// A call or tick that timed out goes into the book as one run, with the fuel it burned up
+    /// to its deadline, whatever else the app holds; it writes nothing the app sees, and two
+    /// replicas fed the same entries hold the same book.
+    #[test]
+    fn a_timed_out_run_goes_into_the_usage_book() {
+        let timed_out = |fuel| {
+            host_cmd(&ComponentCmd::UnloggedRun {
+                ts_ms: 3,
+                usage: RunUsage {
+                    fuel,
+                    wall_ms: 2_000,
+                    writes: 1,
+                    bytes_written: 0,
+                    events: 0,
+                },
+            })
+        };
+        let cmds = [init(0), timed_out(40), timed_out(60)];
+        let r = applies_alike_in_one_batch(&cmds);
+        assert_eq!(
+            day0(&r),
+            DayUsage {
+                // `init` and the two that timed out.
+                runs: 3,
+                fuel: 100,
+                wall_ms: 4_000,
+                writes: 2,
+                bytes_written: 0,
+                events: 0,
+            },
+            "{r}"
+        );
+        assert!(r["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["status"] == json!("ok")));
+        // Negative control: without them, the book holds `init` alone.
+        let none = replica_after(&cmds[..1], false);
+        assert_eq!(
+            day0(&none),
+            DayUsage {
+                runs: 1,
+                ..DayUsage::default()
+            },
+            "{none}"
+        );
+        // The app's own keys are untouched: a call's diff is the only way in.
+        let mut rig = Rig::new();
+        for (cmd, index) in cmds.iter().zip(1..) {
+            let _a = rig.apply(index, cmd);
+        }
+        assert!(rig.machine.state.component.kv.is_empty());
+        assert_eq!(rig.machine.state.component.head.last_ts_ms, 3);
     }
 
     /// Watched views hear of every applied entry, once: a write by its keys, one that wrote
