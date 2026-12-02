@@ -674,6 +674,17 @@ fn only_a_call_accepts_a_body() {
     }
 }
 
+/// A `confirm` call's body would be lost across the step-up, so the ABI refuses both flags.
+#[test]
+fn a_confirm_method_cannot_accept_a_body() {
+    let err = Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": { "x": { "kind": "call", "confirm": true, "acceptsBody": true } }
+    }))
+    .unwrap_err();
+    assert!(err.to_string().contains("`confirm`"), "{err}");
+}
+
 /// The app sets how often a watch of a view may be sent a new answer, within 250 ms–10 s.
 #[test]
 fn a_subscribable_view_carries_its_watch_interval() {
