@@ -12,11 +12,13 @@ use std::sync::Arc;
 use calimero_app_host::{
     parse_blob_id, BlobHost, BlobInfo, Caller, ComputeCtx, Directory, FileError, FileInfo,
     FileRead, FileWrite, Files, HostCore, HostDenied, Invocation, InvocationKind, MemoryFiles,
-    NewFile, OrgRole, Outcome, ReadError, ReaderId, Status, TimerCtx, TrapKind, Usage, WriterId,
-    FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED, FILE_TOO_MANY_NEW,
+    NewFile, OrgRole, Outcome, ReadError, ReaderId, Status, StreamPart, TimerCtx, TrapKind, Usage,
+    WriterId, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED, FILE_TOO_MANY_NEW,
     FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_NEW_FILES, MAX_OPEN_FILES, MAX_PUBLISHED_BYTES,
-    MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
-    RUN_PUBLISHED_TOO_MUCH, RUN_WROTE_TOO_MUCH,
+    MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, MAX_RUN_READ_BYTES,
+    MAX_STREAM_PARTS, NOT_A_RUN_OUTPUT, NO_SUCH_FILE, READ_TOO_LARGE, RUN_PUBLISHED_TOO_MUCH,
+    RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE, STREAM_NO_PARTS,
+    STREAM_TOO_MANY_PARTS, STREAM_TWICE,
 };
 
 struct NoDirectory;
@@ -1116,4 +1118,136 @@ fn a_publish_the_node_cannot_serve_aborts_the_logged_run_as_unavailable() {
             ..
         }
     ));
+}
+
+fn part(id: &str, range: Option<(u64, u64)>) -> StreamPart {
+    StreamPart {
+        id: id.to_owned(),
+        range,
+    }
+}
+
+fn view_host(files: &MemoryFiles) -> HostCore {
+    host(inv(InvocationKind::View), Arc::new(files.clone()))
+}
+
+#[test]
+fn a_view_streams_the_parts_it_names_and_only_an_ok_run_keeps_them() {
+    let files = MemoryFiles::default();
+    let (a, b) = (files.insert(b"hello"), files.insert(b"world!"));
+    let parts = vec![part(&a, None), part(&b, Some((1, 4)))];
+    let mut h = view_host(&files);
+    assert_eq!(h.bytes_stream(&parts).unwrap(), Ok(()));
+    assert_eq!(finish(h, Status::Ok).stream, parts);
+    let mut h = view_host(&files);
+    assert_eq!(h.bytes_stream(&parts).unwrap(), Ok(()));
+    let failed = Status::AppError {
+        code: "x".to_owned(),
+        message: String::new(),
+    };
+    assert!(finish(h, failed).stream.is_empty());
+}
+
+#[test]
+fn only_a_view_streams_and_only_once() {
+    let files = MemoryFiles::default();
+    let a = files.insert(b"hello");
+    for kind in [
+        InvocationKind::Call,
+        InvocationKind::Action,
+        InvocationKind::Init,
+        InvocationKind::XcallDeliver,
+    ] {
+        denied(host(inv(kind), Arc::new(files.clone())).bytes_stream(&[part(&a, None)]));
+    }
+    denied(host(timer_inv(), Arc::new(files.clone())).bytes_stream(&[part(&a, None)]));
+    let mut h = view_host(&files);
+    assert_eq!(h.bytes_stream(&[part(&a, None)]).unwrap(), Ok(()));
+    assert_eq!(
+        h.bytes_stream(&[part(&a, None)]).unwrap(),
+        Err(STREAM_TWICE.to_owned())
+    );
+}
+
+#[test]
+fn a_stream_of_no_parts_too_many_parts_a_ref_not_held_or_a_bad_range_is_a_soft_error() {
+    let files = MemoryFiles::default();
+    let a = files.insert(b"hello");
+    let soft = |parts: Vec<StreamPart>, want: &str| {
+        let mut h = view_host(&files);
+        assert_eq!(h.bytes_stream(&parts).unwrap(), Err(want.to_owned()));
+        assert!(finish(h, Status::Ok).stream.is_empty(), "{want}");
+    };
+    soft(Vec::new(), STREAM_NO_PARTS);
+    soft(
+        vec![part(&a, None); MAX_STREAM_PARTS + 1],
+        STREAM_TOO_MANY_PARTS,
+    );
+    soft(vec![part(&"0".repeat(64), None)], NO_SUCH_FILE);
+    soft(vec![part(&a, None), part("nonsense", None)], NO_SUCH_FILE);
+    soft(vec![part(&a, Some((3, 3)))], STREAM_BAD_RANGE);
+    soft(vec![part(&a, Some((4, 2)))], STREAM_BAD_RANGE);
+    soft(vec![part(&a, Some((0, 6)))], STREAM_BAD_RANGE);
+    soft(
+        vec![part(&a, Some((u64::MAX - 1, u64::MAX)))],
+        STREAM_BAD_RANGE,
+    );
+    let mut h = view_host(&files);
+    assert_eq!(
+        h.bytes_stream(&vec![part(&a, None); MAX_STREAM_PARTS])
+            .unwrap(),
+        Ok(())
+    );
+}
+
+#[test]
+fn bytes_open_reads_in_calls_views_and_timers_and_nowhere_else() {
+    let files = MemoryFiles::default();
+    let a = files.insert(b"hello");
+    for run in [
+        inv(InvocationKind::Call),
+        inv(InvocationKind::View),
+        timer_inv(),
+    ] {
+        let mut h = host(run, Arc::new(files.clone()));
+        let r = h.bytes_open(&a).unwrap().unwrap();
+        assert_eq!(h.reader_read(r, 16).unwrap().unwrap(), b"hello");
+        assert!(h.reader_read(r, 16).unwrap().unwrap().is_empty());
+        assert_eq!(
+            h.bytes_open(&"0".repeat(64)).unwrap().unwrap_err(),
+            NO_SUCH_FILE
+        );
+    }
+    for kind in [
+        InvocationKind::Action,
+        InvocationKind::Init,
+        InvocationKind::XcallDeliver,
+        InvocationKind::Migrate,
+    ] {
+        denied(host(inv(kind), Arc::new(files.clone())).bytes_open(&a));
+    }
+}
+
+#[test]
+fn a_read_past_a_megabyte_or_a_run_past_its_cap_is_a_typed_error_in_an_app_run() {
+    let files = MemoryFiles::default();
+    let a = files.insert(&vec![1; MAX_READ_CHUNK as usize]);
+    let mut h = view_host(&files);
+    let r = h.bytes_open(&a).unwrap().unwrap();
+    assert_eq!(
+        h.reader_read(r, MAX_READ_CHUNK + 1).unwrap().unwrap_err(),
+        READ_TOO_LARGE
+    );
+    let mut h = view_host(&files);
+    let mut taken = 0;
+    while taken < MAX_RUN_READ_BYTES {
+        let r = h.bytes_open(&a).unwrap().unwrap();
+        taken += h.reader_read(r, MAX_READ_CHUNK).unwrap().unwrap().len() as u64;
+        h.reader_close(r);
+    }
+    let r = h.bytes_open(&a).unwrap().unwrap();
+    assert_eq!(
+        h.reader_read(r, MAX_READ_CHUNK).unwrap().unwrap_err(),
+        RUN_READ_TOO_MUCH
+    );
 }
