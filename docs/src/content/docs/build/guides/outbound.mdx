@@ -169,6 +169,13 @@ The deployment's applies only to a release of a package the deployment offers.
 An instance's `GET /apps/{app}/secrets` then says `source: deployment`, nothing
 more of it. See [Deployments](/protocol/governance/#deployments).
 
+A release may mark a binding `managed = true`: its value is the deployment's or
+the operator's only. The instance's owner is refused setting one
+(`403 SECRET_MANAGED`, before any passkey is asked for), a value set before is
+never sent, and the listing says `managed: true`. Use it when you supply the key
+and bill for its use, so an owner cannot swap in their own. A release that
+marks one installs from cluster version 1.0.0-rc.41.
+
 <SecretLookup />
 
 Read it left to right: the first value found wins, each source only for a name
