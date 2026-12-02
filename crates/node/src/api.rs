@@ -2793,6 +2793,12 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     let here: std::collections::HashSet<&str> = hosted.iter().map(|(a, _)| a.as_str()).collect();
     node.usage.retain(|app| here.contains(app));
     node.usage.render(&mut out);
+    // Egress: an app's series stay while the cluster knows it, hosted here or not.
+    node.sys(|s| {
+        node.usage
+            .retain_egress(|key| crate::usage::egress::known(s, key));
+    });
+    node.usage.render_egress(&mut out);
     crate::metrics::render_node(&mut out, node.config.node_id, disk);
     crate::metrics::render_process(&mut out);
     crate::metrics::render(&mut out);
@@ -3234,6 +3240,12 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(internal::routes())
         .merge(watches::routes())
         .merge(ops::routes())
+        // Each app route's answer bytes, for the app (`usage::egress`); inside
+        // the sealed envelope, so a sealed answer counts its plaintext once.
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&node),
+            crate::usage::egress::meter,
+        ))
         // Counted, timed and sized per route template (`metrics::track`);
         // inside the sealed envelope, so it sees what each handler answered.
         .route_layer(axum::middleware::from_fn(crate::metrics::track))

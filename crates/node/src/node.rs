@@ -4758,13 +4758,22 @@ impl Node {
                 ))
             })
             .ok_or(NoOutbound::NoSignedRelease)?;
+        // The bytes its requests send and receive, billed as the run is (`usage::egress`).
+        // An app this node's state does not know has no payer: its bytes are not metered,
+        // rather than starting its series over under an empty one.
+        let bytes = self
+            .sys(|s| s.apps.get(app_id).map(|a| crate::usage::Billed::of(s, a)))
+            .map_or_else(Arc::default, |billed| {
+                self.usage.outbound_bytes(app_id, &billed)
+            });
         let gate = service
-            .for_run_counted(
+            .for_run_metered(
                 identity,
                 release.version.outbound.clone(),
                 approval,
                 app_id.to_owned(),
                 sent,
+                bytes,
                 Arc::clone(&self.outbound_audit),
                 timeout,
                 texts,
