@@ -113,9 +113,17 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     for (k, v) in [("a", "1"), ("b", "2")] {
         put(&alice, &kv, k, v).await;
     }
+    // A file, which the survivor writes to its disk sealed as 1.0.0-rc.40 did.
+    let plain: Vec<u8> = (0..70_000_u32).map(|i| (i % 251) as u8).collect();
+    let uploaded = alice
+        .upload_file(&kv, std::io::Cursor::new(plain.clone()), plain.len() as u64)
+        .await
+        .unwrap();
+    let new_id = uploaded["id"].as_str().unwrap().to_owned();
 
     // Without a key nothing is written.
     let survivor = old.nodes[1].as_ref().unwrap().node.clone();
+    survivor.write_recovery_as_before_rc41();
     let pass = survivor.write_recovery().await.unwrap();
     assert_eq!(pass.written, 0);
     assert!(pass.without_key >= 1, "{pass:?}");
@@ -162,6 +170,13 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     let name = old.name.clone();
     let disk_copy = tempfile::tempdir().unwrap();
     copy_dir(&recovery, disk_copy.path());
+    // Only the old form of the file reaches the new cluster.
+    remove_new_segments(
+        &disk::holder_dir(disk_copy.path(), &BackupHolder::Operator),
+        &kv,
+    );
+    let old_id = old_file_id(&at.join(&app_file), &secret);
+    assert_ne!(old_id, new_id);
     for i in 0..3 {
         old.stop(i).await;
     }
@@ -268,6 +283,12 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     for (k, v) in [("a", "1"), ("b", "2")] {
         let got = get(&cl, &kv, k).await.unwrap();
         assert_eq!(got, json!(v), "{k}");
+    }
+    // The file sealed the old way came back as its bytes, under both its ids.
+    for id in [&old_id, &new_id] {
+        let info = cl.apps().file_info(&kv, id).await.map(wire).unwrap();
+        assert_eq!(info["size"], json!(plain.len()), "{id}");
+        assert!(cl.export_file(&kv, id).await.unwrap() == plain, "{id}");
     }
     put(&cl, &kv, "after", "1").await;
 
@@ -484,17 +505,7 @@ async fn a_file_sealed_before_rc41_comes_back_under_its_old_id_and_its_new_one()
     let disk_copy = tempfile::tempdir().unwrap();
     copy_dir(&recovery, disk_copy.path());
     // Only the old form reaches the new cluster.
-    for entry in std::fs::read_dir(disk::holder_dir(disk_copy.path(), &holder)).unwrap() {
-        let path = entry.unwrap().path();
-        if path
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with(&format!("seg-{kv}."))
-        {
-            std::fs::remove_file(path).unwrap();
-        }
-    }
+    remove_new_segments(&disk::holder_dir(disk_copy.path(), &holder), &kv);
     for i in 0..3 {
         old.stop(i).await;
     }
@@ -509,24 +520,7 @@ async fn a_file_sealed_before_rc41_comes_back_under_its_old_id_and_its_new_one()
     let at = disk::holder_dir(disk_copy.path(), &holder);
     let app_file = newest(&at, &format!("app-{kv}."));
     // The recovery file names the file by its old id: the hash of its sealed segments.
-    let old_id = {
-        let opened = disk::read(&at.join(&app_file)).unwrap();
-        let key = disk::open_key(&opened.header, &secret).unwrap();
-        let mut ids = Vec::new();
-        let _meta = opened
-            .app(&key, |row| {
-                if let calimero_log::PortableRow::Hidden { tag, key, .. } = row {
-                    // `rows::CBLOB`: the app's blob records.
-                    if tag == b'b' && key.len() == 32 {
-                        ids.push(hex::encode(key));
-                    }
-                }
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(ids.len(), 1, "{ids:?}");
-        ids.remove(0)
-    };
+    let old_id = old_file_id(&at.join(&app_file), &secret);
     assert_ne!(old_id, new_id);
     let code: Vec<Value> = disk::files_of(&at, "code-")
         .unwrap()
@@ -573,4 +567,41 @@ async fn a_file_sealed_before_rc41_comes_back_under_its_old_id_and_its_new_one()
             "a run reads it by its old id on node {i}"
         );
     }
+}
+
+/// Deletes the segments of `app` written in today's form (`seg-<app>.<hash>`) from a holder's
+/// directory, so only the old sealed form (`seg-<hash>`) is left to restore from.
+fn remove_new_segments(at: &std::path::Path, app: &str) {
+    for entry in std::fs::read_dir(at).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(&format!("seg-{app}."))
+        {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+}
+
+/// The id the one file record in an app's recovery file is kept under: for a file written as
+/// 1.0.0-rc.40 did, the hash of its sealed segments.
+fn old_file_id(app_file: &std::path::Path, secret: &[u8; 32]) -> String {
+    let opened = disk::read(app_file).unwrap();
+    let key = disk::open_key(&opened.header, secret).unwrap();
+    let mut ids = Vec::new();
+    let _meta = opened
+        .app(&key, |row| {
+            if let calimero_log::PortableRow::Hidden { tag, key, .. } = row {
+                // `rows::CBLOB`: the app's blob records.
+                if tag == b'b' && key.len() == 32 {
+                    ids.push(hex::encode(key));
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    ids.remove(0)
 }
