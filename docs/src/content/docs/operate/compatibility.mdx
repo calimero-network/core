@@ -77,6 +77,15 @@ is a bug, and the CI checks below fail it.
 
 `crates/node/api-deprecations.toml` deprecates nothing now.
 
+**1.0.0-rc.41: openraft 0.10.** `calimero-log` moves from openraft 0.9 to 0.10
+([#5691](https://github.com/calimero-network/core/pull/5691)): the Raft messages
+(append answers, snapshot pieces) change shape, so an rc.40 node and an rc.41 node
+share no group, and a rollout from rc.40 cannot move an app onto the new nodes. The
+stored vote and snapshot record change shape too, and the store format is 5: a node
+does not start on an rc.40 data directory. A cluster on rc.40 is recreated on
+1.0.0-rc.41, not rolled (`.github/upgrade-from`, mdma's `CUTOVERS`). Clients
+change nothing.
+
 **1.0.0-rc.40: the system group is sharded.** The control plane is a root group
 (the fleet, packages, accounts and their passkeys, the organization directory),
 one tenant group per organization (its members, teams, invites, apps and

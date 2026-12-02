@@ -327,7 +327,7 @@ async fn an_instances_origin_signs_people_in_to_that_instance_only() {
         &json!({ "origin": "https://evil.example", "rpId": "evil.example" }),
     );
     let forged = json!({
-        "op": "addAppOrigin",
+        "op": "addAppOrigin", "args": {
         "app_id": store,
         "origin": "https://evil.example",
         "rp_id": "evil.example",
@@ -337,7 +337,7 @@ async fn an_instances_origin_signs_people_in_to_that_instance_only() {
             assertion: bob_pk.assert(&statement.challenge().unwrap()),
             statement,
             at: 0,
-        },
+        } }
     });
     let refused = crate::harness::append_routed(&c, &serde_json::to_value(&forged).unwrap())
         .await

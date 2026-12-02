@@ -7419,9 +7419,12 @@ fn app_team_id(org: &Org, nonce: &str, package: &str) -> TeamId {
         .unwrap_or_default()
 }
 
-/// A change to the system group.
+/// A change to the system group. Logged as `{ "op": <name>, "args": <its fields> }`, its name
+/// first, so a replica decodes it in one pass: an internally tagged entry (its fields beside
+/// `op`) was read into a buffer and then again, whatever the codec
+/// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions)).
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase")]
+#[serde(tag = "op", content = "args", rename_all = "camelCase")]
 pub enum SystemCmd {
     /// Into the directory: the operator's (`cluster / __register_node /
     /// { id, addr, zone }`). The nodes a cluster starts with come with
@@ -9485,7 +9488,11 @@ fn approval_of(
     cmd: &SystemCmd,
     used: &str,
 ) -> Option<(AccountId, Vec<crate::types::ActivityEntry>)> {
-    let Ok(Value::Object(fields)) = serde_json::to_value(cmd) else {
+    // The command's fields, under `args` (`{ "op", "args" }`).
+    let Ok(Value::Object(mut tagged)) = serde_json::to_value(cmd) else {
+        return None;
+    };
+    let Some(Value::Object(fields)) = tagged.remove("args") else {
         return None;
     };
     let consent = fields.into_iter().find_map(|(_, v)| {
