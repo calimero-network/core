@@ -44,6 +44,10 @@ pub fn open(id: &str) -> Result<Reader, String> {
         .ok_or_else(|| NO_SUCH_FILE.to_owned())
 }
 
+pub fn stream(_parts: &[crate::files::StreamPart]) -> Result<(), String> {
+    Ok(())
+}
+
 pub fn body() -> Option<String> {
     None
 }
