@@ -978,6 +978,12 @@ fn components() -> Vec<Component> {
         )
         .of::<super::ops::OpsOrgs>(),
         component(
+            "OpsGroups",
+            "`GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id.",
+            "{ node: uint, groups: { family: string, key: string, group: uint, role: string, leader: uint | null, term: uint, lastLog: uint | null, applied: uint, lag: uint, voters: uint[], learners: uint[], stateBytes: uint | null, stopped: bool }[], next: string | null }",
+        )
+        .of::<super::ops::OpsGroups>(),
+        component(
             "OpsPools",
             "`GET /ops/pools`: the pools, and the runs each takes at once.",
             "{ pools: { [string]: { runsPerNode: uint, maxMemoryMib: uint } }, capacity: { [string]: uint } }",
@@ -3273,6 +3279,10 @@ fn operations() -> Vec<Op> {
         get("/ops/orgs", "ops_orgs", Ops, "Each organization's approved releases")
             .query::<super::PageQuery>(PAGE)
             .ok("#OpsOrgs"),
+        get("/ops/groups", "ops_groups", Ops, "The control-plane groups on this node")
+            .about("Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.")
+            .query::<super::PageQuery>(PAGE)
+            .ok("#OpsGroups"),
         get("/ops/served-origins", "origins::ops_served", Ops, "Custom domains to serve")
             .about("Every served origin a package's manager registered, by the package's label, never its name; `addedAt` is RFC 3339.")
             .ok("#ServedOrigins"),

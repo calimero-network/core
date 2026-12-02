@@ -193,6 +193,7 @@ Generated from core's `docs/public/openapi.json`.
 | `deployer_revoke_delete(key, operator_proof=None)` | `DELETE /ops/deployers/{key}` | Revoke a deployer. **operator** |
 | `deployer_revoke_post(key, operator_proof=None)` | `POST /ops/deployers/{key}/revoke` | Revoke a deployer (POST). **operator** |
 | `deployments_granted(operator_proof=None)` | `POST /ops/deployments/granted` | Require deployer grants. **operator**. *Refusals:* `409 CONFLICT` |
+| `groups(after=…, limit=…)` | `GET /ops/groups` | The control-plane groups on this node |
 | `job_node_attestation(id)` | `GET /ops/job-nodes/{id}/attestation` | Whether the cluster accepts a job node |
 | `metrics()` | `GET /ops/metrics` | Prometheus metrics |
 | `org_upgrade(org, package, version, team=…, cascade=…, migrate=…, operator_proof=None)` | `POST /ops/orgs/{org}/upgrade` | An operator's upgrade run. **operator** |
