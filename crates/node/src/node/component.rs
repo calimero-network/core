@@ -838,23 +838,23 @@ impl Node {
     /// The engine every component app runs on.
     #[must_use]
     pub fn app_engine(&self) -> &calimero_app_engine_wasmtime::WasmtimeEngine {
-        &self.wasm
+        self.engines.app()
     }
 
     /// [`Self::app_engine`], to move onto another thread.
     pub(crate) fn app_engine_arc(&self) -> Arc<calimero_app_engine_wasmtime::WasmtimeEngine> {
-        Arc::clone(&self.wasm)
+        self.engines.app_arc()
     }
 
     /// [`Self::compute_engine`], to move onto another thread.
     pub(crate) fn compute_engine_arc(&self) -> Arc<calimero_app_engine_wasmtime::WasmtimeEngine> {
-        Arc::clone(&self.compute_wasm)
+        self.engines.compute_arc()
     }
 
     /// The engine a release's compute components are prepared on.
     #[must_use]
     pub fn compute_engine(&self) -> &calimero_app_engine_wasmtime::WasmtimeEngine {
-        &self.compute_wasm
+        self.engines.compute()
     }
 
     /// The executor `bundle` runs on, from its WASM (the bytes of its package's
@@ -865,43 +865,11 @@ impl Node {
 
     /// The prepared component of `bundle`, preparing it on first use. A component
     /// the engine refuses is `422 BAD_BUNDLE`; a bundle not reachable yet is `503`.
-    ///
-    /// Single-flight per bundle: concurrent first uses wait for one
-    /// prepare and then read its result, instead of each compiling the component.
+    /// Single-flight per bundle (`Engines::prepared_or`).
     pub async fn prepared_for(&self, bundle: &str) -> Result<Prepared, ApiError> {
-        if let Some(p) = self.cached_prepared(bundle) {
-            return Ok(p);
-        }
-        let flight = {
-            let mut preparing = self
-                .preparing
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            Arc::clone(preparing.entry(bundle.to_owned()).or_default())
-        };
-        let _one_at_a_time = flight.lock().await;
-        let result = match self.cached_prepared(bundle) {
-            Some(p) => Ok(p),
-            None => self.prepare_now(bundle).await,
-        };
-        // The last holder of the flight drops its entry (the map's reference and this
-        // one are all that is left); a failed prepare lets the next waiter try again.
-        if let Ok(mut preparing) = self.preparing.lock() {
-            if preparing
-                .get(bundle)
-                .is_some_and(|f| Arc::strong_count(f) <= 2)
-            {
-                let _done = preparing.remove(bundle);
-            }
-        }
-        result
-    }
-
-    fn cached_prepared(&self, bundle: &str) -> Option<Prepared> {
-        self.prepared
-            .lock()
-            .ok()
-            .and_then(|m| m.get(bundle).cloned())
+        (self.engines)
+            .prepared_or(bundle, || self.prepare_now(bundle))
+            .await
     }
 
     /// Prepares `bundle` and keeps the result ([`Self::prepared_for`]).
@@ -914,10 +882,7 @@ impl Node {
         // apps. Dropping one only costs a prepare from the disk cache if it returns.
         let mut live = self.live_bundles();
         let _new = live.insert(bundle.to_owned());
-        if let Ok(mut m) = self.prepared.lock() {
-            m.retain(|hash, _| live.contains(hash));
-            let _prev = m.insert(bundle.to_owned(), prepared.clone());
-        }
+        self.engines.keep(bundle, prepared.clone(), &live);
         Ok(prepared)
     }
 
@@ -928,13 +893,7 @@ impl Node {
         hash: &str,
         component: Vec<u8>,
     ) -> Result<Prepared, ApiError> {
-        #[cfg(feature = "testing")]
-        let _n = self.prepares.fetch_add(1, Ordering::Relaxed);
-        let (wasm, hash) = (Arc::clone(&self.wasm), hash.to_owned());
-        tokio::task::spawn_blocking(move || wasm.prepare(&hash, &component))
-            .await
-            .map_err(|e| ApiError::internal(&e.to_string()))?
-            .map_err(|e| ApiError::new(422, BAD_BUNDLE, &e.to_string()))
+        self.engines.prepare(hash, component).await
     }
 
     /// The bundles some app uses: the directory's records and what the app groups
@@ -962,18 +921,14 @@ impl Node {
     /// its artifact until an app is made from it. Blocking file work: run off the async
     /// workers.
     pub fn sweep_component_cache(&self) -> calimero_app_engine_wasmtime::CacheSweep {
-        let mut live = self.live_bundles();
-        if let Ok(prepared) = self.prepared.lock() {
-            live.extend(prepared.keys().cloned());
-        }
-        self.wasm.sweep_cache(|component| live.contains(component))
+        self.engines.sweep(self.live_bundles())
     }
 
     /// How many times this node ran the engine's `prepare`. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn prepares(&self) -> u64 {
-        self.prepares.load(Ordering::Relaxed)
+        self.engines.prepares()
     }
 
     fn budget(&self) -> Budget {
@@ -1150,7 +1105,7 @@ impl Node {
                 } else {
                     host
                 };
-                let mut out = self.wasm.invoke(prepared, host, self.budget());
+                let mut out = self.engines.app().invoke(prepared, host, self.budget());
                 let read_set = out.read_set.take();
                 print_app_logs(app_id, kind, &method, &out.logs);
                 let mut blobs: Vec<Blob> = out.new_files.iter_mut().flat_map(blobs_of).collect();
@@ -3049,7 +3004,7 @@ impl Node {
             timer: None,
             compute: None,
         };
-        let (wasm, prepared, app) = (Arc::clone(&self.wasm), prepared.clone(), app_id.to_owned());
+        let (wasm, prepared, app) = (self.engines.app_arc(), prepared.clone(), app_id.to_owned());
         let (keep_logs, method) = (self.config.app_logs, record.method.clone());
         let ran = tokio::task::spawn_blocking(move || {
             crate::usage::measure(|| {

@@ -31,6 +31,7 @@ mod cluster_version;
 mod component;
 pub mod digests;
 pub(crate) mod disk;
+mod engines;
 mod job;
 pub(crate) mod read_index;
 pub(crate) mod recovery_disk;
@@ -674,21 +675,8 @@ pub struct Node {
     /// `None`: no bound), taken by `api::admit`.
     pub(crate) inflight: Option<Arc<tokio::sync::Semaphore>>,
     apps: RwLock<HashMap<GroupId, Arc<Group<AppMachine>>>>,
-    /// Runs the apps whose bundle is a `calimero:app` component (one wasmtime
-    /// engine for all of them); compiled artifacts cached under
-    /// `<data_dir>/components`, each with a MAC under a key derived from K_c, checked before
-    /// one is loaded.
-    wasm: Arc<calimero_app_engine_wasmtime::WasmtimeEngine>,
-    /// Prepares a release's compute components at install; no run ever goes through it.
-    compute_wasm: Arc<calimero_app_engine_wasmtime::WasmtimeEngine>,
-    /// Prepared components per bundle hash.
-    prepared: Mutex<HashMap<String, calimero_app_host::Prepared>>,
-    /// One lock per bundle being prepared, so concurrent first uses wait for one
-    /// prepare instead of each compiling it.
-    preparing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// How many times this node ran the engine's `prepare` (feature `testing`).
-    #[cfg(feature = "testing")]
-    prepares: std::sync::atomic::AtomicU64,
+    /// The app and compute engines and the components prepared on them (`node/engines.rs`).
+    engines: engines::Engines,
     /// The ciphertext bytes open file readers may still take, across all runs.
     open_file_bytes: Arc<tokio::sync::Semaphore>,
     /// The bytes of new files that may be on their way to replicas at once.
@@ -1411,12 +1399,7 @@ impl Node {
             placing: tokio::sync::Mutex::new(()),
             inflight,
             apps: RwLock::new(HashMap::new()),
-            wasm,
-            compute_wasm,
-            prepared: Mutex::new(HashMap::new()),
-            preparing: Mutex::new(HashMap::new()),
-            #[cfg(feature = "testing")]
-            prepares: std::sync::atomic::AtomicU64::new(0),
+            engines: engines::Engines::new(wasm, compute_wasm),
             open_file_bytes: Arc::new(tokio::sync::Semaphore::new(component::MAX_OPEN_FILE_BYTES)),
             push_bytes: Arc::new(tokio::sync::Semaphore::new(component::MAX_PUSH_BYTES)),
             pending_file_bytes: Arc::new(tokio::sync::Semaphore::new(

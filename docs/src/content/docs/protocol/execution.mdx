@@ -406,9 +406,9 @@ Code: `calimero-outbound`.
 
 ### Engine and host
 
-Code: `node/component.rs`.
+Code: `node/component.rs`, `node/engines.rs`.
 
-- One `WasmtimeEngine` per node (`Node::app_engine`) caches compiled artifacts under `<data_dir>/components`, each with a MAC under a key derived from K_c.
+- One `WasmtimeEngine` per node (`Node::app_engine`, owned by `node::engines::Engines` with the compute engine and the prepared components) caches compiled artifacts under `<data_dir>/components`, each with a MAC under a key derived from K_c.
 - At start the engine deletes another wasmtime's or configuration's artifacts.
 - `Node::sweep_component_cache` runs every `COMPONENT_CACHE_SWEEP_EVERY` (1 h, the first an hour after start).
   It deletes artifacts of bundles no app uses and this node does not keep prepared, once unmodified for an hour.
