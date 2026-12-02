@@ -108,12 +108,11 @@ impl Drive<'_> {
             self.lost(attempt, watch).await;
             return false;
         }
-        // The attempt ran until its wall cap: its signed usage is noted above and charged once
-        // an entry this node builds leaves the attempt behind (the next attempt, or the final);
-        // the attempt itself is retried like a lost one and never ends the run from its report.
+        // The attempt ran until its wall cap: the run ends `timeout`, never retried (another
+        // attempt with the same caps would most likely hit them again). Its signed usage, noted
+        // above, is charged once the final this node builds leaves the attempt behind.
         if report.status == ReportStatus::Failed && report.reason == Some(FailReason::Timeout) {
-            watch.wall_capped = watch.attempt == attempt.attempt;
-            self.lost(attempt, watch).await;
+            self.end_timeout(watch).await;
             return false;
         }
         watch.held = Some((attempt.attempt, report.clone(), signature.clone()));

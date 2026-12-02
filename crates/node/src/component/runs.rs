@@ -250,8 +250,8 @@ pub enum FailedReason {
     Lost,
     /// Acquiring a place was refused for good before any attempt.
     Refused,
-    /// No report by the deadline, or every attempt ran until its wall cap (each job node
-    /// signed what its attempt used, which is charged; the final carries none of it).
+    /// No report by the deadline, or an attempt ran until its wall cap (its job node signed
+    /// what it used, which is charged; the final carries none of it).
     Timeout,
     /// The outputs would pass the payer's stored-file quota.
     Quota,

@@ -1687,17 +1687,17 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
     }
 }
 
-/// Every attempt of a run that outlasts its wall clock is retried; once they are spent the run
-/// ends `timeout` (each job node signed its attempt ran until the cap), not `lost`.
+/// A run that outlasts its wall clock ends `timeout` on its first attempt (its job node signed
+/// it ran until the cap), not retried and not `lost`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_run_that_outlasts_its_wall_clock_is_retried_and_ends_timed_out() {
+async fn a_run_that_outlasts_its_wall_clock_ends_timed_out_without_a_retry() {
     let rig = Rig::start(&[JOB_A]).await;
     let run = rig.begin("startRun", json!({ "method": "spin" })).await;
     let rec = until_ended(&rig, &run, 120).await;
     let end = rec.final_.unwrap();
     assert_eq!(end.outcome, failed(FailedReason::Timeout));
     assert_eq!(end.usage, ReportUsage::default(), "a leader's final");
-    assert_eq!(rec.attempts.len(), 3, "every attempt was spent");
+    assert_eq!(rec.attempts.len(), 1, "a wall cap is not retried");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -3058,11 +3058,11 @@ async fn a_run_whose_leader_changed_before_its_final_landed_is_billed_once() {
     rig.billed_exactly(Billed::of(signed, 1, 0)).await;
 }
 
-/// Each attempt that runs until its wall cap is billed what its job node signed it used, once:
-/// three attempts, three signed reports, their sum billed, one compute call, and nothing
-/// unaccounted.
+/// An attempt that runs until its wall cap ends the run `timeout`, not retried, and is billed
+/// what its job node signed it used, once: one attempt, one signed report, one compute call,
+/// nothing unaccounted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn every_attempt_that_hits_its_wall_cap_is_billed_what_its_job_node_signed() {
+async fn an_attempt_that_hits_its_wall_cap_ends_the_run_and_is_billed_what_its_job_node_signed() {
     let rig = Rig::start(&[JOB_A]).await;
     let run = rig.begin("startRun", json!({ "method": "spin" })).await;
     let rec = until_ended(&rig, &run, 120).await;
@@ -3071,7 +3071,8 @@ async fn every_attempt_that_hits_its_wall_cap_is_billed_what_its_job_node_signed
         failed(FailedReason::Timeout)
     );
     let (signed, reports) = rig.signed(&run);
-    assert_eq!(reports, 3, "one signed report per attempt");
+    assert_eq!(rec.attempts.len(), 1, "a wall cap is not retried");
+    assert_eq!(reports, 1, "one signed report");
     assert_ne!(signed.fuel, 0);
     assert_ne!(signed.cpu_micros, 0);
     rig.billed_exactly(Billed::of(signed, 1, 0)).await;

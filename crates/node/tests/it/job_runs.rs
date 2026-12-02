@@ -828,7 +828,7 @@ async fn a_run_that_breaks_its_limits_fails_with_the_reason_and_a_signed_report(
 }
 
 /// A run that outlasts its wall clock is reported failed with `timeout`, signed, with what it
-/// used up to the kill (its leader charges that and retries the attempt), and keeps no output.
+/// used up to the kill (its leader charges that and ends the run `timeout`), and keeps no output.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_that_outlasts_its_wall_clock_signs_what_it_used() {
     let rig = Rig::start().await;
