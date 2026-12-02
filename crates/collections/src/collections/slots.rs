@@ -19,9 +19,7 @@
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use crate::collections::{
-    Cell, Counter, Frozen, Nestable, PerUser, RichText, Set, Text, UnorderedMap, Vector,
-};
+use crate::collections::{Cell, Counter, Frozen, Nestable, Set, Text, UnorderedMap, Vector};
 use crate::commons::{
     bounds, clear_prefix, collection_key, encode, iter_entries, key_after, read_count, Entry,
     KeyPath, NESTED,
@@ -68,7 +66,7 @@ pub trait MapValue<S: Store>: Sized {
 // --- plain values ---------------------------------------------------------------------
 
 /// A plain value's stored entry decoded, its key read after `map_base`.
-pub(crate) fn decode_value<K: FromKey, V: DeserializeOwned>(
+pub fn decode_value<K: FromKey, V: DeserializeOwned>(
     map_base: &[u8],
     (k, v): Entry,
 ) -> Result<(K, V), StorageError> {
@@ -181,17 +179,17 @@ pub trait UserValue<S: Store>: Sized {
 }
 
 /// The key part of a vector position.
-fn position(index: u64) -> KeyPart {
+pub fn position(index: u64) -> KeyPart {
     KeyPart::Int(index.into())
 }
 
 /// The key part of an account.
-fn account_part(account: &str) -> KeyPart {
+pub fn account_part(account: &str) -> KeyPart {
     KeyPart::Str(account.into())
 }
 
 /// A stored `(account, value)` under `base`.
-pub(crate) fn decode_account<T: DeserializeOwned>(
+pub fn decode_account<T: DeserializeOwned>(
     base: &[u8],
     (k, v): Entry,
 ) -> Result<(String, T), StorageError> {
@@ -296,20 +294,20 @@ impl<V: Serialize + DeserializeOwned, S: Store> UserValue<S> for V {
 // --- collections ----------------------------------------------------------------------
 
 /// The encoded prefix every collection value's keys start with: `(path.., "c")`.
-fn children(path: &KeyPath) -> Result<Vec<u8>, StorageError> {
+pub fn children(path: &KeyPath) -> Result<Vec<u8>, StorageError> {
     let mut parts = path.parts().to_vec();
     parts.push(KeyPart::Str(NESTED.into()));
     encode(&parts)
 }
 
 /// The path of the collection under `key`, refused (`KeyTooLong`) when its keys cannot fit.
-fn child(path: &KeyPath, key: &[KeyPart]) -> Result<KeyPath, StorageError> {
+pub fn child(path: &KeyPath, key: &[KeyPart]) -> Result<KeyPath, StorageError> {
     let child = path.child(key);
     let _fits = encode(child.parts())?;
     Ok(child)
 }
 
-fn collection_get<C: Nestable<S>, S: Store + Clone>(
+pub fn collection_get<C: Nestable<S>, S: Store + Clone>(
     store: &S,
     path: &KeyPath,
     key: &[KeyPart],
@@ -322,7 +320,7 @@ fn collection_get<C: Nestable<S>, S: Store + Clone>(
 /// (`(.., "i")`) or a table's mark that it keeps its length (`(.., "l")`), at the collection's
 /// level or any collection's under it. The host keeps a row `storage.add` brought to 0, so an
 /// emptied collection still has these.
-fn is_bookkeeping(mut parts: &[KeyPart], stored: &[u8]) -> bool {
+pub fn is_bookkeeping(mut parts: &[KeyPart], stored: &[u8]) -> bool {
     let zero = || value::int_from_slice(stored).is_ok_and(|n| n == 0);
     // Down through the collections nested in this one: (.., "c", key-bytes, ..).
     while let [KeyPart::Str(kind), KeyPart::Bytes(_), rest @ ..] = parts {
@@ -342,7 +340,7 @@ fn is_bookkeeping(mut parts: &[KeyPart], stored: &[u8]) -> bool {
 /// Whether the collection at the encoded `prefix` holds anything: its rows read in small
 /// batches until one is content. Rows sort by kind, so a non-empty collection's first row is
 /// content (or a count above 0) and one batch decides.
-fn holds_anything<S: Store>(store: &S, prefix: &[u8]) -> Result<bool, StorageError> {
+pub fn holds_anything<S: Store>(store: &S, prefix: &[u8]) -> Result<bool, StorageError> {
     let (start, end) = bounds(prefix);
     let mut cursor = store.range(&start, &end, false);
     loop {
@@ -358,7 +356,7 @@ fn holds_anything<S: Store>(store: &S, prefix: &[u8]) -> Result<bool, StorageErr
     }
 }
 
-fn collection_contains<S: Store>(
+pub fn collection_contains<S: Store>(
     store: &S,
     path: &KeyPath,
     key: &[KeyPart],
@@ -366,7 +364,7 @@ fn collection_contains<S: Store>(
     holds_anything(store, &encode(child(path, key)?.parts())?)
 }
 
-fn collection_remove<S: Store>(
+pub fn collection_remove<S: Store>(
     store: &mut S,
     path: &KeyPath,
     key: &[KeyPart],
@@ -375,7 +373,10 @@ fn collection_remove<S: Store>(
     clear_prefix(store, &prefix)
 }
 
-fn collection_is_empty<S: Store + Clone>(store: &S, path: &KeyPath) -> Result<bool, StorageError> {
+pub fn collection_is_empty<S: Store + Clone>(
+    store: &S,
+    path: &KeyPath,
+) -> Result<bool, StorageError> {
     // The first key whose collection holds anything, if any.
     match collection_entries::<Vec<KeyPart>, Cell<(), S>, S>(store, path).next() {
         None => Ok(true),
@@ -383,7 +384,7 @@ fn collection_is_empty<S: Store + Clone>(store: &S, path: &KeyPath) -> Result<bo
     }
 }
 
-fn collection_clear<S: Store>(store: &mut S, path: &KeyPath) -> Result<u64, StorageError> {
+pub fn collection_clear<S: Store>(store: &mut S, path: &KeyPath) -> Result<u64, StorageError> {
     let prefix = children(path)?;
     clear_prefix(store, &prefix)
 }
@@ -392,7 +393,7 @@ fn collection_clear<S: Store>(store: &mut S, path: &KeyPath) -> Result<u64, Stor
 /// over each key's rows: two host calls per key (a cursor opened past the last key, one entry
 /// read), however many rows the key's collection has; a key whose collection was emptied
 /// (only zero counts left) is skipped.
-fn collection_entries<'a, K: FromKey + 'a, C: Nestable<S> + 'a, S: Store + Clone>(
+pub fn collection_entries<'a, K: FromKey + 'a, C: Nestable<S> + 'a, S: Store + Clone>(
     store: &'a S,
     path: &KeyPath,
 ) -> Iter<'a, (K, C)> {
@@ -437,7 +438,7 @@ fn collection_entries<'a, K: FromKey + 'a, C: Nestable<S> + 'a, S: Store + Clone
 
 /// The collections of a vector of collections, positions `0..len`, in order. Reading them
 /// reads only the length; each handle reads nothing until used.
-fn collection_positions<'a, C: Nestable<S> + 'a, S: Store + Clone>(
+pub fn collection_positions<'a, C: Nestable<S> + 'a, S: Store + Clone>(
     store: &'a S,
     path: &KeyPath,
 ) -> Iter<'a, C> {
@@ -461,120 +462,119 @@ fn collection_positions<'a, C: Nestable<S> + 'a, S: Store + Clone>(
 
 /// A collection as a map value, a vector element and a per-account value: `get` answers the
 /// collection in that slot.
-macro_rules! collection_value {
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __collection_value {
     ($([$($gen:tt)*] $ty:ty),* $(,)?) => {$(
-        impl<$($gen)*> MapValue<S> for $ty {
+        impl<$($gen)*> $crate::collections::slots::MapValue<S> for $ty {
             type Get = Self;
             type Removed = u64;
             type Item = Self;
 
-            fn get(store: &S, path: &KeyPath, key: &[KeyPart]) -> Result<Self, StorageError> {
-                collection_get(store, path, key)
+            fn get(store: &S, path: &$crate::commons::KeyPath, key: &[$crate::encoding::key::KeyPart]) -> Result<Self, $crate::error::StorageError> {
+                $crate::collections::slots::collection_get(store, path, key)
             }
 
-            fn contains(store: &S, path: &KeyPath, key: &[KeyPart]) -> Result<bool, StorageError> {
-                collection_contains(store, path, key)
+            fn contains(store: &S, path: &$crate::commons::KeyPath, key: &[$crate::encoding::key::KeyPart]) -> Result<bool, $crate::error::StorageError> {
+                $crate::collections::slots::collection_contains(store, path, key)
             }
 
             fn remove(
                 store: &mut S,
-                path: &KeyPath,
-                key: &[KeyPart],
-            ) -> Result<u64, StorageError> {
-                collection_remove(store, path, key)
+                path: &$crate::commons::KeyPath,
+                key: &[$crate::encoding::key::KeyPart],
+            ) -> Result<u64, $crate::error::StorageError> {
+                $crate::collections::slots::collection_remove(store, path, key)
             }
 
-            fn is_empty(store: &S, path: &KeyPath) -> Result<bool, StorageError> {
-                collection_is_empty(store, path)
+            fn is_empty(store: &S, path: &$crate::commons::KeyPath) -> Result<bool, $crate::error::StorageError> {
+                $crate::collections::slots::collection_is_empty(store, path)
             }
 
-            fn clear(store: &mut S, path: &KeyPath) -> Result<u64, StorageError> {
-                collection_clear(store, path)
+            fn clear(store: &mut S, path: &$crate::commons::KeyPath) -> Result<u64, $crate::error::StorageError> {
+                $crate::collections::slots::collection_clear(store, path)
             }
 
-            fn entries<'a, K: FromKey + 'a>(store: &'a S, path: &KeyPath) -> Iter<'a, (K, Self)>
+            fn entries<'a, K: $crate::encoding::key::FromKey + 'a>(store: &'a S, path: &$crate::commons::KeyPath) -> $crate::table::Iter<'a, (K, Self)>
             where
                 Self: 'a,
             {
-                collection_entries(store, path)
+                $crate::collections::slots::collection_entries(store, path)
             }
         }
 
-        impl<$($gen)*> VecElement<S> for $ty {
+        impl<$($gen)*> $crate::collections::slots::VecElement<S> for $ty {
             type Get = Option<Self>;
             type Popped = u64;
             type Item = Self;
 
-            fn get(store: &S, path: &KeyPath, index: u64) -> Result<Option<Self>, StorageError> {
-                let len = read_count(store, &collection_key(path, "n", &[])?, path.label())?;
+            fn get(store: &S, path: &$crate::commons::KeyPath, index: u64) -> Result<Option<Self>, $crate::error::StorageError> {
+                let len = $crate::commons::read_count(store, &$crate::commons::collection_key(path, "n", &[])?, path.label())?;
                 if index >= len {
                     return Ok(None);
                 }
-                collection_get(store, path, &[position(index)]).map(Some)
+                $crate::collections::slots::collection_get(store, path, &[$crate::collections::slots::position(index)]).map(Some)
             }
 
-            fn pop(store: &mut S, path: &KeyPath) -> Result<Option<u64>, StorageError> {
-                let len_key = collection_key(path, "n", &[])?;
-                let Some(last) = read_count(store, &len_key, path.label())?.checked_sub(1) else {
+            fn pop(store: &mut S, path: &$crate::commons::KeyPath) -> Result<Option<u64>, $crate::error::StorageError> {
+                let len_key = $crate::commons::collection_key(path, "n", &[])?;
+                let Some(last) = $crate::commons::read_count(store, &len_key, path.label())?.checked_sub(1) else {
                     return Ok(None);
                 };
-                let removed = collection_remove(store, path, &[position(last)])?;
+                let removed = $crate::collections::slots::collection_remove(store, path, &[$crate::collections::slots::position(last)])?;
                 store.add(&len_key, -1)?;
                 Ok(Some(removed))
             }
 
-            fn clear(store: &mut S, path: &KeyPath) -> Result<u64, StorageError> {
-                let removed = collection_clear(store, path)?;
-                store.delete(&collection_key(path, "n", &[])?)?;
+            fn clear(store: &mut S, path: &$crate::commons::KeyPath) -> Result<u64, $crate::error::StorageError> {
+                let removed = $crate::collections::slots::collection_clear(store, path)?;
+                store.delete(&$crate::commons::collection_key(path, "n", &[])?)?;
                 Ok(removed)
             }
 
-            fn entries<'a>(store: &'a S, path: &KeyPath) -> Iter<'a, Self>
+            fn entries<'a>(store: &'a S, path: &$crate::commons::KeyPath) -> $crate::table::Iter<'a, Self>
             where
                 Self: 'a,
             {
-                collection_positions(store, path)
+                $crate::collections::slots::collection_positions(store, path)
             }
         }
 
-        impl<$($gen)*> UserValue<S> for $ty {
+        impl<$($gen)*> $crate::collections::slots::UserValue<S> for $ty {
             type Get = Self;
             type Removed = u64;
             type Item = Self;
 
-            fn get(store: &S, path: &KeyPath, account: &str) -> Result<Self, StorageError> {
-                collection_get(store, path, &[account_part(account)])
+            fn get(store: &S, path: &$crate::commons::KeyPath, account: &str) -> Result<Self, $crate::error::StorageError> {
+                $crate::collections::slots::collection_get(store, path, &[$crate::collections::slots::account_part(account)])
             }
 
-            fn contains(store: &S, path: &KeyPath, account: &str) -> Result<bool, StorageError> {
-                collection_contains(store, path, &[account_part(account)])
+            fn contains(store: &S, path: &$crate::commons::KeyPath, account: &str) -> Result<bool, $crate::error::StorageError> {
+                $crate::collections::slots::collection_contains(store, path, &[$crate::collections::slots::account_part(account)])
             }
 
-            fn remove(store: &mut S, path: &KeyPath, account: &str) -> Result<u64, StorageError> {
-                collection_remove(store, path, &[account_part(account)])
+            fn remove(store: &mut S, path: &$crate::commons::KeyPath, account: &str) -> Result<u64, $crate::error::StorageError> {
+                $crate::collections::slots::collection_remove(store, path, &[$crate::collections::slots::account_part(account)])
             }
 
-            fn entries<'a>(store: &'a S, path: &KeyPath) -> Iter<'a, (String, Self)>
+            fn entries<'a>(store: &'a S, path: &$crate::commons::KeyPath) -> $crate::table::Iter<'a, (String, Self)>
             where
                 Self: 'a,
             {
-                collection_entries(store, path)
+                $crate::collections::slots::collection_entries(store, path)
             }
         }
     )*};
 }
 
-collection_value! {
+crate::__collection_value! {
     [T, S: Store + Clone] Vector<T, S>,
-    [T, S: Store + Clone] crate::collections::List<T, S>,
     [K2: ToKey, V2, S: Store + Clone] UnorderedMap<K2, V2, S>,
     [T: ToKey, S: Store + Clone] Set<T, S>,
     [T, S: Store + Clone] Cell<T, S>,
     [S: Store + Clone] Counter<S>,
     [T, H, S: Store + Clone] Frozen<T, H, S>,
-    [T, S: Store + Clone] PerUser<T, S>,
     [S: Store + Clone] Text<S>,
-    [S: Store + Clone] RichText<S>,
     [T: Record, S: Store + Clone] Table<T, S>,
 }
 
@@ -773,64 +773,6 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(rows, [vec![0, 1], vec![1, 2], vec![2, 3]]);
-    }
-
-    #[test]
-    fn a_collection_per_account() {
-        use crate::env::{mock, Caller};
-        mock::reset();
-        let store = MemStore::new();
-        let mut inbox: PerUser<Vector<String, MemStore>, MemStore> =
-            PerUser::with_store("inbox", store);
-        for account in ["bo", "ann"] {
-            mock::with_mut(|s| s.caller = Caller::Account(account.into()));
-            let mut mine = inbox.get().unwrap();
-            let _ = mine.push(&format!("hi {account}")).unwrap();
-        }
-        assert_eq!(inbox.get_for("ann").unwrap().len().unwrap(), 1);
-        assert!(inbox.contains_for("bo").unwrap());
-        assert!(!inbox.contains_for("cy").unwrap());
-        let accounts: Vec<String> = inbox
-            .iter()
-            .map(|e| e.map(|(a, _)| a))
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(accounts, ["ann", "bo"]);
-        // The caller (ann) removes her own inbox only.
-        assert_eq!(inbox.remove().unwrap(), 2);
-        assert!(!inbox.contains_for("ann").unwrap());
-        assert!(inbox.contains_for("bo").unwrap());
-        mock::reset();
-    }
-
-    #[test]
-    fn a_map_of_per_user_and_a_per_user_of_maps() {
-        use crate::env::{mock, Caller};
-        mock::reset();
-        mock::with_mut(|s| s.caller = Caller::Account("ann".into()));
-        let store = MemStore::new();
-        let rooms: UnorderedMap<String, PerUser<u32, MemStore>, MemStore> =
-            UnorderedMap::with_store("rooms", store.clone());
-        let mut lobby = rooms.get(&"lobby".into()).unwrap();
-        let _ = lobby.set(&3).unwrap();
-        assert_eq!(
-            rooms.get(&"lobby".into()).unwrap().get_for("ann").unwrap(),
-            Some(3)
-        );
-        let prefs: PerUser<UnorderedMap<String, String, MemStore>, MemStore> =
-            PerUser::with_store("prefs", store);
-        let mut mine = prefs.get().unwrap();
-        let _ = mine.insert(&"theme".into(), &"dark".into()).unwrap();
-        assert_eq!(
-            prefs
-                .get_for("ann")
-                .unwrap()
-                .get(&"theme".into())
-                .unwrap()
-                .as_deref(),
-            Some("dark")
-        );
-        mock::reset();
     }
 
     #[test]

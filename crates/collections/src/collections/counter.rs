@@ -1,6 +1,6 @@
 //! `Counter`: a non-negative integer at `(name, "n")`.
 
-use crate::app::StateField;
+use crate::collections::StateField;
 use crate::commons::{collection_key, KeyPath};
 use crate::encoding::value;
 use crate::error::StorageError;

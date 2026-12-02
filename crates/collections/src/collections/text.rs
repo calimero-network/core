@@ -21,7 +21,7 @@
 //! An edit that would pass a run's limits (`MAX_RUN_WRITES`, `MAX_RUN_BYTES`) is refused
 //! with `EditTooLarge` before any write.
 
-use crate::app::StateField;
+use crate::collections::StateField;
 use crate::commons::{clear_prefix, collection_key, read_count, KeyPath};
 use crate::encoding::key::KeyPart;
 use crate::error::StorageError;
@@ -29,7 +29,7 @@ use crate::store::{DefaultStore, Store, MAX_RUN_BYTES, MAX_RUN_WRITES};
 
 mod runs;
 
-pub(crate) use runs::Run;
+pub use runs::Run;
 use runs::{Doc, LINK, NODE, ROOT, RUN};
 
 /// The live length.
@@ -40,7 +40,7 @@ const NEXT: &str = "i";
 const ADD_VALUE_BYTES: usize = 9;
 
 /// An edit, applied to a [`Doc`].
-pub(crate) enum Edit<'e> {
+pub enum Edit<'e> {
     InsertAfter(Option<u64>, &'e str),
     Insert(u64, &'e str),
     DeleteIds(&'e [u64]),
@@ -48,7 +48,7 @@ pub(crate) enum Edit<'e> {
 }
 
 /// What an edit answers.
-pub(crate) enum Done {
+pub enum Done {
     Ids(Vec<u64>),
     Count(u64),
 }
@@ -76,7 +76,7 @@ enum Write {
 
 /// The writes an edit needs, counted as the host counts them, made only once they fit.
 #[derive(Default)]
-pub(crate) struct Plan {
+pub struct Plan {
     writes: Vec<Write>,
     bytes: usize,
 }
@@ -137,8 +137,8 @@ fn key(path: &KeyPath, kind: &str, id: Option<u64>) -> Result<Vec<u8>, StorageEr
 
 /// A Fugue text; see the module docs.
 pub struct Text<S: Store = DefaultStore> {
-    pub(crate) name: KeyPath,
-    pub(crate) store: S,
+    pub name: KeyPath,
+    pub store: S,
 }
 
 impl<S: Store> StateField for Text<S> {
@@ -162,7 +162,7 @@ impl<S: Store> Text<S> {
     }
 
     /// Reserve `n` fresh ids; returns the first.
-    pub(crate) fn mint(&mut self, n: u64) -> Result<u64, StorageError> {
+    pub fn mint(&mut self, n: u64) -> Result<u64, StorageError> {
         let key = key(&self.name, NEXT, None)?;
         let first = read_count(&self.store, &key, self.name.label())?;
         let delta = i64::try_from(n).map_err(|_| StorageError::Encode("too many ids".into()))?;
@@ -210,17 +210,13 @@ impl<S: Store> Text<S> {
     }
 
     /// Every run in document order, deleted characters included.
-    pub(crate) fn sequence(&self) -> Result<Vec<(u64, Run)>, StorageError> {
+    pub fn sequence(&self) -> Result<Vec<(u64, Run)>, StorageError> {
         runs::sequence(&self.name, &self.store)
     }
 
     /// `first` and `last` in document order (either may come first), and the id of the
     /// character after the later one; `UnknownId` when either never existed.
-    pub(crate) fn ordered(
-        &self,
-        first: u64,
-        last: u64,
-    ) -> Result<(u64, u64, Option<u64>), StorageError> {
+    pub fn ordered(&self, first: u64, last: u64) -> Result<(u64, u64, Option<u64>), StorageError> {
         Doc::open(&self.name, &self.store).ordered(first, last)
     }
 

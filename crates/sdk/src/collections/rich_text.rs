@@ -15,10 +15,10 @@
 
 use std::collections::BTreeMap;
 
+use calimero_collections::collections::text::Text;
 use serde::{Deserialize, Serialize};
 
 use crate::app::StateField;
-use crate::collections::text::Text;
 use crate::commons::{bounds, clear_prefix, collection_key, key_after, KeyPath};
 use crate::encoding::key::KeyPart;
 use crate::encoding::value;
