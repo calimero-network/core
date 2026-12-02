@@ -571,6 +571,18 @@ impl Drop for MoveGuard {
 /// node's address attests ([`Node::identify_peer`]).
 pub const PEER_NODE_HEADER: &str = "x-calimero-node";
 
+/// The header a leader answers a forwarded system write (`internal/system`) with: the log index
+/// the command committed at in its shard's group. The forwarding node waits until its own replica
+/// applied it before it answers its client; an answer without it (from a leader of an earlier
+/// release) is answered at once, as before. The JSON body stays the command's output.
+/// Spec: <https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>
+pub const APPLIED_INDEX_HEADER: &str = "x-calimero-applied-index";
+
+/// The group [`APPLIED_INDEX_HEADER`]'s index is in: the forwarding node waits only when its own
+/// replica of the command's shard is that group (a node that hosts no tenant group yet routes an
+/// organization's command to root).
+pub const APPLIED_GROUP_HEADER: &str = "x-calimero-applied-group";
+
 /// A peer that called identified, as this node verified it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerIdentity {
@@ -1646,13 +1658,26 @@ impl Node {
         path: &str,
         body: &(impl Serialize + ?Sized),
     ) -> eyre::Result<Value> {
-        let (status, v) = self.peer_post_answer(addr, path, body).await?;
+        self.peer_post_applied(addr, path, body)
+            .await
+            .map(|(v, _applied)| v)
+    }
+
+    /// [`Self::peer_post`] with the group and log index the peer's answer names in
+    /// [`APPLIED_GROUP_HEADER`] and [`APPLIED_INDEX_HEADER`], when it names both.
+    async fn peer_post_applied(
+        &self,
+        addr: &str,
+        path: &str,
+        body: &(impl Serialize + ?Sized),
+    ) -> eyre::Result<(Value, Option<(GroupId, u64)>)> {
+        let (status, applied, v) = self.peer_answer(addr, path, body).await?;
         if !status.is_success() {
-            let err: ApiError = serde_json::from_value(v.clone())
+            let err: ApiError = serde_json::from_value(v)
                 .unwrap_or_else(|_| ApiError::unavailable(&format!("peer answered {status}")));
             return Err(err.into());
         }
-        Ok(v)
+        Ok((v, applied))
     }
 
     /// [`Self::peer_post`] answering the status and body as the peer sent them, refusals
@@ -1664,6 +1689,18 @@ impl Node {
         path: &str,
         body: &(impl Serialize + ?Sized),
     ) -> eyre::Result<(reqwest::StatusCode, Value)> {
+        let (status, _applied, v) = self.peer_answer(addr, path, body).await?;
+        Ok((status, v))
+    }
+
+    /// [`Self::peer_post_answer`] with the group and log index the peer named in
+    /// [`APPLIED_GROUP_HEADER`] and [`APPLIED_INDEX_HEADER`], when it named both.
+    async fn peer_answer(
+        &self,
+        addr: &str,
+        path: &str,
+        body: &(impl Serialize + ?Sized),
+    ) -> eyre::Result<(reqwest::StatusCode, Option<(GroupId, u64)>, Value)> {
         let peer = self.connected(addr).await?;
         let url = calimero_sealed::client::resolve_path(&addr.parse()?, path)?;
         let req = self
@@ -1675,8 +1712,15 @@ impl Node {
             .build()?;
         let resp = peer.execute(req).await?;
         let status = resp.status();
+        let number = |name: &str| {
+            resp.headers()
+                .get(name)
+                .and_then(|h| h.to_str().ok())
+                .and_then(|h| h.parse::<u64>().ok())
+        };
+        let applied = number(APPLIED_GROUP_HEADER).zip(number(APPLIED_INDEX_HEADER));
         let v: Value = resp.json().await.unwrap_or(Value::Null);
-        Ok((status, v))
+        Ok((status, applied, v))
     }
 
     /// A raw-body request to a peer's internal route; the refusal a peer answers is the error.
@@ -2451,6 +2495,17 @@ impl Node {
             .collect()
     }
 
+    /// Test hook: the group id of every session group this node hosts, with whether this node
+    /// leads it now.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn session_leads(&self) -> Vec<(GroupId, bool)> {
+        self.hosted_sessions_by_shard()
+            .into_iter()
+            .map(|(k, g)| (crate::system::shard::session_group(k), g.status().is_leader))
+            .collect()
+    }
+
     /// What `/metrics` reports of the tenant and session groups this node hosts: per family,
     /// how many it votes in, holds as a learner and leads, and their applied indexes summed
     /// (rising with the entries this node applies of that family).
@@ -2737,7 +2792,7 @@ impl Node {
         // (`refresh::sign_out_everywhere_is_not_answered_while_a_session_group_has_not_taken_it`).
         if let Some(cmd) = lag {
             let _synced =
-                Box::pin(self.sys_propose_until(&with_session(cmd, k), true, deadline)).await;
+                Box::pin(self.sys_propose_until(&with_session(cmd, k), true, deadline, true)).await;
         }
         loop {
             let (base, through, records) = g.read_local(|m, _| {
@@ -2759,7 +2814,7 @@ impl Node {
                 records,
                 session: Some(k),
             };
-            if Box::pin(self.sys_propose_until(&cmd, true, deadline))
+            if Box::pin(self.sys_propose_until(&cmd, true, deadline, true))
                 .await
                 .is_ok()
             {
@@ -2880,7 +2935,7 @@ impl Node {
         self.sys(|s| s.check_state_caps(cmd)).map_err(rejected)?;
         // The prejudge brought the routed group's replica of root in step
         // already: the propose does not again.
-        let out = self.sys_propose_until(cmd, !synced, deadline).await?;
+        let out = self.sys_propose_until(cmd, !synced, deadline, true).await?;
         // A sign-in applied on its session group: root takes its account's half.
         if let SystemCmd::CreateRefresh { record, .. } = cmd {
             let _noted = Box::pin(self.sys_propose(&SystemCmd::NoteSignIn {
@@ -3023,9 +3078,45 @@ impl Node {
         self.sys(|s| cmd.shard_in(s))
     }
 
+    /// Wait, until `deadline`, for this node's replica of `shard` to apply what a forwarded
+    /// write's leader answered it committed at (`applied`: its group and index). A replica that
+    /// does not apply it in time is answered all the same: the write did commit. An index of
+    /// another group than this node routes the shard to (the leader hosts the organization's
+    /// tenant group, this node not yet) is not waited for.
+    async fn await_forwarded(
+        &self,
+        shard: &crate::system::shard::ShardId,
+        applied: Option<(GroupId, u64)>,
+        deadline: tokio::time::Instant,
+    ) {
+        let Some((group, index)) = applied else {
+            return;
+        };
+        let g = self.system_shard(shard);
+        if g.id() != group {
+            return;
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if !g.wait_applied(index, left).await {
+            debug!(
+                group,
+                index, "a forwarded system write had not applied here by its deadline"
+            );
+        }
+    }
+
     pub(crate) async fn sys_propose(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
         let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
-        self.sys_propose_until(cmd, true, deadline).await
+        self.sys_propose_until(cmd, true, deadline, true).await
+    }
+
+    /// [`Node::sys_propose`] answered as soon as the write committed, also when this node
+    /// forwarded it: for a write made on behalf of another (a tenant leader mirroring a
+    /// forwarded command to root), whose caller catches up itself. Waiting here would hold the
+    /// forwarding node's request past its own deadline while this replica lags.
+    async fn sys_propose_committed(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
+        let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
+        self.sys_propose_until(cmd, true, deadline, false).await
     }
 
     /// [`Node::sys_propose`], bringing the routed tenant or session group's
@@ -3033,12 +3124,15 @@ impl Node {
     /// by `deadline`: long enough to ride out a system leader election, and never longer
     /// than the caller's `SYSTEM_WRITE_TIMEOUT` in all, syncs included. Bounded by the
     /// deadline, not by a count of tries, which a leaderless group used up in about 7.5 s
-    /// (`a_system_write_waits_for_a_leader_until_its_deadline`).
+    /// (`a_system_write_waits_for_a_leader_until_its_deadline`). A write forwarded to another
+    /// node's leader is answered once this node's replica applied it too, when `read_here`
+    /// ([`Node::await_forwarded`]).
     async fn sys_propose_until(
         &self,
         cmd: &SystemCmd,
         sync: bool,
         deadline: tokio::time::Instant,
+        read_here: bool,
     ) -> Result<Value, ApiError> {
         let bytes =
             crate::system::encode_cmd(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
@@ -3090,7 +3184,7 @@ impl Node {
                     // gives up, long after the group elected another: stop waiting once this
                     // node sees one and send it there, within the write's deadline.
                     let body = serde_json::to_value(cmd).unwrap_or_default();
-                    let forward = self.peer_post(&addr, "internal/system", &body);
+                    let forward = self.peer_post_applied(&addr, "internal/system", &body);
                     let moved = async {
                         while self.system_shard(&shard).status().leader == Some(id) {
                             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -3107,7 +3201,14 @@ impl Node {
                         None => {
                             debug!(attempt, leader = id, "system leader moved during a forward")
                         }
-                        Some(Ok(v)) => {
+                        Some(Ok((v, applied))) => {
+                            // Read-your-writes: this node answers once its own replica of the
+                            // group applied the write, as it would had it led
+                            // (<https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>).
+                            // A leader of an earlier release names no index: answered at once.
+                            if read_here {
+                                self.await_forwarded(&shard, applied, deadline).await;
+                            }
                             // The leader mirrored a tenant's change to root
                             // before answering: read it here too.
                             if matches!(shard, crate::system::shard::ShardId::Tenant(_))
@@ -4804,7 +4905,7 @@ impl Node {
                     through,
                     records: chunk,
                 };
-                if Box::pin(self.sys_propose(&cmd)).await.is_err() {
+                if Box::pin(self.sys_propose_committed(&cmd)).await.is_err() {
                     mirrored = false;
                     break;
                 }

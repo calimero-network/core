@@ -382,12 +382,19 @@ async fn internal_raft_batch(
     Ok(Json(serde_json::to_value(answers).unwrap_or_default()))
 }
 
+/// A system command another node forwarded to this node, the leader of its shard's group. The
+/// body answers the command's output, as the node's own propose would; the headers
+/// `x-calimero-applied-group` and `x-calimero-applied-index` (`node::APPLIED_GROUP_HEADER`,
+/// `node::APPLIED_INDEX_HEADER`) name the group and log index it committed at, so the forwarding
+/// node answers its client once its own replica applied it. A forwarding node of an earlier
+/// release ignores them
+/// (<https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>).
 async fn internal_system(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(cmd): Json<SystemCmd>,
-) -> ApiResult {
+) -> ApiResult<Response> {
     // Any node of the cluster may propose; what it proposes is judged where
     // it applies (`system::authorize` and each command's own checks).
     let _caller = peer(&node, &headers, key).await?;
@@ -399,7 +406,8 @@ async fn internal_system(
     let shard = node.shard_of(&cmd);
     let bytes = crate::system::encode_cmd(&cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
     // Only the leader answers; a follower refuses rather than forwarding again.
-    match node.system_shard(&shard).write(bytes).await {
+    let group = node.system_shard(&shard);
+    match group.write(bytes).await {
         Ok((index, out)) => {
             // This node leads the tenant group: mirror what the command changed
             // to root before answering, as the local propose path does.
@@ -408,9 +416,15 @@ async fn internal_system(
                     node.mirror_tenant(org, index).await;
                 }
             }
-            crate::system::output(&out)
-                .map(Json)
-                .map_err(|e| crate::node::rejected(&e))
+            let out = crate::system::output(&out).map_err(|e| crate::node::rejected(&e))?;
+            Ok((
+                [
+                    (crate::node::APPLIED_GROUP_HEADER, group.id().to_string()),
+                    (crate::node::APPLIED_INDEX_HEADER, index.to_string()),
+                ],
+                Json(out),
+            )
+                .into_response())
         }
         Err(e) => Err(ApiError::unavailable(&e.to_string())),
     }
