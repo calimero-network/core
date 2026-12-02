@@ -4678,7 +4678,9 @@ async fn subscribers_are_bounded() {
     drop(open.pop());
     tokio::time::sleep(Duration::from_secs(1)).await;
     let _again = rig.alice.pipeline_run_events(&rig.app, &run).await.unwrap();
-    let _c = rig.alice.cancel_pipeline_run(&rig.app, &run).await.unwrap();
+    // Cleanup only: `spin` ends at its 2 s wall cap with no retry, so on a loaded runner the
+    // run may already have ended (404) by now.
+    let _c = rig.alice.cancel_pipeline_run(&rig.app, &run).await;
 }
 
 /// A run's event stream ends when its app is deleted and gives its subscriber slot back, instead of
