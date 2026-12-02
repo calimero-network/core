@@ -33,6 +33,13 @@ pub enum RpcRequest {
     Append(AppendEntriesRequest<TypeConfig>),
     Vote(VoteRequest<TypeConfig>),
     Snapshot(SnapshotChunk),
+    /// A leader's notice that the group is idle ([`crate::quiet`]); sent only while the
+    /// engine's quieting is on (`Engine::set_quiet`).
+    Quiet(crate::quiet::QuietNotice),
+    /// A leader's notice that a quiet group is quiet no longer.
+    Wake(crate::quiet::WakeNotice),
+    /// A node's notice that it lives, about no group ([`crate::quiet::ALIVE_GROUP`]).
+    Alive(crate::quiet::AliveNotice),
 }
 
 /// One piece of a snapshot file the leader sends a follower whose log it no longer holds:
@@ -63,8 +70,18 @@ impl RpcRequest {
             Self::Append(r) => &r.vote,
             Self::Vote(r) => &r.vote,
             Self::Snapshot(r) => &r.vote,
+            Self::Quiet(n) => return Some(n.leader),
+            Self::Wake(n) => return Some(n.leader),
+            Self::Alive(n) => return Some(n.from),
         };
         Some(vote.leader_id.node_id)
+    }
+
+    /// One of the quiet-group notices ([`crate::quiet`]), which an engine answers itself
+    /// rather than handing to the group's Raft core.
+    #[must_use]
+    pub const fn is_quiet_notice(&self) -> bool {
+        matches!(self, Self::Quiet(_) | Self::Wake(_) | Self::Alive(_))
     }
 }
 
@@ -77,6 +94,12 @@ pub enum RpcResponse {
     /// The follower's vote after a snapshot piece (the leader's own once installed); a higher
     /// one stops the sending.
     Snapshot(SnapshotResponse<TypeConfig>),
+    /// The answer to a quiet or wake notice: whether the follower took it.
+    Quiet(bool),
+    /// The answer to an alive notice: when the answering node started.
+    Alive {
+        started: u64,
+    },
     /// The target refused or failed; the text is for logs only.
     Error(String),
 }

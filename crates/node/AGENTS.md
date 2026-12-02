@@ -52,6 +52,11 @@ that implements it. A module's own detail is in its `//!` doc. Read
   read-index round (`Node::app_read_round`, `ReadRounds::round`), never one begun before they arrived.
 - **Access is judged fresh.** A credentialed or gated request reads the system state at a read
   index (`Node::sys_fresh`), so a removal committed on another node holds at once.
+- **Idle groups go quiet.** From the cluster version that brings `QuietGroups`
+  (`Node::reconcile` calls `Engine::set_quiet`), an idle group whose followers caught up stops
+  heartbeating until it is written to (calimero-log's `quiet`); `internal/raft` takes a node's
+  `Alive` notice on its sender alone, and `internal/raft/batch` carries `Quiet` and `Wake`
+  notices judged as a heartbeat of their group. `calimero_raft_quiet_groups` counts them.
 - **One request per leader.** A follower asks a leader about every group it leads in one
   `internal/read-index` (`Node::leader_index`, `node/read_index.rs`), and a leader shares one
   confirmation among the peers asking (`led_read_index`); each index is still from a round begun
