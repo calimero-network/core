@@ -17,7 +17,7 @@
 //! quieted.
 //!
 //! Safety is Raft's own: a quiet group commits and elects as any other once traffic resumes.
-//! Off ([`Quiet::set_enabled`]) until the node's cluster version brings it, since an earlier
+//! Off (`Engine::set_quiet`) until the node's cluster version brings it, since an earlier
 //! release cannot decode these messages.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
