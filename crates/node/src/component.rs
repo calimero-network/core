@@ -617,12 +617,14 @@ pub struct TickEntry {
 }
 
 /// The entry format this release writes, and the only one it reads ([`entry_format`]).
-/// Format 1 was JSON; format 2 is CBOR (`crate::stored::entry`) after a one-byte marker, a hard
-/// cutover: a format 1 entry stops the group, as any format this release does not read does. A
-/// change to what an entry holds that a replica on the release before cannot apply as the
-/// leader meant it raises it, as a gated rollout or a declared cutover
+/// Format 1 was JSON; format 2 CBOR (`crate::stored::entry`) after a one-byte marker, its
+/// command internally tagged (fields beside `op`); format 3 the same marker and CBOR, the
+/// command adjacently tagged (`{ "op", "args" }`, its name first) so it decodes in one pass.
+/// Each was a hard cutover: an entry of an earlier format stops the group, as any format this
+/// release does not read does. A change to what an entry holds that a replica on the release
+/// before cannot apply as the leader meant it raises it, as a gated rollout or a declared cutover
 /// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions)).
-pub const ENTRY_FORMAT: u32 = 2;
+pub const ENTRY_FORMAT: u32 = 3;
 // The marker is one byte: a CBOR unsigned integer below 24.
 const _: () = assert!(ENTRY_FORMAT < 24);
 
@@ -683,9 +685,10 @@ pub fn decode_entry(command: &[u8]) -> Result<ComponentCmd, calimero_cbor::Error
 
 /// A component app's entries. Their `op` names are not a wasmer app's
 /// (`app::AppCmd`), so neither executor's entries decode as the other's. Their format is
-/// [`ENTRY_FORMAT`], which also covers what they carry ([`Outcome`], [`FileMark`]).
+/// [`ENTRY_FORMAT`], which also covers what they carry ([`Outcome`], [`FileMark`]): the name
+/// first, then its fields under `args`, so a replica decodes an entry in one pass.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase")]
+#[serde(tag = "op", content = "args", rename_all = "camelCase")]
 pub enum ComponentCmd {
     /// The first entry: `init` ran. It also records the executor.
     #[serde(rename = "componentInit")]
@@ -1637,8 +1640,8 @@ impl AppMachine {
                          entry format {ENTRY_FORMAT}"
                     ),
                     Some(f) => format!(
-                        "entry format {f}, from before a hard cutover (format {ENTRY_FORMAT}: \
-                         CBOR entries); this release reads entry format {ENTRY_FORMAT}"
+                        "entry format {f}, from before a hard cutover (format {ENTRY_FORMAT}: CBOR, \
+                         each command's name first); this release reads entry format {ENTRY_FORMAT}"
                     ),
                 };
                 return crate::app::applied_bytes(
@@ -2801,10 +2804,12 @@ mod tests {
             }
         }
         // An entry that carries a `logs` field (as entries once did) reads, the field ignored.
-        let old = raw_entry(&json!({"op":"componentCall","method":"m","args":null,
+        let old = raw_entry(
+            &json!({"op":"componentCall", "args": { "method":"m","args":null,
             "caller":{"kind":"account","account":"a"},"tsMs":1,"baseIndex":1,"idTerm":1,"idSeq":1,
             "outcome":{"status":"ok","result":null,"error":null,"diff":[],"events":[],
-            "logs":["user typed: my secret diagnosis"]}}));
+            "logs":["user typed: my secret diagnosis"]} }}),
+        );
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
         assert!(!r.apply(2, &old).conflict);
@@ -3119,10 +3124,10 @@ mod tests {
         sorted(r.machine.state.component.head.collect.clone())
     }
 
-    /// This release writes and applies format 2 only. A format 1 entry (JSON, from before the
-    /// cutover), one a later release marks newer, and one whose first byte is no marker each
-    /// stop the group, so a replica never applies part of one; the next entry of format 2 then
-    /// applies.
+    /// This release writes and applies format 3 only. A format 1 entry (JSON), a format 2 one
+    /// (CBOR, fields beside `op`), such a body behind this release's marker, one a later release
+    /// marks newer, and one whose first byte is no marker each stop the group, so a replica never
+    /// applies part of one; the next entry of this release's format then applies.
     #[test]
     fn an_entry_of_another_format_stops_the_group() {
         assert_eq!(entry_format(&init(0)), Some(ENTRY_FORMAT));
@@ -3130,10 +3135,29 @@ mod tests {
         let _i = r.apply(1, &init(0));
         let current = file_call(1, 1, Status::Ok, vec![mark(1)], vec![]);
         let json = br#"{"op":"componentBarrier"}"#;
+        // Format 2 (1.0.0-rc.40): CBOR, the command's fields beside `op`.
+        let calimero_cbor::Value::Map(tagged) =
+            calimero_cbor::from_slice::<calimero_cbor::Value>(&current[1..]).unwrap()
+        else {
+            panic!("an entry is a map");
+        };
+        let mut fields = Vec::new();
+        for (k, v) in tagged {
+            match (k.as_text(), v) {
+                (Some("args"), calimero_cbor::Value::Map(args)) => fields.extend(args),
+                (_, v) => fields.push((k, v)),
+            }
+        }
+        let flat = calimero_cbor::to_vec_in_order(&calimero_cbor::Value::Map(fields)).unwrap();
+        let format_2 = [&[2_u8][..], &flat].concat();
+        // The same body behind this release's marker: it does not decode, so it stops too.
+        let mismarked = [&[ENTRY_FORMAT as u8][..], &flat].concat();
         let newer = [&[ENTRY_FORMAT as u8 + 1][..], &current[1..]].concat();
         let garbled = [&[0xff][..], &current[1..]].concat();
         for (entry, format) in [
             (&json[..], Some(1)),
+            (&format_2, Some(2)),
+            (&mismarked, Some(ENTRY_FORMAT)),
             (&newer, Some(ENTRY_FORMAT + 1)),
             (&garbled, None),
         ] {
@@ -3156,7 +3180,8 @@ mod tests {
     fn an_entry_this_replica_cannot_decode_stops_the_group() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let later = raw_entry(&json!({ "op": "aCommandOfALaterRelease", "baseIndex": 1 }));
+        let later =
+            raw_entry(&json!({ "op": "aCommandOfALaterRelease", "args": { "baseIndex": 1 } }));
         assert!(
             r.apply_stops(2, &later),
             "the batch committed: the replica skipped the entry and goes on"
@@ -3175,7 +3200,7 @@ mod tests {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
         let mut entry = entry_value(&init(1));
-        entry["base_index"] = json!(USER);
+        entry["args"]["base_index"] = json!(USER);
         let entry = raw_entry(&entry);
         let (committed, log) = crate::log_safe::tests::logged(|| {
             let state = r.engine.group_state(5);
@@ -3188,7 +3213,9 @@ mod tests {
             log.contains("an app entry this node cannot decode"),
             "{log}"
         );
-        assert!(log.contains("a CBOR data error"), "{log}");
+        // Decoded in one pass, a field of the wrong type is the codec's error at its byte (the
+        // buffered path of an internally tagged entry reported a data error).
+        assert!(log.contains("a CBOR syntax error at byte"), "{log}");
         assert!(
             !log.contains(USER),
             "the operator's log carries the entry:\n{log}"
@@ -3544,9 +3571,11 @@ mod tests {
 
     #[test]
     fn an_entry_without_files_decodes_and_applies() {
-        let old = raw_entry(&json!({"op":"componentCall","method":"m","args":null,
+        let old = raw_entry(
+            &json!({"op":"componentCall", "args": { "method":"m","args":null,
             "caller":{"kind":"account","account":"a"},"tsMs":1,"baseIndex":1,"idTerm":1,"idSeq":1,
-            "outcome":{"status":"ok","result":null,"error":null,"diff":[],"events":[]}}));
+            "outcome":{"status":"ok","result":null,"error":null,"diff":[],"events":[]} }}),
+        );
         let ComponentCmd::Call(entry) = decode_entry(&old).unwrap() else {
             panic!("not a call");
         };
@@ -4200,7 +4229,10 @@ mod tests {
     fn an_entry_written_before_usage_counts_a_run_of_nothing() {
         let mut r = Rig::new();
         let mut old = entry_value(&init(0));
-        let _gone = old["outcome"].as_object_mut().unwrap().remove("usage");
+        let _gone = old["args"]["outcome"]
+            .as_object_mut()
+            .unwrap()
+            .remove("usage");
         assert!(!r.apply(1, &raw_entry(&old)).conflict);
         let day = r.machine.state.component.head.usage.on(utc_day(1));
         assert_eq!(
@@ -4262,7 +4294,7 @@ mod tests {
         let _ = rig.apply(3, &upgrade("b3", Some("c3"), 2));
         assert_eq!(pair(&rig), (Some("b3".into()), Some("c3".into())));
         // An entry logged before the field existed names no compute component.
-        let old = json!({ "op": "componentUpgrade", "bundle": "b4", "base_index": 3 });
+        let old = json!({ "op": "componentUpgrade", "args": { "bundle": "b4", "base_index": 3 } });
         let _ = rig.apply(4, &raw_entry(&old));
         assert_eq!(pair(&rig), (Some("b4".into()), None));
     }

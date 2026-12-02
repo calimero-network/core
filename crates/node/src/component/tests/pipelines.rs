@@ -507,7 +507,7 @@ fn the_entries_have_a_fixed_wire_shape() {
     let start = ComponentCmd::PipelineStart(Box::new(start_entry(PIPE, &["a"])));
     let v: Value = serde_json::to_value(&start).unwrap();
     assert_eq!(v["op"], "pipelineStart");
-    assert_eq!(v["computeBundle"], "compute-v1");
+    assert_eq!(v["args"]["computeBundle"], "compute-v1");
     let step = ComponentCmd::PipelineStep(Box::new(StepDecisionEntry {
         run: PIPE.into(),
         step: "a".into(),
@@ -517,7 +517,7 @@ fn the_entries_have_a_fixed_wire_shape() {
     let v: Value = serde_json::to_value(&step).unwrap();
     assert_eq!(v["op"], "pipelineStep");
     assert_eq!(
-        v["decision"],
+        v["args"]["decision"],
         serde_json::json!({ "kind": "failed", "reason": "X" })
     );
     let cancel = ComponentCmd::PipelineCancel(Box::new(PipelineCancelEntry {
@@ -1999,14 +1999,14 @@ fn begin_retaining(w: &mut World, id: &str, steps: &[&str], finals: &[&str]) -> 
 
 fn retained_start(w: &mut World, entry: PipelineStartEntry, finals: &[&str]) -> Applied {
     let mut v = serde_json::to_value(ComponentCmd::PipelineStart(Box::new(entry))).unwrap();
-    v["finalSteps"] = serde_json::json!(finals);
-    v["retention"] = serde_json::json!({});
+    v["args"]["finalSteps"] = serde_json::json!(finals);
+    v["args"]["retention"] = serde_json::json!({});
     w.last += 1;
     w.r.apply(w.last, &raw_entry(&v))
 }
 
 fn sweep(w: &mut World, ts_ms: u64) -> Applied {
-    let cmd = serde_json::json!({ "op": "componentSweep", "ts_ms": ts_ms });
+    let cmd = serde_json::json!({ "op": "componentSweep", "args": { "ts_ms": ts_ms } });
     w.last += 1;
     w.r.apply(w.last, &raw_entry(&cmd))
 }
@@ -2450,7 +2450,7 @@ fn a_cached_step_run_finishing_after_its_run_ended_is_held_by_the_cache_alone() 
 }
 
 fn set_result_days(w: &mut World, days: u32) -> Applied {
-    let cmd = serde_json::json!({ "op": "componentResultDays", "days": days });
+    let cmd = serde_json::json!({ "op": "componentResultDays", "args": { "days": days } });
     w.last += 1;
     w.r.apply(w.last, &raw_entry(&cmd))
 }

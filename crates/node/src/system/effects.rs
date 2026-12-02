@@ -311,15 +311,16 @@ mod tests {
 
     #[test]
     fn a_revoked_session_ends_access_and_re_runs_nothing() {
-        let revoke = cmd(json!({ "op": "revokeSession", "session": "s", "actor": "ada" }));
+        let revoke =
+            cmd(json!({ "op": "revokeSession", "args": { "session": "s", "actor": "ada" } }));
         assert_eq!(effect_of(&revoke), SysEffect::Access);
     }
 
     #[test]
     fn a_role_change_names_its_member_and_org() {
         let promote = cmd(json!({
-            "op": "setOrgRole", "org": "o", "account": "ada", "role": "admin",
-            "actor": "bob", "consent": null
+            "op": "setOrgRole", "args": { "org": "o", "account": "ada", "role": "admin",
+            "actor": "bob", "consent": null }
         }));
         assert_eq!(
             effect_of(&promote),
@@ -343,16 +344,16 @@ mod tests {
             _ => false,
         };
         let caps = cmd(json!({
-            "op": "setCapabilities", "org": "o", "account": "ada", "capabilities": 1,
-            "actor": "bob"
+            "op": "setCapabilities", "args": { "org": "o", "account": "ada", "capabilities": 1,
+            "actor": "bob" }
         }));
         assert!(team_of(effect_of(&caps), Some("ada")));
         let defaults = cmd(json!({
-            "op": "setDefaultCapabilities", "org": "o", "capabilities": 1, "actor": "bob"
+            "op": "setDefaultCapabilities", "args": { "org": "o", "capabilities": 1, "actor": "bob" }
         }));
         assert!(team_of(effect_of(&defaults), None));
         let scope = cmd(json!({
-            "op": "scopeApps", "org": "o", "nonce": "n", "actor": "bob", "consent": null
+            "op": "scopeApps", "args": { "org": "o", "nonce": "n", "actor": "bob", "consent": null }
         }));
         assert!(team_of(effect_of(&scope), None));
     }
@@ -361,15 +362,15 @@ mod tests {
     #[test]
     fn a_sign_up_with_an_invite_names_the_new_member() {
         let account = json!({ "accountId": "ada", "name": "Ada", "createdAt": 0, "passkeys": [] });
-        let plain = cmd(json!({ "op": "createAccount", "account": account }));
+        let plain = cmd(json!({ "op": "createAccount", "args": { "account": account } }));
         assert_eq!(effect_of(&plain), SysEffect::Quiet);
         let invited = cmd(json!({
-            "op": "createAccount", "account": account,
-            "invite": { "inviteKey": "k", "now": 1, "signature": "s" }
+            "op": "createAccount", "args": { "account": account,
+            "invite": { "inviteKey": "k", "now": 1, "signature": "s" } }
         }));
         let redeem = cmd(json!({
-            "op": "redeemInvite", "invite_key": "k", "account": "ada", "now": 1,
-            "signature": "s"
+            "op": "redeemInvite", "args": { "invite_key": "k", "account": "ada", "now": 1,
+            "signature": "s" }
         }));
         assert_eq!(effect_of(&invited), effect_of(&redeem));
     }

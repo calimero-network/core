@@ -371,6 +371,7 @@ impl Cluster {
             cluster_identity: self.nodes[0].as_ref().unwrap().node.cluster_identity(),
             slots: calimero_node::RUNS_PER_JOB_NODE,
             disk: None,
+            seal_scratch: true,
         };
         configure(&mut config);
         let url = format!("http://127.0.0.1:{}/", config.listen.port());

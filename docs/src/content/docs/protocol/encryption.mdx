@@ -59,10 +59,12 @@ Search indexes, derived data tantivy writes as it is, are kept the same way: on
 that disk when the node has its record, and in memory otherwise.
 A job node keeps its runs' files as they are on such a disk too, with a disk
 identity of its own rather than the replicas', so its key opens no replica's
-disk; it holds no K_r and no K_c. It refuses to start outside `--dev` without
-its disk's record unless its data directory is in memory, its `purpose=jobs`
-quote binds that record (or memory-only scratch), and a leader sends no input
-to a job node whose quote binds neither
+disk; it holds no K_r and no K_c. Without that disk's record and outside
+memory (an image that does not open a mero-kms disk for job nodes yet), it
+seals each segment of its runs' files under an AES-256-GCM key it draws at
+start and holds only in memory. Its `purpose=jobs` quote binds which of the
+three it does (`kms-disk` with the record, `memory`, `sealed`), and a leader
+sends no input to a job node whose quote binds none
 ([The job node](/protocol/compute-actions/#the-job-node)).
 
 ```text

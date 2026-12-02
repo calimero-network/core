@@ -120,16 +120,19 @@ It is deliberately **not** a replica.
 
 - It is never a Raft member, not even a learner: a member keeps its log sealed under the cluster key, and a job node must never hold that key.
 - It has no storage key, no store and no cluster key, and serves only `/health`, `/attestation` and `/job/*`.
-  Run files live in a scratch directory under its data directory, as they are, until the leader collects the run.
-- Its data directory is on a data disk the TD encrypts with a key from mero-kms, as a replica's is, or in its memory (tmpfs): `merod run --job-node` outside `--dev` refuses to start without the disk's record (`--kms-disk-evidence`, which `merod kms disk-key --evidence-out` writes) unless its data directory is on tmpfs or ramfs.
+  Run files live in a scratch directory under its data directory until the leader collects the run, where the host cannot read them.
+- Its data directory is on a data disk the TD encrypts with a key from mero-kms, as a replica's is (`--kms-disk-evidence`, which `merod kms disk-key --evidence-out` writes), and its run files lie there as they are.
   A job node's disk has a disk identity of its own, not the cluster's replicas', so its key never opens a replica's disk: a job node that is broken into holds at most the files of the runs it has now.
   The disk key is not the cluster key: a job node still never holds K_c.
+- Where its data directory is on tmpfs or ramfs, the run files are in its memory.
+- Where neither holds, because the image does not open a mero-kms disk for job nodes yet, the job node seals each segment of each run file on disk with AES-256-GCM under a key it draws at start and keeps only in memory (`job_node::scratch`), the slot's index bound as associated data: the disk never holds a run file as it is, and a restart, which empties the scratch, loses nothing the key opened.
+  This keeps job nodes working on images that predate the disk key; the mero-kms disk is the target, and the sealed scratch goes once every image opens one.
 - It is excluded from admission and promotion, app placement and replica moves, blob pushes and majorities, key delivery and the placement counts.
 - A node's role is fixed at registration; to change it, remove the node first.
   A job node can be registered only once every replica node, voter and learner, runs at least the release of the node being registered (else `409 CLUSTER_NOT_UPGRADED`), so no older node ever applies a job record.
 
 **Attestation, `purpose=jobs`.**
-A job node answers `GET /attestation?purpose=jobs` and nothing else: one TDX quote binds the nonce, the cluster identity, the node id, its X25519 transport key, an Ed25519 **job key** and its release, and where it keeps its runs' files: `scratch` is `kms-disk` with the disk's mero-kms record in `kms.disk`, or `memory` (`job_scratch_binding` over `job_key_binding`).
+A job node answers `GET /attestation?purpose=jobs` and nothing else: one TDX quote binds the nonce, the cluster identity, the node id, its X25519 transport key, an Ed25519 **job key** and its release, and where it keeps its runs' files: `scratch` is `kms-disk` with the disk's mero-kms record in `kms.disk`, `memory`, or `sealed` (`job_scratch_binding` over `job_key_binding`).
 A replica answers `404` to the same request.
 The leader verifies the quote with the same code clients use (`verify_job_key`, sharing `verify_report` and the peer policy), then checks that the attested release is approved for the app's organization, as `Node::may_send` does for replicas.
 Because a job node attests only for jobs, no channel that carries the cluster secret, the cluster key, Raft or blob traffic can open to it.
@@ -139,7 +142,7 @@ Because a job node attests only for jobs, no channel that carries the cluster se
 The leader does, whenever it needs a job node, with a fresh nonce.
 It checks the quote against the peer policy and the release the job node names, that the document names this cluster and this node, and that the quote binds the cluster identity this cluster signs with.
 A release past an operator's deadline is refused, and so is a release the app's organization has not approved for that app.
-A job node whose quote does not bind a mero-kms disk record or memory-only scratch is refused too, and counted in `calimero_job_nodes_refused_unprotected_scratch_total`, so no input reaches a disk the host can read; only a development (mock) job node is exempt.
+A job node whose quote binds none of a mero-kms disk record, memory-only scratch or sealed scratch is refused too, and counted in `calimero_job_nodes_refused_unprotected_scratch_total`, so no input reaches a disk the host can read; only a development (mock) job node is exempt.
 A verified answer is reused for up to a minute, until the directory registers or removes the node, or until a channel to it fails; a refused or unreachable answer is never kept.
 A job node never receives the cluster's KMS key or the cluster key: it attests only its job key, so no channel that carries them opens to it.
 
@@ -640,7 +643,7 @@ Each needs the run token in `x-run-token` (constant-time compare), and a wrong t
 | `GET .../log/{k}`, `.../log/key` | Deprecated: `404 NO_LOG` for any run (`runs::no_log`) |
 
 - An input whose segment list does not hash to its id is `400 BAD_ASSIGNMENT`.
-- Each segment is written at `k * SEGMENT_BYTES` in the input's scratch file.
+- Each segment is written to slot `k` of the input's scratch file: at `k * SEGMENT_BYTES`, or, in sealed scratch, at `k * (SEGMENT_BYTES + 28)` with its nonce and tag (`scratch::Scratch`).
 - After the last segment, the file is read through once (`exec::input_matches`) to prove it has the declared size and SHA-256.
 - An input that fails that check ends the run with a signed `integrity` report, since the leader sent it.
 - The run starts on its own OS thread once every input is in.

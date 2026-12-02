@@ -17,8 +17,9 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tracing::warn;
 
 use super::runs::{hash_hex, Finished, OutputFile, Phase, Run};
+use super::scratch::{Scratch, SlotReader};
 use super::{locked, JobNode};
-use crate::files::{SegmentWriter, SEGMENT_BYTES};
+use crate::files::SegmentWriter;
 use crate::job_wire::{
     sign_report, FailReason, OutputRef, Report, ReportStatus, ReportUsage, RunInput,
     MAX_REPORT_MESSAGE_BYTES,
@@ -73,6 +74,8 @@ struct SealedFile {
 /// outputs, cut into segments on disk as they are written.
 struct JobFiles {
     dir: PathBuf,
+    /// How the files lie in `dir`.
+    slots: Scratch,
     inputs: Vec<SealedFile>,
     produced: Arc<Mutex<Vec<SealedFile>>>,
     writers: AtomicU64,
@@ -85,7 +88,7 @@ impl Files for JobFiles {
         };
         let file = File::open(&input.path).map_err(|_| FileError::Unavailable)?;
         Ok(Box::new(InputReader {
-            file,
+            file: self.slots.reader(file),
             hasher: Some(Context::new(&SHA256)),
             read: 0,
             size: input.size,
@@ -107,6 +110,7 @@ impl Files for JobFiles {
         let part = self.dir.join(format!("w-{n}{PART_SUFFIX}"));
         Ok(Box::new(OutputWriter::open(
             part,
+            &self.slots,
             &self.dir,
             OUTPUT_PREFIX,
             &self.produced,
@@ -115,7 +119,7 @@ impl Files for JobFiles {
 }
 
 struct InputReader {
-    file: File,
+    file: SlotReader,
     /// None once the end of the file was reached and its hash checked again.
     hasher: Option<Context>,
     read: u64,
@@ -152,6 +156,9 @@ impl FileRead for InputReader {
 struct OutputWriter {
     sealer: Option<SegmentWriter>,
     file: BufWriter<File>,
+    slots: Scratch,
+    /// The slot the next segment goes to.
+    k: usize,
     part: PathBuf,
     dir: PathBuf,
     /// The finished file is `{prefix}{n}` in `dir`, `n` its place in `produced`.
@@ -162,6 +169,7 @@ struct OutputWriter {
 impl OutputWriter {
     fn open(
         part: PathBuf,
+        slots: &Scratch,
         dir: &Path,
         prefix: &'static str,
         produced: &Arc<Mutex<Vec<SealedFile>>>,
@@ -170,6 +178,8 @@ impl OutputWriter {
         Ok(Self {
             sealer: Some(SegmentWriter::new()),
             file: BufWriter::new(file),
+            slots: slots.clone(),
+            k: 0,
             part,
             dir: dir.to_owned(),
             prefix,
@@ -178,7 +188,9 @@ impl OutputWriter {
     }
 
     fn put(&mut self, segment: &[u8]) -> Result<(), FileError> {
-        self.file.write_all(segment).map_err(failed)
+        let slot = self.slots.seal(self.k, segment).map_err(failed)?;
+        self.k += 1;
+        self.file.write_all(&slot).map_err(failed)
     }
 }
 
@@ -229,8 +241,9 @@ fn failed(e: impl ToString) -> FileError {
     FileError::Failed(e.to_string())
 }
 
-/// Writes segment `k` of input `i` at its place in the input's partial file in the run's directory.
+/// Writes segment `k` of input `i` at its slot in the input's partial file in the run's directory.
 pub(super) async fn store_segment(
+    slots: &Scratch,
     dir: &Path,
     i: usize,
     k: usize,
@@ -243,9 +256,9 @@ pub(super) async fn store_segment(
         .truncate(false)
         .open(&part)
         .await?;
-    file.seek(std::io::SeekFrom::Start((k * SEGMENT_BYTES) as u64))
+    file.seek(std::io::SeekFrom::Start(slots.slot_start(k)))
         .await?;
-    file.write_all(bytes).await?;
+    file.write_all(&slots.seal(k, bytes)?).await?;
     file.flush().await
 }
 
@@ -325,6 +338,7 @@ fn execute(job: &JobNode, run: &Arc<Run>) -> eyre::Result<Phase> {
     let produced = Arc::new(Mutex::new(Vec::new()));
     let files = JobFiles {
         dir: run.dir.clone(),
+        slots: job.slots.clone(),
         inputs: input_files(&run.dir, &a.inputs)?,
         produced: Arc::clone(&produced),
         writers: AtomicU64::new(0),
@@ -446,10 +460,11 @@ fn failure_message(status: &Status, reason: Option<FailReason>) -> String {
 
 /// Whether the file at `path` is `size` bytes hashing to `sha256`, read a chunk at a time:
 /// checked once, when an input's last segment arrives.
-pub(super) fn input_matches(path: &Path, size: u64, sha256: &[u8; 32]) -> bool {
-    let Ok(mut file) = File::open(path) else {
+pub(super) fn input_matches(slots: &Scratch, path: &Path, size: u64, sha256: &[u8; 32]) -> bool {
+    let Ok(file) = File::open(path) else {
         return false;
     };
+    let mut file = slots.reader(file);
     let mut hasher = Context::new(&SHA256);
     let mut read = 0u64;
     let mut buf = vec![0; READ_CHUNK];
@@ -524,6 +539,7 @@ mod tests {
     use calimero_app_host::TrapKind;
 
     use super::*;
+    use crate::files::SEGMENT_BYTES;
     use crate::job_wire::sample_assignment;
 
     fn plain(len: usize) -> Vec<u8> {
@@ -539,6 +555,7 @@ mod tests {
         std::fs::write(dir.join("in-0"), &data).unwrap();
         let files = JobFiles {
             dir: dir.to_owned(),
+            slots: Scratch::default(),
             inputs: vec![SealedFile {
                 id: hex::encode(sealed.id),
                 segments: sealed.segments.iter().map(hex::encode).collect(),
@@ -691,7 +708,7 @@ mod tests {
         let probe = dir.path().join("probe");
         let matches = |bytes: &[u8], size: u64, sha256: &[u8; 32]| {
             std::fs::write(&probe, bytes).unwrap();
-            input_matches(&probe, size, sha256)
+            input_matches(&Scratch::default(), &probe, size, sha256)
         };
         assert!(matches(&data, size, &sha256));
         assert!(!matches(&data, size, &[9; 32]));
@@ -700,7 +717,12 @@ mod tests {
         flipped[data.len() / 2] ^= 1;
         assert!(!matches(&flipped, size, &sha256));
         assert!(!matches(&data[..data.len() - 1], size, &sha256));
-        assert!(!input_matches(&dir.path().join("none"), size, &sha256));
+        assert!(!input_matches(
+            &Scratch::default(),
+            &dir.path().join("none"),
+            size,
+            &sha256
+        ));
     }
 
     #[test]
@@ -710,12 +732,83 @@ mod tests {
             .build()
             .unwrap();
         let (a, b) = (vec![1u8; SEGMENT_BYTES], vec![2u8; 100]);
-        rt.block_on(store_segment(dir.path(), 0, 1, &b)).unwrap();
-        rt.block_on(store_segment(dir.path(), 0, 0, &a)).unwrap();
+        let plain = Scratch::default();
+        rt.block_on(store_segment(&plain, dir.path(), 0, 1, &b))
+            .unwrap();
+        rt.block_on(store_segment(&plain, dir.path(), 0, 0, &a))
+            .unwrap();
         let held = std::fs::read(input_part(dir.path(), 0)).unwrap();
         assert_eq!(held, [a, b].concat());
         rt.block_on(finish_input(dir.path(), 0)).unwrap();
         assert!(dir.path().join("in-0").exists());
+    }
+
+    /// A job node whose image opens no mero-kms disk for it seals each segment of its runs' files
+    /// on disk: the disk holds no input or output as it is, and the run reads them whole.
+    #[test]
+    fn a_job_node_without_an_encrypted_disk_keeps_its_runs_files_sealed_on_disk() {
+        use super::super::scratch::ScratchKey;
+        let dir = tempfile::tempdir().unwrap();
+        let slots = Scratch::sealed(ScratchKey::generate().unwrap());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let data = plain(SEGMENT_BYTES + 3 * READ_CHUNK + 5);
+        let mut writer = SegmentWriter::new();
+        let _whole = writer.write(&data).unwrap();
+        let sealed = writer.finish().unwrap();
+        for (k, segment) in data.chunks(SEGMENT_BYTES).enumerate().rev() {
+            rt.block_on(store_segment(&slots, dir.path(), 0, k, segment))
+                .unwrap();
+        }
+        let part = input_part(dir.path(), 0);
+        assert!(input_matches(&slots, &part, sealed.size, &sealed.sha256));
+        assert!(!input_matches(
+            &Scratch::default(),
+            &part,
+            sealed.size,
+            &sealed.sha256
+        ));
+        rt.block_on(finish_input(dir.path(), 0)).unwrap();
+        let on_disk = std::fs::read(dir.path().join("in-0")).unwrap();
+        assert!(
+            !on_disk.windows(64).any(|w| w == &data[..64]),
+            "the input is sealed"
+        );
+        let files = JobFiles {
+            dir: dir.path().to_owned(),
+            slots: slots.clone(),
+            inputs: vec![SealedFile {
+                id: hex::encode(sealed.id),
+                segments: sealed.segments.iter().map(hex::encode).collect(),
+                size: sealed.size,
+                sha256: sealed.sha256,
+                path: dir.path().join("in-0"),
+            }],
+            produced: Arc::default(),
+            writers: AtomicU64::new(0),
+        };
+        assert_eq!(
+            read_all(files.open(&id(&files)).unwrap(), 1 << 20).unwrap(),
+            data
+        );
+
+        let out = plain(2 * READ_CHUNK + 1);
+        let mut w = files.create().unwrap();
+        w.write(&out).unwrap();
+        let _new = w.finish().unwrap();
+        let path = dir.path().join("out-0");
+        let stored = std::fs::read(&path).unwrap();
+        assert!(
+            !stored.windows(64).any(|w| w == &out[..64]),
+            "the output is sealed"
+        );
+        let mut back = Vec::new();
+        let _n = slots
+            .reader(File::open(&path).unwrap())
+            .read_to_end(&mut back)
+            .unwrap();
+        assert_eq!(back, out);
     }
 
     #[test]
@@ -743,7 +836,9 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let e = rt.block_on(store_segment(&gone, 0, 0, b"x")).unwrap_err();
+        let e = rt
+            .block_on(store_segment(&Scratch::default(), &gone, 0, 0, b"x"))
+            .unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
     }
 

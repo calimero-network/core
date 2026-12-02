@@ -1483,12 +1483,12 @@ mod tests {
             release["lineage"] = json!("pinned");
         }
         entry(
-            json!({ "op": "importHolder", "holder": { "kind": "org", "id": "org" },
+            json!({ "op": "importHolder", "args": { "holder": { "kind": "org", "id": "org" },
             "slice": { "holder": { "kind": "org", "id": "org" }, "accounts": [], "apps": { "a": app },
                 "bundles": {}, "packages": { "p": { "name": "p", "signerId": "did:key:z",
                     "owner": "alice", "versions": { "1.0.0": release } } } },
             "slice_sha256": "ab", "public_key": "cd", "seed": 1, "apps": [], "at": 1,
-            "proof": null }),
+            "proof": null } }),
         )
     }
 
@@ -1510,12 +1510,12 @@ mod tests {
     fn an_import_needs_passkey_scopes_only_for_a_recorded_site() {
         let import = |records: Value| {
             entry(
-                json!({ "op": "importHolder", "holder": { "kind": "org", "id": "org" },
+                json!({ "op": "importHolder", "args": { "holder": { "kind": "org", "id": "org" },
                 "slice": { "holder": { "kind": "org", "id": "org" }, "accounts": [{
                     "accountId": "a", "name": "a", "createdAt": 1, "passkeys": [],
                     "passkeySites": records }], "apps": {}, "bundles": {}, "packages": {} },
                 "slice_sha256": "ab", "public_key": "cd", "seed": 1, "apps": [], "at": 1,
-                "proof": null }),
+                "proof": null } }),
             )
         };
         assert_eq!(import(json!({})).features(), [Feature::BackupKeys]);
@@ -1532,15 +1532,17 @@ mod tests {
         let class = json!({ "class": "red", "reasons": [{ "code": "pinsLineage",
             "member": null, "package": "p" }] });
         let approve = entry(
-            json!({ "op": "approveUpgrade", "app_id": "app", "package": "p",
-            "version": "2.0.0", "actor": "alice", "at": 1, "class": class }),
+            json!({ "op": "approveUpgrade", "args": { "app_id": "app", "package": "p",
+            "version": "2.0.0", "actor": "alice", "at": 1, "class": class } }),
         );
         assert_eq!(
             approve.features(),
             [Feature::UpgradePolicies, Feature::PinnedLineage]
         );
-        let upgrade = entry(json!({ "op": "upgradeApp", "app_id": "app", "bundle": "b",
-            "actor": "alice", "class": class }));
+        let upgrade = entry(
+            json!({ "op": "upgradeApp", "args": { "app_id": "app", "bundle": "b",
+            "actor": "alice", "class": class } }),
+        );
         assert_eq!(
             upgrade.features(),
             [Feature::UpgradeClasses, Feature::PinnedLineage]
@@ -1550,8 +1552,8 @@ mod tests {
     /// An entry that uses `feature`, as a node proposes it.
     fn uses(feature: Feature) -> SystemCmd {
         match feature {
-            Feature::Delegation => entry(json!({ "op": "setDelegation", "account": "a",
-                "source": "app", "target": "kv-app", "methods": ["get"] })),
+            Feature::Delegation => entry(json!({ "op": "setDelegation", "args": { "account": "a",
+                "source": "app", "target": "kv-app", "methods": ["get"] } })),
             Feature::InviteCapabilities => SystemCmd::CreateInvite {
                 invite_key: "k".into(),
                 invite: serde_json::from_value(json!({
@@ -1758,93 +1760,97 @@ mod tests {
                 close_drops_below: true,
                 all_apps_rows: false,
             },
-            Feature::PriceTable => entry(json!({ "op": "setPriceTable", "table": {
+            Feature::PriceTable => entry(json!({ "op": "setPriceTable", "args": { "table": {
                 "version": 1, "fuelPerVcpuSecond": 1, "vcpuSecond": 1, "gibSecond": 1,
                 "connectorGib": 1, "storageGibMonth": 1, "egressGib": 1,
-            } })),
+            } } })),
             Feature::ComputeOnly => install(json!({ "components": "computeOnly" })),
-            Feature::UnitUpgrade => entry(json!({ "op": "startUpgradeRun", "org": "org",
+            Feature::UnitUpgrade => entry(json!({ "op": "startUpgradeRun", "args": { "org": "org",
                 "run": { "runId": "r", "package": "p", "version": "2.0.0", "by": "a",
                     "startedAt": 1, "apps": [], "done": [], "failed": {}, "finished": false,
-                    "targets": { "kv-app": { "package": "kv", "version": "0.2.0" } } } })),
-            Feature::AppLinks => entry(json!({ "op": "createApp", "app": {
+                    "targets": { "kv-app": { "package": "kv", "version": "0.2.0" } } } } })),
+            Feature::AppLinks => entry(json!({ "op": "createApp", "args": { "app": {
                 "appId": "app", "name": "notes", "group": 0, "bundle": "b", "owner": "a",
                 "org": "org", "confirmMethods": [], "replicas": [1],
                 "createdAt": 1, "initArgs": null, "metadata": null,
                 "links": { "kv": "kv-app" },
-            } })),
-            Feature::AttachApp => entry(json!({ "op": "linkApp", "app_id": "app", "name": "kv",
-                "target": "kv-app", "actor": "a" })),
-            Feature::WholeUnits => entry(json!({ "op": "deleteApp", "app_id": "app",
-                "actor": "a", "members": [] })),
-            Feature::DeploymentSecrets => entry(json!({ "op": "setDeploymentSecret",
-                "deployment": "d", "name": "API_KEY", "value": "v", "actor": "a", "at": 1 })),
+            } } })),
+            Feature::AttachApp => entry(
+                json!({ "op": "linkApp", "args": { "app_id": "app", "name": "kv",
+                "target": "kv-app", "actor": "a" } }),
+            ),
+            Feature::WholeUnits => entry(json!({ "op": "deleteApp", "args": { "app_id": "app",
+                "actor": "a", "members": [] } })),
+            Feature::DeploymentSecrets => entry(json!({ "op": "setDeploymentSecret", "args": {
+                "deployment": "d", "name": "API_KEY", "value": "v", "actor": "a", "at": 1 } })),
             Feature::DeploymentUsedSecrets => install(json!({
                 "uses": { "inference": { "package": "pi", "range": "^1" } },
             })),
-            Feature::UpgradeInDeployment => entry(json!({ "op": "upgradeApp",
-                "app_id": "app", "bundle": "b", "actor": "a", "in_deployment": true })),
+            Feature::UpgradeInDeployment => entry(json!({ "op": "upgradeApp", "args": {
+                "app_id": "app", "bundle": "b", "actor": "a", "in_deployment": true } })),
             Feature::OrdinaryOrgs => install(json!({ "instanceOrg": "standalone" })),
-            Feature::Guests => entry(json!({ "op": "setOrgSettings", "org": "org",
-                "settings": { "allowGuests": false }, "actor": "alice" })),
-            Feature::AccessGrants => entry(json!({ "op": "setAccess", "app_id": "app",
+            Feature::Guests => entry(json!({ "op": "setOrgSettings", "args": { "org": "org",
+                "settings": { "allowGuests": false }, "actor": "alice" } })),
+            Feature::AccessGrants => entry(json!({ "op": "setAccess", "args": { "app_id": "app",
                 "grants": [{ "kind": "team", "team": "t" },
                     { "kind": "account", "account": "carol", "scope": { "channel": "p" } }],
-                "actor": "alice" })),
-            Feature::KeepTeamApps => entry(json!({ "op": "deleteTeam", "org": "org",
-                "team": "t", "actor": "alice", "apps_need_consent": true, "keep_apps": true })),
-            Feature::OwnerApprovedUpgrades => entry(json!({ "op": "upgradeApp",
-                "app_id": "app", "bundle": "b", "actor": "a", "owner_approves": true })),
-            Feature::PublicLinks => entry(json!({ "op": "setOrgSettings", "org": "org",
-                "settings": { "allowPublicLinks": false }, "actor": "alice" })),
-            Feature::UpgradeClasses => entry(json!({ "op": "upgradeApp",
+                "actor": "alice" } })),
+            Feature::KeepTeamApps => entry(json!({ "op": "deleteTeam", "args": { "org": "org",
+                "team": "t", "actor": "alice", "apps_need_consent": true, "keep_apps": true } })),
+            Feature::OwnerApprovedUpgrades => entry(json!({ "op": "upgradeApp", "args": {
+                "app_id": "app", "bundle": "b", "actor": "a", "owner_approves": true } })),
+            Feature::PublicLinks => entry(json!({ "op": "setOrgSettings", "args": { "org": "org",
+                "settings": { "allowPublicLinks": false }, "actor": "alice" } })),
+            Feature::UpgradeClasses => entry(json!({ "op": "upgradeApp", "args": {
                 "app_id": "app", "bundle": "b", "actor": "a",
-                "class": { "class": "green" } })),
-            Feature::UpgradePolicies => entry(json!({ "op": "setUpgradePolicy",
-                "org": "org", "policy": { "secondApprover": true }, "actor": "alice" })),
-            Feature::AutoUpdates => entry(json!({ "op": "upgradeApp",
-                "app_id": "app", "bundle": "b", "actor": "policy:auto-update", "auto": true })),
-            Feature::RestorePoints => entry(json!({ "op": "undoUpgrade",
-                "app_id": "app", "apps": { "app": [1] }, "actor": "alice", "at": 1 })),
-            Feature::OffersOnly => entry(json!({ "op": "createApp", "app": {
+                "class": { "class": "green" } } })),
+            Feature::UpgradePolicies => entry(json!({ "op": "setUpgradePolicy", "args": {
+                "org": "org", "policy": { "secondApprover": true }, "actor": "alice" } })),
+            Feature::AutoUpdates => entry(json!({ "op": "upgradeApp", "args": {
+                "app_id": "app", "bundle": "b", "actor": "policy:auto-update", "auto": true } })),
+            Feature::RestorePoints => entry(json!({ "op": "undoUpgrade", "args": {
+                "app_id": "app", "apps": { "app": [1] }, "actor": "alice", "at": 1 } })),
+            Feature::OffersOnly => entry(json!({ "op": "createApp", "args": { "app": {
                 "appId": "app", "name": "notes", "group": 0, "bundle": "b", "owner": "a",
                 "org": "org", "confirmMethods": [], "replicas": [1],
                 "createdAt": 1, "initArgs": null, "metadata": null,
-            }, "offers_only": true })),
-            Feature::UndoToInstalledRelease => entry(json!({ "op": "undoUpgrade",
+            }, "offers_only": true } })),
+            Feature::UndoToInstalledRelease => entry(json!({ "op": "undoUpgrade", "args": {
                 "app_id": "app", "apps": { "app": [1] }, "actor": "alice", "at": 1,
-                "release_installed": true })),
-            Feature::AutoUpdateMembersStay => entry(json!({ "op": "upgradeApp",
+                "release_installed": true } })),
+            Feature::AutoUpdateMembersStay => entry(json!({ "op": "upgradeApp", "args": {
                 "app_id": "app", "bundle": "b", "actor": "policy:auto-update", "auto": true,
-                "members_stay": true })),
-            Feature::KeyFollowUps => entry(json!({ "op": "createApiKey", "hash": "h",
+                "members_stay": true } })),
+            Feature::KeyFollowUps => entry(json!({ "op": "createApiKey", "args": { "hash": "h",
                 "record": { "keyId": "k", "account": "a", "label": "", "expiresAt": 1 },
-                "then": [{ "app": "app", "method": "setAccess", "argsHash": "h" }] })),
-            Feature::PipelineKeyScope => entry(json!({ "op": "createApiKey", "hash": "h",
+                "then": [{ "app": "app", "method": "setAccess", "argsHash": "h" }] } })),
+            Feature::PipelineKeyScope => {
+                entry(json!({ "op": "createApiKey", "args": { "hash": "h",
                 "record": { "keyId": "k", "account": "a", "label": "", "expiresAt": 1,
-                    "apps": ["app"], "pipelines": ["p1"] } })),
-            Feature::DeploymentNeedsRecovery => entry(json!({ "op": "createDeployment",
+                    "apps": ["app"], "pipelines": ["p1"] } } }))
+            }
+            Feature::DeploymentNeedsRecovery => entry(json!({ "op": "createDeployment", "args": {
                 "id": "d", "name": "acme", "owner": { "org": "org" }, "actor": "alice", "at": 1,
-                "deployment_needs_recovery": true })),
-            Feature::DeploymentTransfer => entry(json!({ "op": "offerDeployment",
-                "deployment": "d", "to": { "org": "org" }, "actor": "alice", "at": 1 })),
-            Feature::SignInApprovals => entry(json!({ "op": "setOutboundApproval",
+                "deployment_needs_recovery": true } })),
+            Feature::DeploymentTransfer => entry(json!({ "op": "offerDeployment", "args": {
+                "deployment": "d", "to": { "org": "org" }, "actor": "alice", "at": 1 } })),
+            Feature::SignInApprovals => entry(json!({ "op": "setOutboundApproval", "args": {
                 "scope": { "kind": "org", "org": "org" }, "package": "p", "selection": ["https://a.example/"],
-                "actor": "alice", "at_sign_in": 0 })),
-            Feature::PasskeyScopes => entry(json!({ "op": "createAccount", "account": {
+                "actor": "alice", "at_sign_in": 0 } })),
+            Feature::PasskeyScopes => entry(json!({ "op": "createAccount", "args": { "account": {
                 "accountId": "a", "name": "a", "createdAt": 1, "passkeys": [],
-                "passkeySites": { "k": "https://site.example.com" } } })),
-            Feature::SessionHolders => entry(json!({ "op": "createRefresh", "hash": "h",
-                "record": { "account": "a", "session": "s", "expiresAt": 1, "holder": "BA" } })),
-            Feature::SiteGrants => entry(json!({ "op": "setAccess", "app_id": "app",
-                "grants": [{ "kind": "site" }], "actor": "alice" })),
-            Feature::AppOrigins => entry(json!({ "op": "addAppOrigin", "app_id": "app",
+                "passkeySites": { "k": "https://site.example.com" } } } })),
+            Feature::SessionHolders => entry(json!({ "op": "createRefresh", "args": { "hash": "h",
+                "record": { "account": "a", "session": "s", "expiresAt": 1, "holder": "BA" } } })),
+            Feature::SiteGrants => entry(json!({ "op": "setAccess", "args": { "app_id": "app",
+                "grants": [{ "kind": "site" }], "actor": "alice" } })),
+            Feature::AppOrigins => entry(json!({ "op": "addAppOrigin", "args": { "app_id": "app",
                 "origin": "https://kv.example.com", "rp_id": "kv.example.com", "actor": "alice",
-                "at": 1 })),
-            Feature::UnclassifiedUpdates => entry(json!({ "op": "approveUpgrade",
+                "at": 1 } })),
+            Feature::UnclassifiedUpdates => entry(json!({ "op": "approveUpgrade", "args": {
                 "app_id": "app", "package": "p", "version": "2.0.0", "actor": "alice", "at": 1,
                 "class": { "class": "red", "reasons": [{ "code": "unclassified",
-                    "member": null, "package": "p", "version": "1.0.0" }] } })),
+                    "member": null, "package": "p", "version": "1.0.0" }] } } })),
             Feature::PrivateReleases => {
                 install(json!({ "visibility": "private", "orgs": ["org"] }))
             }
@@ -1858,8 +1864,8 @@ mod tests {
             })),
             Feature::FileGrants => install(json!({ "fileGrants": "export" })),
             Feature::PublicFiles => install(json!({ "fileGrants": ["public"] })),
-            Feature::HeldDeletedOrgs => entry(json!({ "op": "deleteOrg", "org": "org",
-                "actor": "alice", "at": 1 })),
+            Feature::HeldDeletedOrgs => entry(json!({ "op": "deleteOrg", "args": { "org": "org",
+                "actor": "alice", "at": 1 } })),
             Feature::Pipelines => install(json!({
                 "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
             })),
@@ -1886,8 +1892,8 @@ mod tests {
             | Feature::FileRetention
             | Feature::RunScopedFiles => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
-                "op": "acquireRun", "app": "app", "run": "r", "payer": "p", "fuel": 1,
-                "memory_mib": 1, "pool": "big",
+                "op": "acquireRun", "args": { "app": "app", "run": "r", "payer": "p", "fuel": 1,
+                "memory_mib": 1, "pool": "big" }
             })),
         }
     }
@@ -1907,7 +1913,7 @@ mod tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         entry(
-            json!({ "op": "installPackage", "package": "p", "signer_id": "s", "release": release }),
+            json!({ "op": "installPackage", "args": { "package": "p", "signer_id": "s", "release": release } }),
         )
     }
 
@@ -2085,7 +2091,7 @@ mod tests {
         let mut m = SystemMachine::default();
         let before = serde_json::to_value(&m.state).unwrap();
         let mut tx = calimero_log::StateTx::new(&group);
-        let later = br#"{"op":"revokeApiKeyOfALaterRelease","keyId":"k"}"#;
+        let later = br#"{"op":"revokeApiKeyOfALaterRelease", "args": { "keyId":"k" }}"#;
         let _answer = calimero_log::Machine::apply(&mut m, 7, later, &mut tx);
         assert!(
             tx.commit().is_err(),
@@ -2400,15 +2406,19 @@ mod tests {
                 (feature, Some(RC31))
             );
         }
-        let clear = entry(json!({ "op": "clearDeploymentSecret", "deployment": "d",
-            "name": "API_KEY", "actor": "a" }));
+        let clear = entry(
+            json!({ "op": "clearDeploymentSecret", "args": { "deployment": "d",
+            "name": "API_KEY", "actor": "a" } }),
+        );
         assert_eq!(
             propose(&mut nodes, &clear).unwrap_err().feature,
             Feature::DeploymentSecrets
         );
         // A name a release an offered one references declares: both rc.32 features.
-        let used = entry(json!({ "op": "setDeploymentSecret", "deployment": "d",
-            "name": "API_KEY", "value": "v", "actor": "a", "at": 1, "used": true }));
+        let used = entry(
+            json!({ "op": "setDeploymentSecret", "args": { "deployment": "d",
+            "name": "API_KEY", "value": "v", "actor": "a", "at": 1, "used": true } }),
+        );
         assert_eq!(
             used.features(),
             [Feature::DeploymentSecrets, Feature::DeploymentUsedSecrets]
@@ -2666,30 +2676,30 @@ mod tests {
     fn a_site_grant_needs_its_feature() {
         let grants = json!([{ "kind": "org" }, { "kind": "site" }]);
         let set = entry(
-            json!({ "op": "setAccess", "app_id": "app", "grants": grants,
-            "actor": "alice" }),
+            json!({ "op": "setAccess", "args": { "app_id": "app", "grants": grants,
+            "actor": "alice" } }),
         );
         assert_eq!(set.features(), [Feature::AccessGrants, Feature::SiteGrants]);
-        let create = entry(json!({ "op": "createApp", "app": {
+        let create = entry(json!({ "op": "createApp", "args": { "app": {
             "appId": "app", "name": "notes", "group": 0, "bundle": "b", "owner": "a",
             "org": "org", "confirmMethods": [], "replicas": [1],
             "createdAt": 1, "initArgs": null, "metadata": null, "grants": grants,
-        } }));
+        } } }));
         assert_eq!(
             create.features(),
             [Feature::AccessGrants, Feature::SiteGrants]
         );
-        let plain = entry(json!({ "op": "setAccess", "app_id": "app",
-            "grants": [{ "kind": "anyone" }], "actor": "alice" }));
+        let plain = entry(json!({ "op": "setAccess", "args": { "app_id": "app",
+            "grants": [{ "kind": "anyone" }], "actor": "alice" } }));
         assert_eq!(plain.features(), [Feature::AccessGrants]);
         let app = json!({ "appId": "a", "name": "a", "group": 2, "bundle": "b",
             "owner": "alice", "org": "org", "replicas": [1], "createdAt": 0, "grants": grants });
         let import = entry(
-            json!({ "op": "importHolder", "holder": { "kind": "org", "id": "org" },
+            json!({ "op": "importHolder", "args": { "holder": { "kind": "org", "id": "org" },
             "slice": { "holder": { "kind": "org", "id": "org" }, "accounts": [],
                 "apps": { "a": app }, "bundles": {}, "packages": {} },
             "slice_sha256": "ab", "public_key": "cd", "seed": 1, "apps": [], "at": 1,
-            "proof": null }),
+            "proof": null } }),
         );
         assert_eq!(
             import.features(),
@@ -2794,8 +2804,7 @@ mod tests {
             panic!("{back:?}");
         };
         assert_eq!((version, nodes), (v2, n2));
-        let twice =
-            json!({ "op": "setClusterVersion", "version": RC16, "nodes": [[1, RC16], [1, RC16]] });
+        let twice = json!({ "op": "setClusterVersion", "args": { "version": RC16, "nodes": [[1, RC16], [1, RC16]] } });
         assert!(serde_json::from_value::<SystemCmd>(twice).is_err());
     }
 
@@ -2889,10 +2898,10 @@ mod tests {
             assert_eq!(f.since(), RC19, "rc.18 was cut without the pipeline engine");
         }
         let mut run = json!({
-            "op": "acquireRun", "app": "app", "run": "r", "payer": "p", "fuel": 1, "memory_mib": 1,
+            "op": "acquireRun", "args": { "app": "app", "run": "r", "payer": "p", "fuel": 1, "memory_mib": 1 }
         });
         assert!(entry(run.clone()).features().is_empty());
-        run["pool"] = json!("big");
+        run["args"]["pool"] = json!("big");
         assert_eq!(entry(run).features(), [Feature::NamedPool]);
     }
 
