@@ -330,6 +330,35 @@ fn an_organization_is_its_own_row_and_a_change_rewrites_only_it() {
     );
 }
 
+/// A store written by a build between the system rows and one row per organization holds
+/// every organization in one small-field row (`f/orgs`): it is read, not lost, and the next
+/// entry writes each organization's row and deletes the old one.
+#[test]
+fn organizations_kept_as_one_small_field_are_read_and_moved_to_their_rows() {
+    let (_dir, _engine, group, _state) = attached();
+    let mut tx = StateTx::new(&group);
+    let old: std::collections::BTreeMap<String, crate::types::Org> =
+        [("acme".to_owned(), org("acme", "Acme"))].into();
+    tx.put(
+        super::rows::field_key("orgs"),
+        crate::stored::row(&old).unwrap(),
+    );
+    tx.commit().unwrap();
+
+    let mut state = reopened(&group);
+    assert_eq!(state.orgs["acme"].name, "Acme", "read from the old row");
+    let mut tx = StateTx::new(&group);
+    state.flush(&mut tx);
+    tx.commit().unwrap();
+    state.committed();
+    assert!(
+        group.get(&super::rows::field_key("orgs")).is_none(),
+        "the old row went"
+    );
+    assert!(group.get(b"r/orgs/acme").is_some(), "its own row");
+    assert_eq!(reopened(&group).orgs["acme"].name, "Acme");
+}
+
 /// A row the machine cannot decode reads as absent and is kept as a fault, which fails the
 /// entry applying ([`calimero_log::StateTx::fail`]) rather than letting it apply
 /// differently from the other replicas.

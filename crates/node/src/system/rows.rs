@@ -334,6 +334,9 @@ pub struct TrackedMap<C: Collection> {
     /// The keys whose rows the store holds, as last loaded or flushed: what a whole rewrite
     /// deletes when the map no longer has them.
     stored: BTreeSet<C::Key>,
+    /// The map was read from the one small-field row (`f/<collection>`) a store written before
+    /// it was rows holds: that row goes at the next flush, which writes every entry's.
+    legacy: bool,
 }
 
 impl<C: Collection> Default for TrackedMap<C> {
@@ -360,6 +363,7 @@ impl<C: Collection> TrackedMap<C> {
             dirty: BTreeSet::new(),
             all: true,
             stored: BTreeSet::new(),
+            legacy: false,
         }
     }
 
@@ -370,8 +374,25 @@ impl<C: Collection> TrackedMap<C> {
         self.all = true;
     }
 
-    /// The map as `store` holds it (every `r/<collection>/` row), unchanged since.
-    pub(crate) fn load(store: &Store) -> Self {
+    /// The map as `store` holds it (every `r/<collection>/` row), unchanged since. A store
+    /// whose rows were written before the map was rows holds it as one small field
+    /// (`f/<collection>`, a development build between the system rows and these): it is read
+    /// from that, and the next flush writes each entry's row and deletes it.
+    pub(crate) fn load(store: &Store) -> Self
+    where
+        C::Key: DeserializeOwned,
+    {
+        if let Some(bytes) = store.get(&field_key(C::NAME)) {
+            if let Some(map) = store.decode::<BTreeMap<C::Key, C::Value>>(C::NAME, &bytes) {
+                return Self {
+                    map,
+                    dirty: BTreeSet::new(),
+                    all: true,
+                    stored: BTreeSet::new(),
+                    legacy: true,
+                };
+            }
+        }
         let prefix = rows_prefix(C::NAME);
         let mut map = BTreeMap::new();
         store.scan(&prefix, &prefix, |k, v| {
@@ -391,6 +412,7 @@ impl<C: Collection> TrackedMap<C> {
             map,
             dirty: BTreeSet::new(),
             all: false,
+            legacy: false,
         }
     }
 
@@ -473,6 +495,9 @@ impl<C: Collection> TrackedMap<C> {
     /// Write the rows of the keys changed since the last flush whose bytes changed, and
     /// delete those of the keys removed.
     pub(crate) fn flush(&mut self, tx: &mut StateTx<'_>) {
+        if std::mem::take(&mut self.legacy) {
+            tx.delete(field_key(C::NAME));
+        }
         let keys: Vec<C::Key> = if std::mem::take(&mut self.all) {
             self.dirty.clear();
             self.stored.iter().chain(self.map.keys()).cloned().collect()
