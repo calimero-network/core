@@ -109,6 +109,8 @@ flowchart TD
 | `crypto_sign`, `crypto_verify` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | | |
 | `files_create`, `writer_write/finish` | ✓ | ✓ | ✓ | ✓ | | | ✓ | |
 | `files_open`, `reader_read` | | | | | | | ✓ (inputs only) | |
+| `bytes_open`, `reader_read` | ✓ | ✓ | | | ✓ | | | |
+| `bytes_stream` | | | | | ✓ | | | |
 | `files_info` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (inputs only) | |
 | `files_uploader` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | | |
 | `files_grant_export` | ✓ | ✓ | ✓ | ✓ | ✓ | | | |
@@ -223,7 +225,7 @@ The core adds to what the run owes; the engine takes it with `take_host_fuel()` 
 
 ### Files
 
-Files are sealed blobs written by runs ([Files of component apps](https://calimero-network.github.io/core/protocol/blobs/#files-of-component-apps)). `HostCore::with_files(Arc<dyn Files>)` sets the provider. A file's contents are readable only inside a compute run.
+Files are sealed blobs written by runs ([Files of component apps](https://calimero-network.github.io/core/protocol/blobs/#files-of-component-apps)). `HostCore::with_files(Arc<dyn Files>)` sets the provider. A file's contents are readable only inside a compute run, and through `bytes_open` (below).
 
 | Limit | Value | Past it |
 |-------|-------|---------|
@@ -249,6 +251,8 @@ Files are sealed blobs written by runs ([Files of component apps](https://calime
 - `files_request_public(id)` needs `Files::declares_public` (else `PUBLIC_NOT_DECLARED`), `files_make_private(id)` needs `Files::public_enabled` (else `PUBLIC_DISABLED`); both need a file the provider holds (`NO_SUCH_FILE`), at most `MAX_PUBLIC_CHANGES_PER_RUN` (16) together (`PUBLIC_TOO_MANY`), and land on `Outcome::public_changes` only for status `Ok`. `files_create_typed(content_type)` labels a file (1 to `MAX_CONTENT_TYPE_BYTES` printable ASCII, else `BAD_CONTENT_TYPE`).
 - `MemoryFiles` (feature `testing`) is an in-memory provider: ids are the hex SHA-256 of the content, kept as one segment per file, and `apply(new_files)` plays the node applying an entry. `mark_output(id)` makes a stored file publishable, `insert_by(bytes, uploader)` stores a file as uploaded, `grant_exports()` plays a release that declares grants (its `grant_export` answers `grant.<holder>.<id>.<ttl>`), and `declare_public()` one that declares public files.
 - Byte body: `bytes_body()` (the WIT `bytes.body`) asks `Files::body`, which answers the id of the file the call's request body made (not yet in the app's state), in a `Call` invocation only (none in every other kind, and in compute runs, which do not import `bytes`); `MemoryFiles::insert_body(bytes)` plays a call that carried one. `MethodAbi::accepts_body` is `acceptsBody`, refused on any kind but a call and beside `confirm`.
+- Bytes reads: `bytes_open` (the WIT `bytes.open`) opens a file in a call, a view or a timer (`HostDenied` elsewhere), and `reader_read` of it then answers the soft `READ_TOO_LARGE` for a `max` over `MAX_READ_CHUNK` and `RUN_READ_TOO_MUCH` once the run's requested reads would pass `MAX_RUN_READ_BYTES` (64 MiB); a compute run's reads are clamped as before.
+- Stream: `bytes_stream(&[StreamPart { id, range }])` (the WIT `bytes.answer-stream`) is `HostDenied` outside a view; a view answers once (`STREAM_TWICE`), at least one part (`STREAM_NO_PARTS`) and at most `MAX_STREAM_PARTS` (1,024, `STREAM_TOO_MANY_PARTS`), each a file the provider holds (`NO_SUCH_FILE`) with a range that is non-empty and inside it (`STREAM_BAD_RANGE`, also for a total that overflows); `Outcome::stream` carries the parts only for status `Ok`.
 
 ### Compute runs
 

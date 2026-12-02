@@ -135,12 +135,12 @@ the old leader.
 
 ## Files of component apps
 
-A component app's runs can also make files: a file is written in a call, tick or `init`, and its contents are read only inside a compute run.
+A component app's runs can also make files: a file is written in a call, tick or `init`, and its contents are read in a call, a view, a timer or a compute run.
 A file is a blob of the app.
 It shares the blobs' ids and the `BlobRef` type, and `blobs.info` answers for it with an empty content type.
 It cannot be downloaded or granted, and no blob upload can claim its id.
-A call, timer, `init` or xcall delivery may create a file, any run may ask for a file's size and hash (`files.info`), and `files.open` is refused everywhere but a compute run.
-So a file's contents can be read only inside a compute run of the app release the organization approved, and leave only through an export (to the owner, a member of the organization, or the holder of an [export grant](#export-grants)) or as a compute output published through a logged call.
+A call, timer, `init` or xcall delivery may create a file, any run may ask for a file's size and hash (`files.info`), and `bytes.open` (`files::open` in the Rust SDK) reads it in a call, a view or a timer, at most 1 MiB a read and 64 MiB a run (a larger read, or one past the run's bytes, answers an error); a compute run opens its inputs with `files.open`.
+So a file's contents are read only by code of the app release the organization approved, and leave only through an export (to the owner, a member of the organization, or the holder of an [export grant](#export-grants)) or as a compute output published through a logged call.
 The node keeps a file's bytes as they are, with no key of its own: they rest on the TD's encrypted data disk, travel between nodes and to clients only over attested sealed channels, and are plaintext only in the TD's memory (see [Encryption](/protocol/encryption/)).
 A file is cut into segments of 16 MiB, each named by its SHA-256, and the file's id is the hash of that list, so a replica checks what a peer sends and the same bytes are always the same file.
 The app's blob record for the file holds the size, the SHA-256 and the segment list, in the hidden rows the guest cannot reach.
@@ -213,6 +213,25 @@ When a record's commit fails, the leader checks whether it was logged and settle
 A crash between the two can still leave an over-count.
 Below cluster version 1.0.0-rc.32, transferring an app from a personal organization to someone outside it, which moved it to their personal organization, was refused if its files would pass that organization's quota; from that version an app is transferred only within its organization.
 `GET /auth/usage` shows an account's file bytes per payer.
+
+### Byte streams of views
+
+A view may answer a stream instead of a value: it calls `bytes.answer-stream` (`app::stream` in the Rust SDK) with up to 1,024 parts, each a file the app holds and, optionally, a byte range `start..end` of it.
+A small object is a list of one part.
+The host refuses an empty list, a ref the app does not hold, and a range that is empty, inverted or past its file, before the view returns, and a view streams once and only a view does.
+What the view returns is then dropped.
+`POST /apps/{app}/views` (and `POST /apps/{app}/methods/{view}`) answers the stream with `Content-Type: application/vnd.calimero.stream` over the caller's sealed channel, to whoever the view answered, as it would have answered its value: the view is where an app decides who may read.
+Another route that runs a view (an xcall, a pipeline, an `intents` call) refuses a view that streams with `409 STREAM_NOT_SERVED`.
+The answer is a 4-byte big-endian length, that many bytes of JSON record, the bytes of the parts in order, then a 32-byte trailer.
+The record holds the total length and, for each segment the stream touches, the segment's SHA-256 as stored, its length, and the offset and length of the part of it that is sent.
+The trailer is the SHA-256 of the bytes sent.
+The node reads the leader's record of each ref when the stream starts, so a ref that is not the app's is `404` before any byte.
+It then reads each segment from its own store, else from a replica, checks it against its hash and sends only the part the range covers, one segment at a time: it never reads the whole object before the first byte, and a range sends nothing outside it.
+A segment that no replica can supply ends the body with an error, so a client sees a cut stream and never a short one that looks whole.
+A client checks the record, each segment the stream sends whole against its hash, and the trailer; the part of a segment a range cuts is covered by the trailer alone.
+`Client::view_stream_to` does so, and writes each checked segment before it reads the next.
+A node serves at most 16 streams at once, and answers `503 BUSY` with `Retry-After` past that; a slot is freed when the stream ends or the client leaves.
+`minIndex` with `consistency: "stale"` waits for the replica as for any view (`503 NOT_CAUGHT_UP`).
 
 ### Byte bodies of calls
 

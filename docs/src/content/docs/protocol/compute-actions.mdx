@@ -80,8 +80,8 @@ The usage series carry `app`, `org` and `developer`.
 
 A component app (the wasmtime runtime) has **files**: blobs whose contents only its compute runs read.
 A file shares its ids and the `BlobRef` type with the blobs of [Blobs](/protocol/blobs/).
-A call, view, timer or `init` may create a file and ask for its size and hash, but `files.open` is refused there.
-**A file's contents can be read only inside a compute run of the app release the organization approved, and leave only through an export (over the exporter's attested sealed channel) or as a compute output published through a logged call.**
+A call, timer or `init` may create a file, any run may ask for its size and hash, and a call, view or timer may read it with `bytes.open` (1 MiB a read, 64 MiB a run).
+**A file's contents are read only by code of the app release the organization approved, and leave only through an export (over the exporter's attested sealed channel) or as a compute output published through a logged call.**
 
 - **Content-addressed.** A file's bytes are cut into segments of 16 MiB, each named by its SHA-256, and the file's id is a domain-separated SHA-256 of that list, in the id space every blob uses.
   The same bytes are always the same file.
