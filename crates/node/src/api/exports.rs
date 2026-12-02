@@ -148,7 +148,11 @@ async fn sealed_file(
 
 /// Takes one export from `account`'s budget, else `429 TOO_MANY_EXPORTS`.
 fn spend_export(node: &Node, account: &str) -> Result<(), ApiError> {
-    if node.export_limits.take(account, MAX_EXPORTS_PER_MINUTE) {
+    if node
+        .api_limits
+        .exports()
+        .take(account, MAX_EXPORTS_PER_MINUTE)
+    {
         return Ok(());
     }
     Err(too_many_exports())
@@ -184,7 +188,8 @@ pub async fn export(
             let app = granted(&node, &headers, &app_id, &raw, grant).await?;
             let bucket = format!("app:{}", app.app_id);
             if !node
-                .export_limits
+                .api_limits
+                .exports()
                 .take(&bucket, MAX_GRANT_EXPORTS_PER_MINUTE)
             {
                 return Err(too_many_exports());

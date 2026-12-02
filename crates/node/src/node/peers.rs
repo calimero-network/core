@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use calimero_log::NodeId;
+use calimero_log::{GroupId, NodeId};
 use calimero_sealed::client::SealedTransport;
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -258,6 +258,18 @@ impl Peers {
 /// node's address attests ([`Node::identify_peer`]).
 pub const PEER_NODE_HEADER: &str = "x-calimero-node";
 
+/// The header a leader answers a forwarded system write (`internal/system`) with: the log index
+/// the command committed at in its shard's group. The forwarding node waits until its own replica
+/// applied it before it answers its client; an answer without it (from a leader of an earlier
+/// release) is answered at once, as before. The JSON body stays the command's output.
+/// Spec: <https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>
+pub const APPLIED_INDEX_HEADER: &str = "x-calimero-applied-index";
+
+/// The group [`APPLIED_INDEX_HEADER`]'s index is in: the forwarding node waits only when its own
+/// replica of the command's shard is that group (a node that hosts no tenant group yet routes an
+/// organization's command to root).
+pub const APPLIED_GROUP_HEADER: &str = "x-calimero-applied-group";
+
 /// How often a token's verification attests its issuer again (a token under
 /// another key than the one attested: the issuer's data directory was
 /// replaced), or tries one this node holds no key of: at most once per
@@ -400,13 +412,26 @@ impl Node {
         path: &str,
         body: &(impl Serialize + ?Sized),
     ) -> eyre::Result<Value> {
-        let (status, v) = self.peer_post_answer(addr, path, body).await?;
+        self.peer_post_applied(addr, path, body)
+            .await
+            .map(|(v, _applied)| v)
+    }
+
+    /// [`Self::peer_post`] with the group and log index the peer's answer names in
+    /// [`APPLIED_GROUP_HEADER`] and [`APPLIED_INDEX_HEADER`], when it names both.
+    pub(crate) async fn peer_post_applied(
+        &self,
+        addr: &str,
+        path: &str,
+        body: &(impl Serialize + ?Sized),
+    ) -> eyre::Result<(Value, Option<(GroupId, u64)>)> {
+        let (status, applied, v) = self.peer_answer(addr, path, body).await?;
         if !status.is_success() {
             let err: ApiError = serde_json::from_value(v.clone())
                 .unwrap_or_else(|_| ApiError::unavailable(&format!("peer answered {status}")));
             return Err(err.into());
         }
-        Ok(v)
+        Ok((v, applied))
     }
 
     /// [`Self::peer_post`] answering the status and body as the peer sent them, refusals
@@ -418,6 +443,18 @@ impl Node {
         path: &str,
         body: &(impl Serialize + ?Sized),
     ) -> eyre::Result<(reqwest::StatusCode, Value)> {
+        let (status, _applied, v) = self.peer_answer(addr, path, body).await?;
+        Ok((status, v))
+    }
+
+    /// [`Self::peer_post_answer`] with the group and log index the peer named in
+    /// [`APPLIED_GROUP_HEADER`] and [`APPLIED_INDEX_HEADER`], when it named both.
+    async fn peer_answer(
+        &self,
+        addr: &str,
+        path: &str,
+        body: &(impl Serialize + ?Sized),
+    ) -> eyre::Result<(reqwest::StatusCode, Option<(GroupId, u64)>, Value)> {
         let peer = self.connected(addr).await?;
         let url = calimero_sealed::client::resolve_path(&addr.parse()?, path)?;
         let req = self
@@ -429,8 +466,15 @@ impl Node {
             .build()?;
         let resp = peer.execute(req).await?;
         let status = resp.status();
+        let number = |name: &str| {
+            resp.headers()
+                .get(name)
+                .and_then(|h| h.to_str().ok())
+                .and_then(|h| h.parse::<u64>().ok())
+        };
+        let applied = number(APPLIED_GROUP_HEADER).zip(number(APPLIED_INDEX_HEADER));
         let v: Value = resp.json().await.unwrap_or(Value::Null);
-        Ok((status, v))
+        Ok((status, applied, v))
     }
 
     /// A raw-body request to a peer's internal route; the refusal a peer answers is the error.

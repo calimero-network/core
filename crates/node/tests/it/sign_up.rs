@@ -215,6 +215,74 @@ async fn an_invite_only_cluster_takes_invited_people() {
     assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
 }
 
+/// An organization invite made through one node is taken at once on another whose replica of
+/// the organization's tenant group has not applied it yet: the sign-up's check judges the
+/// invite again once that replica caught up, as it does root's, instead of refusing it as gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_org_invite_is_taken_on_a_node_whose_tenant_is_behind() {
+    let c = Cluster::start_with(3, |cfg| cfg.governance.sign_up = SignUp::Invite).await;
+    let ops = ops(&c).await;
+    let _i = operator_invite(&ops, "sup_alice_000000000", 1).await;
+    let (alice, mut a) = sign_up(&c, 0, "alice", Some("sup_alice_000000000"))
+        .await
+        .unwrap();
+    let org = alice
+        .orgs()
+        .create("Docs", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A node other than Alice's that hosts the tenant group and does not lead it.
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let mut behind = None;
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "a follower of the tenant group",
+        || {
+            behind = (1..3).find(|&i| {
+                node(i)
+                    .tenant_status(&org)
+                    .is_some_and(|s| !s.is_leader && s.leader.is_some())
+                    && node(i).org_of(&org).is_some()
+            });
+            behind.is_some()
+        },
+    )
+    .await;
+    let behind = behind.unwrap();
+    let (dir, tenant) = (
+        node(behind).config.data_dir.clone(),
+        node(behind).sys(|s| s.tenant_groups[&org]),
+    );
+    calimero_log::testing::hold_apply(&dir, tenant);
+    let token = alice
+        .orgs()
+        .invite_create(&org, typed(json!({ "role": "member" })), Some(&mut a))
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bob = tokio::spawn({
+        let cl = c.client(behind);
+        async move {
+            let mut pk = SoftAuthenticator::new("localhost", ORIGIN);
+            cl.sign_up_invited(&mut pk, "bob", Some(&token))
+                .await
+                .map(|_| ())
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    calimero_log::testing::release_apply(&dir, tenant);
+    bob.await
+        .unwrap()
+        .expect("the invite, once the tenant replica applied it");
+}
+
 /// Closed: only someone the operator pre-authorized gets in; an
 /// organization invite does not open the door.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
