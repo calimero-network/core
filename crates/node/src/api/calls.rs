@@ -629,6 +629,17 @@ fn body_call(headers: &HeaderMap) -> Result<MethodBody, ApiError> {
     })
 }
 
+/// A body the route could not read: past the route's limit it is the repo's `TOO_LARGE`.
+fn refused_body(
+    status: axum::http::StatusCode,
+    rejection: impl IntoResponse,
+) -> Result<Response, ApiError> {
+    if status == axum::http::StatusCode::PAYLOAD_TOO_LARGE {
+        return Err(crate::node::part_too_large());
+    }
+    Ok(rejection.into_response())
+}
+
 /// One route per method, as the app's OpenAPI document lists them: a view (one the ABI of
 /// the running bundle declares a view, without `confirm`) is answered by [`views`], anything
 /// else by [`intents`], each with its own gate, step-up and limits, so the two spellings of a
@@ -645,12 +656,12 @@ async fn app_method(
     let (body, bytes) = if is_byte_body(&headers) {
         match Body::from_request(req, &()).await {
             Ok(bytes) => (body_call(&headers)?, Some(bytes)),
-            Err(rejection) => return Ok(rejection.into_response()),
+            Err(rejection) => return refused_body(rejection.status(), rejection),
         }
     } else {
         match Json::<MethodBody>::from_request(req, &()).await {
             Ok(Json(body)) => (body, None),
-            Err(rejection) => return Ok(rejection.into_response()),
+            Err(rejection) => return refused_body(rejection.status(), rejection),
         }
     };
     not_reserved(&method)?;
@@ -793,7 +804,12 @@ async fn app_runs(
 /// This area's routes, merged into [`super::router`].
 pub(super) fn routes() -> Router<Arc<Node>> {
     Router::new()
-        .route("/apps/{app}/methods/{method}", post(app_method))
+        .route(
+            "/apps/{app}/methods/{method}",
+            post(app_method).layer(axum::extract::DefaultBodyLimit::max(
+                crate::files::PART_BYTES,
+            )),
+        )
         .route("/apps/{app}/runs", get(app_runs))
         .route("/apps/{app}/runs/{run}", get(app_run))
         .route("/apps/{app}/runs/{run}/logs", get(app_run_logs))
