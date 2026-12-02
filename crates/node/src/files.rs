@@ -7,12 +7,14 @@ use zeroize::Zeroizing;
 
 use crate::backup::tag;
 
+mod grants;
 mod wrap;
 
 pub use calimero_sealed::file::{
     file_id, FileOpener, FileSealer, Sealed, Segment, SegmentReader, SegmentWriter, SegmentedFile,
     CHUNK_BYTES, PART_BYTES, SEGMENT_BYTES, SEGMENT_CHUNKS, TAG_BYTES,
 };
+pub use grants::{export_grant, export_grant_holds, export_grant_key, MAX_EXPORT_GRANT_BYTES};
 pub use wrap::{
     unwrap_for_job, unwrap_key, wrap_for_job, wrap_for_job_derived, wrap_key, JobWrap, WrapKind,
 };

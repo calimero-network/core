@@ -25,6 +25,8 @@ pub const MAX_NEW_FILES: usize = 1_000;
 pub const MAX_PUBLISHED_PER_RUN: usize = 16;
 /// Plaintext bytes one logged run may publish across all its outputs (held in memory like new files).
 pub const MAX_PUBLISHED_BYTES: u64 = 64 * 1024 * 1024;
+/// The longest export grant a run may hand out, in seconds (ten minutes).
+pub const MAX_EXPORT_GRANT_SECS: u32 = 600;
 
 /// The soft errors of the `files` interface (the WIT `result<_, string>`), fixed so every
 /// engine and SDK returns and matches the same strings.
@@ -43,6 +45,12 @@ pub const NOT_A_RUN_OUTPUT: &str = "NOT_A_RUN_OUTPUT";
 pub const FILE_UNAVAILABLE: &str = "file bytes are not available";
 /// The reason of the trap a corrupt or truncated file ends the run with; never a soft error.
 pub const FILE_CORRUPT: &str = "file failed its integrity check";
+/// `runs.grant-export` with a TTL outside 1 to [`MAX_EXPORT_GRANT_SECS`].
+pub const GRANT_TTL: &str = "an export grant lasts 1 to 600 seconds";
+/// `runs.grant-export` in a run whose caller is no person or API key (a timer, `init`, another app).
+pub const GRANT_NO_HOLDER: &str = "an export grant is for a person or an API key";
+/// `runs.grant-export` by a release whose manifest does not declare `files.grants = export`.
+pub const GRANTS_NOT_DECLARED: &str = "the release does not declare files.grants";
 
 /// A file's plaintext size and SHA-256, as the app's mark records them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,6 +138,11 @@ pub trait Files: Send + Sync {
     /// else `NOT_A_RUN_OUTPUT`.
     fn publish(&self, _id: &str) -> Result<PublishedFile, FileError> {
         Err(FileError::Failed(NOT_A_RUN_OUTPUT.to_owned()))
+    }
+    /// A grant for `holder` (`account:<id>` or `key:<id>`) to export the sealed file `id`, which
+    /// the provider holds, for `ttl_secs`; a soft error when the release grants no exports.
+    fn grant_export(&self, _id: &str, _holder: &str, _ttl_secs: u32) -> Result<String, String> {
+        Err(GRANTS_NOT_DECLARED.to_owned())
     }
 }
 

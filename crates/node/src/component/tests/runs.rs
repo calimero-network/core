@@ -1180,10 +1180,10 @@ fn the_entries_have_a_fixed_wire_shape() {
     assert_eq!(
         wire,
         json!({
-            "op": "computeAttempt", "run": "r1", "attempt": 1, "node": 41,
+            "op": "computeAttempt", "args": { "run": "r1", "attempt": 1, "node": 41,
             "jobKey": hex::encode(k.verifying_key().to_bytes()),
             "assignmentDigest": hex::encode(DIGEST), "tsMs": 101,
-            "jobAttestation": serde_json::to_value(job_doc(&k, 41)).unwrap(),
+            "jobAttestation": serde_json::to_value(job_doc(&k, 41)).unwrap() }
         })
     );
     let wire = |o| serde_json::to_value(o).unwrap();

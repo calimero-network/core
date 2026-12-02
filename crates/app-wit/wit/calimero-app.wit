@@ -1,4 +1,4 @@
-package calimero:app@0.5.7;
+package calimero:app@0.5.8;
 
 interface types {
   type account-id = string;
@@ -145,7 +145,12 @@ interface runs {
   start: func(method: string, args: list<u8>, inputs: list<blob-id>) -> result<action-id, string>; // an active run with the same method, args and inputs answers its id
   cancel: func(run: action-id) -> result<_, string>;   // an active run only; recorded with the run's outcome, applied with its entry
   uploader: func(id: blob-id) -> option<string>;       // the account that uploaded the sealed file, fixed at its upload; none for a file a call or a run made, and for an unknown id
-  publish: func(id: blob-id) -> result<blob-id, string>; // a done run's output as a plain blob, the only way a file's bytes leave the cluster: its id is the SHA-256 of the plaintext; an id that is no output of this app's done runs answers NOT_A_RUN_OUTPUT
+  publish: func(id: blob-id) -> result<blob-id, string>; // a done run's output as a plain blob, readable by whoever holds a blobs.grant of it: its id is the SHA-256 of the plaintext; an id that is no output of this app's done runs answers NOT_A_RUN_OUTPUT
+  // 0.5.8: a grant for the run's caller (a person or an API key) to export one of the app's sealed
+  // files for ttl-seconds (1 to 600), as the owner would: ciphertext and its key wrapped to a key
+  // the caller holds, never plaintext. Only a release whose manifest declares files.grants = export,
+  // and only for a caller who is a person or an API key; never in an action or a compute run.
+  grant-export: func(id: blob-id, ttl-seconds: u32) -> result<string, string>;
 }
 
 // What a compute component sees of its run; the app world does not import it.

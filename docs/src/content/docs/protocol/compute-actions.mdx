@@ -81,7 +81,7 @@ The usage series carry `app`, `org` and `developer`.
 A component app (the wasmtime runtime) has **files**: sealed blobs.
 A file shares its ids and the `BlobRef` type with the blobs of [Blobs](/protocol/blobs/).
 A call, view, timer or `init` may create a file and ask for its size and hash, but `files.open` is refused there.
-**A sealed file's contents can be read only inside a compute run of the app release the organization approved, and leave only as a compute output published through a logged call.**
+**A sealed file's contents can be read only inside a compute run of the app release the organization approved, and leave only through an export (sealed to a key the exporter holds) or as a compute output published through a logged call.**
 
 - **Sealing.** Each file has a random 256-bit data key.
   Its content is cut into 64 KiB chunks, each sealed with AES-256-GCM under that key, with the chunk index in the nonce and a last-chunk flag in the authenticated data, so chunks cannot be reordered, dropped or truncated.
@@ -456,6 +456,7 @@ The client checks every segment against the list and the plaintext's size and SH
 `POST /apps/{app}/pipeline-runs/{run}/export { recipient }` answers `{ files }`, one such entry for every file an ended run's steps made, cached ones included (`409 RUN_NOT_ENDED` before the run ends); it takes the caller who may read the run and handles the app's files.
 An account may export 30 times a minute per node (`429 TOO_MANY_EXPORTS`); a run export is one of them however many files it answers, so downloading or verifying a run is one export.
 `meroctl cloud compute pipeline download` and `receipt --verify` use it, and against a node of a release without the route export each file on its own.
+Someone else exports only with an [export grant](/protocol/blobs/#export-grants) one of the app's runs made for them.
 
 ## Usage and billing
 

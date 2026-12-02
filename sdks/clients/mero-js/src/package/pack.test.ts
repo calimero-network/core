@@ -109,6 +109,47 @@ async function importSeed(seedHex: string) {
   return importPublisherKey(new TextEncoder().encode(JSON.stringify({ private_key: Buffer.from(seed).toString('base64url') })));
 }
 
+describe('a package of only pipelines', () => {
+  const modules = [{ path: 'pipelines/redact.yaml', source: fx('module-redact.yaml').toString('utf8') }];
+  const only = { package: 'com.example.pipeline', version: '1.2.3', pipelines: modules };
+
+  it('ships the manifest and the pipelines, no compute component', async () => {
+    const mpk = await packComputePackage(only, await key());
+    expect([...entries(mpk).keys()]).toEqual(['manifest.json', 'pipelines/redact.yaml']);
+    expect(manifestOf(mpk).compute).toBeUndefined();
+    expect(manifestOf(mpk).wasm).toBeUndefined();
+  });
+
+  it('is the manifest core 1.0.0-rc.40 packs, signed by the same key (recorded meroctl output)', async () => {
+    const core = manifestOf(new Uint8Array(fx('meroctl-pipelines-only.mpk')));
+    const mine = manifestOf(await packComputePackage(only, await key()));
+    // meroctl also writes `handlers.slug`, which a node does not need.
+    const { handlers: _h, signature: _cs, ...expected } = core;
+    const { signature: _ms, ...built } = mine;
+    expect(built).toEqual(expected);
+    expect(core.signerId).toBe(signerIdOf(await key()));
+    expect(entries(await packComputePackage(only, await key())).get('pipelines/redact.yaml')!.toString()).toBe(modules[0].source);
+  });
+
+  it('is accepted by core (recorded verdict of meroctl app inspect)', async () => {
+    const recorded = entries(new Uint8Array(fx('js-built-pipelines-only.mpk')));
+    const built = entries(await packComputePackage(only, await key()));
+    expect([...built.keys()]).toEqual([...recorded.keys()]);
+    for (const [name, bytes] of recorded) expect(Buffer.compare(built.get(name)!, bytes), name).toBe(0);
+    const verdict = json('core-verdicts.json')['js-built-pipelines-only.mpk'];
+    expect(verdict.accepted).toBe(true);
+    expect(verdict.detail.pipelines).toEqual(['pipelines/redact.yaml']);
+  });
+
+  it('still refuses a package with neither a compute component nor pipelines', async () => {
+    await expect(packComputePackage({ package: 'com.example.pipeline', version: '1.2.3', pipelines: [] }, await key())).rejects.toThrow(/ships no WASM/);
+  });
+
+  it('refuses a compute component that is not one, with or without pipelines', async () => {
+    await expect(packComputePackage({ ...only, compute: new Uint8Array([0, 1, 2, 3]) }, await key())).rejects.toThrow(/not a WASM component/);
+  });
+});
+
 describe('tampering', () => {
   it('fails the signature when a signed field changes', async () => {
     const manifest = manifestOf(await packComputePackage(base, await key()));
@@ -194,9 +235,9 @@ describe('limits', () => {
     await expect(pack({ pipelines: [p, p] })()).rejects.toThrow(/same path/);
   });
 
-  it('refuses a missing compute component and a core module', async () => {
-    await expect(pack({ compute: undefined })()).rejects.toThrow('the package ships no WASM');
-    await expect(pack({ compute: new Uint8Array() })()).rejects.toThrow('the package ships no WASM');
+  it('refuses a missing compute component with no pipelines, and a core module', async () => {
+    await expect(pack({ compute: undefined, pipelines: [] })()).rejects.toThrow('the package ships no WASM');
+    await expect(pack({ compute: new Uint8Array(), pipelines: [] })()).rejects.toThrow('the package ships no WASM');
     await expect(pack({ compute: Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]) })()).rejects.toThrow(
       /not a WASM component/,
     );

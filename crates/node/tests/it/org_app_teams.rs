@@ -88,6 +88,7 @@ fn release_shipping(package: &str, wasm: Vec<u8>) -> Vec<u8> {
         uses: None,
         services: None,
         pipelines: Vec::new(),
+        files: None,
         recipes: Vec::new(),
         signature: None,
     };

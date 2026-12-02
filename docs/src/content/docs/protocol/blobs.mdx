@@ -140,7 +140,7 @@ A file is a sealed blob.
 It shares the blobs' ids and the `BlobRef` type, and `blobs.info` answers for it with an empty content type.
 It cannot be downloaded or granted, and no blob upload can claim its id.
 A call, timer, `init` or xcall delivery may create a file, any run may ask for a file's size and hash (`files.info`), and `files.open` is refused everywhere but a compute run.
-So a sealed file's contents can be read only inside a compute run of the app release the organization approved, and leave only as a compute output published through a logged call.
+So a sealed file's contents can be read only inside a compute run of the app release the organization approved, and leave only through an export (to the owner, a member of the organization, or the holder of an [export grant](#export-grants)) or as a compute output published through a logged call.
 The node seals a file in the TD as 64 KiB AES-256-GCM chunks under a random data key, and wraps that key under a key derived from the cluster key for this app.
 The blob id is the SHA-256 of the ciphertext, so a replica can check what a peer sends.
 The app's blob record for the file holds the plaintext size and SHA-256 and the wrapped key, in the hidden rows the guest cannot reach.
@@ -214,7 +214,7 @@ Below cluster version 1.0.0-rc.32, transferring an app from a personal organizat
 
 ## Publishing a compute output
 
-A sealed file never leaves the cluster, with one exception: an app's logged write can publish the output of one of its finished compute runs with `runs.publish` (`compute::publish` in the Rust SDK).
+Besides an export, which hands the file's ciphertext and its key wrapped to the exporter, an app's logged write can publish the output of one of its finished compute runs with `runs.publish` (`compute::publish` in the Rust SDK).
 The node answers a plain blob of the app, named by the SHA-256 of the plaintext.
 From then on `blobs.info` answers it, and `blobs.grant` gives a time-limited link, for example to an outside auditor.
 Until an app publishes, the same download answers `409`.
@@ -241,6 +241,23 @@ Publishing an output the app already holds as a plain blob stores and charges no
 A run publishes at most 16 outputs, each at most 47 MiB (the plain blob it becomes; a larger output answers `file too large`) and 64 MiB together.
 Past that `publish` answers the soft error `run published too much` and records nothing.
 
+## Export grants
+
+Only the app's owner and its organization's members export a file on their own (`POST /apps/{app}/files/{id}/export`), because the organization holds the data.
+An app often needs to let someone else take a copy: a customer of the organization, an API key a service uses, a person a link was made for.
+The app decides who, in its own terms, and the node keeps custody: the bytes leave as an export always does, ciphertext with the data key wrapped to a key the exporter holds, never as plaintext from the node.
+
+- **Declared by the release.** A run may grant exports only if its release's signed manifest declares `files.grants = "export"`.
+  The consent page shows it at install, and an update that adds it is red (`grantsFileExports`), so a release that declares nothing can never let a file out, whatever its code does.
+- **Minted by a run.** `runs.grant-export(id, ttl-seconds)` (`files::grant_export` in the Rust SDK) answers a grant for the run's caller, a person or an API key, to export one sealed file the app holds, for 1 to 600 seconds.
+  Calls and views may mint one, so an app can decide in a view without writing to its log; a timer, `init` or another app's call has no such caller and gets a soft error, and an action or a compute run is refused.
+- **Bound to its caller.** The grant is an HMAC under a key derived from the cluster key over the app, the file, the caller and the expiry, so every node checks it and no other cluster's does.
+  `POST /apps/{app}/files/{id}/export?grant=` and `GET .../segments/{k}?grant=` take it from the caller it names, signed in with the same account or API key, who reaches the app under its access rule.
+  Any other caller, another file, another app, an expired grant or a release that no longer declares grants answers `404`, as a file the app does not hold.
+- **No revocation.** A grant lasts at most ten minutes and is never stored, so nothing revokes one; an app that needs a longer reach mints a fresh grant each time.
+- **Rate.** Exports with grants count per app per node, 300 a minute, instead of the 30 a minute per account of an owner's or member's own exports, so one app's many callers share its budget and cannot starve another app's.
+- **Rollout.** Releases declaring `files.grants` install, and grants hold, only from the cluster version that brings the `fileGrants` feature (1.0.0-rc.41); below it the routes answer `409 FEATURE_NOT_ACTIVE`.
+
 ## Limits
 
 | Limit | Value |
@@ -255,6 +272,8 @@ Past that `publish` answers the soft error `run published too much` and records 
 | Plaintext bytes of an organization's files and uploaded blobs | `maxFileBytesPerOrg`, 50 GB (`429 QUOTA_EXCEEDED` past it) |
 | New-file ciphertext all runs of a node hold before their entries | 256 MiB |
 | A grant | 1 s to 24 h |
+| An export grant (`MAX_EXPORT_GRANT_SECS`) | 1 s to 10 min |
+| Exports with grants, per app per node (`MAX_GRANT_EXPORTS_PER_MINUTE`) | 300 a minute (`429 TOO_MANY_EXPORTS`) |
 
 ## In `calimero-node`
 
@@ -341,7 +360,10 @@ Code: `api/exports.rs`.
   The HKDF info is `ephemeral public || recipient public || u32 length-prefixed app id || u32 length-prefixed hex file id`.
 - `calimero_sealed::wrap::wrap_export` refuses a low-order key, and a recipient that is not 64 hex is `400 BAD_RECIPIENT` too.
 - `calimero_client::Client::export_file_to` opens it with `unwrap_export` and checks the segment list, each segment and the plaintext with `finish_expecting`.
-- `ExportLimits` is an in-memory token bucket of `MAX_EXPORTS_PER_MINUTE` over at most `MAX_TRACKED_ACCOUNTS` accounts (`429 TOO_MANY_EXPORTS`). A file export and a run export each take one token; segments take none.
+- `ExportLimits` is an in-memory token bucket per key over at most `MAX_TRACKED_ACCOUNTS` keys (`429 TOO_MANY_EXPORTS`): an account's of `MAX_EXPORTS_PER_MINUTE`, and `app:<id>` of `MAX_GRANT_EXPORTS_PER_MINUTE` for exports with a grant. A file export and a run export each take one token; segments take none.
+- With `?grant=`, `exports::granted` replaces `files_gate`: `require_features(FileGrants)`, the app's access `gate` for `__blob`, the caller as `account:<id>` or `key:<id>`, `files::export_grant_holds` on the app clock, and `Node::grants_exports` for the record's release; any failure is `404`.
+- `files/grants.rs` signs and checks grants: `export_grant_key` (`tag(K_c, "calimero.file-export-grants.v1")`), an HMAC-SHA256 over the u32 length-prefixed app id, file id and holder and the expiry, and a token of at most `MAX_EXPORT_GRANT_BYTES`.
+- `NodeFiles::grant_export` (`Files::grant_export`) mints one for a run on a bundle whose release declares `files.grants = export` (`NodeFiles::running`, judged only when asked), for a file the app holds, expiring at the app clock plus the TTL; the host core (`files_grant_export`) checks the kind, the TTL and the caller first.
 
 ### Sealed files of a component
 

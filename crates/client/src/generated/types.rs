@@ -757,7 +757,41 @@ pub struct BackupWritten {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses` and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CapabilityCardFileGrants {
+    /// `export`.
+    Export,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl CapabilityCardFileGrants {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Export => "export",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for CapabilityCardFileGrants {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for CapabilityCardFileGrants {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "export" => Self::Export,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+/// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a sealed file) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CapabilityCard {
     pub package: String,
@@ -781,6 +815,9 @@ pub struct CapabilityCard {
     pub uses: Value,
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     pub abi: Value,
+    #[serde(rename = "fileGrants")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_grants: Option<CapabilityCardFileGrants>,
     pub destinations: Option<Vec<String>>,
     pub members: Option<BTreeMap<String, UnitMember>>,
     /// The fields this client does not name, as the node sent them.
@@ -5098,7 +5135,7 @@ pub struct UnitMember {
     pub extra: Map<String, Value>,
 }
 
-/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher.
+/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its sealed files.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "code")]
 pub enum UpdateReason {

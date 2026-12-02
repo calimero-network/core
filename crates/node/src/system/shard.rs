@@ -130,6 +130,16 @@ pub(crate) enum ShardId {
 }
 
 impl ShardId {
+    /// The family (`root`, `tenant`, `session`) and the group within it (the organization,
+    /// the session shard, empty for root) a node's metrics count this shard's state under.
+    pub(crate) fn metric_family(&self) -> (&'static str, String) {
+        match self {
+            Self::Root => ("root", String::new()),
+            Self::Tenant(org) => ("tenant", org.to_string()),
+            Self::Session(k) => ("session", k.to_string()),
+        }
+    }
+
     /// The organization whose tenant group this is; `None` for root and a session group.
     pub(crate) fn tenant_org(&self) -> Option<OrgId> {
         match self {

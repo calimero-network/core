@@ -283,11 +283,17 @@ impl Apps<'_> {
     /// Export a sealed file's key.
     ///
     /// `POST /apps/{app}/files/{id}/export` (`exports_export`). Who: signed in (a session or an API key).
-    pub async fn exports_export(self, app: &str, id: &str, recipient: &str) -> Result<FileExport> {
+    pub async fn exports_export(
+        self,
+        app: &str,
+        id: &str,
+        recipient: &str,
+        grant: Option<&str>,
+    ) -> Result<FileExport> {
         let mut fields = Map::new();
         route::put(&mut fields, "recipient", &recipient)?;
         let body = Value::Object(fields);
-        let req = Request::new(
+        let mut req = Request::new(
             Method::POST,
             format!(
                 "apps/{}/files/{}/export",
@@ -296,6 +302,9 @@ impl Apps<'_> {
             ),
         )
         .json(body);
+        if let Some(v) = grant {
+            req = req.query("grant", v);
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -326,8 +335,14 @@ impl Apps<'_> {
     /// One segment of a sealed file.
     ///
     /// `GET /apps/{app}/files/{id}/segments/{k}` (`exports_segment`). Who: signed in (a session or an API key).
-    pub async fn exports_segment(self, app: &str, id: &str, k: &str) -> Result<Vec<u8>> {
-        let req = Request::new(
+    pub async fn exports_segment(
+        self,
+        app: &str,
+        id: &str,
+        k: &str,
+        grant: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let mut req = Request::new(
             Method::GET,
             format!(
                 "apps/{}/files/{}/segments/{}",
@@ -336,6 +351,9 @@ impl Apps<'_> {
                 route::segment(k)
             ),
         );
+        if let Some(v) = grant {
+            req = req.query("grant", v);
+        }
         route::bytes(self.client.transport(), req).await
     }
 
