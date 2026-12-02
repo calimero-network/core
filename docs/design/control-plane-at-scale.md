@@ -4,6 +4,7 @@ Status: **proposed**. It follows [system-group placement](system-group-placement
 three voters placed across the fleet, and draining a node before it is removed) and the
 [sharding note](system-group-sharding.md) (root, a tenant group per organization, session
 groups).
+The code it changes is laid out as [the control plane's code](control-plane-code.md) proposes.
 
 ## Goal
 
