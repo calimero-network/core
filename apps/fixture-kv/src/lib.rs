@@ -34,6 +34,16 @@ pub struct Beat {
     pub at: u64,
 }
 
+/// A pipeline run's budget as `pipelineStart` takes it.
+#[derive(serde::Deserialize, AbiType)]
+#[serde(rename_all = "camelCase")]
+pub struct Budget {
+    #[serde(with = "calimero_sdk::json::u64_str")]
+    pub fuel: u64,
+    #[serde(with = "calimero_sdk::json::u64_str")]
+    pub wall_ms: u64,
+}
+
 /// A `beat` tick as `beats` lists it (64-bit integers as decimal strings).
 #[derive(serde::Serialize, AbiType)]
 pub struct BeatOut {
@@ -537,14 +547,14 @@ impl Kv {
         inputs: std::collections::BTreeMap<String, Vec<String>>,
         key: Option<String>,
         stall: Option<bool>,
-        max_fuel: Option<u64>,
-        max_wall_ms: Option<u64>,
+        max_usage: Option<Budget>,
     ) -> app::Result<String> {
         let start = pipeline_runs::Start {
             inputs,
-            max_usage: max_fuel
-                .zip(max_wall_ms)
-                .map(|(fuel, wall_ms)| pipeline_runs::Usage { fuel, wall_ms }),
+            max_usage: max_usage.map(|b| pipeline_runs::Usage {
+                fuel: b.fuel,
+                wall_ms: b.wall_ms,
+            }),
             idempotency_key: key,
             ..Default::default()
         };

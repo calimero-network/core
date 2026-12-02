@@ -502,7 +502,7 @@ impl Rig {
     ) -> Result<String, calimero_client::Error> {
         let args = json!({
             "app": self.app, "pipeline": pipeline, "inputs": inputs, "key": key,
-            "maxFuel": AMPLE_FUEL, "maxWallMs": AMPLE_WALL_MS
+            "maxUsage": ample_usage()
         });
         let answer = self
             .alice
@@ -766,7 +766,7 @@ async fn a_rerun_of_the_calling_method_answers_the_run_it_started() {
     let call = |stall: bool| {
         let args = json!({
             "app": rig.app, "pipeline": "slow", "inputs": {}, "stall": stall,
-            "maxFuel": AMPLE_FUEL, "maxWallMs": AMPLE_WALL_MS
+            "maxUsage": ample_usage()
         });
         let (apps, site) = (rig.alice.apps(), &site);
         async move {
