@@ -185,6 +185,16 @@ async fn refuse_sign_up(node: &Node, invite: Option<&str>) -> Result<(), ApiErro
         return Ok(());
     }
     let _caught_up = node.sys_fresh().await;
+    // Root's round does not cover the organization's tenant group, where the invite lives
+    // ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)):
+    // an invite made through another node a moment ago must not read as gone on a replica
+    // that has not applied it yet.
+    if let Some(org) = key
+        .as_deref()
+        .and_then(|k| node.sys(|s| s.invite_org.get(k).cloned()))
+    {
+        let _tenant_caught_up = node.org_fresh(&org).await;
+    }
     judged(node).map_err(crate::node::rejected)
 }
 
