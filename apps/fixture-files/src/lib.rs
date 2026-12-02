@@ -18,6 +18,12 @@ pub struct PutOut {
 }
 
 #[derive(serde::Serialize, AbiType)]
+pub struct BodyOwner {
+    pub caller: String,
+    pub uploader: Option<String>,
+}
+
+#[derive(serde::Serialize, AbiType)]
 pub struct ReadOut {
     /// The size in bytes, as a decimal string.
     pub size: String,
@@ -140,6 +146,30 @@ impl Files {
     pub fn drop_body(&mut self) -> app::Result<Option<String>> {
         self.puts.add(1)?;
         Ok(calimero_sdk::files::body().map(|id| id.to_string()))
+    }
+
+    /// Reads the byte body, then fails: the body must not outlive the call.
+    #[app::accepts_body]
+    pub fn fail_body(&mut self) -> app::Result<()> {
+        self.puts.add(1)?;
+        let _body = calimero_sdk::files::body();
+        app::bail!(Error::Failed)
+    }
+
+    /// Keeps the body and answers the call's caller beside the body's recorded uploader.
+    #[app::accepts_body]
+    pub fn body_owner(&mut self) -> app::Result<BodyOwner> {
+        self.puts.add(1)?;
+        let id = calimero_sdk::files::body().ok_or(Error::Failed)?;
+        self.kept.insert(&id.to_string(), &id)?;
+        let caller = match calimero_sdk::env::caller() {
+            calimero_sdk::env::Caller::Account(account) => account,
+            _ => String::new(),
+        };
+        Ok(BodyOwner {
+            caller,
+            uploader: calimero_sdk::files::uploader(&id),
+        })
     }
 
     /// Writes a file and keeps no reference to it: nothing retains it.

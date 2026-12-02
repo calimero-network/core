@@ -213,6 +213,15 @@ pub struct FileMark {
     pub content_type: Option<String>,
 }
 
+/// The byte body of a call: its file's mark and the account that sent it. The entry that
+/// carries it records the file and charges its bytes; a call that did not end `Ok` carries none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallBody {
+    pub mark: FileMark,
+    pub uploader: String,
+}
+
 /// A file a logged run asked to make public (`public`), or made private again: applied in
 /// order after the entry's new files
 /// ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
@@ -616,6 +625,9 @@ pub struct CallEntry {
     /// ([Write path](https://calimero-network.github.io/core/protocol/write-path/))
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_digest: Option<String>,
+    /// The call's byte body when the app did not hold it yet and the run ended `Ok`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<CallBody>,
 }
 
 /// A timer tick as recorded in the log
@@ -1424,7 +1436,7 @@ impl AppMachine {
         base_index: u64,
         ts_ms: u64,
         outcome: &Outcome,
-        starter: &Caller,
+        (starter, body): (&Caller, Option<&CallBody>),
     ) -> Applied {
         let caller = starter.account();
         if base_index != self.state.last_index {
@@ -1444,6 +1456,10 @@ impl AppMachine {
             // them are counted.
             for mark in &outcome.files {
                 c.blobs.add_file(tx, mark, ts_ms);
+            }
+            if let Some(body) = body {
+                let by = Some(body.uploader.clone());
+                c.blobs.add_uploaded(tx, &body.mark, ts_ms, by);
             }
             for mark in &outcome.published {
                 if let Some(id) = parse_hex32(&mark.id) {
@@ -1606,7 +1622,7 @@ impl AppMachine {
             tick.base_index,
             tick.ts_ms,
             &tick.outcome,
-            &Caller::System,
+            (&Caller::System, None),
         );
         if !a.conflict {
             self.state
@@ -1770,7 +1786,7 @@ impl AppMachine {
                         base_index,
                         ts_ms,
                         &outcome,
-                        &Caller::System,
+                        (&Caller::System, None),
                     );
                     if a.conflict {
                         self.state.bundle = before;
@@ -1802,7 +1818,7 @@ impl AppMachine {
                     base_index,
                     0,
                     &Outcome::default(),
-                    &Caller::System,
+                    (&Caller::System, None),
                 );
                 if !a.conflict {
                     // Taken before `init` applied: the entry names the executor.
@@ -1826,7 +1842,7 @@ impl AppMachine {
                         call.base_index,
                         call.ts_ms,
                         &call.outcome,
-                        &call.caller,
+                        (&call.caller, call.body.as_ref()),
                     )
                 };
                 if !a.conflict {
@@ -2585,6 +2601,7 @@ mod tests {
             for (host_caller, caller) in &callers {
                 let cmd = ComponentCmd::Call(Box::new(CallEntry {
                     base_digest: None,
+                    body: None,
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
                     caller: caller.clone(),
@@ -2835,6 +2852,7 @@ mod tests {
             let outcome = Outcome::from_host(run(status));
             let call = enc(&ComponentCmd::Call(Box::new(CallEntry {
                 base_digest: None,
+                body: None,
                 method: "m".into(),
                 args: Value::Null,
                 caller: Caller::Account {
@@ -3062,6 +3080,7 @@ mod tests {
     fn call(index_base: u64, key: Option<&str>, diff: Vec<Write>) -> Vec<u8> {
         enc(&ComponentCmd::Call(Box::new(CallEntry {
             base_digest: None,
+            body: None,
             method: "m".into(),
             args: Value::Null,
             caller: Caller::Account {

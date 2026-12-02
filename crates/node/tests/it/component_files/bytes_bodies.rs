@@ -90,7 +90,7 @@ async fn a_method_that_does_not_take_a_body_refuses_it_and_stores_nothing() {
     }
     assert_eq!(f.blob_counts(), before);
     assert_eq!(f.applied(), applied);
-    assert_eq!(f.marks(), 0);
+    assert_eq!((f.marks(), f.charged().await), (0, 0));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -107,11 +107,7 @@ async fn a_body_over_sixteen_mib_is_refused() {
         .await
         .unwrap_err();
     assert_eq!(code(&e), (413, "TOO_LARGE".to_owned()));
-    assert_eq!(
-        f.applied(),
-        applied + 2,
-        "the 16 MiB body's mark and call only"
-    );
+    assert_eq!(f.applied(), applied + 1, "the 16 MiB body's call only");
     assert_ne!(f.blob_counts(), before);
 }
 
@@ -236,4 +232,168 @@ async fn a_caller_the_call_gate_refuses_stores_nothing() {
         .unwrap_err();
     assert_eq!(code(&e).0, 401, "{e}");
     assert_eq!((f.blob_counts(), f.marks(), f.charged().await), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_method_that_fails_leaves_no_charge_and_no_record() {
+    let f = start().await;
+    let before = f.blob_counts();
+    let e = f
+        .body_call(1, "failBody", None, stream(40_000, 12))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), (422, "APP_ERROR".to_owned()), "{e}");
+    assert_eq!((f.charged().await, f.marks()), (0, 0));
+    f.until("the failed call's bytes are swept", || {
+        f.sweep_past_grace();
+        f.blob_counts() == before
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_spent_key_with_another_body_replays_the_first_and_stores_nothing() {
+    let f = start().await;
+    let first = f
+        .body_call(1, "putBody", Some("k3"), stream(20_000, 13))
+        .await
+        .unwrap();
+    let (before, applied) = (f.blob_counts(), f.applied());
+    let again = f
+        .body_call(2, "putBody", Some("k3"), stream(30_000, 14))
+        .await
+        .unwrap();
+    assert_eq!((first.index, &first.result), (again.index, &again.result));
+    assert_eq!(f.blob_counts(), before, "the second body was not stored");
+    assert_eq!(f.applied(), applied);
+    assert_eq!(f.charged().await, 20_000);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_caller_has_a_bounded_number_of_bodies_in_flight() {
+    let f = start().await;
+    let leader = f.leader();
+    f.node(leader)
+        .set_upload_complete_wait(Duration::from_secs(4));
+    for i in (0..3).filter(|i| *i != leader) {
+        f.node(i).set_peer_blobs(PeerBlobs::Refuse);
+    }
+    let held = |seed| f.body_call(leader, "putBody", None, stream(10_000, seed));
+    let third = async {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        f.body_call(leader, "putBody", None, stream(10_000, 30))
+            .await
+    };
+    let (one, two, three) = tokio::join!(held(20), held(21), third);
+    assert_eq!(
+        code(&three.unwrap_err()),
+        (429, "TOO_MANY_BODIES".to_owned())
+    );
+    for refused in [one, two] {
+        assert_eq!(code(&refused.unwrap_err()).0, 503);
+    }
+    assert_eq!((f.charged().await, f.marks()), (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_pending_bytes_budget_bounds_bodies_and_is_given_back() {
+    let f = start().await;
+    let leader = f.leader();
+    let node = f.node(leader);
+    node.limit_pending_file_bytes(1_000);
+    let applied = f.applied();
+    let e = f
+        .body_call(leader, "putBody", None, stream(10_000, 31))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), (503, "BYTES_UNAVAILABLE".to_owned()), "{e}");
+    assert_eq!((f.applied(), f.charged().await), (applied, 0));
+    assert_eq!(node.pending_file_bytes_left(), 1_000);
+}
+
+/// Alice owns an app of a shared organization, and bob (a member) can call it.
+async fn shared_app(f: &Fixture) -> (calimero_client::Client, String, String, String) {
+    let alice = &f.clients[0];
+    let (bob, mut bob_pk) = signed_up(&f.c, 1, "bob").await;
+    let bob_id = bob.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut pk = f.passkey.lock().await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let token = alice
+        .orgs()
+        .invite_create(&org, typed(json!({ "role": "member" })), Some(&mut *pk))
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _r = bob.orgs().invite_redeem(&token).await.unwrap();
+    let _s = bob.sign_in(&mut bob_pk).await;
+    let bundle = alice
+        .packages()
+        .bundle_put(common::component("fixture-files"))
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "files", "bundle": bundle, "org": org }),
+        ))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let _ok = alice
+        .apps()
+        .access(&app, vec![typed(json!({ "kind": "org" }))])
+        .await
+        .unwrap();
+    (bob, bob_id, org, app)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_is_attributed_to_its_caller_and_a_removed_member_cannot_send_one() {
+    let f = start().await;
+    let (bob, bob_id, org, app) = shared_app(&f).await;
+    let alice_id = f.account().await;
+    let same = stream(25_000, 40);
+    let by_alice = f.clients[0]
+        .call_with_body(&app, "bodyOwner", &json!({}), None, same.clone())
+        .await
+        .unwrap();
+    assert_eq!(by_alice.result["caller"], json!(alice_id));
+    let by_bob = bob
+        .call_with_body(&app, "bodyOwner", &json!({}), None, same.clone())
+        .await
+        .unwrap();
+    assert_eq!(by_bob.result["caller"], json!(bob_id), "the call's caller");
+    assert_eq!(
+        by_bob.result["uploader"],
+        json!(alice_id),
+        "the first upload"
+    );
+
+    let _ok = f.clients[0]
+        .orgs()
+        .remove_member(&org, &bob_id, Some(&mut *f.passkey.lock().await))
+        .await
+        .unwrap();
+    let before = (f.blob_counts(), f.marks());
+    let e = bob
+        .call_with_body(&app, "bodyOwner", &json!({}), None, stream(25_000, 41))
+        .await
+        .unwrap_err();
+    assert!(matches!(code(&e).0, 401 | 403 | 404), "{e}");
+    assert_eq!((f.blob_counts(), f.marks()), before);
 }

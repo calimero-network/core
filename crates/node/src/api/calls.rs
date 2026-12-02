@@ -124,7 +124,7 @@ async fn component_intents(
     node: &Node,
     app: &crate::types::AppRecord,
     p: Principal,
-    body: IntentBody,
+    mut body: IntentBody,
 ) -> Result<Response, ApiError> {
     app.require_app_component()?;
     let app_id = app.app_id.clone();
@@ -182,8 +182,11 @@ async fn component_intents(
     };
     let unconfirmed = consent_value.is_none();
     let (method_name, args) = (body.method.clone(), body.args.clone());
-    let body_id = match body.body {
-        Some(bytes) => Some(upload_body(node, app, &p, bytes).await?),
+    let call_body = match body.body.take() {
+        Some(bytes) => match recorded(node, &app_id, &p, body.idempotency_key.as_deref()).await {
+            Some(done) => return Ok(done),
+            None => Some(store_body(node, app, &p, bytes).await?),
+        },
         None => None,
     };
     let applied = match node
@@ -192,7 +195,7 @@ async fn component_intents(
             consent: consent_value,
             sys_index: p.sys_index,
             site: p.site(),
-            body: body_id,
+            body: call_body,
             ..CallRequest::new(app_id.clone(), body.method, body.args, p.caller.clone())
         })
         .await
@@ -216,19 +219,27 @@ async fn component_intents(
     ))
 }
 
-/// Stores a call's byte body as a file of the app, charged to its payer and held until the call
-/// commits: its id. Only a person or an API key uploads.
-async fn upload_body(
+/// The answer a retried body call replays, asked before its body is uploaded: a key already
+/// spent answers whatever body comes with it.
+async fn recorded(node: &Node, app_id: &str, p: &Principal, key: Option<&str>) -> Option<Response> {
+    let applied = node.recorded_call(app_id, &p.caller, key?).await?;
+    Some(component_answer(node, app_id, p, applied))
+}
+
+/// Stores a call's byte body on a majority of the app's voters, unlogged and uncharged: the call's
+/// entry records it. Only a person or an API key sends one.
+async fn store_body(
     node: &Node,
     app: &crate::types::AppRecord,
     p: &Principal,
     bytes: Body,
-) -> Result<String, ApiError> {
-    let account = p
+) -> Result<crate::component::CallBody, ApiError> {
+    let uploader = p
         .uploader()
         .ok_or_else(|| ApiError::forbidden("a request body is sent by a person or an API key"))?;
     refuse_full_app(node, app, 0).await?;
-    node.upload_body(app, bytes, &account).await
+    let mark = node.store_body(app, bytes, &uploader).await?;
+    Ok(crate::component::CallBody { mark, uploader })
 }
 
 /// A confirm method's call under a consent already verified (an API key's

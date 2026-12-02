@@ -1660,6 +1660,7 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
         });
         let entry = ComponentCmd::Call(Box::new(CallEntry {
             base_digest: None,
+            body: None,
             method: "ping".into(),
             args: json!({}),
             caller: Caller::System,
