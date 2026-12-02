@@ -1,7 +1,7 @@
 //! Files: replicated byte streams the node keeps for the app, named by their content.
 //!
 //! A [`Writer`] makes a file in a call, timer, init or xcall delivery; [`Reader`] opens one
-//! only inside a compute run (the host refuses `open` anywhere else). The app keeps the [`BlobRef`] in its own state: a file
+//! in a call, a view, a timer or a compute run. The app keeps the [`BlobRef`] in its own state: a file
 //! exists only once the run that finished it is committed, and goes when no state refers to it.
 //! In the guest every function reaches the host through the `calimero:app/files` import; on
 //! the host target they use a plain in-memory store that shows a finished file at once.
@@ -88,7 +88,22 @@ pub fn create_typed(content_type: &str) -> Result<Writer> {
         .map_err(fail)
 }
 
-/// Opens a file this app holds.
+/// One part of a streamed answer: a file this app holds, or the byte range `start..end` of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamPart {
+    pub file: BlobRef,
+    pub range: Option<std::ops::Range<u64>>,
+}
+
+/// Answers the view with the concatenation of `parts`, which the node sends to the caller in
+/// place of the view's value (what the view returns is dropped). Views only, once, at most 1,024
+/// parts; a range must be non-empty and inside its file. The soft errors are the `Files` error.
+pub fn stream(parts: &[StreamPart]) -> Result<()> {
+    backend::stream(parts).map_err(fail)
+}
+
+/// Opens a file this app holds, in a call, a view or a timer; a read is at most 1 MiB and a run
+/// reads at most 64 MiB.
 pub fn open(id: &BlobRef) -> Result<Reader> {
     backend::open(&id.id()).map(Reader).map_err(fail)
 }

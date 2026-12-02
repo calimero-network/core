@@ -1,4 +1,4 @@
-package calimero:app@0.5.11;
+package calimero:app@0.5.12;
 
 interface types {
   type account-id = string;
@@ -122,7 +122,17 @@ interface crypto {
 // call that carried a body, `none` in every other run. Never in the compute world.
 interface bytes {
   use types.{blob-id};
+  use files.{reader};
+  record byte-range { start: u64, end: u64 }   // start..end, end exclusive
+  record stream-part { id: blob-id, range: option<byte-range> }
   body: func() -> option<blob-id>;
+  // 0.5.12: files.open in a call, a view or a timer, of a file the app holds. A read is at most
+  // 1 MiB and a run reads at most 64 MiB; past either the read answers an error.
+  open: func(id: blob-id) -> result<reader, string>;
+  // 0.5.12: answers a view with the concatenation of these byte ranges of files the app holds,
+  // which the node sends to the caller, instead of the view's value. Views only, once; at most
+  // 1,024 parts; each range must be non-empty and inside its file.
+  answer-stream: func(parts: list<stream-part>) -> result<_, string>;
 }
 
 // Full-text search over a table's declared fields: the host keeps the index from the app's

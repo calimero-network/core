@@ -12,6 +12,7 @@
 use eyre::{bail, eyre, Result as EyreResult};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use ring::digest::{Context, SHA256};
+use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 /// Plaintext bytes in every chunk but the last.
@@ -46,6 +47,11 @@ fn aad(last: bool) -> Aad<[u8; AAD_PREFIX.len() + 1]> {
     bytes[AAD_PREFIX.len()] = u8::from(last);
     Aad::from(bytes)
 }
+
+/// The content type of a view answered as a stream.
+pub const STREAM_CONTENT_TYPE: &str = "application/vnd.calimero.stream";
+const MAX_STREAM_RECORD_BYTES: usize = 64 * 1024 * 1024; // the most a client buffers of a stream's record
+const STREAM_HASH_BYTES: usize = 32; // the trailer: SHA-256 of the bytes sent
 
 /// What a finished file adds up to.
 pub struct Sealed {
@@ -399,6 +405,162 @@ impl SegmentReader {
             bail!("the file is not the size and hash it was recorded with");
         }
         Ok(())
+    }
+}
+
+/// The part of one segment a stream sends: `len` bytes from `offset` of a segment of `segment_len`
+/// bytes whose SHA-256 is `segment`. A piece that is the whole segment is checked against it; a
+/// partial one is covered by the trailer alone, as the rest of its segment is never sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamPiece {
+    pub segment: String,
+    pub segment_len: u64,
+    pub offset: u64,
+    pub len: u64,
+}
+
+/// What a streamed answer opens with: its total length and the pieces it sends, in order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamRecord {
+    pub size: u64,
+    pub pieces: Vec<StreamPiece>,
+}
+
+impl StreamRecord {
+    /// The answer's head: the record's length (u32, big endian), then the record as JSON. The
+    /// answer goes on with the pieces' bytes and ends with their SHA-256.
+    pub fn head(&self) -> EyreResult<Vec<u8>> {
+        let record = serde_json::to_vec(self)?;
+        let len =
+            u32::try_from(record.len()).map_err(|_| eyre!("the stream's record is too long"))?;
+        let mut head = len.to_be_bytes().to_vec();
+        head.extend_from_slice(&record);
+        Ok(head)
+    }
+
+    fn check(&self) -> EyreResult<()> {
+        let mut total = 0u64;
+        for piece in &self.pieces {
+            let whole = usize::try_from(piece.segment_len).is_ok_and(|n| n <= SEGMENT_BYTES);
+            let inside = piece
+                .offset
+                .checked_add(piece.len)
+                .is_some_and(|end| end <= piece.segment_len);
+            if !whole
+                || !inside
+                || piece.len == 0
+                || hex::decode(&piece.segment).map_or(true, |h| h.len() != 32)
+            {
+                bail!("the stream's record names a bad piece");
+            }
+            total = total
+                .checked_add(piece.len)
+                .ok_or_else(|| eyre!("the stream's record is too long"))?;
+        }
+        if total != self.size || self.pieces.is_empty() {
+            bail!("the stream's record does not add up to its size");
+        }
+        Ok(())
+    }
+}
+
+/// Reads a streamed answer as it arrives: the record, each piece checked before it is passed on
+/// (a whole segment against its hash), then the trailer against the SHA-256 of what was passed on.
+/// Memory stays at one segment.
+pub struct StreamReader {
+    buf: Vec<u8>,
+    record: Option<StreamRecord>,
+    piece: usize,
+    hasher: Context,
+    done: Option<[u8; 32]>,
+}
+
+impl Default for StreamReader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StreamReader {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            record: None,
+            piece: 0,
+            hasher: Context::new(&SHA256),
+            done: None,
+        }
+    }
+
+    /// Takes the next bytes of the answer and appends the authentic plaintext they complete to
+    /// `out`; an error means the answer is not to be trusted.
+    pub fn push(&mut self, chunk: &[u8], out: &mut Vec<u8>) -> EyreResult<()> {
+        if self.done.is_some() && !chunk.is_empty() {
+            bail!("the stream went on past its trailer");
+        }
+        self.buf.extend_from_slice(chunk);
+        loop {
+            let Some(record) = &self.record else {
+                let Some((len, rest)) = self.buf.split_first_chunk::<4>() else {
+                    return Ok(());
+                };
+                let len = u32::from_be_bytes(*len) as usize;
+                if len > MAX_STREAM_RECORD_BYTES {
+                    bail!("the stream's record is too long");
+                }
+                if rest.len() < len {
+                    return Ok(());
+                }
+                let record: StreamRecord = serde_json::from_slice(&rest[..len])?;
+                record.check()?;
+                self.buf = self.buf.split_off(4 + len);
+                self.record = Some(record);
+                continue;
+            };
+            if let Some(piece) = record.pieces.get(self.piece) {
+                let len = usize::try_from(piece.len)?;
+                if self.buf.len() < len {
+                    return Ok(());
+                }
+                if piece.offset == 0 && piece.len == piece.segment_len {
+                    let want = hex::decode(&piece.segment)?;
+                    if calimero_identity::sha256(&self.buf[..len]).as_slice() != want {
+                        bail!("segment {} is not the one the stream lists", self.piece);
+                    }
+                }
+                self.hasher.update(&self.buf[..len]);
+                let rest = self.buf.split_off(len);
+                out.append(&mut self.buf);
+                self.buf = rest;
+                self.piece += 1;
+                continue;
+            }
+            if self.buf.len() < STREAM_HASH_BYTES {
+                return Ok(());
+            }
+            if self.hasher.clone().finish().as_ref() != &self.buf[..STREAM_HASH_BYTES] {
+                bail!("the stream is not what its trailer hashes");
+            }
+            let mut trailer = [0u8; STREAM_HASH_BYTES];
+            trailer.copy_from_slice(&self.buf[..STREAM_HASH_BYTES]);
+            self.buf = self.buf.split_off(STREAM_HASH_BYTES);
+            self.done = Some(trailer);
+            if !self.buf.is_empty() {
+                bail!("the stream went on past its trailer");
+            }
+            return Ok(());
+        }
+    }
+
+    /// The stream's total length and SHA-256 once it ended whole; an error for one cut short.
+    pub fn finish(self) -> EyreResult<(u64, [u8; 32])> {
+        match (self.done, self.record) {
+            (Some(sha256), Some(record)) => Ok((record.size, sha256)),
+            _ => bail!("the stream ended before its trailer"),
+        }
     }
 }
 
@@ -791,5 +953,134 @@ mod tests {
         assert!(parted.write(&data[2 * PART_BYTES..]).unwrap().is_empty());
         segments.push(parted.finish().unwrap().last.bytes);
         assert_eq!(segments, make(&data, data.len()).segments);
+    }
+
+    fn piece_of(segment: &[u8], offset: u64, len: u64) -> StreamPiece {
+        StreamPiece {
+            segment: hex::encode(Sha256::digest(segment)),
+            segment_len: segment.len() as u64,
+            offset,
+            len,
+        }
+    }
+
+    /// The answer for `pieces` of `segments`: head, bytes, trailer, as a node sends it.
+    fn answer(segments: &[&[u8]], pieces: Vec<StreamPiece>) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (segment, piece) in segments.iter().zip(&pieces) {
+            let from = piece.offset as usize;
+            body.extend_from_slice(&segment[from..from + piece.len as usize]);
+        }
+        let record = StreamRecord {
+            size: body.len() as u64,
+            pieces,
+        };
+        let mut wire = record.head().unwrap();
+        wire.extend_from_slice(&body);
+        wire.extend_from_slice(&Sha256::digest(&body));
+        wire
+    }
+
+    fn read_in(wire: &[u8], split: usize) -> EyreResult<(Vec<u8>, u64)> {
+        let (mut reader, mut out) = (StreamReader::new(), Vec::new());
+        for chunk in wire.chunks(split) {
+            reader.push(chunk, &mut out)?;
+        }
+        let (size, _sha256) = reader.finish()?;
+        Ok((out, size))
+    }
+
+    #[test]
+    fn a_stream_reads_back_whole_and_ranged_however_it_is_split() {
+        let (a, b) = (plaintext(1000), plaintext(700));
+        let wire = answer(
+            &[&a, &b],
+            vec![piece_of(&a, 0, 1000), piece_of(&b, 100, 200)],
+        );
+        let want = [a.clone(), b[100..300].to_vec()].concat();
+        for split in [1, 7, 64, wire.len()] {
+            assert_eq!(
+                read_in(&wire, split).unwrap(),
+                (want.clone(), 1200),
+                "{split}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_corrupted_segment_a_truncated_stream_and_a_bad_trailer_are_each_refused() {
+        let a = plaintext(1000);
+        let wire = answer(&[&a], vec![piece_of(&a, 0, 1000)]);
+        let head = wire.len() - 1000 - 32;
+        let mut corrupt = wire.clone();
+        corrupt[head + 5] ^= 1;
+        let e = read_in(&corrupt, 100).unwrap_err().to_string();
+        assert!(e.contains("not the one the stream lists"), "{e}");
+        for cut in [3, head, head + 500, wire.len() - 1] {
+            let e = read_in(&wire[..cut], 100).unwrap_err().to_string();
+            assert!(e.contains("before its trailer"), "{cut}: {e}");
+        }
+        let mut trailer = wire.clone();
+        *trailer.last_mut().unwrap() ^= 1;
+        let e = read_in(&trailer, 100).unwrap_err().to_string();
+        assert!(e.contains("trailer"), "{e}");
+        let mut long = wire;
+        long.push(0);
+        let e = read_in(&long, 100).unwrap_err().to_string();
+        assert!(e.contains("past its trailer"), "{e}");
+    }
+
+    #[test]
+    fn a_ranged_piece_is_covered_by_the_trailer_alone() {
+        let a = plaintext(1000);
+        let wire = answer(&[&a], vec![piece_of(&a, 10, 20)]);
+        let at = wire.len() - 32 - 20;
+        let mut corrupt = wire;
+        corrupt[at] ^= 1;
+        let e = read_in(&corrupt, 100).unwrap_err().to_string();
+        assert!(e.contains("trailer"), "{e}");
+    }
+
+    #[test]
+    fn a_record_that_does_not_add_up_is_refused() {
+        let a = plaintext(100);
+        let good = piece_of(&a, 0, 100);
+        let bad_pieces = [
+            StreamPiece {
+                len: 0,
+                ..good.clone()
+            },
+            StreamPiece {
+                offset: 1,
+                ..good.clone()
+            },
+            StreamPiece {
+                offset: u64::MAX,
+                ..good.clone()
+            },
+            StreamPiece {
+                segment: "zz".into(),
+                ..good.clone()
+            },
+            StreamPiece {
+                segment_len: SEGMENT_BYTES as u64 + 1,
+                ..good.clone()
+            },
+        ];
+        for piece in bad_pieces {
+            let head = StreamRecord {
+                size: piece.len,
+                pieces: vec![piece],
+            }
+            .head()
+            .unwrap();
+            assert!(StreamReader::new().push(&head, &mut Vec::new()).is_err());
+        }
+        for (size, pieces) in [(99, vec![good.clone()]), (0, Vec::new())] {
+            let head = StreamRecord { size, pieces }.head().unwrap();
+            assert!(StreamReader::new().push(&head, &mut Vec::new()).is_err());
+        }
+        let over = (MAX_STREAM_RECORD_BYTES as u32 + 1).to_be_bytes();
+        assert!(StreamReader::new().push(&over, &mut Vec::new()).is_err());
     }
 }

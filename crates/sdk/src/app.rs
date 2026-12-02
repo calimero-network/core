@@ -31,6 +31,7 @@ pub use crate::__app_bail as bail;
 pub use crate::__app_join as join;
 pub use crate::__app_uses as uses;
 pub use crate::error::Result;
+pub use crate::files::{stream, StreamPart};
 pub use crate::xcall::{block_on, join_all};
 
 /// The state root. Implemented by `#[app::state]`.
