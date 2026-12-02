@@ -8,8 +8,9 @@ scripts/fuzz.sh <target> [seconds]
 ```
 
 The script installs nightly and `cargo-fuzz` if they are missing, and runs until a crash, or for `seconds`.
+It builds with 16 codegen units, not cargo-fuzz's default of one, which compiles `calimero-node` on one core and runs out of memory on a 16 GB machine; `FUZZ_CODEGEN_UNITS=1` gets the default back, for a faster fuzzer on a long run.
 New inputs go to `fuzz/corpus/<target>/`, a crash to `fuzz/artifacts/<target>/`; neither is committed.
-After one script run has copied the root lock in, replay a crash with `cargo +nightly fuzz run <target> --features <target> <file>` from this directory.
+After one script run has copied the root lock in, replay a crash with `cargo +nightly fuzz run <target> --features <target> --codegen-units 16 <file>` from this directory.
 Each target is a feature of `Cargo.toml` that turns on only its own dependencies, so only `system_apply` builds `calimero-node`; a new target adds its feature and `required-features`.
 
 | Target | Entry point | Invariant |
