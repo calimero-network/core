@@ -385,6 +385,8 @@ from .operator_proof import OperatorProof
 from .operator_signature_required import OperatorSignatureRequired
 from .ops_apps import OpsApps
 from .ops_cluster_owner_body import OpsClusterOwnerBody
+from .ops_groups import OpsGroups
+from .ops_groups_groups_item import OpsGroupsGroupsItem
 from .ops_orgs import OpsOrgs
 from .ops_orgs_orgs_item import OpsOrgsOrgsItem
 from .ops_outbound_body import OpsOutboundBody
@@ -1156,6 +1158,8 @@ __all__ = (
     "OperatorSignatureRequired",
     "OpsApps",
     "OpsClusterOwnerBody",
+    "OpsGroups",
+    "OpsGroupsGroupsItem",
     "OpsOrgs",
     "OpsOrgsOrgsItem",
     "OpsOutboundBody",

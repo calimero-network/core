@@ -1228,6 +1228,13 @@ export function createRoutes(api: RouteClient) {
       deploymentsGranted: (args: Partial<NonNullable<operations['ops_deployments_granted']['requestBody']>['content']['application/json']> = {}, options?: MethodOptions): Promise<operations['ops_deployments_granted']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/ops/deployments/granted","pathParams":[],"query":[],"body":"fields","optionalBody":true,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_deployments_granted']['responses'][200]['content']['application/json']>,
       /**
+       * The control-plane groups on this node.
+       *
+       * `GET /ops/groups` (`ops_groups`). **Who:** the ops token.
+       */
+      groups: (args: NonNullable<operations['ops_groups']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['ops_groups']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/groups","pathParams":[],"query":["after","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_groups']['responses'][200]['content']['application/json']>,
+      /**
        * Whether the cluster accepts a job node.
        *
        * `GET /ops/job-nodes/{id}/attestation` (`ops_job_node_attestation`). **Who:** the ops token.

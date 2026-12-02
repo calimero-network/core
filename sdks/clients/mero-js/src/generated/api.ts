@@ -2806,6 +2806,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ops/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The control-plane groups on this node
+         * @description Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_groups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ops/job-nodes/{id}/attestation": {
         parameters: {
             query?: never;
@@ -5100,6 +5122,34 @@ export interface components {
             orgs: {
                 org: string;
                 approvedReleases: string[] | null;
+            }[];
+            next: string | null;
+        };
+        /** @description `GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id. */
+        OpsGroups: {
+            /** Format: int64 */
+            node: number;
+            groups: {
+                family: string;
+                key: string;
+                /** Format: int64 */
+                group: number;
+                role: string;
+                /** Format: int64 */
+                leader: number | null;
+                /** Format: int64 */
+                term: number;
+                /** Format: int64 */
+                lastLog: number | null;
+                /** Format: int64 */
+                applied: number;
+                /** Format: int64 */
+                lag: number;
+                voters: number[];
+                learners: number[];
+                /** Format: int64 */
+                stateBytes: number | null;
+                stopped: boolean;
             }[];
             next: string | null;
         };
@@ -17937,6 +17987,47 @@ export interface operations {
             };
             /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_groups: {
+        parameters: {
+            query?: {
+                after?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsGroups"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

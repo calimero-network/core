@@ -138,6 +138,7 @@ from .openapi.api.ops import ops_deployer_grant as _ops_deployer_grant
 from .openapi.api.ops import ops_deployer_revoke_delete as _ops_deployer_revoke_delete
 from .openapi.api.ops import ops_deployer_revoke_post as _ops_deployer_revoke_post
 from .openapi.api.ops import ops_deployments_granted as _ops_deployments_granted
+from .openapi.api.ops import ops_groups as _ops_groups
 from .openapi.api.ops import ops_job_node_attestation as _ops_job_node_attestation
 from .openapi.api.ops import ops_metrics as _ops_metrics
 from .openapi.api.ops import ops_org_upgrade as _ops_org_upgrade
@@ -3866,6 +3867,12 @@ _OPS_DEPLOYMENTS_GRANTED = Operation(
     answer="json",
     operator=True,
 )
+_OPS_GROUPS = Operation(
+    _ops_groups,
+    "ops_groups",
+    body="none",
+    answer="json",
+)
 _OPS_JOB_NODE_ATTESTATION = Operation(
     _ops_job_node_attestation,
     "ops_job_node_attestation",
@@ -4220,6 +4227,21 @@ class Ops(Group):
         return self._run(
             _OPS_DEPLOYMENTS_GRANTED, (), {}, {}, operator_proof=operator_proof
         )
+
+    def groups(self, *, after=UNSET, limit=UNSET):
+        """The control-plane groups on this node (`GET /ops/groups`, `ops_groups`).
+
+        Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
+
+        **Who:** the ops token.
+
+        Args:
+            after: query
+            limit: query
+
+        Returns: OpsGroups
+        """
+        return self._run(_OPS_GROUPS, (), {"after": after, "limit": limit}, None)
 
     def job_node_attestation(self, *, id):
         """Whether the cluster accepts a job node (`GET /ops/job-nodes/{id}/attestation`, `ops_job_node_attestation`).

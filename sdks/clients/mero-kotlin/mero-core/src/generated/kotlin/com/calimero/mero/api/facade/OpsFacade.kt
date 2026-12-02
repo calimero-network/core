@@ -172,6 +172,23 @@ class OpsFacade internal constructor(
         api(null, operator, emptySet()).ops.opsDeploymentsGranted()
 
     /**
+     * The control-plane groups on this node
+     *
+     * Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/groups` (`ops_groups`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun groups(
+        after: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): OpsGroups =
+        api(null, null, emptySet()).ops.opsGroups(after = after, limit = limit)
+
+    /**
      * Whether the cluster accepts a job node
      *
      * Runs the check the leader makes before it sends a job node work: a quote that passes the release policy, this cluster and node, this cluster's identity, a release not retired (not the per-app release approval). `admitted` carries the attested `release`; `refused` (final), with the reason: a 400 or 404 from the node, a 2xx that is oversized or does not decode, a failed verification, or a 400 or 404 from the collateral source on the PCK certificate or TCB info request; `unreachable` (transient), with the reason: anything else, including no answer, any other status from the node and any other collateral failure. `503` when this node's directory is stale. A verified answer is reused for up to a minute.

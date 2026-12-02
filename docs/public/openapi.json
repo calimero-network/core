@@ -18864,6 +18864,82 @@
         }
       }
     },
+    "/ops/groups": {
+      "get": {
+        "operationId": "ops_groups",
+        "tags": [
+          "Ops"
+        ],
+        "x-calimero-group": "ops",
+        "summary": "The control-plane groups on this node",
+        "description": "Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.\n\n**Who:** the ops token.",
+        "security": [
+          {
+            "opsToken": []
+          }
+        ],
+        "x-calimero-who": "the ops token",
+        "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsGroups"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
+          }
+        }
+      }
+    },
     "/ops/job-nodes/{id}/attestation": {
       "get": {
         "operationId": "ops_job_node_attestation",
@@ -31572,6 +31648,123 @@
           "next"
         ],
         "description": "`GET /ops/orgs`: a page of organizations and the releases approved to hold their apps."
+      },
+      "OpsGroups": {
+        "type": "object",
+        "properties": {
+          "node": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "family": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "group": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "role": {
+                  "type": "string"
+                },
+                "leader": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "term": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "lastLog": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "applied": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "lag": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "voters": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  }
+                },
+                "learners": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  }
+                },
+                "stateBytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "stopped": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "family",
+                "key",
+                "group",
+                "role",
+                "leader",
+                "term",
+                "lastLog",
+                "applied",
+                "lag",
+                "voters",
+                "learners",
+                "stateBytes",
+                "stopped"
+              ]
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "node",
+          "groups",
+          "next"
+        ],
+        "description": "`GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id."
       },
       "OpsPools": {
         "type": "object",

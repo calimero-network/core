@@ -2485,6 +2485,45 @@ impl Node {
         ]
     }
 
+    /// The control-plane groups this node hosts, as `(family, key, status)` in group-id
+    /// order: root (`key` empty), each tenant group (its organization) and each session group
+    /// (its shard); at most `limit` of them after group `after`, and the group to page from
+    /// next while more are left. Only the page's groups are read. `GET /ops/groups` answers it.
+    pub(crate) fn control_groups(
+        &self,
+        after: Option<GroupId>,
+        limit: usize,
+    ) -> (
+        Vec<(&'static str, String, calimero_log::Status)>,
+        Option<GroupId>,
+    ) {
+        let mut all: Vec<(&'static str, String, Arc<Group<SystemMachine>>)> =
+            vec![("root", String::new(), Arc::clone(&self.system))];
+        all.extend(
+            self.tenants
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|(org, g)| ("tenant", org.to_string(), Arc::clone(g))),
+        );
+        all.extend(
+            self.sessions
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|(k, g)| ("session", k.to_string(), Arc::clone(g))),
+        );
+        all.retain(|(_, _, g)| after.is_none_or(|a| g.id() > a));
+        all.sort_by_key(|(_, _, g)| g.id());
+        let next = (all.len() > limit).then(|| all[limit - 1].2.id());
+        all.truncate(limit);
+        let page = all
+            .into_iter()
+            .map(|(family, key, g)| (family, key, g.status()))
+            .collect();
+        (page, next)
+    }
+
     /// Test hook: whether this node hosts organization `org`'s tenant group.
     #[cfg(feature = "testing")]
     #[must_use]

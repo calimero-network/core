@@ -2369,6 +2369,20 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, operator, false).await
     }
 
+    /// The control-plane groups on this node.
+    ///
+    /// `GET /ops/groups` (`ops_groups`). Who: the ops token.
+    pub async fn groups(self, after: Option<&str>, limit: Option<u64>) -> Result<OpsGroups> {
+        let mut req = Request::new(Method::GET, "ops/groups");
+        if let Some(v) = after {
+            req = req.query("after", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Whether the cluster accepts a job node.
     ///
     /// `GET /ops/job-nodes/{id}/attestation` (`ops_job_node_attestation`). Who: the ops token.

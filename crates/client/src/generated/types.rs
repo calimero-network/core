@@ -1149,6 +1149,39 @@ pub struct OpsOrgs {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpsGroupsGroupsItem {
+    pub family: String,
+    pub key: String,
+    pub group: u64,
+    pub role: String,
+    pub leader: Option<u64>,
+    pub term: u64,
+    #[serde(rename = "lastLog")]
+    pub last_log: Option<u64>,
+    pub applied: u64,
+    pub lag: u64,
+    pub voters: Vec<u64>,
+    pub learners: Vec<u64>,
+    #[serde(rename = "stateBytes")]
+    pub state_bytes: Option<u64>,
+    pub stopped: bool,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpsGroups {
+    pub node: u64,
+    pub groups: Vec<OpsGroupsGroupsItem>,
+    pub next: Option<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpsPoolsPoolsValue {
     #[serde(rename = "runsPerNode")]
     pub runs_per_node: u64,
