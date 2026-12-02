@@ -621,7 +621,7 @@ pub fn render(out: &mut String) {
     );
     let _w = writeln!(
         out,
-        "# HELP calimero_job_nodes_refused_unprotected_scratch_total Job node attestations this node refused because the job node keeps its runs' files on a disk no mero-kms key encrypts (no --kms-disk-evidence) and not in memory: no work goes to it. Anything but zero is a job node started without its encrypted data disk.\n# TYPE calimero_job_nodes_refused_unprotected_scratch_total counter\ncalimero_job_nodes_refused_unprotected_scratch_total {}",
+        "# HELP calimero_job_nodes_refused_unprotected_scratch_total Job node attestations this node refused because the job node keeps its runs' files in the clear on a disk no mero-kms key encrypts (neither --kms-disk-evidence, memory, nor sealed scratch): no work goes to it. Anything but zero is a job node that does not keep its runs' files from the host.\n# TYPE calimero_job_nodes_refused_unprotected_scratch_total counter\ncalimero_job_nodes_refused_unprotected_scratch_total {}",
         r.job_scratch_refused
     );
     let _w = writeln!(

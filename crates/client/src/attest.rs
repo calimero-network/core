@@ -79,10 +79,10 @@ pub struct AttestationDoc {
     /// signs the request's nonce under the key it binds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval: Option<IntervalProof>,
-    /// Where a job node keeps its runs' files ([`JOB_SCRATCH_DISK`] with `kms.disk`, or
-    /// [`JOB_SCRATCH_MEMORY`]); the jobs quote binds it with `kms` ([`job_scratch_binding`]).
-    /// None from a node that keeps them on a disk no mero-kms key encrypts, which a leader
-    /// sends no work to unless it is a development node.
+    /// Where a job node keeps its runs' files ([`JOB_SCRATCH_DISK`] with `kms.disk`,
+    /// [`JOB_SCRATCH_MEMORY`], or [`JOB_SCRATCH_SEALED`]); the jobs quote binds it with `kms`
+    /// ([`job_scratch_binding`]). None from a node that keeps them in the clear on a disk no
+    /// mero-kms key encrypts, which a leader sends no work to unless it is a development node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scratch: Option<String>,
 }
@@ -92,6 +92,10 @@ pub struct AttestationDoc {
 pub const JOB_SCRATCH_DISK: &str = "kms-disk";
 /// A job node's runs' files are in its memory (its data directory is on tmpfs or ramfs).
 pub const JOB_SCRATCH_MEMORY: &str = "memory";
+/// A job node's runs' files are on a disk no mero-kms key encrypts, each segment sealed under a
+/// key the node drew at start and holds only in its memory: a job node whose image does not yet
+/// open a mero-kms data disk for it.
+pub const JOB_SCRATCH_SEALED: &str = "sealed";
 
 /// Domain separator for [`job_scratch_binding`].
 pub const ATTEST_JOB_SCRATCH_DOMAIN: &[u8] = b"calimero.tee-attest.job-scratch.v1";
@@ -112,12 +116,13 @@ pub fn job_scratch_binding(inner: &[u8; 32], scratch: &str, kms: Option<&KmsKeys
 }
 
 /// Whether a job node's verified attestation keeps its runs' files from the host: on a disk
-/// encrypted with a key from mero-kms (with its record), or in memory.
+/// encrypted with a key from mero-kms (with its record), in memory, or sealed under a key in its
+/// memory.
 #[must_use]
 pub fn job_scratch_protected(doc: &AttestationDoc) -> bool {
     match doc.scratch.as_deref() {
         Some(JOB_SCRATCH_DISK) => doc.kms.as_ref().is_some_and(|k| k.disk.is_some()),
-        Some(JOB_SCRATCH_MEMORY) => true,
+        Some(JOB_SCRATCH_MEMORY | JOB_SCRATCH_SEALED) => true,
         _ => false,
     }
 }
