@@ -669,7 +669,7 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
         } => {
             // The tenant's app groups count up from its own block; a re-seed
             // never moves the counter back.
-            state.next_group = state.next_group.max(app_groups_from);
+            *state.next_group = state.next_group.max(app_groups_from);
             if !state.orgs.contains_key(&org.org_id) {
                 for app in apps.into_iter().filter(|a| a.org == org.org_id) {
                     let _kept = state.apps.entry(app.app_id.clone()).or_insert(app);
@@ -984,17 +984,17 @@ fn sync_tenant_marks(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Rej
             .as_deref()
             .is_none_or(|held| compare_versions(held, &v) == std::cmp::Ordering::Less);
         if newer {
-            state.cluster_version = Some(v);
+            *state.cluster_version = Some(v);
         }
     }
     if current_rules && state.current_rules_from.is_none() {
-        state.current_rules_from = Some(index);
+        *state.current_rules_from = Some(index);
     }
     if session_proofs && state.session_proofs_from.is_none() {
-        state.session_proofs_from = Some(index);
+        *state.session_proofs_from = Some(index);
     }
-    state.attributes_by_release |= attributes_by_release;
-    state.expires_proofs |= expires_proofs;
+    *state.attributes_by_release |= attributes_by_release;
+    *state.expires_proofs |= expires_proofs;
     Ok(Value::Null)
 }
 
@@ -1005,7 +1005,7 @@ pub(crate) fn tenant_marks_lag(
     tenant: &SystemState,
     root: &SystemState,
 ) -> Option<SystemCmd> {
-    let version_behind = match (&tenant.cluster_version, &root.cluster_version) {
+    let version_behind = match (&*tenant.cluster_version, &*root.cluster_version) {
         (_, None) => false,
         (None, Some(_)) => true,
         (Some(held), Some(v)) => compare_versions(held, v) == std::cmp::Ordering::Less,
@@ -1013,23 +1013,23 @@ pub(crate) fn tenant_marks_lag(
     let behind = version_behind
         || (root.current_rules_from.is_some() && tenant.current_rules_from.is_none())
         || (root.session_proofs_from.is_some() && tenant.session_proofs_from.is_none())
-        || (root.attributes_by_release && !tenant.attributes_by_release)
-        || (root.expires_proofs && !tenant.expires_proofs);
+        || (*root.attributes_by_release && !*tenant.attributes_by_release)
+        || (*root.expires_proofs && !*tenant.expires_proofs);
     behind.then(|| SystemCmd::SyncTenantMarks {
         session: None,
         org: org.to_owned(),
         cluster_version: root.cluster_version.clone(),
         current_rules: root.current_rules_from.is_some(),
         session_proofs: root.session_proofs_from.is_some(),
-        attributes_by_release: root.attributes_by_release,
-        expires_proofs: root.expires_proofs,
+        attributes_by_release: *root.attributes_by_release,
+        expires_proofs: *root.expires_proofs,
     })
 }
 
 pub(super) fn bind_tenant_group(state: &mut SystemState, org_id: &str) {
     use crate::system::shard;
     let gid = state.next_tenant_group.max(shard::TENANT_GROUP_BASE);
-    state.next_tenant_group = gid + 1;
+    *state.next_tenant_group = gid + 1;
     state.tenant_groups.insert(org_id.to_owned(), gid);
 }
 
@@ -1179,6 +1179,9 @@ fn delete_org(
     // Drop the org's tenant-group binding; its id is never reused
     // (`next_tenant_group` stays monotonic), so no new group can alias it.
     let _unbound = state.tenant_groups.remove(org);
+    // Root's mirror of it ends with it: a mirror computed before the deletion
+    // is refused for the binding gone (`tenant_sync::apply_mirror`).
+    let _unmirrored = state.mirrored.remove(org);
     state.invites.retain(|_, invite| invite.org != org);
     // Its invites' routing entries go too: a token of a deleted organization
     // finds no tenant to redeem on.

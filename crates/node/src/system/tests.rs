@@ -884,7 +884,7 @@ fn an_uninstall_takes_only_the_releases_its_actor_may_use() {
     let gone = old.run_authorized(uninstall(Some("2.0.0"))).unwrap();
     assert_eq!(gone["removed"], json!(["2.0.0"]), "replayed as it applied");
 
-    m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
+    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert_eq!(
         m.run_authorized(uninstall(Some("2.0.0"))),
         m.run_authorized(uninstall(Some("9.9.9")))
@@ -899,7 +899,7 @@ fn an_uninstall_takes_only_the_releases_its_actor_may_use() {
     // Nor does the first installer manage the origins of releases it may not use.
     assert!(!m.state.manages_package("p", "bob"));
     let mut before = m.state.clone();
-    before.cluster_version = None;
+    *before.cluster_version = None;
     assert!(before.manages_package("p", "bob"), "as it applied before");
 }
 
@@ -1008,7 +1008,7 @@ fn an_app_team_reads_only_the_releases_its_actor_may_use() {
         "as it applied"
     );
 
-    m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
+    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert_eq!(m.run_unproven(scope("q")), m.run_unproven(scope("missing")));
     assert_eq!(team_name(&m, "org", "q"), None);
     let _ok = m.run_unproven(scope("p")).unwrap();
@@ -1084,7 +1084,7 @@ fn a_private_module_is_pinned_only_into_a_release_private_to_its_organizations()
     };
     let _ok = old.run_authorized(q("a")).expect("replayed as it applied");
 
-    m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
+    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert_eq!(
         m.run_authorized(q("a")),
         Err("a module the pipelines use is no longer installed".into())
@@ -1155,7 +1155,7 @@ fn an_outbound_approval_takes_the_newest_release_its_approver_reads() {
         "as it applied"
     );
 
-    m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
+    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     let got = m.run_unproven(outbound.clone()).unwrap();
     assert_eq!(
         got["approval"]["prefixes"],
@@ -1867,12 +1867,12 @@ fn a_run_moves_an_app_only_to_a_release_its_owner_may_use() {
         cmd
     };
 
-    m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
+    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     m.index = 12;
     assert_eq!(m.run(upgrade()).unwrap_err(), RELEASE_NOT_USABLE);
     assert_eq!(m.state.apps["p1"].bundle, "b-1.0.0");
 
-    m.state.cluster_version = None;
+    *m.state.cluster_version = None;
     let _ok = m.run(upgrade()).unwrap();
     assert_eq!(m.state.apps["p1"].bundle, "b-2.0.0");
 }
@@ -2126,7 +2126,7 @@ fn credentials_need_the_accounts_own_passkey() {
         &other,
         add,
     );
-    assert_eq!(m.state.accounts["alice"].passkeys.len(), 2);
+    assert_eq!(m.state.accounts.get("alice").unwrap().passkeys.len(), 2);
 
     let remove = |consent| SystemCmd::RemovePasskey {
         account: "alice".into(),
@@ -2142,7 +2142,7 @@ fn credentials_need_the_accounts_own_passkey() {
         &json!({ "credentialId": "another" }),
         remove,
     );
-    assert_eq!(m.state.accounts["alice"].passkeys.len(), 1);
+    assert_eq!(m.state.accounts.get("alice").unwrap().passkeys.len(), 1);
 
     let record: crate::types::ApiKeyRecord = serde_json::from_value(json!({
         "keyId": "k1", "account": "alice", "label": "ci", "apps": ["app"],
@@ -2323,7 +2323,7 @@ fn a_plain_keys_statement_is_unchanged() {
 #[test]
 fn session_commands_logged_before_their_proofs_apply_as_they_did() {
     let mut m = SystemMachine::default();
-    m.state.governance = Some(Governance::default());
+    *m.state.governance = Some(Governance::default());
     m.index = 3;
     let _ok = m.run(account("alice")).unwrap();
     m.index = 5;
@@ -2425,7 +2425,7 @@ fn a_sign_ins_refresh_token_needs_its_passkeys_assertion() {
         &json!({ "refresh": hash, "key": "00", "session": "s1", "expiresAt": 99 }),
         create,
     );
-    assert_eq!(m.state.refresh[&hash].account, "alice");
+    assert_eq!(m.state.refresh.get(&hash).unwrap().account, "alice");
 }
 
 const SIGN_IN_PREFIX: &str = "https://api.example.com/v1/"; // what package `p` declares
@@ -2651,8 +2651,14 @@ fn sign_in_proofs_are_forgotten_once_their_session_expires() {
     assert!(m.run(SystemCmd::ExpireProofs).is_err(), "written once");
     let (expiring, used) = sign_in(&mut m, "s1", 20);
     let (_, later) = sign_in(&mut m, "s2", 40);
-    assert_eq!(m.state.proof_expiry[&20], [used.clone()].into());
-    assert_eq!(m.state.proof_expiry[&40], [later.clone()].into());
+    assert_eq!(
+        m.state.proof_expiry.get(&20).unwrap(),
+        [used.clone()].into()
+    );
+    assert_eq!(
+        m.state.proof_expiry.get(&40).unwrap(),
+        [later.clone()].into()
+    );
 
     // Before its session expires, the proof is kept and a replay is refused by it.
     revoke(&mut m, "s1", 15);
@@ -2918,7 +2924,7 @@ fn a_refresh_token_is_exchanged_with_its_own_key() {
         })
         .unwrap();
     assert_eq!(
-        m.state.refresh[&then_hash].holder.as_deref(),
+        m.state.refresh.get(&then_hash).unwrap().holder.as_deref(),
         Some("BDevice")
     );
 
@@ -2958,7 +2964,13 @@ fn passkey_and_session_times_come_from_their_entries() {
     let (mut m, mut alice, _bob, _carol) = proven_cluster();
     let cred = alice.credential_id();
     // `proven_cluster`'s sign-ups are an earlier release's: no `at`.
-    assert!(m.state.accounts["alice"].passkey_times.is_empty());
+    assert!(m
+        .state
+        .accounts
+        .get("alice")
+        .unwrap()
+        .passkey_times
+        .is_empty());
     let mut sign_in = |m: &mut SystemMachine, session: &str, opened_at: u64| {
         let (token, hash, record) = refresh_token("alice", &cred, session);
         let record = crate::types::RefreshRecord {
@@ -2983,21 +2995,26 @@ fn passkey_and_session_times_come_from_their_entries() {
     };
     let _old = sign_in(&mut m, "s0", 0);
     assert!(
-        m.state.accounts["alice"].passkey_times.is_empty(),
+        m.state
+            .accounts
+            .get("alice")
+            .unwrap()
+            .passkey_times
+            .is_empty(),
         "a sign-in an earlier release logged moves nothing"
     );
     let (token, hash) = sign_in(&mut m, "s1", 40);
     let _later = sign_in(&mut m, "s2", 50);
     let _earlier = sign_in(&mut m, "s3", 45);
     assert_eq!(
-        m.state.accounts["alice"].passkey_times[&cred],
+        m.state.accounts.get("alice").unwrap().passkey_times[&cred],
         crate::types::PasskeyTimes {
             added_at: None,
             last_sign_in_at: Some(50),
         },
         "added before it was kept; the latest sign-in wins"
     );
-    assert_eq!(m.state.refresh[&hash].opened_at, 40);
+    assert_eq!(m.state.refresh.get(&hash).unwrap().opened_at, 40);
 
     // An exchange that states no opening (an earlier release's) keeps
     // the session's.
@@ -3022,9 +3039,9 @@ fn passkey_and_session_times_come_from_their_entries() {
             signature: signed,
         })
         .unwrap();
-    assert_eq!(m.state.refresh[&next_hash].opened_at, 40);
+    assert_eq!(m.state.refresh.get(&next_hash).unwrap().opened_at, 40);
     assert_eq!(
-        m.state.accounts["alice"].passkey_times[&cred].last_sign_in_at,
+        m.state.accounts.get("alice").unwrap().passkey_times[&cred].last_sign_in_at,
         Some(50),
         "a refresh is no sign-in"
     );
@@ -3052,7 +3069,7 @@ fn passkey_and_session_times_come_from_their_entries() {
         })
         .unwrap();
     assert_eq!(
-        m.state.accounts["dave"].passkey_times[&dave.credential_id()],
+        m.state.accounts.get("dave").unwrap().passkey_times[&dave.credential_id()],
         crate::types::PasskeyTimes {
             added_at: Some(70),
             last_sign_in_at: Some(70),
@@ -3103,13 +3120,7 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
     use crate::types::{Activity, ActivityEntry, ACTIVITY_KEPT};
     let (mut m, mut alice, _bob, _carol) = proven_cluster();
     let cred = alice.credential_id();
-    assert!(m
-        .state
-        .activity
-        .get("alice")
-        .cloned()
-        .unwrap_or_default()
-        .is_empty());
+    assert!(m.state.activity.get("alice").unwrap_or_default().is_empty());
     let mut session = 0;
     let mut sign_in =
         |m: &mut SystemMachine, alice: &mut Soft, opened_at: u64, app: Option<&str>| {
@@ -3152,18 +3163,13 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
 
     sign_in(&mut m, &mut alice, 0, None);
     assert!(
-        m.state
-            .activity
-            .get("alice")
-            .cloned()
-            .unwrap_or_default()
-            .is_empty(),
+        m.state.activity.get("alice").unwrap_or_default().is_empty(),
         "an earlier release's sign-in adds nothing"
     );
     sign_in(&mut m, &mut alice, 40, Some("com.notes"));
     sign_in(&mut m, &mut alice, 45, Some("com.notes"));
     assert_eq!(
-        m.state.activity.get("alice").cloned().unwrap_or_default(),
+        m.state.activity.get("alice").unwrap_or_default(),
         [signed_in(45, Some("com.notes"))],
         "a repeated sign-in moves the newest entry's time"
     );
@@ -3189,7 +3195,7 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
         },
     };
     assert_eq!(
-        m.state.activity.get("alice").cloned().unwrap_or_default(),
+        m.state.activity.get("alice").unwrap_or_default(),
         [signed_in(45, Some("com.notes")), approved.clone()],
         "a refused command adds nothing"
     );
@@ -3205,15 +3211,7 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
             standing: None,
         })
         .unwrap();
-    assert_eq!(
-        m.state
-            .activity
-            .get("alice")
-            .cloned()
-            .unwrap_or_default()
-            .len(),
-        2
-    );
+    assert_eq!(m.state.activity.get("alice").unwrap_or_default().len(), 2);
     // Stored as the route lists it, and left out when empty.
     assert_eq!(
         serde_json::to_value(&approved).unwrap(),
@@ -3230,7 +3228,7 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
         let app = if i % 2 == 0 { "com.a" } else { "com.b" };
         sign_in(&mut m, &mut alice, 100 + i as u64, Some(app));
     }
-    let kept = &m.state.activity.get("alice").cloned().unwrap_or_default();
+    let kept = &m.state.activity.get("alice").unwrap_or_default();
     assert_eq!(kept.len(), ACTIVITY_KEPT);
     assert!(!kept.contains(&approved), "the oldest went first");
     assert_eq!(kept.back().unwrap().at, 100 + ACTIVITY_KEPT as u64 - 1);
@@ -3385,7 +3383,10 @@ fn a_counter_moves_with_the_assertion_that_moved_it() {
     assert!(m.run(set(u32::MAX, &a)).is_err(), "past what it carries");
     assert!(m.run(set(carried, &theirs)).is_err(), "bob's signature");
     let _ok = m.run(set(carried, &a)).unwrap();
-    assert_eq!(m.state.accounts["alice"].passkeys[0].sign_count, carried);
+    assert_eq!(
+        m.state.accounts.get("alice").unwrap().passkeys[0].sign_count,
+        carried
+    );
     assert!(m.run(set(carried, &a)).is_err(), "replayed");
 }
 
@@ -3856,7 +3857,9 @@ fn deployment_refusals_keep_their_wording_and_code() {
 #[test]
 fn account_refusals_keep_their_wording_and_code() {
     let (mut m, _alice, _bob, _carol) = proven_cluster();
-    let passkey = m.state.accounts["alice"].passkeys[0].id.clone();
+    let passkey = m.state.accounts.get("alice").unwrap().passkeys[0]
+        .id
+        .clone();
     assert_rejected(
         &mut m,
         vec![
@@ -5983,12 +5986,13 @@ fn a_new_app_team_gives_its_all_apps_members_a_row() {
     }
     // Chat's team was there already: closing it again adds nobody.
     let mut m = fresh();
-    let _instance = m.state.apps.insert("chat".into(), {
-        let mut a = m.state.apps["notes"].clone();
+    let app = {
+        let mut a = (*m.state.apps)["notes"].clone();
         a.app_id = "chat".into();
         a.bundle = "bc".into();
         a
-    });
+    };
+    let _instance = m.state.apps.insert("chat".into(), app);
     let _ok = m.run_unproven(closed("com.chat", true)).unwrap();
     assert!(!m.state.orgs["org"].teams["chat"]
         .members
@@ -6739,14 +6743,15 @@ fn a_move_past_the_targets_quota_is_refused() {
     let (mut m, _alice, _bob) = moving();
     m.state.quotas.max_file_bytes_per_org = 150;
     m.state.set_app_file_bytes("oa", 100);
-    let _prev = m.state.apps.insert("na".into(), {
-        let mut a = m.state.apps["oa"].clone();
+    let app = {
+        let mut a = (*m.state.apps)["oa"].clone();
         a.app_id = "na".into();
         a.org = "new".into();
         a.access = crate::types::Access::org();
         a.owner = "alice".into();
         a
-    });
+    };
+    let _prev = m.state.apps.insert("na".into(), app);
     m.state.set_app_file_bytes("na", 60);
     let e = m
         .run_unproven(move_app("oa", "new", "alice", true, Value::Null))
@@ -6919,13 +6924,14 @@ fn a_moved_app_follows_the_targets_mode() {
     assert!(m.state.may_reach_self(&m.state.apps["oa"], Some("bob")));
 
     // A second instance goes onto the same team.
-    let _prev = m.state.apps.insert("ob".into(), {
-        let mut a = m.state.apps["oa"].clone();
+    let app = {
+        let mut a = (*m.state.apps)["oa"].clone();
         a.app_id = "ob".into();
         a.org = "org".into();
         a.access = crate::types::Access::team("pt".into());
         a
-    });
+    };
+    let _prev = m.state.apps.insert("ob".into(), app);
     let out = m
         .run_unproven(move_app("ob", "new", "alice", true, Value::Null))
         .unwrap();
@@ -7105,13 +7111,14 @@ fn a_personal_app_moves_into_an_organization_its_owner_administers() {
     assert_eq!(m.state.file_bytes("account:alice"), 0);
 
     // Bob's own app, into an organization where he is only a member.
-    let _prev = m.state.apps.insert("bp".into(), {
-        let mut a = m.state.apps["app"].clone();
+    let app = {
+        let mut a = (*m.state.apps)["app"].clone();
         a.app_id = "bp".into();
         a.org = p("bob");
         a.owner = "bob".into();
         a
-    });
+    };
+    let _prev = m.state.apps.insert("bp".into(), app);
     let e = m
         .run_unproven(move_app("bp", "org", "bob", false, Value::Null))
         .unwrap_err();
@@ -7277,11 +7284,12 @@ fn an_org_admin_transfers_or_deletes_an_app_whose_owner_left() {
     let (mut m, mut alice, _bob) = org_app_of_bob();
     let mut carol = Soft::new("localhost", "http://localhost:3000");
     let _gone = m.state.orgs.get_mut("org").unwrap().members.remove("bob");
-    let _prev = m.state.apps.insert("ob".into(), {
+    let app = {
         let mut b = m.state.apps["oa"].clone();
         b.app_id = "ob".into();
         b
-    });
+    };
+    let _prev = m.state.apps.insert("ob".into(), app);
     assert!(m
         .run(transfer_app(&mut carol, "oa", "carol", "carol"))
         .is_err());
@@ -7581,7 +7589,7 @@ fn an_account_recovery_starts_only_with_the_codes_signature_and_the_account_canc
     );
     assert!(m.state.recovery_keys.is_empty(), "the code is spent");
     assert_eq!(
-        m.state.accounts["alice"].passkeys.len(),
+        m.state.accounts.get("alice").unwrap().passkeys.len(),
         1,
         "no passkey yet"
     );
@@ -7720,7 +7728,7 @@ fn an_account_recovery_finishes_after_the_delay_with_the_new_passkey() {
     let finish = finish_with(&mut device, "alice", ready, (&hash, &record));
     let out = m.run(finish.clone()).unwrap();
     assert_eq!(out["revoked"], json!(1));
-    let a = &m.state.accounts["alice"];
+    let a = &m.state.accounts.get("alice").unwrap();
     assert_eq!(a.passkeys.len(), 2);
     assert!(
         a.passkeys
@@ -7728,7 +7736,7 @@ fn an_account_recovery_finishes_after_the_delay_with_the_new_passkey() {
             .any(|c| c.id == cred.id && c.sign_count > 0),
         "the finish's counter is kept"
     );
-    assert_eq!(m.state.credentials[&cred.id], "alice");
+    assert_eq!(m.state.credentials.get(&cred.id).unwrap(), "alice");
     assert!(m.state.account_recoveries.is_empty());
     assert!(
         !m.state.refresh.contains_key(&old_hash),
@@ -8042,7 +8050,7 @@ fn a_restore_is_signed_over_its_backup_and_ends_in_its_own_group() {
     let (mut m, ..) = proven_cluster();
     // The fixture puts the app in group 2 directly; `CreateApp` would have
     // allocated that group and left `next_group` at it.
-    m.state.next_group = m.state.apps["app"].group;
+    *m.state.next_group = m.state.apps["app"].group;
     let _prev = m.state.bundles.insert(
         "b0".into(),
         serde_json::from_value(json!({ "hash": "b0", "size": 1, "uploadedBy": "alice" })).unwrap(),
@@ -8097,7 +8105,7 @@ fn a_restore_is_signed_over_its_backup_and_ends_in_its_own_group() {
     let out = m.run(restore("b0", &[2, 1, 3], &proof)).unwrap();
     let app = m.state.apps["app"].clone();
     assert_eq!(out["group"], json!(app.group));
-    assert!(app.group > before && app.group == m.state.next_group);
+    assert!(app.group > before && app.group == *m.state.next_group);
     assert_eq!(
         (app.bundle.as_str(), app.replicas.as_slice()),
         ("b0", &[2, 1, 3][..])
@@ -9101,7 +9109,7 @@ fn an_instance_is_upgraded_as_the_release_it_runs_says() {
         state: m.state.clone(),
         ..Default::default()
     };
-    old.state.attributes_by_release = false;
+    *old.state.attributes_by_release = false;
     assert!(may(&old, "own", "pam") && !may(&old, "own", "cora"));
 }
 
@@ -9158,7 +9166,7 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
         state: m.state.clone(),
         ..Default::default()
     };
-    legacy.state.attributes_by_release = false;
+    *legacy.state.attributes_by_release = false;
     let _ok = legacy.run_unproven(q("1.0.0", "b1", 0)).unwrap();
     if let Some(b) = legacy.state.bundles.get_mut("b1") {
         b.package = Some(PackageRef {
@@ -9173,7 +9181,7 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
         legacy.state.may_upgrade(&victim(&legacy), "eve", false),
         "as replayed"
     );
-    legacy.state.attributes_by_release = true;
+    *legacy.state.attributes_by_release = true;
     assert!(!legacy.state.may_upgrade(&victim(&legacy), "eve", false));
     assert!(legacy.state.may_upgrade(&victim(&legacy), "cora", false));
     assert_eq!(
@@ -9333,7 +9341,7 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
         state: m.state.clone(),
         ..Default::default()
     };
-    new.state.cluster_version = Some(Feature::OwnerApprovedUpgrades.since().into());
+    *new.state.cluster_version = Some(Feature::OwnerApprovedUpgrades.since().into());
     assert_eq!(
         new.run_unproven(upgrade_to("mine", "dan", "b2", Some(("p", "1.1.0")))),
         Err(NOT_AN_UPGRADE_APPROVER.into())
@@ -9636,7 +9644,7 @@ fn on_a_granted_cluster_an_instance_outside_every_deployment_is_a_deployers() {
         .run_unproven(outside("b3", "bob", "1.0.0", false))
         .unwrap();
 
-    m.state.cluster_version = Some(Feature::OffersOnly.since().into());
+    *m.state.cluster_version = Some(Feature::OffersOnly.since().into());
     assert_eq!(
         m.run_unproven(outside("b4", "bob", "1.0.0", false))
             .unwrap_err(),
@@ -9711,7 +9719,7 @@ fn on_a_granted_cluster_an_instance_outside_every_deployment_keeps_out_of_a_depl
         .run_unproven(upgrade_to("early", "bob", "b-1.0.0", Some(("p", "1.0.0"))))
         .unwrap();
 
-    m.state.cluster_version = Some(Feature::OffersOnly.since().into());
+    *m.state.cluster_version = Some(Feature::OffersOnly.since().into());
     assert_eq!(
         m.run_unproven(upgrade_to("late", "bob", "b-1.0.0", Some(("p", "1.0.0"))))
             .unwrap_err(),
@@ -9812,7 +9820,7 @@ fn a_pinned_instance_moves_only_forward_on_its_package_and_signer() {
 
     // Where the operator upgrades apps, it is held to the same lineage.
     let owners = m.state.governance.clone();
-    m.state.governance = Some(Governance {
+    *m.state.governance = Some(Governance {
         app_upgrades: Authority::Operator,
         ..m.state.governance()
     });
@@ -9834,7 +9842,7 @@ fn a_pinned_instance_moves_only_forward_on_its_package_and_signer() {
         by_operator(other()),
         OUTSIDE_LINEAGE,
     );
-    m.state.governance = owners;
+    *m.state.governance = owners;
 
     let _ok = m
         .run_unproven(upgrade_to("kv", "alice", "b-1.1.0", Some(("p", "1.1.0"))))
@@ -10308,7 +10316,7 @@ fn a_pinned_instances_restore_is_signed_over_what_it_runs() {
 /// `kv` upgraded to 2.0.0 and then 3.0.0 (taking restore points at 10 and 11), and a replica.
 fn late_releases() -> SystemMachine {
     let mut m = lineage_fixture();
-    m.state.attributes_by_release = true;
+    *m.state.attributes_by_release = true;
     for version in ["2.0.0", "3.0.0", "4.0.0"] {
         let mut cmd = install_pinned("alice", version);
         if let SystemCmd::InstallPackage { release, .. } = &mut cmd {
@@ -10561,7 +10569,7 @@ fn an_import_keeps_a_pinned_instance_on_its_lineage() {
     kv.release = None;
     kv.created_at = 1;
     let mut m = fresh(None);
-    m.state.attributes_by_release = true;
+    *m.state.attributes_by_release = true;
     let _ok = m.run_unproven(import(&bare)).unwrap();
     assert_eq!(m.state.apps["kv"].release, None, "governance as imported");
     m.state.apps.get_mut("kv").unwrap().restore = None;
@@ -10582,7 +10590,7 @@ fn an_import_refuses_a_release_that_does_not_ship_its_bundle_here() {
     let mut m = SystemMachine::default();
     let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
     register(&mut m, 1, "replica");
-    m.state.cluster_version = Some(
+    *m.state.cluster_version = Some(
         super::cluster_version::Feature::PinnedLineage
             .since()
             .into(),
@@ -10620,7 +10628,7 @@ fn an_import_refuses_a_release_that_does_not_ship_its_bundle_here() {
         state: m.state.clone(),
         ..Default::default()
     };
-    old_rules.state.cluster_version = Some("1.0.0-rc.38".into());
+    *old_rules.state.cluster_version = Some("1.0.0-rc.38".into());
     let _ok = old_rules.run_unproven(import.clone()).unwrap();
     // A record that names no release is judged by the release its bundle is recorded from.
     let SystemCmd::ImportHolder { mut slice, .. } = import.clone() else {
@@ -10650,7 +10658,7 @@ fn an_import_judges_a_release_less_record_by_its_bundles_attribution() {
         let mut m = SystemMachine::default();
         let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
         register(&mut m, 1, "replica");
-        m.state.cluster_version = Some(
+        *m.state.cluster_version = Some(
             super::cluster_version::Feature::PinnedLineage
                 .since()
                 .into(),
@@ -12184,7 +12192,7 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
 fn a_member_of_its_offers_signer_reads_the_deployments_secret() {
     use super::{cluster_version::Feature, Deployer, Deployments, Visibility};
     let mut m = deploying(Deployments::Open);
-    m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
+    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     let uses = json!({ "inference": { "package": "pi", "range": "*" } });
     for cmd in [
         install_release("pi", "1.0.0", &["PI_KEY"], Value::Null),
@@ -12275,7 +12283,7 @@ fn a_used_release_its_owner_may_not_use_declares_no_deployment_secret() {
     assert!(old
         .run_unproven(set_used_secret("a", "PI_KEY", "k", "alice"))
         .is_ok());
-    m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
+    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert_eq!(
         m.run_unproven(set_used_secret("a", "PI_KEY", "k", "alice"))
             .unwrap_err(),
@@ -12496,7 +12504,7 @@ fn the_file_quota_defaults_to_fifty_gigabytes_and_reads_from_old_state() {
 /// The per-payer totals equal the sum over the apps' bytes.
 fn assert_totals_are_sums(s: &SystemState) {
     let mut sums = std::collections::BTreeMap::new();
-    for (id, bytes) in &s.app_file_bytes {
+    for (id, bytes) in &*s.app_file_bytes {
         let payer = crate::usage::payer(&s.apps[id]);
         *sums.entry(payer).or_insert(0u64) += bytes;
     }
@@ -13643,7 +13651,7 @@ mod sign_up {
             )
             .unwrap(),
         );
-        m.state.cluster_owner = Some(super::super::Deployer::Account("owner".into()));
+        *m.state.cluster_owner = Some(super::super::Deployer::Account("owner".into()));
         let open = json!({ "policy": "open" });
         let e = m
             .run(set(
@@ -13921,12 +13929,12 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
     assert_eq!(restore.seed, Some(2));
     assert_eq!(restore.source.as_ref().unwrap().index, 9);
     assert!(m.state.orgs.contains_key("org"));
-    let alice_key = &old.state.accounts["alice"].passkeys[0].id;
+    let alice_key = &old.state.accounts.get("alice").unwrap().passkeys[0].id;
     assert_eq!(
         m.state
             .account_of_credential(alice_key)
-            .map(|(a, _)| a.account_id.as_str()),
-        Some("alice"),
+            .map(|(a, _)| a.account_id),
+        Some("alice".to_owned()),
         "she signs in with the passkey she had"
     );
     assert_eq!(m.state.backup_keys["org:org"].public_key, "ef".repeat(32));
@@ -14469,7 +14477,7 @@ fn an_invite_is_clamped_to_the_default_when_its_creator_has_no_row() {
 fn the_all_apps_clamp_follows_the_logged_cluster_version() {
     let minted = |version: Option<&str>| {
         let (mut m, _alice, _bob, _carol) = proven_cluster();
-        m.state.cluster_version = version.map(str::to_owned);
+        *m.state.cluster_version = version.map(str::to_owned);
         let o = m.state.orgs.get_mut("org").unwrap();
         let _prev = o.members.insert("bob".into(), OrgRole::Member);
         let invite: crate::types::Invite = serde_json::from_value(json!({
@@ -14756,7 +14764,7 @@ fn an_instance_from_a_deployment_moves_only_to_what_it_offers() {
         );
     }
     // Once the cluster version brings the rule, an entry without the flag too.
-    m.state.cluster_version = Some(Feature::UpgradeInDeployment.since().to_owned());
+    *m.state.cluster_version = Some(Feature::UpgradeInDeployment.since().to_owned());
     assert_eq!(
         m.run_unproven(up("i3", "b-q", Some(("q", "1.0.0")), false))
             .unwrap_err(),
@@ -14910,12 +14918,12 @@ fn an_offer_that_no_longer_serves_moves_no_instance_from_the_version_that_brings
         state: m.state.clone(),
         ..Default::default()
     };
-    old.state.cluster_version = Some(Feature::UpgradeInDeployment.since().to_owned());
+    *old.state.cluster_version = Some(Feature::UpgradeInDeployment.since().to_owned());
     assert!(
         old.run_unproven(up.clone()).is_ok(),
         "replayed as it applied"
     );
-    m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
+    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert_eq!(m.run_unproven(up).unwrap_err(), OUTSIDE_DEPLOYMENT);
     assert_eq!(
         m.state.apps["i1"].release.as_ref().unwrap().version,
@@ -15472,7 +15480,7 @@ fn a_first_approval_of_a_release_its_approver_may_not_use_is_refused() {
         old.run_unproven(approve.clone()).is_ok(),
         "replayed as it applied"
     );
-    m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
+    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert_eq!(
         m.run_unproven(approve),
         Err("that release is not installed".into())
@@ -15762,7 +15770,7 @@ fn an_update_on_its_own_moves_only_to_a_release_its_owner_may_use() {
     };
     let _ok = old.run(cmd.clone()).expect("replayed as it applied");
 
-    m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
+    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert!(m.state.auto_update_candidates(hold_over).is_empty());
     assert_eq!(m.run(cmd.clone()), Err(AUTO_UPDATE_REFUSED.to_owned()));
     assert_eq!(m.state.apps["inst"].bundle, "b1");
@@ -16037,7 +16045,7 @@ fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
     );
     assert!(a.restore_point.is_some(), "the restore point is kept");
     // The logged cluster version brings the rule to an entry without the flag.
-    m.state.cluster_version = Some(Feature::UndoToInstalledRelease.since().to_owned());
+    *m.state.cluster_version = Some(Feature::UndoToInstalledRelease.since().to_owned());
     assert_eq!(m.run_unproven(undo(false)), Err(UNDO_RELEASE_GONE));
     // An entry logged before it, with no flag, applied.
     let mut m = moved_to_the_shared_wasm();
@@ -16178,7 +16186,7 @@ fn a_deployment_instance_updates_on_its_own_only_from_an_offer_that_serves() {
     }
     let later = 10 * 24 * 3600;
     assert_eq!(m.state.auto_update_candidates(later).len(), 1, "as before");
-    m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
+    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert!(m.state.auto_update_candidates(later).is_empty());
 }
 
@@ -17300,7 +17308,7 @@ fn an_update_on_its_own_that_would_move_the_units_members_is_refused() {
     for v in m.state.packages.get_mut("p").unwrap().versions.values_mut() {
         v.visibility = Some(super::Visibility::Public);
     }
-    m.state.cluster_version = Some(Feature::PrivateReleases.since().into());
+    *m.state.cluster_version = Some(Feature::PrivateReleases.since().into());
     assert_eq!(versions(&m), ["1.0.2"]);
     assert_eq!(m.run(moving(false)), Err(AUTO_UPDATE_REFUSED));
     // A release whose lock keeps the member where it is still applies on its own.
@@ -17329,7 +17337,7 @@ fn another_orgs_private_member_release_does_not_refuse_an_update_on_its_own() {
     use super::cluster_version::Feature;
     let mut m = auto_unit_fixture();
     let hold_over = 1000 + 24 * 3600;
-    m.state.cluster_version = Some(Feature::PrivateReleases.since().into());
+    *m.state.cluster_version = Some(Feature::PrivateReleases.since().into());
     let q = m.state.packages.get_mut("q").unwrap();
     q.signer_id = "did:key:other".into();
     for v in q.versions.values_mut() {
@@ -17485,7 +17493,7 @@ use super::{INVITE_CREATOR_LACKS, TEAM_NOT_SEEN};
 /// cluster that has not logged one, whose entries apply as an earlier release's).
 fn cluster_at(version: Option<&str>) -> (SystemMachine, Soft, Soft, Soft) {
     let (mut m, alice, bob, carol) = proven_cluster();
-    m.state.cluster_version = version.map(str::to_owned);
+    *m.state.cluster_version = version.map(str::to_owned);
     (m, alice, bob, carol)
 }
 
@@ -18119,7 +18127,7 @@ fn an_origin_without_a_registration_is_refused_once_registrations_exist() {
     let package = add_origin("alice", "q", NOTES, "notes.example.com", Value::Null);
     let _ok = m.run_unproven(package.clone()).unwrap();
     let _gone = m.state.package_origins.remove(NOTES);
-    m.state.cluster_version = Some(
+    *m.state.cluster_version = Some(
         super::cluster_version::Feature::AppOrigins
             .since()
             .to_owned(),
@@ -18164,9 +18172,9 @@ fn one_orgs_instances_fill_only_their_share_of_origins() {
 #[test]
 fn a_tenant_takes_roots_marks_from_the_entry_that_syncs_them() {
     let mut root = SystemMachine::default();
-    root.state.cluster_version = Some("1.0.0".to_owned());
-    root.state.current_rules_from = Some(40);
-    root.state.expires_proofs = true;
+    *root.state.cluster_version = Some("1.0.0".to_owned());
+    *root.state.current_rules_from = Some(40);
+    *root.state.expires_proofs = true;
     let mut tenant = SystemMachine::new(
         String::new(),
         super::shard::ShardId::Tenant("acme".to_owned()),
@@ -18178,7 +18186,7 @@ fn a_tenant_takes_roots_marks_from_the_entry_that_syncs_them() {
     assert_eq!(tenant.state.cluster_version.as_deref(), Some("1.0.0"));
     assert_eq!(tenant.state.current_rules_from, Some(7));
     assert!(tenant.state.holds_current_rules(7));
-    assert!(tenant.state.expires_proofs);
+    assert!(*tenant.state.expires_proofs);
     assert!(tenant.state.session_proofs_from.is_none());
     assert!(super::tenant_marks_lag("acme", &tenant.state, &root.state).is_none());
 
@@ -18235,8 +18243,8 @@ fn a_carried_standing_is_ignored_on_the_organizations_own_tenant() {
     let judged = tenant.state.org_judged("acme", Some(&carried)).unwrap();
     assert_eq!(judged.role("alice"), Some(OrgRole::Member));
     // Restored from a checkpoint, it still knows whose tenant it is.
-    let data = calimero_log::Machine::snapshot(&tenant).unwrap();
-    calimero_log::Machine::restore(&mut tenant, &data).unwrap();
+    let data = tenant.snapshot_rows();
+    tenant.install(&data);
     let judged = tenant.state.org_judged("acme", Some(&carried)).unwrap();
     assert_eq!(judged.role("alice"), Some(OrgRole::Member));
 
@@ -18244,6 +18252,130 @@ fn a_carried_standing_is_ignored_on_the_organizations_own_tenant() {
     let _prev = root.state.orgs.insert("acme".into(), org("member"));
     let judged = root.state.org_judged("acme", Some(&carried)).unwrap();
     assert_eq!(judged.role("alice"), Some(OrgRole::Admin));
+}
+
+/// Root with account `alice` and her organization `acme` created through the
+/// log, and a tenant state for `acme` that holds more than root's mirror does:
+/// a member added, an app and its invite.
+fn root_and_acme_tenant() -> (SystemMachine, SystemState) {
+    let mut root = SystemMachine::root(String::new());
+    let _prev = root.state.accounts.insert(
+        "alice".into(),
+        serde_json::from_value(json!({
+            "accountId": "alice", "name": "alice", "createdAt": 1, "passkeys": [],
+        }))
+        .unwrap(),
+    );
+    let _ok = root
+        .run_unproven(SystemCmd::CreateOrg {
+            org_id: "acme".into(),
+            name: "Acme".into(),
+            actor: "alice".into(),
+            release: None,
+            recovery_key: None,
+            at: 0,
+            name_fits: true,
+            personal: false,
+            app_team: None,
+            capabilities: None,
+        })
+        .unwrap();
+    let mut tenant = SystemState::default();
+    let mut org = root.state.orgs["acme"].clone();
+    let _prev = org.members.insert("bob".into(), OrgRole::Member);
+    let _prev = tenant.orgs.insert("acme".into(), org);
+    let app: crate::types::AppRecord = serde_json::from_value(json!({
+        "appId": "notes", "name": "notes", "group": 5, "bundle": "b1", "owner": "alice",
+        "org": "acme", "replicas": [1], "createdAt": 0
+    }))
+    .unwrap();
+    let _prev = tenant.apps.insert("notes".into(), app);
+    let _prev = tenant.app_invites.insert(
+        "k1".into(),
+        serde_json::from_value(json!({ "app": "notes", "expiresAt": 99, "usesLeft": 1 })).unwrap(),
+    );
+    (root, tenant)
+}
+
+/// A tenant mirror computed while its organization lived but committed after
+/// root applied the organization's deletion brings none of it back: not the
+/// organization, its apps or their invites, and root keeps no mirror base for
+/// it ([tenant sync](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md)).
+#[test]
+fn a_mirror_committed_after_its_organizations_deletion_brings_nothing_back() {
+    let (mut root, tenant) = root_and_acme_tenant();
+    let base = root.state.mirrored.get("acme").copied().unwrap_or_default();
+    let records = super::tenant_sync::mirror_diff("acme", &root.state, &tenant);
+    assert_eq!(records.len(), 3, "{records:?}");
+    let stale = SystemCmd::MirrorTenant {
+        org: "acme".into(),
+        base,
+        through: 9,
+        records,
+    };
+    let _deleted = root
+        .run_unproven(SystemCmd::DeleteOrg {
+            org: "acme".into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            at: 0,
+        })
+        .unwrap();
+    let refused = root.run_unproven(stale).unwrap_err();
+    assert!(refused.to_string().contains("no longer"), "{refused}");
+    assert!(!root.state.orgs.contains_key("acme"));
+    assert!(!root.state.tenant_groups.contains_key("acme"));
+    assert!(!root.state.apps.contains_key("notes"));
+    assert!(root.state.app_invites.is_empty());
+    assert!(!root.state.mirrored.contains_key("acme"));
+}
+
+/// An app its organization hands to one that root has since deleted is
+/// removed on root, as the deletion would have removed it had the move come
+/// first: root holds no app of an organization that is gone.
+#[test]
+fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
+    let (mut root, mut tenant) = root_and_acme_tenant();
+    // Root mirrors acme as its tenant holds it.
+    let records = super::tenant_sync::mirror_diff("acme", &root.state, &tenant);
+    let _ok = root
+        .run_unproven(SystemCmd::MirrorTenant {
+            org: "acme".into(),
+            base: 0,
+            through: 9,
+            records,
+        })
+        .unwrap();
+    assert!(root.state.apps.contains_key("notes"));
+    // The tenant hands the app to `gone`, an organization root deletes first.
+    let acme = root.state.orgs["acme"].clone();
+    let _prev = root.state.orgs.insert("gone".into(), acme);
+    root.state.orgs.get_mut("gone").unwrap().org_id = "gone".into();
+    super::orgs::bind_tenant_group(&mut root.state, "gone");
+    let _deleted = root
+        .run_unproven(SystemCmd::DeleteOrg {
+            org: "gone".into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            at: 0,
+        })
+        .unwrap();
+    let _gone = tenant.apps.remove("notes");
+    let _prev = tenant.moved_out.insert("notes".into(), "gone".into());
+    let records = super::tenant_sync::mirror_diff("acme", &root.state, &tenant);
+    let _ok = root
+        .run_unproven(SystemCmd::MirrorTenant {
+            org: "acme".into(),
+            base: 9,
+            through: 12,
+            records,
+        })
+        .unwrap();
+    assert!(
+        !root.state.apps.contains_key("notes"),
+        "{:?}",
+        root.state.apps.get("notes")
+    );
 }
 
 /// Each audience reaches who it names and nobody else, judged against the
@@ -18407,10 +18539,11 @@ fn a_removed_passkey_forgets_its_site() {
                 .unwrap(),
         );
     }
-    let alice = m.state.accounts.get_mut("alice").unwrap();
     for c in &creds {
+        let mut alice = m.state.accounts.get_mut("alice").unwrap();
         alice.passkeys.push(c.clone());
         let _prev = alice.passkey_sites.insert(c.id.clone(), NOTES.into());
+        drop(alice);
         let _prev = m.state.credentials.insert(c.id.clone(), "alice".into());
     }
     let _ok = m
@@ -18421,8 +18554,15 @@ fn a_removed_passkey_forgets_its_site() {
             consent: Value::Null,
         })
         .unwrap();
-    let left: Vec<&String> = m.state.accounts["alice"].passkey_sites.keys().collect();
-    assert_eq!(left, [&creds[1].id]);
+    let left: Vec<String> = m
+        .state
+        .accounts
+        .get("alice")
+        .unwrap()
+        .passkey_sites
+        .into_keys()
+        .collect();
+    assert_eq!(left, [creds[1].id.clone()]);
 }
 
 /// An import keeps each passkey's site as its slice carries it, and names the accounts whose
@@ -18493,7 +18633,7 @@ fn an_import_carries_its_passkeys_sites() {
         let mut m = SystemMachine::default();
         let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
         register(&mut m, 1, "replica");
-        m.state.cluster_version = Some(
+        *m.state.cluster_version = Some(
             super::cluster_version::Feature::PasskeyScopes
                 .since()
                 .to_owned(),
@@ -18502,8 +18642,15 @@ fn an_import_carries_its_passkeys_sites() {
             let _prev = m.state.package_origins.insert(NOTES.into(), site.clone());
         }
         let done = m.run_unproven(import(slice)).unwrap();
-        let kept = m.state.accounts[&id].passkey_sites.get(&cred.id);
-        assert_eq!(kept.map(String::as_str), want, "origins: {origins}");
+        let kept = m
+            .state
+            .accounts
+            .get(&id)
+            .unwrap()
+            .passkey_sites
+            .get(&cred.id)
+            .cloned();
+        assert_eq!(kept.as_deref(), want, "origins: {origins}");
         assert_eq!(done.get("lockedPasskeys"), answer, "origins: {origins}");
     }
 }
@@ -18625,7 +18772,8 @@ fn bounded() -> SystemState {
             super::cluster_version::Feature::IndexedSessions
                 .since()
                 .to_owned(),
-        ),
+        )
+        .into(),
         ..SystemState::default()
     }
 }
@@ -18710,9 +18858,9 @@ fn tokens_exchanged_before_the_mark_are_indexed_and_trimmed_once_it_comes() {
     }
     assert_eq!(s.rotated_refresh.len(), 12, "unbounded below the mark");
     assert_eq!(s.rotated_refresh["h00"].passkey.as_deref(), Some("pk"));
-    assert!(s.rotated_by_session.is_empty() && !s.rotated_indexed);
+    assert!(s.rotated_by_session.is_empty() && !*s.rotated_indexed);
 
-    s.cluster_version = Some(
+    *s.cluster_version = Some(
         super::cluster_version::Feature::IndexedSessions
             .since()
             .to_owned(),
@@ -18723,7 +18871,7 @@ fn tokens_exchanged_before_the_mark_are_indexed_and_trimmed_once_it_comes() {
     assert_eq!(s.rotated_refresh.len(), MAX_ROTATED_PER_SESSION);
     assert!(s.rotated_refresh.contains_key("h11") && !s.rotated_refresh.contains_key("h03"));
     assert_eq!(s.rotated_refresh["h11"].passkey, None);
-    assert!(s.rotated_indexed);
+    assert!(*s.rotated_indexed);
     assert_eq!(
         crate::stored::row(&s).unwrap(),
         crate::stored::row(&other).unwrap(),
@@ -18737,7 +18885,7 @@ fn tokens_exchanged_before_the_mark_are_indexed_and_trimmed_once_it_comes() {
 fn reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown() {
     use super::MAX_ROTATED_PER_SESSION;
     let mut m = SystemMachine::default();
-    m.state.cluster_version = Some(
+    *m.state.cluster_version = Some(
         super::cluster_version::Feature::IndexedSessions
             .since()
             .to_owned(),
@@ -18772,7 +18920,7 @@ fn the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own
     let gone = s.remove_refresh("b").unwrap();
     assert_eq!(gone.session, "s1");
     s.revoke_session("s2", 10);
-    let live: Vec<&String> = s.refresh.keys().collect();
+    let live: Vec<String> = s.refresh.keys().collect();
     assert_eq!(live, ["a", "d"]);
     let index: Vec<(&String, Vec<&String>)> = s
         .refresh_by_session
@@ -18798,8 +18946,8 @@ fn live_tokens_issued_before_the_mark_are_indexed_once_it_comes() {
     for i in 0..6_u64 {
         s.insert_refresh(format!("h{i}"), full_record(&format!("s{}", i % 2), 9_999));
     }
-    assert!(s.refresh_by_session.is_empty() && !s.refresh_indexed);
-    s.cluster_version = Some(
+    assert!(s.refresh_by_session.is_empty() && !*s.refresh_indexed);
+    *s.cluster_version = Some(
         super::cluster_version::Feature::IndexedSessions
             .since()
             .to_owned(),
@@ -18807,7 +18955,7 @@ fn live_tokens_issued_before_the_mark_are_indexed_once_it_comes() {
     let mut other = s.clone();
     s.revoke_session("s0", 10);
     other.revoke_session("s0", 10);
-    assert!(s.refresh_indexed);
+    assert!(*s.refresh_indexed);
     assert_eq!(s.refresh.len(), 3);
     assert!(s.refresh.values().all(|r| r.session == "s1"));
     assert_eq!(s.refresh_by_session["s1"].len(), 3);

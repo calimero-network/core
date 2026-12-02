@@ -1600,14 +1600,7 @@ async fn app_move(
     let source = node.org_of(&app.org);
     let accounts = source
         .as_ref()
-        .map(|o| {
-            node.sys(|s| {
-                o.members
-                    .keys()
-                    .filter_map(|a| s.accounts.get(a).cloned())
-                    .collect()
-            })
-        })
+        .map(|o| node.sys(|s| o.members.keys().filter_map(|a| s.accounts.get(a)).collect()))
         .unwrap_or_default();
     let (baked_app, source) = (Some(Box::new(app.clone())), source.map(Box::new));
     // Root's accounting the target judges the move's quotas by.

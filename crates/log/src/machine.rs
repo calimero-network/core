@@ -63,6 +63,13 @@ pub trait Machine: Send + Sync + 'static {
     /// machine's own output.
     fn apply(&mut self, index: u64, command: &[u8], state: &mut StateTx<'_>) -> Vec<u8>;
 
+    /// The batch of the entries applied since the last call committed: their writes are the
+    /// group's rows now, and the batch's [`StateTx`] is gone. A machine that keeps an entry's
+    /// writes in memory for the later entries of its batch to read (the node's system machine)
+    /// lets them go here. A batch that fails to commit is never followed by this, but by
+    /// [`Machine::restore`].
+    fn committed(&mut self) {}
+
     /// An in-memory machine's whole state. Unused otherwise.
     ///
     /// An error fails the snapshot build (or the import that checkpoints it), which
@@ -182,10 +189,12 @@ pub const CHECKPOINT_KEY: &[u8] = b"\0calimero.log.checkpoint";
 /// format 2 let a row span frames (`PIECE`), so an in-memory machine's checkpoint (the whole
 /// system state) past `MAX_FRAME_BYTES` reads back; format 3 is format 2's framing with the
 /// rows of store format 4 (`format::STORE_FORMAT`: CBOR where they were JSON), a hard cutover,
-/// so a file of an earlier format is refused, backups included. A change to the framing, or to
-/// the rows a snapshot carries, raises it.
+/// so a file of an earlier format is refused, backups included; format 4 carries the rows of
+/// store format 6, where the node's system groups keep their state as rows (one per account,
+/// session, passkey, used proof and small field) instead of one checkpoint row, another hard
+/// cutover. A change to the framing, or to the rows a snapshot carries, raises it.
 /// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions))
-pub const SNAPSHOT_FORMAT: u32 = 3;
+pub const SNAPSHOT_FORMAT: u32 = 4;
 /// A row entry whose value length has this bit set is a piece of the row: the next entry,
 /// under the same key, continues it (a frame's values are far below 2 GiB).
 const PIECE: u32 = 1 << 31;
@@ -361,8 +370,8 @@ fn read_frames(
     if format < SNAPSHOT_FORMAT {
         eyre::bail!(
             "snapshot file format {format}, from before a hard cutover (format \
-             {SNAPSHOT_FORMAT}: CBOR rows); this release reads snapshot format {SNAPSHOT_FORMAT} \
-             only"
+             {SNAPSHOT_FORMAT}: the system state as rows); this release reads snapshot format \
+             {SNAPSHOT_FORMAT} only"
         );
     }
     // The row whose pieces are being read: its key and its value so far.
@@ -660,6 +669,7 @@ impl<M: Machine> StateMachine<M> {
         if !self.db.losing_unsynced(self.group) {
             self.db.commit(&batch, false).map_err(io)?;
         }
+        st.machine.committed();
         if !M::IN_MEMORY {
             st.digest = digest;
             for at in recorded {
@@ -1514,10 +1524,10 @@ mod snapshot_format {
         read_format(&mut &bytes[..])
     }
 
-    /// This release's files begin `CALIMERO-SNAPSHOT-3\n`, and the first line reads back.
+    /// This release's files begin `CALIMERO-SNAPSHOT-4\n`, and the first line reads back.
     #[test]
-    fn the_first_line_written_reads_as_format_3() {
-        assert_eq!(first_line(), b"CALIMERO-SNAPSHOT-3\n");
+    fn the_first_line_written_reads_as_format_4() {
+        assert_eq!(first_line(), b"CALIMERO-SNAPSHOT-4\n");
         assert_eq!(read_header(&first_line()).unwrap(), SNAPSHOT_FORMAT);
     }
 
@@ -1543,12 +1553,12 @@ mod snapshot_format {
     fn a_snapshot_from_a_later_release_is_refused_by_its_format() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("g1-x.snap");
-        std::fs::write(&path, b"CALIMERO-SNAPSHOT-4\n\x01\x00\x00\x00\x00").unwrap();
+        std::fs::write(&path, b"CALIMERO-SNAPSHOT-5\n\x01\x00\x00\x00\x00").unwrap();
         let e = read_snapshot_file(&[0; 32], 1, "x", &path, |_, _| Ok(()))
             .unwrap_err()
             .to_string();
         assert!(
-            e.contains("format 4") && e.contains("snapshot format 3"),
+            e.contains("format 5") && e.contains("snapshot format 4"),
             "{e}"
         );
     }
@@ -1715,9 +1725,9 @@ mod large_rows {
         assert!(held.iter().enumerate().all(|(i, b)| *b == (i % 251) as u8));
     }
 
-    /// Every file says format 3, a row split across frames or not.
+    /// Every file says the current format, a row split across frames or not.
     #[tokio::test]
-    async fn every_file_says_format_3() {
+    async fn every_file_says_the_current_format() {
         for len in [
             FRAME_BYTES * 2,
             MAX_WHOLE_ROW_BYTES - 64,
@@ -1728,13 +1738,14 @@ mod large_rows {
         }
     }
 
-    /// A snapshot file from before the cutover (format 1 and 2, JSON rows) is refused, and
-    /// says why, not read as rows it would misread.
+    /// A snapshot file from before the cutovers (format 1 and 2, JSON rows; format 3, the
+    /// system state as one checkpoint row) is refused, and says why, not read as rows it would
+    /// misread.
     #[test]
     fn a_file_from_before_the_cutover_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(dir.path(), &[7; 32]).unwrap();
-        for format in [1, 2] {
+        for format in [1, 2, 3] {
             let path = dir.path().join("old.snap");
             std::fs::write(&path, format!("CALIMERO-SNAPSHOT-{format}\n\x01")).unwrap();
             let e = read_frames(

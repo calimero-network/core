@@ -12,9 +12,9 @@
 //! bytes, so the rules and the decoder are both reached.
 //! Apply never panics; an entry that does not decode stops the group
 //! (`StateTx::fail`) and changes nothing, and one that decodes never stops it; and
-//! a second machine, restored from the genesis state's snapshot, gives every
-//! entry the same answer and ends with the same snapshot, which restores to
-//! itself.
+//! a second machine, restored from the genesis state's rows (what a snapshot
+//! carries), gives every entry the same answer and ends with the same rows, which
+//! restore to themselves.
 
 use std::sync::{Arc, OnceLock};
 
@@ -24,7 +24,7 @@ use calimero_log::{Engine, GroupState, Machine, StateTx};
 use calimero_node::proof::{Consent, Statement};
 use calimero_node::system::{
     account_args, decode_cmd, encode_cmd, Authority, Governance, PersonalOrgSeed, SystemCmd,
-    SystemMachine,
+    SystemMachine, SystemState,
 };
 use calimero_node::types::{Account, NodeRecord, NodeRole};
 use libfuzzer_sys::fuzz_target;
@@ -109,10 +109,27 @@ fn sign_up(id: &str) -> SystemCmd {
     }
 }
 
-/// The snapshot of a cluster with its genesis entry and two sign-ups applied:
+/// A state's rows, as a snapshot carries them.
+type Rows = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// `m`'s state as rows.
+fn rows(m: &SystemMachine) -> Rows {
+    m.state.to_rows().expect("the state encodes")
+}
+
+/// A machine holding `rows`, as a replica that installed them does.
+fn restored(rows: &Rows) -> SystemMachine {
+    let mut m = SystemMachine::root(CLUSTER.into());
+    m.state = SystemState::from_rows(rows.iter().map(|(k, v)| (&k[..], &v[..])))
+        .expect("the rows read back");
+    m.restore(&[]).expect("the rows restore");
+    m
+}
+
+/// The rows of a cluster with its genesis entry and two sign-ups applied:
 /// four replicas, every decision the owner's.
-fn genesis() -> &'static [u8] {
-    static GENESIS: OnceLock<Vec<u8>> = OnceLock::new();
+fn genesis() -> &'static Rows {
+    static GENESIS: OnceLock<Rows> = OnceLock::new();
     GENESIS.get_or_init(|| {
         let who = Authority::Owner;
         let cmd = SystemCmd::Genesis {
@@ -146,14 +163,12 @@ fn genesis() -> &'static [u8] {
                 String::from_utf8_lossy(&out)
             );
         }
-        m.snapshot().expect("the state serializes")
+        rows(&m)
     })
 }
 
 fn machine() -> SystemMachine {
-    let mut m = SystemMachine::root(CLUSTER.into());
-    m.restore(genesis()).expect("the genesis snapshot restores");
-    m
+    restored(genesis())
 }
 
 /// A line of the input as a log entry: a JSON value as CBOR, anything else as it is.
@@ -171,7 +186,7 @@ fuzz_target!(|data: &[u8]| {
     for (i, entry) in entries.iter().enumerate() {
         let index = i as u64 + FIRST;
         let decodes = decode_cmd(entry).is_ok();
-        let before = (!decodes).then(|| first.snapshot().expect("the state serializes"));
+        let before = (!decodes).then(|| rows(&first));
         let mut tx = StateTx::new(group());
         answers.push(first.apply(index, entry, &mut tx));
         assert_eq!(
@@ -181,7 +196,7 @@ fuzz_target!(|data: &[u8]| {
         );
         if let Some(before) = before {
             assert_eq!(
-                first.snapshot().expect("the state serializes"),
+                rows(&first),
                 before,
                 "entry {index} did not decode yet changed the state"
             );
@@ -197,17 +212,11 @@ fuzz_target!(|data: &[u8]| {
             "entry {index} answered differently on another replica"
         );
     }
-    let end = first.snapshot().expect("the state serializes");
+    let end = rows(&first);
+    assert_eq!(rows(&second), end, "the replicas' states differ");
     assert_eq!(
-        second.snapshot().expect("the state serializes"),
+        rows(&restored(&end)),
         end,
-        "the replicas' states differ"
-    );
-    let mut restored = SystemMachine::root(CLUSTER.into());
-    restored.restore(&end).expect("a snapshot restores");
-    assert_eq!(
-        restored.snapshot().expect("the state serializes"),
-        end,
-        "a snapshot does not restore to itself"
+        "a state's rows do not restore to themselves"
     );
 });

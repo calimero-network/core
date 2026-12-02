@@ -229,7 +229,17 @@ async fn internal_raft(
             "a test holds this group's Raft messages",
         ));
     }
-    admit_raft(&node, &caller, body.group, &body.rpc)?;
+    if let calimero_log::RpcRequest::Alive(alive) = &body.rpc {
+        // A node's alive notice names no group (calimero_log's `quiet` module): only who
+        // sends it is checked, as every Raft message's sender is.
+        if alive.from != caller.node {
+            return Err(ApiError::forbidden(
+                "a Raft message names another node than the one that sent it",
+            ));
+        }
+    } else {
+        admit_raft(&node, &caller, body.group, &body.rpc)?;
+    }
     let r = node.engine.handle_rpc(body.group, body.rpc).await;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
 }
@@ -353,8 +363,15 @@ async fn internal_raft_batch(
     let mut answers: Vec<Option<calimero_log::RpcResponse>> = Vec::new();
     let mut admitted = Vec::new();
     for item in body.items {
-        let heartbeat =
-            matches!(&item.rpc, calimero_log::RpcRequest::Append(r) if r.entries.is_empty());
+        // A heartbeat, or a leader's quiet or wake notice for its group, each judged as a
+        // heartbeat of that group is.
+        let heartbeat = matches!(
+            &item.rpc,
+            calimero_log::RpcRequest::Append(r) if r.entries.is_empty()
+        ) || matches!(
+            &item.rpc,
+            calimero_log::RpcRequest::Quiet(_) | calimero_log::RpcRequest::Wake(_)
+        );
         let refused = if heartbeat {
             admit_raft(&node, &caller, item.group, &item.rpc).err()
         } else {

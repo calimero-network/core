@@ -112,7 +112,7 @@ impl ClusterRecords {
             quotas: s.quotas.clone(),
             org_quotas: s.org_quotas.clone(),
             pools: s.pools.clone(),
-            price_table: s.price_table,
+            price_table: *s.price_table,
             removed_nodes: s.removed_nodes.clone(),
             governance: s.governance.clone(),
             operator_key: s.operator_key.clone(),
@@ -126,19 +126,19 @@ impl ClusterRecords {
     }
 
     fn put(self, s: &mut SystemState) {
-        s.quotas = self.quotas;
-        s.org_quotas = self.org_quotas;
-        s.pools = self.pools;
-        s.price_table = self.price_table;
-        s.removed_nodes = self.removed_nodes;
-        s.governance = self.governance;
-        s.operator_key = self.operator_key;
-        s.operator_releases = self.operator_releases;
-        s.operator_outbound = self.operator_outbound;
-        s.release_deadlines = self.release_deadlines;
-        s.unbound_publishers = self.unbound_publishers;
-        s.deployers = self.deployers;
-        s.cluster_owner = self.cluster_owner;
+        *s.quotas = self.quotas;
+        *s.org_quotas = self.org_quotas;
+        *s.pools = self.pools;
+        *s.price_table = self.price_table;
+        *s.removed_nodes = self.removed_nodes;
+        *s.governance = self.governance;
+        *s.operator_key = self.operator_key;
+        *s.operator_releases = self.operator_releases;
+        *s.operator_outbound = self.operator_outbound;
+        *s.release_deadlines = self.release_deadlines;
+        *s.unbound_publishers = self.unbound_publishers;
+        *s.deployers = self.deployers;
+        *s.cluster_owner = self.cluster_owner;
     }
 }
 
@@ -196,7 +196,7 @@ pub fn root_diff(
         .collect();
     for id in accounts {
         let (held, source) = (tenant.accounts.get(id), root.accounts.get(id));
-        let differs = match (held, source) {
+        let differs = match (&held, &source) {
             (Some(h), Some(r)) => !same(h, r),
             (None, None) => false,
             _ => true,
@@ -204,7 +204,7 @@ pub fn root_diff(
         if differs {
             out.push(RootRecord::Account {
                 id: id.clone(),
-                record: source.cloned().map(Box::new),
+                record: source.map(Box::new),
             });
         }
     }
@@ -341,7 +341,7 @@ pub fn apply_sync(
     through: u64,
     records: Vec<RootRecord>,
 ) -> Result<(), Rejection> {
-    if s.root_through != base {
+    if *s.root_through != base {
         return Err("a stale root sync: computed against another replica".into());
     }
     for record in records {
@@ -360,14 +360,26 @@ pub fn apply_sync(
                     put(&mut s.orgs, id, record.map(|o| *o));
                 }
             }
-            RootRecord::Account { id, record } => put(&mut s.accounts, id, record.map(|a| *a)),
+            RootRecord::Account { id, record } => match record {
+                Some(a) => {
+                    let _new = s.accounts.insert(id, *a);
+                }
+                None => {
+                    let _gone = s.accounts.remove(&id);
+                }
+            },
             RootRecord::ApiKey { hash, record } => put(&mut s.api_keys, hash, record.map(|k| *k)),
             RootRecord::Cluster(c) => c.put(s),
         }
     }
-    s.root_through = s.root_through.max(through);
+    *s.root_through = s.root_through.max(through);
     Ok(())
 }
+
+/// Why root refuses a `MirrorTenant` for an organization it no longer binds:
+/// `Node::mirror_tenant` stops on it rather than retrying.
+pub(crate) const MIRROR_OF_DELETED_ORG: &str =
+    "a tenant mirror of an organization no longer bound: it was deleted";
 
 /// One of a tenant's records root mirrors: its value at the tenant, or `None`
 /// once the tenant dropped it.
@@ -478,11 +490,14 @@ pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<T
     out
 }
 
-/// Apply a `MirrorTenant` on root: refused unless computed against the mirror
-/// of `org` as it stands (`base`), then each record replaces the mirror's.
+/// Apply a `MirrorTenant` on root: refused for an organization root no longer
+/// binds (deleted after the mirror was computed), and unless computed against
+/// the mirror of `org` as it stands (`base`); then each record replaces the
+/// mirror's.
 ///
 /// # Errors
-/// The mirror was computed against another mirror than this one.
+/// The organization is deleted, or the mirror was computed against another
+/// mirror than this one.
 pub fn apply_mirror(
     s: &mut SystemState,
     org: &OrgId,
@@ -490,6 +505,14 @@ pub fn apply_mirror(
     through: u64,
     records: Vec<TenantRecord>,
 ) -> Result<(), Rejection> {
+    // A mirror computed while the organization lived but committed after its
+    // `DeleteOrg` would put its record, apps and invites back on root. Earlier
+    // logs applied such a mirror; none is replayed by this release, which
+    // follows the rc.41 hard cutover in `.github/upgrade-from`
+    // (https://calimero-network.github.io/core/operate/compatibility/#declaring-a-hard-cutover).
+    if !s.tenant_groups.contains_key(org) {
+        return Err(MIRROR_OF_DELETED_ORG.into());
+    }
     if s.mirrored.get(org).copied().unwrap_or_default() != base {
         return Err("a stale tenant mirror: computed against another mirror".into());
     }
@@ -505,21 +528,28 @@ pub fn apply_mirror(
                 // target's now (its own mirror brings its record); what root
                 // holds for it — its file bytes and compute runs — goes to the
                 // target as payer, and its origins, its managers' until now, go.
-                if s.apps.get(&id).is_some_and(|a| a.org == *org) {
-                    let held = s.app_file_bytes.get(&id).copied().unwrap_or(0);
-                    s.set_app_file_bytes(&id, 0);
-                    if let Some(a) = s.apps.get_mut(&id) {
-                        a.org.clone_from(&to);
-                    }
-                    s.set_app_file_bytes(&id, held);
-                    if let Some(slots) = s.compute.get_mut(&id) {
-                        for slot in slots.values_mut() {
-                            slot.payer.clone_from(&to);
-                        }
-                        s.grant_runs();
-                    }
-                    s.forget_app_origins(&id);
+                // A target root has deleted since holds no app: the app goes,
+                // as its `DeleteOrg` would have removed it.
+                if !s.apps.get(&id).is_some_and(|a| a.org == *org) {
+                    continue;
                 }
+                if !s.tenant_groups.contains_key(&to) {
+                    s.remove_app(&id);
+                    continue;
+                }
+                let held = s.app_file_bytes.get(&id).copied().unwrap_or(0);
+                s.set_app_file_bytes(&id, 0);
+                if let Some(a) = s.apps.get_mut(&id) {
+                    a.org.clone_from(&to);
+                }
+                s.set_app_file_bytes(&id, held);
+                if let Some(slots) = s.compute.get_mut(&id) {
+                    for slot in slots.values_mut() {
+                        slot.payer.clone_from(&to);
+                    }
+                    s.grant_runs();
+                }
+                s.forget_app_origins(&id);
             }
             TenantRecord::App {
                 id,
@@ -576,11 +606,11 @@ pub fn account_diff(
         .filter(|id| {
             held.accounts
                 .get(*id)
-                .is_none_or(|h| root.accounts.get(*id).is_some_and(|r| !same(h, r)))
+                .is_none_or(|h| root.accounts.get(*id).is_some_and(|r| !same(&h, &r)))
         })
         .map(|id| RootRecord::Account {
             id: id.clone(),
-            record: root.accounts.get(id).cloned().map(Box::new),
+            record: root.accounts.get(id).map(Box::new),
         })
         .collect()
 }

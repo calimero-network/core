@@ -7,7 +7,9 @@
 //! sums the nodes. A run whose result was thrown away (a leader race's entry
 //! applied as a conflict, a deposed leader's entry, a component's timeout)
 //! adds its CPU and memory but no call: the call is counted once, by the run
-//! whose answer stood.
+//! whose answer stood. An action counts once per attempt, on the leader that ran
+//! it, once the attempt's end entry applied as that attempt's (another leader's
+//! run of the same attempt adds its CPU and memory only).
 //!
 //! - CPU is the run's thread CPU time (`CLOCK_THREAD_CPUTIME_ID` around it, on
 //!   the one thread it runs on; [`THREAD_CPU`]), elsewhere its wall time. An
@@ -28,7 +30,7 @@
 //! Labels are opaque ids only: `app`, its payer `org` ([`payer`]), the
 //! `developer` billed for it ([`developer`]), and `kind`. `org` and
 //! `developer` are functions of `app` (one value each per app at a time), so
-//! they add no series: a node exports at most 13 series per app it hosts (4
+//! they add no series: a node exports at most 14 series per app it hosts (5
 //! call kinds, CPU, memory, 4 compute, outbound, state, blobs), and an app that changes
 //! payer or developer starts over under the new values (`Usage::entry`).
 //! An app's series go once it leaves this node (deleted, or its replica moved).
@@ -40,6 +42,17 @@
 //! term), once that entry is applied there. An attempt left behind with no
 //! signed report (a job node that went silent) has no known usage: it adds to
 //! `calimero_app_compute_unaccounted_attempts_total` instead of to nothing.
+//!
+//! Egress ([`egress`]) adds at most 22 series per app the cluster knows: 20 of
+//! `calimero_app_egress_bytes_total` (`via` api, events, blobs, frontend and
+//! outbound, by 4 status classes) and 2 of `calimero_app_outbound_bytes_total`
+//! (sent, received); at most 4 per deployment and per package (their frontend's).
+//! They go once the cluster forgets the app, deployment or package
+//! ([`Usage::retain_egress`]): a node answers an app's clients whether or not it
+//! hosts a replica. With the 14 above, an app this node hosts costs at most 36
+//! `calimero_app_*` series on it, and an app it only answers clients for at most 22.
+
+pub mod egress;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -68,10 +81,19 @@ pub enum Kind {
     FollowUp,
     /// A compute run on a job node whose last attempt left its signed report.
     Compute,
+    /// One attempt at an `#[app::action]`, run by the app's leader outside the log, whose
+    /// end (done, failed, or timed out and retried) applied.
+    Action,
 }
 
 impl Kind {
-    const ALL: [Self; 4] = [Self::Mutation, Self::View, Self::FollowUp, Self::Compute];
+    const ALL: [Self; 5] = [
+        Self::Mutation,
+        Self::View,
+        Self::FollowUp,
+        Self::Compute,
+        Self::Action,
+    ];
 
     const fn label(self) -> &'static str {
         match self {
@@ -79,6 +101,7 @@ impl Kind {
             Self::View => "view",
             Self::FollowUp => "followup",
             Self::Compute => "compute",
+            Self::Action => "action",
         }
     }
 }
@@ -193,6 +216,8 @@ pub struct Usage {
     /// The declared linear memory per bundle hash ([`declared_memory`]), for a run
     /// with no peak.
     memories: Mutex<HashMap<String, u64>>,
+    /// Every app's egress on this node, by series key ([`egress`]).
+    egress: Mutex<HashMap<String, egress::AppEgress>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -321,7 +346,7 @@ impl Usage {
         family(
             "calimero_app_calls_total",
             "counter",
-            "WASM calls this node ran for an app whose answer stood, by kind (mutation, view, followup, compute).",
+            "WASM calls this node ran for an app whose answer stood, by kind (mutation, view, followup, compute, action).",
             rows.iter()
                 .flat_map(|(app, u)| {
                     Kind::ALL.iter().filter_map(move |k| {
@@ -518,10 +543,12 @@ mod tests {
         u.called(&m, Kind::Mutation);
         u.called(&m, Kind::Mutation);
         u.called(&m, Kind::View);
+        u.called(&m, Kind::Action);
         let text = rendered(&u);
         for line in [
             "calimero_app_calls_total{app=\"app1\",org=\"org1\",developer=\"org1\",kind=\"mutation\"} 2",
             "calimero_app_calls_total{app=\"app1\",org=\"org1\",developer=\"org1\",kind=\"view\"} 1",
+            "calimero_app_calls_total{app=\"app1\",org=\"org1\",developer=\"org1\",kind=\"action\"} 1",
             "calimero_app_wasm_cpu_seconds_total{app=\"app1\",org=\"org1\",developer=\"org1\"} 0.25",
             // No peak (a run the engine never ran): the declared 2 pages × 2 s.
             "calimero_app_wasm_memory_byte_seconds_total{app=\"app1\",org=\"org1\",developer=\"org1\"} 262144",

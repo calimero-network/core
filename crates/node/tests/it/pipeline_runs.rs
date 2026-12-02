@@ -4660,9 +4660,13 @@ async fn a_removed_member_stops_receiving_a_runs_events() {
     );
 }
 
+/// One app's run streams on a node are bounded, and a stream that closes gives its slot back. No
+/// job node is registered, so the run waits for one and is still going while every stream is open
+/// and when it is cancelled: `slow`'s `spin` step ends on its 2 s wall clock once a job node runs
+/// it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn subscribers_are_bounded() {
-    let rig = Rig::start(&[JOB_A]).await;
+    let rig = Rig::start(&[]).await;
     let run = rig.start_run("slow", json!({}), json!({})).await;
     let mut open = Vec::new();
     for _ in 0..calimero_node::api::MAX_RUN_SUBSCRIBERS_PER_APP {
@@ -4678,7 +4682,9 @@ async fn subscribers_are_bounded() {
     drop(open.pop());
     tokio::time::sleep(Duration::from_secs(1)).await;
     let _again = rig.alice.pipeline_run_events(&rig.app, &run).await.unwrap();
-    let _c = rig.alice.cancel_pipeline_run(&rig.app, &run).await.unwrap();
+    // Cleanup only: `spin` ends at its 2 s wall cap with no retry, so on a loaded runner the
+    // run may already have ended (404) by now.
+    let _c = rig.alice.cancel_pipeline_run(&rig.app, &run).await;
 }
 
 /// A run's event stream ends when its app is deleted and gives its subscriber slot back, instead of

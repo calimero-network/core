@@ -417,34 +417,45 @@ jobs:
       # target/tests/trybuild). Most of the slowest tests' time was these builds. Saved from
       # master below, with the commit they were built from (next step).
       - name: Restore the test apps' builds
+        id: test-apps
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             target/tmp
             target/app-components
             target/tests/trybuild
-          key: test-apps-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-sdk/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
-          restore-keys: test-apps-v2-
+          key: test-apps-v3-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-sdk/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
+          restore-keys: test-apps-v3-
 
       # target/tmp and target/tests/trybuild are cargo target dirs, which cargo judges
       # fresh by mtime. setup-rust-ci touched only what changed since the rust-cache's
-      # commit, but this cache can come from an older commit (a restore-keys fallback),
-      # so a crate changed in between kept its old mtime and cargo reused a stale build:
-      # trybuild ran calimero-sdk-macros as it was before its messages changed. Touch
-      # what changed since this cache's own commit (recorded inside it, so the cached
-      # paths and their key stay as they were). With none recorded, trybuild forgets the
-      # workspace crates' builds but keeps their dependencies' (a cold build of those is
-      # over refused_declarations' time limit), and target/tmp starts fresh;
-      # app-components is keyed by source hash, never by mtime.
+      # commit, but this cache has a commit of its own (the marker, recorded inside it so
+      # the cached paths and their key stay as they were): touching what changed since it
+      # makes cargo rebuild exactly what a change reaches, as long as every workspace
+      # crate and guest built in these dirs was built from that commit.
+      #
+      # Only shard 1 on master saves, after a run that need not have rebuilt them (a push
+      # to master runs only the tests the queue did not), and a save never replaces an
+      # entry under the same key. So the marker is trusted on an exact key alone: the
+      # entry was then saved by a run that did not restore that key, and such a run
+      # starts these dirs without any workspace build (below), so what it saved was all
+      # built from the commit it recorded. On any other restore (a restore-keys fallback,
+      # no marker, or one that cannot be fetched) trybuild forgets the workspace crates'
+      # builds but keeps their dependencies' (a cold build of those is over
+      # refused_declarations' time limit), and target/tmp starts fresh: its guests are
+      # crates of their own, outside the workspace's names. app-components is keyed by
+      # source hash, never by mtime.
       - name: Mark what changed since the cached test apps
         shell: bash
+        env:
+          EXACT: ${{ steps.test-apps.outputs.cache-hit }}
         run: |
           set -uo pipefail
           # A local run (scripts/check-like-ci.py) restored no cache: nothing to mark.
           [ -n "${GITHUB_ACTIONS:-}" ] || exit 0
           marker=target/tests/trybuild/.ci-test-apps-commit
           base=$(cat "$marker" 2>/dev/null || true)
-          if [ -n "$base" ] && { git cat-file -e "$base^{commit}" 2>/dev/null \
+          if [ "$EXACT" = true ] && [ -n "$base" ] && { git cat-file -e "$base^{commit}" 2>/dev/null \
                || git fetch -q --no-tags --depth=1 origin "$base"; } \
              && changed=$(git diff --name-only "$base" HEAD); then
             printf '%s\n' "$changed" | grep -v '^$' | while IFS= read -r f; do touch -c -h -- "$f"; done
@@ -457,7 +468,7 @@ jobs:
                   for name in $names; do rm -rf -- "${fp:?}/${name:?}"-????????????????; done
                 done
             rm -rf target/tmp
-            echo "no test-apps commit to compare with${base:+ ($base unreachable)}: the workspace crates rebuild"
+            echo "test apps not from this exact key (exact: ${EXACT:-false}, commit: ${base:-none}): the workspace crates and target/tmp rebuild"
           fi
           mkdir -p "$(dirname "$marker")"
           git rev-parse HEAD > "$marker"
@@ -534,7 +545,7 @@ jobs:
             target/tmp
             target/app-components
             target/tests/trybuild
-          key: test-apps-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-sdk/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
+          key: test-apps-v3-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-sdk/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
 
 
   # Apps on the component SDK are workspaces of their own, so the workspace tests

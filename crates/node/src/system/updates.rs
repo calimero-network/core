@@ -437,7 +437,7 @@ fn undo_one(
     });
     point.undone_at = Some(point.undone_at.unwrap_or(at));
     app.restore_point = Some(point);
-    state.next_group = group;
+    *state.next_group = group;
     Ok(Some(group))
 }
 

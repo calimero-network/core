@@ -31,6 +31,7 @@ mod access_gate;
 mod account_proofs;
 mod action_streams;
 mod activity;
+mod app_egress;
 mod app_origins;
 mod approval_bypasses;
 mod bench;

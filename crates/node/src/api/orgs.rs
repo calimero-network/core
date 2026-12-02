@@ -661,7 +661,7 @@ pub(crate) async fn set_member_role(
     let args = json!({ "account": account, "role": role });
     let consent = org_consent(node, p, &org, "__set_org_role", &args, confirm).await?;
     // The member's account, from the root directory, for the tenant to register.
-    let member = node.sys(|s| s.accounts.get(&account).cloned().map(Box::new));
+    let member = node.sys(|s| s.accounts.get(&account).map(Box::new));
     let _ok = node
         .sys_write(&SystemCmd::SetOrgRole {
             org,
@@ -1515,7 +1515,7 @@ pub(crate) async fn redeem_invite(node: &Node, account: String, token: &str) -> 
     let (org, redeemer) = node.sys(|s| {
         (
             s.invite_org.get(&invite_key).cloned(),
-            s.accounts.get(&account).cloned().map(Box::new),
+            s.accounts.get(&account).map(Box::new),
         )
     });
     let bound = org.clone().map(|o| (invite_key.clone(), o));
