@@ -402,7 +402,9 @@ impl Outcome {
                 .sum(),
             events: u32::try_from(outcome.events.len()).unwrap_or(u32::MAX),
         };
-        outcome.peak_memory = Some(measured.peak_memory);
+        // 0: the engine never instantiated the module (not prepared, or its initial memory
+        // refused), which bills the declared memory as a run it never started.
+        outcome.peak_memory = (measured.peak_memory > 0).then_some(measured.peak_memory);
         outcome
     }
 
