@@ -146,7 +146,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `view-changed` over `MAX_PUSHED_ANSWER_BYTES`)).
 - **Packages and releases**: `packages.rs`, `packages/pipelines.rs`, `runtime.rs`,
   `node/runtime.rs`, `report.rs`, `egress.rs`.
-- **Upgrades**: `node/cluster_version.rs`, `node/auto_updates.rs`, `node/restore_points.rs`,
+- **Upgrades**: `node/cluster_version.rs`, `node/auto_updates.rs` (`AutoUpdates`: the passes'
+  due time, turn and memory), `node/restore_points.rs`,
   `api/upgrades.rs`, `api/update_policies.rs`, `api/undo.rs`.
 - **Keys and attestation**: `kms.rs` (K_r), `cluster_key.rs` (K_c), `signing_key.rs` (receipt
   key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs`.
