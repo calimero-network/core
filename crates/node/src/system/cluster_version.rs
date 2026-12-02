@@ -373,6 +373,13 @@ pub enum Feature {
     /// decode `DrainNode`
     /// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
     PlacedSystemGroups,
+    /// `componentActionEnd { attempt, usage }` and `componentUnloggedRun` in an app's log: an
+    /// action attempt's usage, and the usage of a call or tick that timed out, go into the
+    /// app's usage book (and so the developer's daily fuel cap), and an action's end of an
+    /// attempt that ended already applies as nothing. An earlier release ignores the fields
+    /// and cannot decode the entry, so its replicas would hold another book. An app's entry,
+    /// not a system one: the leader writes them from the logged version.
+    MeteredRuns,
     /// An exchanged refresh token keeps only what reuse detection reads, and a session only its
     /// latest `MAX_ROTATED_PER_SESSION`, indexed so a prune reads only what expired
     /// (`SystemState::note_rotated`): a rule apply reads from the logged version, which an
@@ -466,6 +473,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::PublicFiles,
     Feature::HeldDeletedOrgs,
     Feature::PlacedSystemGroups,
+    Feature::MeteredRuns,
     Feature::IndexedSessions,
     Feature::QuietGroups,
 ];
@@ -555,6 +563,7 @@ impl Feature {
             Self::PublicFiles => "publicFiles",
             Self::HeldDeletedOrgs => "heldDeletedOrgs",
             Self::PlacedSystemGroups => "placedSystemGroups",
+            Self::MeteredRuns => "meteredRuns",
             Self::IndexedSessions => "indexedSessions",
             Self::QuietGroups => "quietGroups",
         }
@@ -563,9 +572,10 @@ impl Feature {
     /// Whether a system entry carries it ([`SystemCmd::features`] names it). `HeldTeamGrants`,
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
-    /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention` and `RunScopedFiles` shape an
-    /// app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a Raft message a
-    /// node sends by the logged version), which the node writes by the logged version: no system entry names them.
+    /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles` and
+    /// `MeteredRuns` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
+    /// Raft message a node sends by the logged version), which the node writes by the logged version:
+    /// no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
         !matches!(
@@ -583,6 +593,7 @@ impl Feature {
                 | Self::FinalOutputsOnly
                 | Self::FileRetention
                 | Self::RunScopedFiles
+                | Self::MeteredRuns
                 | Self::IndexedSessions
                 | Self::QuietGroups
         )
@@ -670,6 +681,7 @@ impl Feature {
             | Self::PipelinesOnly => "1.0.0-rc.40",
             Self::HeldDeletedOrgs
             | Self::PlacedSystemGroups
+            | Self::MeteredRuns
             | Self::IndexedSessions
             | Self::FileGrants
             | Self::PublicFiles
@@ -1909,6 +1921,7 @@ mod tests {
             | Feature::FinalOutputsOnly
             | Feature::FileRetention
             | Feature::RunScopedFiles
+            | Feature::MeteredRuns
             | Feature::IndexedSessions
             | Feature::QuietGroups => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({

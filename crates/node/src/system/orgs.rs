@@ -1179,6 +1179,9 @@ fn delete_org(
     // Drop the org's tenant-group binding; its id is never reused
     // (`next_tenant_group` stays monotonic), so no new group can alias it.
     let _unbound = state.tenant_groups.remove(org);
+    // Root's mirror of it ends with it: a mirror computed before the deletion
+    // is refused for the binding gone (`tenant_sync::apply_mirror`).
+    let _unmirrored = state.mirrored.remove(org);
     state.invites.retain(|_, invite| invite.org != org);
     // Its invites' routing entries go too: a token of a deleted organization
     // finds no tenant to redeem on.

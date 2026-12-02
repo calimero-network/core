@@ -38,9 +38,12 @@ permissions:
   contents: read
 
 # By event too: a push to master would otherwise cancel the nightly run on master.
+# Only a pull request's newer push cancels its older run: a push to master is a
+# different commit, and its post-merge run (about 50 minutes) would otherwise be
+# cancelled by the next merge before it finished or saved the cache.
 concurrency:
   group: fuzz-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changed:
