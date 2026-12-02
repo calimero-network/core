@@ -516,6 +516,8 @@ async fn sign_up_confirmed(
                 })
                 .await?;
             node.await_mirrored_member(&org, &account_id).await?;
+            #[cfg(feature = "testing")]
+            crate::testing::sign_up_redeemed(&node.config.public_url, &account.name).await;
             spent = Some((r.invite_key.clone(), org));
         }
     }
@@ -544,7 +546,7 @@ async fn sign_up_confirmed(
     )
     .await?;
     // Root admitted the account by the use spent for it: the directory entry goes once the
-    // invite has no use left.
+    // invite has no use left and no other sign-up it admitted still waits for its account.
     if let Some((key, org)) = spent {
         node.unbind_if_spent(&key, &org).await;
     }

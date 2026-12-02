@@ -9181,7 +9181,8 @@ pub enum SystemCmd {
         org: OrgId,
     },
     /// Drop `invite_key` from the root routing directory once its invite is used up or
-    /// revoked on `org`'s tenant group (`Node::unbind_if_spent`); a key bound to another
+    /// revoked on `org`'s tenant group and every sign-up it admitted has its account
+    /// (`Node::unbind_if_spent`, which decides when to log it); a key bound to another
     /// organization is left. Carries no authority, as `BindInvite`
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     UnbindInvite {

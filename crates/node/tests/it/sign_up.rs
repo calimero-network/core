@@ -550,3 +550,73 @@ async fn a_single_use_org_invite_admits_one_of_many_sign_ups_at_once() {
         "alice and the one invited"
     );
 }
+
+/// Every person an organization invite admitted gets their account, however the sign-ups
+/// interleave: root's routing directory keeps the invite until the last of them has its
+/// account, even when another redeemer finishes, and spends the last use, while one waits
+/// between its redemption on the tenant and its `CreateAccount` on root. Once both have
+/// their accounts the spent invite leaves the directory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_org_invite_redeemer_still_waiting_gets_its_account_after_the_last_use() {
+    let c = Cluster::start(3).await;
+    let (alice, mut a) = sign_up(&c, 0, "alice", None).await.unwrap();
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let token = alice
+        .orgs()
+        .invite_create(
+            &org,
+            typed(json!({ "role": "member", "uses": 2 })),
+            Some(&mut a),
+        )
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let url = c.nodes[1].as_ref().unwrap().node.config.public_url.clone();
+    let held = "held_unbind_race";
+    calimero_node::testing::hold_sign_up(&url, held, true);
+    let first = {
+        let cl = c.client(1);
+        let token = token.clone();
+        tokio::spawn(async move {
+            let mut pk = SoftAuthenticator::new("localhost", ORIGIN);
+            cl.sign_up_invited(&mut pk, held, Some(&token))
+                .await
+                .map(|_| ())
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !calimero_node::testing::sign_up_waiting(&url, held) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first sign-up never redeemed its use"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // The second takes the last use and finishes while the first still waits.
+    let (_second, _s) = sign_up(&c, 2, "second", Some(&token)).await.unwrap();
+    calimero_node::testing::hold_sign_up(&url, held, false);
+    first
+        .await
+        .unwrap()
+        .expect("the first redeemer's sign-up, its use already spent");
+
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let _fresh = node.sys_fresh().await;
+    assert_eq!(node.sys(|s| s.accounts.len()), 3, "alice and both invited");
+    let key = calimero_node::proof::invite_key(&token);
+    assert!(
+        node.sys(|s| !s.invite_org.contains_key(&key)),
+        "the spent invite left the routing directory"
+    );
+}

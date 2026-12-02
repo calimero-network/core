@@ -4808,22 +4808,40 @@ impl Node {
     }
 
     /// Drop `invite_key` from root's routing directory once its tenant no longer holds the
-    /// invite (used up or revoked): the directory names live invites only. Best effort: a
-    /// stale entry admits no one (`accounts::reserved_org`) and routes a redemption to a
-    /// tenant that refuses it.
+    /// invite (used up or revoked) and every member the tenant admitted to `org` has an
+    /// account on root: the directory names live invites only, and root admits a sign-up's
+    /// account by it (`accounts::reserved_org`). A sign-up whose use was spent but whose
+    /// `CreateAccount` has not committed yet keeps it bound, and its own call here unbinds
+    /// it once its account is made; the tenant's state is read before root's, so the last of
+    /// them to commit its account sees every other's. Best effort: a stale entry admits no
+    /// one and routes a redemption to a tenant that refuses it, so a member left without an
+    /// account by a sign-up that never finishes, which keeps every invite of `org` spent
+    /// meanwhile bound, is harmless.
     pub(crate) async fn unbind_if_spent(&self, invite_key: &str, org: &str) {
         let _fresh = self.org_fresh(org).await;
-        let gone = self
-            .hosted_tenant(org)
-            .is_some_and(|g| g.read_local(|m, _| !m.state.invites.contains_key(invite_key)));
-        if gone {
-            let _unbound = self
-                .sys_write(&SystemCmd::UnbindInvite {
-                    invite_key: invite_key.to_owned(),
-                    org: org.to_owned(),
+        let Some(admitted) = self.hosted_tenant(org).and_then(|g| {
+            g.read_local(|m, _| {
+                (!m.state.invites.contains_key(invite_key)).then(|| {
+                    m.state
+                        .orgs
+                        .get(org)
+                        .map(|o| o.members.keys().cloned().collect::<Vec<_>>())
+                        .unwrap_or_default()
                 })
-                .await;
+            })
+        }) else {
+            return;
+        };
+        let _caught_up = self.sys_fresh().await;
+        if !self.sys(|s| admitted.iter().all(|a| s.accounts.contains_key(a))) {
+            return;
         }
+        let _unbound = self
+            .sys_write(&SystemCmd::UnbindInvite {
+                invite_key: invite_key.to_owned(),
+                org: org.to_owned(),
+            })
+            .await;
     }
 
     /// Bring root's mirror of organization `org`'s records to its tenant group
