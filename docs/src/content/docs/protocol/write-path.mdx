@@ -211,6 +211,32 @@ Calls without a client key get a node key (`node:…`, kept 10 min) first, so a 
 that did commit.
 System-log forwards keep the long timeout: some system commands are not idempotent yet.
 
+### Forwarded system writes are read where they were asked
+
+A node that does not lead the group a system command belongs to (root, the organization's tenant
+group or the session's group) forwards it to the leader's `internal/system`
+(`Node::sys_propose_until`). The leader answers the command's output in the body, as it always did,
+and the group and log index the command committed at in `x-calimero-applied-group` and
+`x-calimero-applied-index` (`node::APPLIED_GROUP_HEADER`, `node::APPLIED_INDEX_HEADER`). The
+forwarding node waits until its own replica of that group applied the index (`Group::wait_applied`)
+before it answers its client, within the write's `SYSTEM_WRITE_TIMEOUT`, so a client that writes
+and then reads on the same node sees its write: a sign-in's session refreshes at once on the node it
+signed in through, with no `read_wait` to hide the lag.
+A replica that does not apply the index by the deadline answers anyway: the write did commit, and a
+node that far behind is the [fresh reads](/protocol/reads/) story. A tenant write the leader also
+mirrored to root then catches up root too (`Node::sys_fresh`), since the mirror is a write of its
+own on another group. That mirror, which a tenant leader proposes while it answers a forwarded
+command, is answered once it commits (`Node::sys_propose_committed`): the node that forwarded the
+command catches up itself, and a tenant leader whose root replica lags would otherwise hold that
+node's request past its deadline
+(`component_cluster::an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_replica`).
+The headers are optional: a leader of an earlier release sends none, and the
+forwarding node answers at once, as before; an earlier forwarding node ignores them. Test:
+`cluster::a_forwarded_sign_in_refreshes_at_once_on_the_node_it_went_through`.
+
+An app call answers its entry's `index` in the body instead, and the forwarding node does not wait
+for it: a client reads its own write by passing it as `minIndex` (above).
+
 ### Clients are sent to the leader
 
 A replica that does not lead an app answers each call it forwards with the leader's address in

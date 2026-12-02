@@ -1992,6 +1992,76 @@ async fn a_reused_refresh_token_revokes_the_session_on_a_lagging_node() {
     }
 }
 
+/// A node that forwards a client's system write to another node's leader answers once it applied
+/// that write itself, so the client's next request to it sees what it was told it wrote: the
+/// session a sign-in opened refreshes at once on the node it signed in through, with no
+/// `read_wait` to hide the lag. The node leads none of the session groups whose applies it holds,
+/// so the sign-in's `CreateRefresh` is forwarded and its apply here waits on the hold, released a
+/// while after the entry reached it.
+/// Spec: <https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_forwarded_sign_in_refreshes_at_once_on_the_node_it_went_through() {
+    let c = Cluster::start_with(3, |cfg| cfg.read_wait = Duration::ZERO).await;
+    let (_owner, mut pk) = signed_up(&c, 0, "owner").await;
+    for attempt in 0..20 {
+        // The node that leads the fewest session groups, and the groups it does not lead.
+        let i = (0..3)
+            .min_by_key(|i| {
+                let n = &c.nodes[*i].as_ref().unwrap().node;
+                n.session_leads().iter().filter(|(_, l)| *l).count()
+            })
+            .unwrap();
+        let node = &c.nodes[i].as_ref().unwrap().node;
+        let dir = node.config.data_dir.clone();
+        let held: Vec<_> = node
+            .session_leads()
+            .into_iter()
+            .filter_map(|(g, leads)| (!leads).then_some(g))
+            .collect();
+        for g in &held {
+            calimero_log::testing::hold_apply(&dir, *g);
+        }
+        let mut releaser = {
+            let (dir, held) = (dir.clone(), held.clone());
+            tokio::spawn(async move {
+                let waiting = || {
+                    held.iter()
+                        .any(|g| calimero_log::testing::apply_waiting(&dir, *g))
+                };
+                while !waiting() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                for g in &held {
+                    calimero_log::testing::release_apply(&dir, *g);
+                }
+            })
+        };
+        let client = c.client(i);
+        let signed_in = client.sign_in(&mut pk).await;
+        let refreshed = client.refresh().await;
+        let me = client.auth().me().await;
+        // Whether the sign-in's entry reached a held group here (else it landed on a group
+        // this node leads, and the attempt shows nothing).
+        let hit = tokio::time::timeout(Duration::from_secs(5), &mut releaser)
+            .await
+            .is_ok();
+        releaser.abort();
+        for g in &held {
+            calimero_log::testing::release_apply(&dir, *g);
+        }
+        let _signed_in = signed_in.unwrap();
+        if !hit {
+            continue;
+        }
+        let _refreshed =
+            refreshed.unwrap_or_else(|e| panic!("attempt {attempt}, node {i}: refresh: {e}"));
+        let _me = me.unwrap_or_else(|e| panic!("attempt {attempt}, node {i}: /me: {e}"));
+        return;
+    }
+    panic!("no sign-in landed on a session group its node does not lead");
+}
+
 /// Removing a passkey ends the sessions opened with it, a refresh token used twice ends its
 /// session, a confirm method never answers through `/views`, and a read-only or app-scoped API
 /// key acts only within its scope.
