@@ -687,7 +687,7 @@ not_covered("Apps", "Only an owner or admin of an app's organization approves it
             "it changes who may, not a stored shape: an entry without `owner_approves` reads and replays as it applied "
             "below cluster version 1.0.0-rc.33 (`Feature::OwnerApprovedUpgrades`), and the owner's upgrade after the "
             "roll is already the `kv-package` case's (`extend`: the organization's owner upgrades on the new release). "
-            "`system::tests::only_an_organizations_owner_and_admins_approve_its_upgrades` covers the replay, and "
+            "`system::tests::apps::only_an_organizations_owner_and_admins_approve_its_upgrades` covers the replay, and "
             "`a_member_needs_the_capability_to_create_apps_or_invite`, `the_leader_checks_upgrade_authority_again` and "
             "`an_upgrade_key_is_an_owners_or_admins_of_the_apps_organization` the refusals on one build")
 
@@ -704,7 +704,7 @@ not_covered("Apps", "An undo refused to a release no longer installed (`UndoUpgr
             "it adds a refusal, not a stored shape: an entry without the flag replays as it applied below cluster "
             "version 1.0.0-rc.36 (`Feature::UndoToInstalledRelease`), and the undo itself is `restore-points-undo`'s. "
             "The refusal needs a release uninstalled while another release's WASM keeps the bundle, which the case's "
-            "single-WASM releases do not make. `system::tests::an_undo_never_returns_to_a_release_that_is_no_longer_installed` "
+            "single-WASM releases do not make. `system::tests::updates::an_undo_never_returns_to_a_release_that_is_no_longer_installed` "
             "and `tests/auto_updates.rs::an_undo_is_refused_to_a_release_that_was_uninstalled` cover it on one build")
 
 not_covered("Apps", "An instance's outbound audit (`GET /apps/{app}/outbound-log`, `meroctl instance outbound-log`)",
@@ -760,7 +760,7 @@ not_covered("Apps", "A full outbox keeping its queue (`MAX_OUTBOX`, `Feature::Xc
 not_covered("Apps", "A pinned instance (`lineage: pinned`, `AppRecord::lineage`) held to its package, publisher and "
             "forward order",
             "no release before 1.0.0-rc.39 installs a pinning release (`Feature::PinnedLineage`), so the old build "
-            "seeds none; `tests/it/lineage.rs` covers the refusals end to end and `system/tests.rs` the rule at apply")
+            "seeds none; `tests/it/lineage.rs` covers the refusals end to end and `system/tests/apps.rs` the rule at apply")
 
 not_covered("Apps", "An action's declared wall clock (`#[app::action(wall_secs = N)]`, the ABI's `action.wallSecs`), "
             "its outbound requests' timeout and the runner's caps on running actions (`MAX_RUNNING_PER_OWNER`, `MAX_RUNNING_LONG`, `MAX_ACTION_SECS_PER_OWNER_HOUR`)",

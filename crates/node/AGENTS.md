@@ -132,7 +132,9 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `testing.rs` (test hooks, feature `testing`).
 - **System group**: `system.rs` (state, shared rules, dispatch), `system/<area>.rs` (one per
   `Area`: `fleet`, `packages`, `apps`, `compute`, `accounts`, `recovery`, `approvals`,
-  `deployments`, `sign_up`, `orgs`, `updates`), `system/cluster_version.rs`,
+  `deployments`, `sign_up`, `orgs`, `updates`; each area's unit tests in
+  `system/tests/<area>.rs`, beside `refusals.rs` and `shared.rs`, their helpers in
+  `system/tests.rs`), `system/cluster_version.rs`,
   `system/routing.rs` (derived indexes for Raft admission), `proof.rs`, `membership.rs`,
   `placement.rs`. `system/shard.rs` is the sharding routing layer — `ShardId`, `Scope`,
   `SystemCmd::scope()`, `shard_for`, `flipped` and the tenant and session group id ranges:

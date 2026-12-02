@@ -1,0 +1,339 @@
+//! Nodes, drains, genesis and a cluster founded again: the [`super::super::fleet`] area.
+
+use super::*;
+
+#[test]
+fn job_nodes_are_listed_apart_from_replicas() {
+    let mut m = SystemMachine::default();
+    register(&mut m, 1, "replica");
+    register(&mut m, 2, "job");
+    let ids = |it: Vec<&crate::types::NodeRecord>| it.iter().map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(ids(m.state.replica_nodes().collect()), vec![1]);
+    assert_eq!(ids(m.state.job_nodes().collect()), vec![2]);
+    assert!(m.state.replica_node(&2).is_none());
+    assert!(m.state.replica_node(&1).is_some());
+    m.run_authorized(SystemCmd::RemoveNode {
+        id: 2,
+        proof: serde_json::Value::Null,
+    })
+    .unwrap();
+    assert!(m.state.job_nodes().next().is_none());
+}
+
+#[test]
+fn re_registering_a_node_never_changes_its_role() {
+    let mut m = SystemMachine::default();
+    register(&mut m, 1, "replica");
+    register(&mut m, 2, "job");
+    let node = |id: u64, addr: &str, role: &str| {
+        serde_json::from_value(json!({ "id": id, "addr": addr, "role": role })).unwrap()
+    };
+    assert!(m
+        .run_authorized(SystemCmd::RegisterNode {
+            node: node(1, "u", "job"),
+            proof: serde_json::Value::Null,
+        })
+        .is_err());
+    assert!(m
+        .run_authorized(SystemCmd::RegisterNode {
+            node: node(2, "u", "replica"),
+            proof: serde_json::Value::Null,
+        })
+        .is_err());
+    assert_eq!(m.state.replica_nodes().count(), 1);
+    assert_eq!(m.state.job_nodes().count(), 1);
+    // The address of a node may change; so may anything after a removal.
+    m.run_authorized(SystemCmd::RegisterNode {
+        node: node(2, "v", "job"),
+        proof: serde_json::Value::Null,
+    })
+    .unwrap();
+    assert_eq!(m.state.nodes[&2].addr, "v");
+    m.run_authorized(SystemCmd::RemoveNode {
+        id: 2,
+        proof: serde_json::Value::Null,
+    })
+    .unwrap();
+    m.run_authorized(SystemCmd::RegisterNode {
+        node: node(2, "v", "replica"),
+        proof: serde_json::Value::Null,
+    })
+    .unwrap();
+    assert_eq!(m.state.replica_nodes().count(), 2);
+}
+
+#[test]
+fn addresses_are_compared_by_their_normal_form() {
+    use super::normalize_addr as n;
+    let one = n("http://127.0.0.1:2528/");
+    for other in [
+        "http://127.0.0.1:2528",
+        "HTTP://127.0.0.1:2528/",
+        "http://127.0.0.1:2528//",
+    ] {
+        assert_eq!(n(other), one, "{other}");
+    }
+    assert_eq!(n("http://Example.com:80/"), n("http://example.com"));
+    assert_ne!(n("http://127.0.0.1:2529"), one);
+    assert_ne!(n("https://127.0.0.1:2528"), one);
+    assert_eq!(n("https://Example.com:443/"), n("https://example.com"));
+    assert_eq!(n("http://[::1]:80/"), n("HTTP://[0:0:0:0:0:0:0:1]"));
+    assert_ne!(n("http://[::1]:2528"), n("http://[::2]:2528"));
+    // No origin to compare: the lowercased text, so distinct stay distinct.
+    assert_ne!(n("a.example:80"), n("b.example:80"));
+    assert_eq!(n("A.example:80/"), n("a.example:80"));
+}
+
+#[test]
+fn a_node_cannot_take_an_address_another_node_holds() {
+    let mut m = SystemMachine::default();
+    register(&mut m, 1, "replica");
+    let node = |id: u64, addr: &str| {
+        serde_json::from_value(json!({ "id": id, "addr": addr, "role": "job" })).unwrap()
+    };
+    assert!(m
+        .run_authorized(SystemCmd::RegisterNode {
+            node: node(2, "HTTP://n1/"),
+            proof: serde_json::Value::Null,
+        })
+        .is_err());
+    m.run_authorized(SystemCmd::RegisterNode {
+        node: node(2, "http://n2"),
+        proof: serde_json::Value::Null,
+    })
+    .unwrap();
+    // The holder may re-register its own address in another spelling.
+    let own = serde_json::from_value(json!({ "id": 1, "addr": "http://N1/" })).unwrap();
+    m.run_authorized(SystemCmd::RegisterNode {
+        node: own,
+        proof: serde_json::Value::Null,
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_nodes_epoch_moves_with_every_registration_and_removal() {
+    let mut m = SystemMachine::default();
+    let epoch = |m: &SystemMachine| m.state.node_epoch.get(&2).copied().unwrap_or(0);
+    register(&mut m, 2, "job");
+    let first = epoch(&m);
+    register(&mut m, 2, "job");
+    assert!(epoch(&m) > first);
+    let second = epoch(&m);
+    m.run_authorized(SystemCmd::RemoveNode {
+        id: 2,
+        proof: serde_json::Value::Null,
+    })
+    .unwrap();
+    assert!(epoch(&m) > second);
+}
+
+#[test]
+fn a_node_record_without_a_role_is_a_replica_and_an_unknown_role_is_refused() {
+    let n: crate::types::NodeRecord =
+        serde_json::from_value(json!({ "id": 1, "addr": "u" })).unwrap();
+    assert_eq!(n.role, crate::types::NodeRole::Replica);
+    assert!(serde_json::from_value::<crate::types::NodeRecord>(
+        json!({ "id": 1, "addr": "u", "role": "gpu" })
+    )
+    .is_err());
+}
+
+/// The rules are written once, before anyone has an account, and an
+/// operator who restarts the cluster with other ones changes nothing.
+#[test]
+fn governance_is_fixed_at_genesis() {
+    let mut m = SystemMachine::default();
+    assert!(
+        m.run_authorized(account("alice")).is_err(),
+        "an account before genesis"
+    );
+    let _ok = m.run_authorized(genesis(all(Authority::Operator))).unwrap();
+    let _ok = m.run_authorized(account("alice")).unwrap();
+    assert!(m.run_authorized(genesis(all(Authority::Owner))).is_err());
+    assert_eq!(m.state.governance(), all(Authority::Operator));
+
+    // Even before any account, a second genesis is refused.
+    let mut m = SystemMachine::default();
+    let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
+    assert!(m.run_authorized(genesis(all(Authority::Operator))).is_err());
+    assert_eq!(m.state.governance(), all(Authority::Owner));
+
+    // State from before governance reads as owner-decided throughout.
+    assert_eq!(SystemState::default().governance(), all(Authority::Owner));
+}
+
+/// Nodes and quotas apply only with the operator's signature over
+/// exactly that change, once.
+#[test]
+fn the_fleet_and_quotas_need_the_operators_signature() {
+    let (mut m, ..) = proven_cluster();
+    assert_eq!(m.state.nodes.len(), 4, "genesis registers the peers");
+    let node = crate::types::NodeRecord {
+        id: 9,
+        addr: "http://n9/".into(),
+        zone: "z".into(),
+        role: crate::types::NodeRole::Replica,
+        pool: String::new(),
+    };
+    needs_signature(
+        &mut m,
+        ("cluster", "__register_node"),
+        &json!({ "id": 9, "addr": "http://n9/", "zone": "z" }),
+        &json!({ "id": 9, "addr": "http://evil/", "zone": "z" }),
+        |proof| SystemCmd::RegisterNode {
+            node: node.clone(),
+            proof,
+        },
+    );
+    assert!(m.state.nodes.contains_key(&9));
+    // A job node's role is part of what the operator signs.
+    let job = crate::types::NodeRecord {
+        id: 10,
+        addr: "http://n10/".into(),
+        zone: "z".into(),
+        role: crate::types::NodeRole::Job,
+        pool: String::new(),
+    };
+    needs_signature(
+        &mut m,
+        ("cluster", "__register_node"),
+        &json!({ "id": 10, "addr": "http://n10/", "zone": "z", "role": "job" }),
+        &json!({ "id": 10, "addr": "http://n10/", "zone": "z" }),
+        |proof| SystemCmd::RegisterNode {
+            node: job.clone(),
+            proof,
+        },
+    );
+    assert_eq!(m.state.nodes[&10].role, crate::types::NodeRole::Job);
+    needs_signature(
+        &mut m,
+        ("cluster", "__remove_node"),
+        &json!({ "id": 9 }),
+        &json!({ "id": 4 }),
+        |proof| SystemCmd::RemoveNode { id: 9, proof },
+    );
+    assert!(!m.state.nodes.contains_key(&9));
+    let mut quotas = m.state.quotas.clone();
+    quotas.max_accounts = 7;
+    let mut other = quotas.clone();
+    other.max_accounts = 7000;
+    needs_signature(
+        &mut m,
+        ("cluster", "__set_quotas"),
+        &json!({ "quotas": quotas }),
+        &json!({ "quotas": other }),
+        |proof| SystemCmd::SetQuotas {
+            quotas: quotas.clone(),
+            proof,
+        },
+    );
+    assert_eq!(m.state.quotas.max_accounts, 7);
+}
+
+/// A removal is signed once: `DrainNode` applies with the removal's own signature and leaves
+/// it unspent, the `RemoveNode` that ends the removal spends it, and the drain replayed after it
+/// is refused. A drain without a signature, or with one for another node, is refused.
+#[test]
+fn a_drain_takes_the_removals_signature_without_spending_it() {
+    let (mut m, ..) = proven_cluster();
+    let drain = |proof: &serde_json::Value| SystemCmd::DrainNode {
+        id: 4,
+        proof: proof.clone(),
+    };
+    assert!(m.run(drain(&serde_json::Value::Null)).is_err());
+    let other = signed("cluster", "__remove_node", &json!({ "id": 3 }));
+    assert!(m.run(drain(&other)).is_err());
+    assert!(m.state.draining_nodes.is_empty());
+
+    let proof = signed("cluster", "__remove_node", &json!({ "id": 4 }));
+    m.run(drain(&proof)).unwrap();
+    assert!(m.state.draining_nodes.contains(&4));
+    // Unspent: the drain can be written again, and the removal still takes the signature.
+    m.run(drain(&proof)).unwrap();
+    m.run(SystemCmd::RemoveNode {
+        id: 4,
+        proof: proof.clone(),
+    })
+    .unwrap();
+    assert!(
+        m.state.draining_nodes.is_empty(),
+        "a removed node drains no more"
+    );
+    assert!(
+        m.run(drain(&proof)).is_err(),
+        "the removal spent the signature"
+    );
+}
+
+/// Registering a draining node again ends its drain; a node that is not registered cannot be
+/// drained.
+#[test]
+fn registering_a_draining_node_again_ends_the_drain() {
+    let mut m = SystemMachine::default();
+    register(&mut m, 1, "replica");
+    assert!(m
+        .run_authorized(SystemCmd::DrainNode {
+            id: 2,
+            proof: serde_json::Value::Null,
+        })
+        .is_err());
+    m.run_authorized(SystemCmd::DrainNode {
+        id: 1,
+        proof: serde_json::Value::Null,
+    })
+    .unwrap();
+    assert!(m.state.draining_nodes.contains(&1));
+    register(&mut m, 1, "replica");
+    assert!(m.state.draining_nodes.is_empty());
+}
+
+/// A node an app keeps a replica on is not drained, as it would not be removed.
+#[test]
+fn a_node_an_app_keeps_a_replica_on_is_not_drained() {
+    let (mut m, ..) = proven_cluster();
+    let proof = signed("cluster", "__remove_node", &json!({ "id": 1 }));
+    let refused = m.run(SystemCmd::DrainNode { id: 1, proof }).unwrap_err();
+    assert!(refused.message().contains("replica"), "{refused:?}");
+    assert!(m.state.draining_nodes.is_empty());
+}
+
+/// A cluster founded again keeps who is who and what is installed, takes
+/// the founders as its replica nodes, removes the others (job nodes
+/// stay), and leaves every app waiting for its own backup on replicas it
+/// still has.
+#[test]
+fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
+    let (mut m, ..) = proven_cluster();
+    register(&mut m, 9, "job");
+    let before = m.state.clone();
+    let node = |id: u64| crate::types::NodeRecord {
+        id,
+        addr: format!("http://new{id}/"),
+        zone: String::new(),
+        role: crate::types::NodeRole::Replica,
+        pool: String::new(),
+    };
+    let mut s = before.clone();
+    super::refound(&mut s, &[node(1), node(5)], 3);
+    let ids: Vec<u64> = s.nodes.keys().copied().collect();
+    assert_eq!(ids, [1, 5, 9]);
+    assert_eq!(s.nodes[&1].addr, "http://new1/");
+    assert!(s.removed_nodes.contains(&2) && s.removed_nodes.contains(&4));
+    assert!(s.node_epoch[&1] > before.node_epoch.get(&1).copied().unwrap_or(0));
+    let app = &s.apps["app"];
+    assert_eq!(
+        app.replicas,
+        [1, 5],
+        "kept node 1, filled from the founders"
+    );
+    assert_eq!(
+        app.restore,
+        Some(crate::types::PendingRestore::AWAITING_BACKUP)
+    );
+    assert!(app.restore.as_ref().unwrap().awaits_backup());
+    assert_eq!(s.accounts.len(), before.accounts.len());
+    assert_eq!(s.operator_key, before.operator_key);
+    assert_eq!(s.orgs.len(), before.orgs.len());
+    assert_eq!(s.next_group, before.next_group);
+}
