@@ -33,6 +33,10 @@ const MAX_UPLOADS_PER_APP: usize = 4;
 const MAX_KEY_UPLOADS: usize = 1_000;
 /// Plaintext bytes one pipeline key may upload, held and in flight together.
 const MAX_KEY_UPLOAD_BYTES: u64 = 1 << 30;
+/// Request bodies one caller may have in flight on an app's leader.
+const MAX_CALLER_BODIES: usize = 2;
+/// Plaintext bytes of the bodies one caller may have in flight on an app's leader.
+const MAX_CALLER_BODY_BYTES: u64 = 2 * PART_BYTES as u64;
 /// Sessions one node holds at once.
 const MAX_UPLOADS_PER_NODE: usize = 32;
 /// Plaintext bytes the open sessions of one leader may declare together.
@@ -72,17 +76,39 @@ const _: () = assert!(PUSH_RETRY_MAX.as_millis() < COMPLETE_WAIT.as_millis());
 // Session segments are not pinned: the sweep's grace must outlive any session.
 const _: () = assert!(UPLOAD_TTL.as_secs() < crate::node::segments::SEGMENT_GRACE.as_secs());
 
-/// `429 KEY_UPLOAD_LIMIT` when a pipeline key that has `files` files and `bytes` bytes may not add
-/// one of `size` bytes.
-fn key_room(files: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
-    if files >= MAX_KEY_UPLOADS || bytes.saturating_add(size) > MAX_KEY_UPLOAD_BYTES {
-        return Err(ApiError::new(
-            429,
-            "KEY_UPLOAD_LIMIT",
-            "this pipeline key has uploaded as much as it may",
-        ));
+/// `429 code` when a caller that has `files` files and `bytes` bytes may not add one of `size`
+/// bytes under `(max_files, max_bytes)`.
+fn room(
+    (files, bytes, size): (usize, u64, u64),
+    (max_files, max_bytes): (usize, u64),
+    (code, why): (&str, &str),
+) -> Result<(), ApiError> {
+    if files >= max_files || bytes.saturating_add(size) > max_bytes {
+        return Err(ApiError::new(429, code, why));
     }
     Ok(())
+}
+
+fn key_room(files: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
+    room(
+        (files, bytes, size),
+        (MAX_KEY_UPLOADS, MAX_KEY_UPLOAD_BYTES),
+        (
+            "KEY_UPLOAD_LIMIT",
+            "this pipeline key has uploaded as much as it may",
+        ),
+    )
+}
+
+fn body_room(bodies: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
+    room(
+        (bodies, bytes, size),
+        (MAX_CALLER_BODIES, MAX_CALLER_BODY_BYTES),
+        (
+            "TOO_MANY_BODIES",
+            "this caller has as many request bodies in flight as it may",
+        ),
+    )
 }
 
 /// `503 BYTES_UNAVAILABLE`: [`files_unavailable`] for a call's byte body, with `Retry-After`.
@@ -112,6 +138,11 @@ pub(crate) enum UploadOp {
     },
     Complete {
         upload: String,
+    },
+    /// A call's whole body in one part: stored on a majority and answered as its mark, which
+    /// nothing logs or charges.
+    Body {
+        bytes: Bytes,
     },
     Abort {
         upload: String,
@@ -147,6 +178,11 @@ impl UploadOp {
             ),
             Self::Status { upload } => (Method::GET, path(&[upload]), None),
             Self::Complete { upload } => (Method::POST, path(&[upload, "complete"]), None),
+            Self::Body { bytes } => (
+                Method::PUT,
+                path_of(&["internal", "upload-body", app_id, account]),
+                Some(bytes.clone()),
+            ),
             Self::Abort { upload } => (Method::DELETE, path(&[upload]), None),
         }
     }
@@ -182,6 +218,8 @@ struct Session {
     last_ms: AtomicU64,
     /// Whether each sealed segment is on a majority; the background pushes set it.
     pushed: Mutex<Vec<bool>>,
+    /// A call's body: bounded per caller and never committed by a `complete`.
+    body: bool,
     /// Woken when a push lands or the session ends.
     progress: tokio::sync::Notify,
     /// Ended: it answers as unknown and its pushes stop.
@@ -404,16 +442,20 @@ impl Node {
         Err(ApiError::unavailable("the app's leader kept changing"))
     }
 
-    /// The byte body of a call, stored as a file the app holds: its id. A body no majority took
-    /// is `503 BYTES_UNAVAILABLE`, and nothing of it is logged.
-    pub(crate) async fn upload_body(
+    /// The byte body of a call, its segments on a majority of the app's voters: its mark. Nothing
+    /// is logged or charged until the call's entry carries it; a body no majority took is
+    /// `503 BYTES_UNAVAILABLE`.
+    pub(crate) async fn store_body(
         &self,
         app: &AppRecord,
         bytes: Bytes,
         account: &str,
-    ) -> Result<String, ApiError> {
-        let up = self
-            .upload_file(app, bytes, account, None)
+    ) -> Result<FileMark, ApiError> {
+        if bytes.len() > PART_BYTES {
+            return Err(crate::node::part_too_large());
+        }
+        let stored = self
+            .upload_op(app, account, UploadOp::Body { bytes })
             .await
             .map_err(|e| {
                 if e.code == FILES_UNAVAILABLE {
@@ -422,7 +464,7 @@ impl Node {
                     e
                 }
             })?;
-        Ok(up.mark.id)
+        serde_json::from_value(stored).map_err(|e| ApiError::internal(&e.to_string()))
     }
 
     /// Sends the only part and completes, retrying a `complete` that answered `503` until `deadline`.
@@ -535,8 +577,16 @@ impl Node {
                     } else {
                         (0, 0)
                     };
-                    self.begin_upload(app, account, (*size, content_type.clone()), now, held)
+                    self.begin_upload(
+                        app,
+                        account,
+                        (*size, content_type.clone()),
+                        now,
+                        held,
+                        false,
+                    )
                 }
+                UploadOp::Body { bytes } => self.seal_body(app, account, bytes, now).await,
                 UploadOp::Complete { upload } => {
                     self.complete_upload(g, app, account, upload, now).await
                 }
@@ -596,6 +646,7 @@ impl Node {
         (size, content_type): (u64, Option<String>),
         now: u64,
         held: (usize, u64),
+        body: bool,
     ) -> Result<Value, ApiError> {
         if size > MAX_FILE_BYTES {
             return Err(crate::node::file_too_large());
@@ -623,6 +674,13 @@ impl Node {
             let (files, bytes) = mine.fold(held, |(n, b), s| (n + 1, b.saturating_add(s.size)));
             key_room(files, bytes, size)?;
         }
+        if body {
+            let mine = open
+                .values()
+                .filter(|s| s.body && s.app_id == app.app_id && s.account == account);
+            let (bodies, bytes) = mine.fold((0, 0), |(n, b), s| (n + 1, b + s.size));
+            body_room(bodies, bytes, size)?;
+        }
         let declared: u64 = (open.values())
             .filter(|s| s.payer == payer)
             .map(|s| s.size)
@@ -644,6 +702,7 @@ impl Node {
             began_ms: now,
             last_ms: AtomicU64::new(now),
             pushed: Mutex::default(),
+            body,
             progress: tokio::sync::Notify::new(),
             ended: AtomicBool::new(false),
             state: tokio::sync::Mutex::new(State {
@@ -819,6 +878,38 @@ impl Node {
         self.disk()
             .put_segment(&hex::encode(segment.hash), &segment.bytes)?;
         Ok(segment.hash)
+    }
+
+    /// Stores `bytes` as a session of one part and ends it with the segment kept: the mark.
+    async fn seal_body(
+        &self,
+        app: &AppRecord,
+        account: &str,
+        bytes: &Bytes,
+        now: u64,
+    ) -> Result<Value, ApiError> {
+        let begun =
+            (self.begin_upload(app, account, (bytes.len() as u64, None), now, (0, 0), true))?;
+        let upload = begun["uploadId"].as_str().unwrap_or_default();
+        let session = self.session(upload, &app.app_id, account, now)?;
+        let sealed = async {
+            let _taken = self.take_part(&session, 0, bytes).await?;
+            let all = |pushed: &[bool]| pushed.iter().all(|p| *p);
+            session.wait_until(self.complete_wait(), all).await?;
+            mark_of(&*session.state.lock().await)
+        }
+        .await;
+        match sealed {
+            Ok(mark) => {
+                self.forget_session(&session);
+                session.ended.store(true, Ordering::SeqCst);
+                Ok(json!(mark))
+            }
+            Err(e) => {
+                self.end(&session);
+                Err(e)
+            }
+        }
     }
 
     async fn complete_upload(

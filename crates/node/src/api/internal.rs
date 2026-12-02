@@ -667,6 +667,17 @@ async fn internal_upload_complete(
     internal_upload(&node, &headers, key, (app_id, account), op).await
 }
 
+async fn internal_upload_body(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Path((app_id, account)): Path<(String, String)>,
+    bytes: Body,
+) -> ApiResult {
+    let op = crate::node::UploadOp::Body { bytes };
+    internal_upload(&node, &headers, key, (app_id, account), op).await
+}
+
 async fn internal_upload_abort(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -1290,6 +1301,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route(
             "/internal/upload/{app}/{account}/{upload}/complete",
             post(internal_upload_complete),
+        )
+        .route(
+            "/internal/upload-body/{app}/{account}",
+            put(internal_upload_body),
         )
         .route("/internal/blob", post(internal_blob_put))
         .route("/internal/challenge/take", post(internal_challenge_take))

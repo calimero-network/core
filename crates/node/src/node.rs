@@ -428,11 +428,11 @@ pub struct CallRequest {
     /// the leader judges the instance's site grant on it again. Set only by the API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<crate::origins::SiteSession>,
-    /// The id of the file the call's byte body made, already marked in the app's log: the run
-    /// reads it as `bytes.body`. Set only by the API, after it stored the body; peers pass it
-    /// along on `internal/call`.
+    /// The call's byte body, whose segments are on a majority of the app's voters but unlogged:
+    /// the run reads it as `bytes.body` and the call's entry records it. Set only by the API,
+    /// after it stored the body; peers pass it along on `internal/call`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub body: Option<String>,
+    pub body: Option<crate::component::CallBody>,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -6066,6 +6066,23 @@ impl Node {
                 }),
             )
             .await
+    }
+
+    /// The answer recorded for `key` of `caller` on `app_id`, read at the app's read index, so a
+    /// call committed before this request is seen; none when this node does not host the app or
+    /// cannot catch up, which the app's leader then judges.
+    pub(crate) async fn recorded_call(
+        &self,
+        app_id: &str,
+        caller: &Caller,
+        key: &str,
+    ) -> Option<crate::component::Applied> {
+        let g = self.hosted(app_id)?;
+        let index = self.app_read_round(&g, app_id).await?;
+        g.wait_applied(index, self.config.read_wait)
+            .await
+            .then_some(())?;
+        g.read_local(|m, _| m.component_replay(caller, key))
     }
 
     /// This node's applied index of `app_id`'s group, once it confirmed it

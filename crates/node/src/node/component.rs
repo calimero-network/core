@@ -65,8 +65,8 @@ use crate::component::xcall::{
     backoff_ms, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
 use crate::component::{
-    utc_day, Applied, CallEntry, ComponentCmd, DayUsage, Outcome, RunUsage, SysDirectory,
-    TickEntry, UsageBook, SWEEP_EVERY_MS,
+    parse_hex32, utc_day, Applied, CallEntry, ComponentCmd, DayUsage, FileMark, Outcome, RunUsage,
+    SysDirectory, TickEntry, UsageBook, SWEEP_EVERY_MS,
 };
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
@@ -324,6 +324,30 @@ fn abi_check(
     }
 }
 
+/// Why the leader refuses a forwarded byte body: its method takes none in the release it runs,
+/// or the mark is not a file's.
+fn body_refusal(
+    prepared: &Prepared,
+    method: &str,
+    body: &crate::component::CallBody,
+) -> Option<ApiError> {
+    let takes = prepared
+        .abi
+        .methods
+        .get(method)
+        .is_some_and(|m| m.accepts_body);
+    if !takes {
+        return Some(ApiError::bad_request(
+            "NO_BODY_EXPECTED",
+            "this method takes no request body",
+        ));
+    }
+    body.mark
+        .segment_hashes()
+        .is_none()
+        .then(|| ApiError::bad_request("BAD_BODY", "the body's mark is not a file's"))
+}
+
 /// The code of a final entry that is over the log's cap even without its result method's outcome.
 pub const FINAL_TOO_LARGE: &str = "FINAL_TOO_LARGE";
 
@@ -347,7 +371,10 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
     }
     const DENIED: &str = "entry too large";
     match cmd {
-        ComponentCmd::Call(entry) => entry.outcome = entry.outcome.denied(DENIED),
+        ComponentCmd::Call(entry) => {
+            entry.outcome = entry.outcome.denied(DENIED);
+            entry.body = None;
+        }
         ComponentCmd::Tick(entry) => entry.outcome = entry.outcome.denied(DENIED),
         ComponentCmd::Init { outcome, .. } => **outcome = outcome.denied(DENIED),
         ComponentCmd::ComputeFinal(entry) => entry.result = entry.result.denied(DENIED),
@@ -393,6 +420,14 @@ fn stored_outcome(cmd: &ComponentCmd) -> Option<&Outcome> {
     }
 }
 
+/// The byte body `cmd` records: stored before the entry, so it is charged with it.
+fn entry_body(cmd: &ComponentCmd) -> Option<&FileMark> {
+    match cmd {
+        ComponentCmd::Call(entry) => entry.body.as_ref().map(|b| &b.mark),
+        _ => None,
+    }
+}
+
 /// The ids `cmd` marks as stored blobs: its new files and the plain blobs it publishes.
 fn marked_ids(cmd: &ComponentCmd) -> Vec<&str> {
     stored_outcome(cmd).map_or_else(Vec::new, |o| {
@@ -432,7 +467,14 @@ fn new_file_bytes(cmd: &ComponentCmd, blobs: &[Blob]) -> Option<u64> {
         .iter()
         .filter(|p| blobs.iter().any(|b| !b.segment && b.id == p.id) && charged.insert(&p.id))
         .map(|p| p.size);
-    (outcome.files.iter().map(|f| f.size).chain(published)).try_fold(0u64, u64::checked_add)
+    let body = entry_body(cmd).map(|m| m.size);
+    (outcome
+        .files
+        .iter()
+        .map(|f| f.size)
+        .chain(published)
+        .chain(body))
+    .try_fold(0u64, u64::checked_add)
 }
 
 /// The blobs of `blobs` that `cmd` marks: a replaced entry marks fewer than the run made.
@@ -1259,10 +1301,13 @@ impl Node {
             .filter(|b| b.segment)
             .map(|b| b.id.clone())
             .collect();
+        // A body's segments stay out of the sweep, but are not undone with the entry: a call
+        // that conflicts runs again on them.
+        let body = entry_body(&cmd).map_or_else(Vec::new, |m| m.segments.clone());
         let stored = Stored {
             charged,
             pin: Some(pin),
-            _pin: Some(self.pin_segments(&segments)),
+            _pin: Some(self.pin_segments(&[segments.clone(), body].concat())),
             ..stored_of_blobs(blobs)
         };
         Ok((bytes, stored))
@@ -1914,6 +1959,11 @@ impl Node {
                         .methods
                         .get(&req.method)
                         .is_some_and(|m| matches!(m.kind, MethodKind::Action { .. }));
+                    // A body the app holds already is charged already: its entry carries none.
+                    let body_held = req.body.as_ref().is_some_and(|b| {
+                        parse_hex32(&b.mark.id)
+                            .is_some_and(|id| state.1.get(&id).is_some_and(|r| r.file.is_some()))
+                    });
                     let ran = if starts_action {
                         // Started, not run here: logged as started, run by the action runner.
                         let id = format!("a.{id_term}.{id_seq}.0");
@@ -2018,6 +2068,10 @@ impl Node {
                             &read_only_refusal(applied),
                         )));
                     }
+                    let body = req
+                        .body
+                        .clone()
+                        .filter(|_| outcome.status == Status::Ok && !body_held && !starts_action);
                     let cmd = ComponentCmd::Call(Box::new(CallEntry {
                         method: req.method.clone(),
                         args: req.args.clone(),
@@ -2031,6 +2085,7 @@ impl Node {
                         outcome,
                         xcall: req.xcall.clone(),
                         base_digest: pipelined.then(|| hex::encode(basis.digest)),
+                        body,
                     }));
                     // The files are on a majority of the replicas before the entry that marks
                     // them is proposed; if not, nothing is logged and the key is not spent.
@@ -2102,6 +2157,15 @@ impl Node {
                 req.consent.is_some(),
                 req.action.is_some(),
             ) {
+                refused = Some(e);
+                return Staged::Done(Proposal::Reply(Vec::new()));
+            }
+            // The body the API node forwarded is judged again against the bundle this leader runs.
+            if let Some(e) = req
+                .body
+                .as_ref()
+                .and_then(|b| body_refusal(&prepared, &req.method, b))
+            {
                 refused = Some(e);
                 return Staged::Done(Proposal::Reply(Vec::new()));
             }
@@ -3821,8 +3885,8 @@ struct RunExtras {
     ahead: Option<Arc<AtomicBool>>,
     /// Record what the run reads (a watched view's read set).
     read_set: bool,
-    /// The id of the file a call's byte body made (`CallRequest::body`): `bytes.body` here.
-    body: Option<String>,
+    /// A call's byte body (`CallRequest::body`): `bytes.body` here.
+    body: Option<crate::component::CallBody>,
 }
 
 /// How long a call, timer or delivery waits for one outbound response: within the
@@ -4355,6 +4419,7 @@ mod tests {
         };
         let cmd = ComponentCmd::Call(Box::new(crate::component::CallEntry {
             base_digest: None,
+            body: None,
             outcome: Outcome {
                 published: vec![
                     publish("aa", "s1"),

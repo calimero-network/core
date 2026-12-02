@@ -377,8 +377,8 @@ pub(super) struct NodeFiles {
     /// only when the run asks; none for a run that does neither (a compute run, a background
     /// read).
     bundle: Option<String>,
-    /// The id of the file the call's byte body made, which `bytes.body` answers.
-    body: Option<String>,
+    /// The call's byte body as a record not yet in the app's state, which `bytes.body` answers.
+    body: Option<([u8; 32], BlobRecord)>,
 }
 
 fn pending_of(node: &Node) -> PendingBytes {
@@ -411,9 +411,13 @@ impl NodeFiles {
         }
     }
 
-    /// The call's byte body: the id of a file the app holds.
-    pub(super) fn with_body(mut self, body: Option<String>) -> Self {
-        self.body = body;
+    /// The call's byte body, readable by this run before its entry records it.
+    pub(super) fn with_body(mut self, body: Option<crate::component::CallBody>) -> Self {
+        self.body = body.and_then(|b| {
+            let (id, mut record) = BlobRecord::sealed(&b.mark, 0)?;
+            record.file.as_mut()?.uploader = Some(b.uploader);
+            Some((id, record))
+        });
         self
     }
 
@@ -466,7 +470,9 @@ impl NodeFiles {
     /// file held inside a pipeline run are not ones the app's code sees. A compute run reads its
     /// files through the job node's provider, never this one.
     fn sealed(&self, id: &str) -> Option<(&BlobRecord, &FileSeal)> {
-        let record = self.blobs.get(&parse_blob_id(id)?)?;
+        let raw = parse_blob_id(id)?;
+        let pending = self.body.as_ref().filter(|(b, _)| *b == raw);
+        let record = self.blobs.get(&raw).or(pending.map(|(_, r)| r))?;
         Some((
             record,
             record.file.as_ref().filter(|f| !f.log && f.leaves())?,
@@ -555,7 +561,7 @@ impl Files for NodeFiles {
     }
 
     fn body(&self) -> Option<String> {
-        self.body.clone().filter(|id| self.sealed(id).is_some())
+        self.body.as_ref().map(|(id, _)| hex::encode(id))
     }
 
     fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {
@@ -1731,13 +1737,20 @@ mod tests {
     }
 
     #[test]
-    fn the_body_is_answered_only_for_a_file_the_app_holds() {
-        let (files, id) = files_with(false, 0);
+    fn the_body_is_answered_from_its_mark_before_the_app_holds_it() {
+        use crate::component::{CallBody, FileMark};
+        let (files, _) = files_with(false, 0);
         assert_eq!(files.body(), None);
-        let held = files.with_body(Some(id.clone()));
-        assert_eq!(held.body(), Some(id));
-        let unknown = held.with_body(Some("ab".repeat(32)));
-        assert_eq!(unknown.body(), None);
+        let mark = FileMark::fixture(9, 10);
+        let id = mark.id.clone();
+        let uploader = "account:x".to_owned();
+        let carried = files.with_body(Some(CallBody {
+            mark,
+            uploader: uploader.clone(),
+        }));
+        assert_eq!(carried.body(), Some(id.clone()));
+        assert_eq!(carried.uploader(&id), Some(uploader));
+        assert_eq!(carried.info(&id).map(|i| i.size), Some(10));
     }
 
     #[test]
