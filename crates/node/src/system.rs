@@ -6493,7 +6493,9 @@ impl SystemState {
                 .or_default()
                 .insert(hash.clone());
         }
-        if let Some(prev) = self.refresh.insert(hash.clone(), record) {
+        let prev = self.refresh.get(&hash);
+        let _new = self.refresh.insert(hash.clone(), record);
+        if let Some(prev) = prev {
             self.unindex_refresh(&hash, &prev.session);
         }
     }
@@ -6510,7 +6512,7 @@ impl SystemState {
 
     /// Drop `hash` from `session`'s index, if it is indexed.
     fn unindex_refresh(&mut self, hash: &str, session: &str) {
-        if !self.refresh_indexed {
+        if !*self.refresh_indexed {
             return;
         }
         // A token re-put under another session (never, in practice) keeps the new one indexed.
@@ -6528,8 +6530,8 @@ impl SystemState {
 
     /// The live tokens of `session` (their records), by the index from `IndexedSessions` on,
     /// else by reading every live token.
-    pub(crate) fn session_tokens(&self, session: &str) -> Vec<&RefreshRecord> {
-        if self.refresh_indexed {
+    pub(crate) fn session_tokens(&self, session: &str) -> Vec<RefreshRecord> {
+        if *self.refresh_indexed {
             return self
                 .refresh_by_session
                 .get(session)
@@ -6547,10 +6549,10 @@ impl SystemState {
     /// Index the live tokens issued before `IndexedSessions`, once: every replica does it at the
     /// same entry, so they end alike.
     fn index_refresh(&mut self) {
-        if self.refresh_indexed {
+        if *self.refresh_indexed {
             return;
         }
-        self.refresh_indexed = true;
+        *self.refresh_indexed = true;
         self.refresh_by_session.clear();
         for (hash, record) in &self.refresh {
             let _new = self
@@ -6623,13 +6625,13 @@ impl SystemState {
     /// does it at the same entry (the first that prunes or exchanges past the mark), in the
     /// order of the map, so they end alike.
     fn index_rotated(&mut self) {
-        if self.rotated_indexed {
+        if *self.rotated_indexed {
             return;
         }
-        self.rotated_indexed = true;
+        *self.rotated_indexed = true;
         self.rotated_by_session.clear();
         self.rotated_expiry.clear();
-        let mut held: Vec<(String, RefreshRecord)> = std::mem::take(&mut self.rotated_refresh)
+        let mut held: Vec<(String, RefreshRecord)> = std::mem::take(&mut *self.rotated_refresh)
             .into_iter()
             .collect();
         // Oldest first within a session: the ones that expire first were issued first.
@@ -6642,7 +6644,7 @@ impl SystemState {
     /// Forget the exchanged tokens that expired by `now`, by the expiry index: only those.
     fn forget_expired_rotated(&mut self, now: u64) {
         let live = self.rotated_expiry.split_off(&now.saturating_add(1));
-        let expired = std::mem::replace(&mut self.rotated_expiry, live);
+        let expired = std::mem::replace(&mut *self.rotated_expiry, live);
         for hash in expired.into_values().flatten() {
             if let Some(gone) = self.rotated_refresh.remove(&hash) {
                 if let Some(order) = self.rotated_by_session.get_mut(&gone.session) {

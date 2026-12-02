@@ -18645,7 +18645,8 @@ fn bounded() -> SystemState {
             super::cluster_version::Feature::IndexedSessions
                 .since()
                 .to_owned(),
-        ),
+        )
+        .into(),
         ..SystemState::default()
     }
 }
@@ -18730,9 +18731,9 @@ fn tokens_exchanged_before_the_mark_are_indexed_and_trimmed_once_it_comes() {
     }
     assert_eq!(s.rotated_refresh.len(), 12, "unbounded below the mark");
     assert_eq!(s.rotated_refresh["h00"].passkey.as_deref(), Some("pk"));
-    assert!(s.rotated_by_session.is_empty() && !s.rotated_indexed);
+    assert!(s.rotated_by_session.is_empty() && !*s.rotated_indexed);
 
-    s.cluster_version = Some(
+    *s.cluster_version = Some(
         super::cluster_version::Feature::IndexedSessions
             .since()
             .to_owned(),
@@ -18743,7 +18744,7 @@ fn tokens_exchanged_before_the_mark_are_indexed_and_trimmed_once_it_comes() {
     assert_eq!(s.rotated_refresh.len(), MAX_ROTATED_PER_SESSION);
     assert!(s.rotated_refresh.contains_key("h11") && !s.rotated_refresh.contains_key("h03"));
     assert_eq!(s.rotated_refresh["h11"].passkey, None);
-    assert!(s.rotated_indexed);
+    assert!(*s.rotated_indexed);
     assert_eq!(
         crate::stored::row(&s).unwrap(),
         crate::stored::row(&other).unwrap(),
@@ -18757,7 +18758,7 @@ fn tokens_exchanged_before_the_mark_are_indexed_and_trimmed_once_it_comes() {
 fn reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown() {
     use super::MAX_ROTATED_PER_SESSION;
     let mut m = SystemMachine::default();
-    m.state.cluster_version = Some(
+    *m.state.cluster_version = Some(
         super::cluster_version::Feature::IndexedSessions
             .since()
             .to_owned(),
@@ -18792,7 +18793,7 @@ fn the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own
     let gone = s.remove_refresh("b").unwrap();
     assert_eq!(gone.session, "s1");
     s.revoke_session("s2", 10);
-    let live: Vec<&String> = s.refresh.keys().collect();
+    let live: Vec<String> = s.refresh.keys().collect();
     assert_eq!(live, ["a", "d"]);
     let index: Vec<(&String, Vec<&String>)> = s
         .refresh_by_session
@@ -18818,8 +18819,8 @@ fn live_tokens_issued_before_the_mark_are_indexed_once_it_comes() {
     for i in 0..6_u64 {
         s.insert_refresh(format!("h{i}"), full_record(&format!("s{}", i % 2), 9_999));
     }
-    assert!(s.refresh_by_session.is_empty() && !s.refresh_indexed);
-    s.cluster_version = Some(
+    assert!(s.refresh_by_session.is_empty() && !*s.refresh_indexed);
+    *s.cluster_version = Some(
         super::cluster_version::Feature::IndexedSessions
             .since()
             .to_owned(),
@@ -18827,7 +18828,7 @@ fn live_tokens_issued_before_the_mark_are_indexed_once_it_comes() {
     let mut other = s.clone();
     s.revoke_session("s0", 10);
     other.revoke_session("s0", 10);
-    assert!(s.refresh_indexed);
+    assert!(*s.refresh_indexed);
     assert_eq!(s.refresh.len(), 3);
     assert!(s.refresh.values().all(|r| r.session == "s1"));
     assert_eq!(s.refresh_by_session["s1"].len(), 3);
