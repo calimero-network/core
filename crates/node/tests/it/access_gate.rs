@@ -662,6 +662,84 @@ async fn a_former_owner_does_not_manage_the_app_on_a_follower_behind_the_transfe
     assert_eq!(err.code(), Some("FORBIDDEN"), "{err}");
 }
 
+/// `GET /apps/{app}` answers the record as of its tenant group's read-index round, not a
+/// copy it read before that round: here Bob hands his app to Alice through the leader
+/// while the follower serving the read has not applied it, and the follower must answer
+/// Alice as the owner once it catches up, never Bob.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_follower_behind_the_transfer_answers_the_new_owner() {
+    let c = ProxiedCluster::start().await;
+    let leader = c.system_leader();
+    let (alice, mut a) = signed_up(&c, leader, "alice").await;
+    let (bob, mut b) = signed_up(&c, leader, "bob").await;
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bob_id = bob.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let org = shared_org(&alice, &mut a, &bob).await;
+    // `CREATE_APP`: Bob, a plain member, makes the app and owns it.
+    let _ok = alice
+        .orgs()
+        .capabilities(&org, 1, Some(&bob_id), None, Some(&mut a))
+        .await
+        .unwrap();
+    let bundle = bob
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = bob
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": bundle, "org": org })))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let follower = c.follower_of(&org).await;
+    let on_follower = c.client(follower);
+    let _s = on_follower.sign_in(&mut b).await.unwrap();
+    let follower_node = &c.nodes[follower].node;
+    let owner = || async { follower_node.app(&app).await.ok().map(|r| r.owner) };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while owner().await.is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the follower holds the app"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Hold the follower's applies of the tenant group only (root goes on), transfer
+    // through the leader, read through the follower.
+    let dir = follower_node.config.data_dir.clone();
+    let tenant = follower_node.sys(|s| s.tenant_groups[&org]);
+    calimero_log::testing::hold_apply(&dir, tenant);
+    bob.apps()
+        .transfer(&app, &alice_id, Some(&mut b))
+        .await
+        .unwrap();
+    assert_eq!(
+        owner().await,
+        Some(bob_id),
+        "the follower must still hold Bob as the owner"
+    );
+    let read = tokio::spawn({
+        let app = app.clone();
+        async move { on_follower.apps().get(&app).await.map(wire) }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    calimero_log::testing::release_apply(&dir, tenant);
+    let record = read.await.unwrap().unwrap();
+    assert_eq!(record["owner"], json!(alice_id), "{record}");
+}
+
 /// `GET /attestation?app=` is in the clear and takes no
 /// credential, yet it bound any app's bundle hash, so anyone could learn that a
 /// private app exists and which release it runs (`404` against `200`). It now

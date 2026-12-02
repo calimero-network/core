@@ -298,9 +298,8 @@ pub(crate) async fn upgrade_app(
     // owner or admin of the app's organization (`SystemState::approves_upgrades`),
     // each with their own passkey: new code reads the app's data. An upgrade key is
     // judged the same, as its account.
-    let app = node.app(&app_id).await?;
-    // The organization's own state is judged below: as of a round of its tenant group.
-    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
+    // As of a round of its organization's tenant group, the record read after it.
+    let app = node.app_caught_up(&app_id).await?;
     owner_holds(node, |g| g.app_upgrades, "app upgrades")?;
     let owner_approves = owner_approves(node).await;
     if let Some(e) = node.sys(|s| upgrade_refusal(s, &app, &account, owner_approves)) {
@@ -817,9 +816,8 @@ async fn take_restore_point(
     if !restore_points_rule(node).await {
         return Ok(None);
     }
-    let app = node.app(app_id).await?;
-    // The organization's own state is judged below: as of a round of its tenant group.
-    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
+    // As of a round of its organization's tenant group, the record read after it.
+    let app = node.app_caught_up(app_id).await?;
     if compute_only || app.bundle == bundle {
         return Ok(Some(crate::types::TakenRestorePoint::default()));
     }
@@ -1562,9 +1560,8 @@ async fn ops_upgrade(
     // answered `NOT_INSTALLED`.
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let app_id = node.canonical_app_id(&app_id);
-    let app = node.app(&app_id).await?;
-    // The organization's own state is judged below: as of a round of its tenant group.
-    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
+    // As of a round of its organization's tenant group, the record read after it.
+    let app = node.app_caught_up(&app_id).await?;
     let current = node.release_of_app(&app);
     let target = match (body.bundle, body.version) {
         (Some(b), _) => {
@@ -1699,9 +1696,8 @@ pub(crate) async fn unit_plan(
     version: &str,
 ) -> Result<UnitPlan, ApiError> {
     owner_holds(node, |g| g.app_upgrades, "app upgrades")?;
-    let app = node.app(app_id).await?;
-    // The organization's own state is judged below: as of a round of its tenant group.
-    crate::node::require_caught_up(node.org_fresh(&app.org).await)?;
+    // As of a round of its organization's tenant group, the record read after it.
+    let app = node.app_caught_up(app_id).await?;
     if app.links.is_empty() {
         return Err(ApiError::bad_request(
             "NOT_A_UNIT",
@@ -2292,9 +2288,8 @@ pub(super) async fn readable_app(
     if p.is_none() {
         node.sys_fresh().await;
     }
-    let app = node.app(&app_id).await?;
-    // The organization's own state is judged below: as of a round of its tenant group.
-    let _org_fresh = node.org_fresh(&app.org).await;
+    // As of a round of its organization's tenant group, the record read after it.
+    let (app, _org_fresh) = node.fresh_app(&app_id).await?;
     if let Some(p) = &p {
         p.within(node, &app)?;
     }

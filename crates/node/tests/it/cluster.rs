@@ -5290,6 +5290,98 @@ async fn metrics_can_be_scraped_on_their_own_listener() {
     assert!(default.nodes[0].as_ref().unwrap().metrics_addr.is_none());
 }
 
+/// The control plane's share of a node on `/metrics`: the tenant and session groups it votes
+/// in, holds as a learner and leads, their applied entries and state size by family, the root
+/// records the control plane grows with, and the read-index requests sent to other leaders.
+/// What a deployment compares before and after each scaling step
+/// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_control_planes_share_of_a_node_is_on_its_metrics() {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Metered", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let _ok = alice
+        .orgs()
+        .metadata(&org, json!({ "m": 1 }))
+        .await
+        .unwrap();
+    let addr = c.nodes[0].as_ref().unwrap().metrics_addr.unwrap();
+    let http = reqwest::Client::new();
+    let scrape = || async {
+        http.get(format!("http://{addr}/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    };
+    let text = harness::poll::eventually(
+        harness::poll::EVENTUALLY,
+        "the node hosts the organization's group",
+        || async {
+            let text = scrape().await;
+            let hosted: f64 = ["voter", "learner"]
+                .iter()
+                .filter_map(|role| {
+                    sample(
+                        &text,
+                        "calimero_system_family_groups",
+                        &format!("family=\"tenant\",role=\"{role}\""),
+                    )
+                })
+                .sum();
+            if hosted >= 1.0 {
+                Ok(text)
+            } else {
+                Err(format!("no tenant group yet: {hosted}"))
+            }
+        },
+    )
+    .await;
+    let sessions = sample(
+        &text,
+        "calimero_system_family_groups",
+        "family=\"session\",role=\"voter\"",
+    )
+    .unwrap()
+        + sample(
+            &text,
+            "calimero_system_family_groups",
+            "family=\"session\",role=\"learner\"",
+        )
+        .unwrap();
+    assert_eq!(sessions, 4.0, "every session group: {text}");
+    for family in ["root", "tenant", "session"] {
+        let applied = sample(
+            &text,
+            "calimero_system_family_applied",
+            &format!("family=\"{family}\""),
+        );
+        assert!(applied.is_some_and(|a| a > 0.0), "{family} applied: {text}");
+    }
+    assert!(
+        sample(&text, "calimero_system_records", "kind=\"accounts\"").is_some_and(|n| n >= 1.0),
+        "{text}"
+    );
+    assert!(
+        sample(&text, "calimero_system_records", "kind=\"orgs\"").is_some_and(|n| n >= 1.0),
+        "{text}"
+    );
+    assert!(
+        text.contains("calimero_leader_index_requests_total "),
+        "{text}"
+    );
+}
+
 /// The value of the `metric{labels}` series in a Prometheus text, if present.
 /// `labels` is the inside of the braces, in the order the node writes them.
 fn sample(text: &str, metric: &str, labels: &str) -> Option<f64> {
