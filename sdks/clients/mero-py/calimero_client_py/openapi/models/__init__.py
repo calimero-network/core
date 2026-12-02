@@ -129,6 +129,7 @@ from .bundle_release import BundleRelease
 from .bundle_stored import BundleStored
 from .capabilities_body import CapabilitiesBody
 from .capability_card import CapabilityCard
+from .capability_card_file_grants import CapabilityCardFileGrants
 from .capability_card_members_type_0 import CapabilityCardMembersType0
 from .cluster_identity import ClusterIdentity
 from .cluster_owner_named import ClusterOwnerNamed
@@ -305,8 +306,6 @@ from .egress_view_egress import EgressViewEgress
 from .egress_view_members import EgressViewMembers
 from .egress_view_off_by import EgressViewOffBy
 from .error import Error
-from .exports_export_body import ExportsExportBody
-from .exports_export_run_body import ExportsExportRunBody
 from .feature_not_active import FeatureNotActive
 from .file_export import FileExport
 from .file_list import FileList
@@ -926,6 +925,7 @@ __all__ = (
     "BundleStored",
     "CapabilitiesBody",
     "CapabilityCard",
+    "CapabilityCardFileGrants",
     "CapabilityCardMembersType0",
     "ClusterIdentity",
     "ClusterOwnerNamed",
@@ -1078,8 +1078,6 @@ __all__ = (
     "EgressViewMembers",
     "EgressViewOffBy",
     "Error",
-    "ExportsExportBody",
-    "ExportsExportRunBody",
     "FeatureNotActive",
     "FileExport",
     "FileList",

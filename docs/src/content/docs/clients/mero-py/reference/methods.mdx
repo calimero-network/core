@@ -44,12 +44,12 @@ Generated from core's `docs/public/openapi.json`.
 | `delegations(app)` | `GET /apps/{app}/delegations` | What you let an app do as you |
 | `delete(app)` | `DELETE /apps/{app}` | Delete an app. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `409 UNIT_MEMBER` |
 | `egress(app)` | `GET /apps/{app}/egress` | Where an app's unit may send data |
-| `exports_export(app, id, recipient)` | `POST /apps/{app}/files/{id}/export` | Export a sealed file's key. *Refusals:* `400 BAD_RECIPIENT`, `429 TOO_MANY_EXPORTS` |
-| `exports_export_run(app, run, recipient)` | `POST /apps/{app}/pipeline-runs/{run}/export` | Export a pipeline run's outputs. *Refusals:* `400 BAD_RECIPIENT`, `409 RUN_NOT_ENDED`, `429 TOO_MANY_EXPORTS` |
-| `exports_segment(app, id, k)` | `GET /apps/{app}/files/{id}/segments/{k}` | One segment of a sealed file. *Refusals:* `404 NO_SUCH_SEGMENT` |
-| `file_info(app, id)` | `GET /apps/{app}/files/{id}` | One sealed file |
-| `files_list(app)` | `GET /apps/{app}/files` | List an app's sealed files |
-| `files_upload(app, body)` | `POST /apps/{app}/files` | Upload a sealed file. *Refusals:* `429 KEY_UPLOAD_LIMIT`, `429 QUOTA_EXCEEDED` |
+| `exports_export(app, id, grant=…)` | `POST /apps/{app}/files/{id}/export` | A file's record, to export it. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `429 TOO_MANY_EXPORTS` |
+| `exports_export_run(app, run)` | `POST /apps/{app}/pipeline-runs/{run}/export` | Export a pipeline run's outputs. *Refusals:* `409 RUN_NOT_ENDED`, `429 TOO_MANY_EXPORTS` |
+| `exports_segment(app, id, k, grant=…)` | `GET /apps/{app}/files/{id}/segments/{k}` | One segment of a file. *Refusals:* `404 NO_SUCH_SEGMENT` |
+| `file_info(app, id)` | `GET /apps/{app}/files/{id}` | One file |
+| `files_list(app)` | `GET /apps/{app}/files` | List an app's files |
+| `files_upload(app, body)` | `POST /apps/{app}/files` | Upload a file. *Refusals:* `429 KEY_UPLOAD_LIMIT`, `429 QUOTA_EXCEEDED` |
 | `get(app)` | `GET /apps/{app}` | One app |
 | `invite_create(app, ttl_secs=…, uses=…, scope=…, confirm=None)` | `POST /apps/{app}/invites` | Invite someone to an instance. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `429 QUOTA_EXCEEDED` |
 | `invite_list(app)` | `GET /apps/{app}/invites` | An instance's invites |

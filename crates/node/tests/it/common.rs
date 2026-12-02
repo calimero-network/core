@@ -370,6 +370,8 @@ impl Cluster {
             tee_profile: from.tee_profile.clone(),
             cluster_identity: self.nodes[0].as_ref().unwrap().node.cluster_identity(),
             slots: calimero_node::RUNS_PER_JOB_NODE,
+            disk: None,
+            seal_scratch: true,
         };
         configure(&mut config);
         let url = format!("http://127.0.0.1:{}/", config.listen.port());
@@ -449,6 +451,30 @@ pub fn mpk_parts(
         min_runtime,
         &[],
         false,
+        None,
+        key,
+    )
+}
+
+/// A signed single-service `.mpk` of `wasm` whose manifest declares `files.grants = export`.
+pub fn mpk_granting_exports(
+    package: &str,
+    version: &str,
+    wasm: &[u8],
+    key: &ed25519_dalek::SigningKey,
+) -> Vec<u8> {
+    let files = calimero_bundle::BundleFiles {
+        grants: calimero_bundle::FileGrants::Export,
+    };
+    mpk_build(
+        package,
+        version,
+        Some(wasm),
+        None,
+        "0.1.0",
+        &[],
+        false,
+        Some(files),
         key,
     )
 }
@@ -463,7 +489,7 @@ pub fn mpk_with_pipelines(
     key: &ed25519_dalek::SigningKey,
 ) -> Vec<u8> {
     mpk_build(
-        package, version, wasm, compute, "0.1.0", pipelines, false, key,
+        package, version, wasm, compute, "0.1.0", pipelines, false, None, key,
     )
 }
 
@@ -478,7 +504,7 @@ pub fn mpk_named_service(
 ) -> Vec<u8> {
     let (wasm, compute) = (Some(wasm), Some(compute));
     mpk_build(
-        package, version, wasm, compute, "0.1.0", pipelines, true, key,
+        package, version, wasm, compute, "0.1.0", pipelines, true, None, key,
     )
 }
 
@@ -491,6 +517,7 @@ fn mpk_build(
     min_runtime: &str,
     pipelines: &[(&str, &str)],
     named_service: bool,
+    files: Option<calimero_bundle::BundleFiles>,
     key: &ed25519_dalek::SigningKey,
 ) -> Vec<u8> {
     use sha2::Digest;
@@ -529,6 +556,7 @@ fn mpk_build(
             .iter()
             .map(|(name, yaml)| artifact(name, yaml.as_bytes()))
             .collect(),
+        files,
         recipes: Vec::new(),
         signature: None,
     };

@@ -1201,6 +1201,7 @@ fn mpk_full(
         upgrades,
         instance_org: None,
         guests: None,
+        files: None,
         lineage: None,
         outbound: outbound.iter().map(|u| (*u).to_owned()).collect(),
         secrets: None,
@@ -5788,6 +5789,104 @@ async fn app_usage_is_counted_on_the_node_that_ran_the_wasm() {
         sample(&texts[0], "calimero_app_blob_bytes", &in_org),
         None,
         "no blobs, no series"
+    );
+}
+
+/// A run's memory is billed at its peak, not at the memory its module declares: a view
+/// that holds `PAGES` pages of heap adds at least `PAGES` pages × its run time to
+/// `calimero_app_wasm_memory_byte_seconds_total`, more than the declared memory could over
+/// the whole request; the same view holding nothing (the control) adds less than half of
+/// `PAGES` pages over its request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_runs_memory_is_billed_at_its_peak_not_its_declared_memory() {
+    // Under the 1,024 pages a run may hold, with room for what the module starts with.
+    const PAGES: u32 = 900;
+    const PAGE: f64 = 65_536.0;
+    let c = Cluster::start_with(1, |cfg| {
+        cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let wasm = kv_wasm();
+    let declared = calimero_node::usage::declared_memory(&wasm) as f64;
+    assert!(
+        declared > 0.0 && declared < f64::from(PAGES) * PAGE / 8.0,
+        "{declared}"
+    );
+    let (app, _) = deploy(&alice, "kv", wasm, json!({})).await;
+    let org = org_of(&alice, &app).await;
+    let labels = format!("app=\"{app}\",org=\"{org}\",developer=\"{org}\"");
+    let r = c.nodes[0].as_ref().unwrap();
+    let url = format!("http://{}/metrics", r.metrics_addr.unwrap());
+    let http = reqwest::Client::new();
+
+    // The memory (byte-seconds) and CPU (seconds) one `hold(pages)` view adds, and how
+    // long the request took: the run's wall time is between the two.
+    let hold = async |pages: u32| -> (f64, f64, f64) {
+        let read = async || {
+            let text = http.get(&url).send().await.unwrap().text().await.unwrap();
+            let memory = sample(
+                &text,
+                "calimero_app_wasm_memory_byte_seconds_total",
+                &labels,
+            );
+            let cpu = sample(&text, "calimero_app_wasm_cpu_seconds_total", &labels);
+            (memory.unwrap_or(0.0), cpu.unwrap_or(0.0))
+        };
+        let (memory, cpu) = read().await;
+        let started = std::time::Instant::now();
+        let answer = r
+            .node
+            .view(&calimero_node::node::ViewRequest {
+                app_id: app.clone(),
+                method: "hold".to_owned(),
+                args: json!({ "pages": pages }),
+                caller: calimero_node::types::Caller::Account {
+                    account: alice_id.clone(),
+                },
+                strong: true,
+                min_index: 0,
+                via: None,
+                action: None,
+            })
+            .await
+            .unwrap();
+        let elapsed = started.elapsed().as_secs_f64();
+        assert_eq!(
+            answer.result,
+            // A u64 answers as a string.
+            json!((u64::from(pages) * 65_536).to_string()),
+            "{:?} {}",
+            answer.status,
+            answer.error
+        );
+        let (memory_after, cpu_after) = read().await;
+        (memory_after - memory, cpu_after - cpu, elapsed)
+    };
+
+    let (memory, cpu, elapsed) = hold(PAGES).await;
+    assert!(cpu > 0.0, "{cpu}");
+    // Peak × wall, and the wall is at least the CPU time.
+    assert!(
+        memory >= f64::from(PAGES) * PAGE * cpu,
+        "{memory} byte-seconds for {PAGES} pages over {cpu} s of CPU"
+    );
+    // The declared memory, over even the whole request, bills less.
+    assert!(
+        memory > declared * elapsed,
+        "{memory} byte-seconds, declared {declared} bytes over {elapsed} s"
+    );
+
+    // The control: the same view holding nothing is billed far under `PAGES` pages.
+    let (memory, _cpu, elapsed) = hold(0).await;
+    assert!(memory > 0.0, "{memory}");
+    assert!(
+        memory < f64::from(PAGES) * PAGE / 2.0 * elapsed,
+        "{memory} byte-seconds over {elapsed} s for a run holding nothing"
     );
 }
 

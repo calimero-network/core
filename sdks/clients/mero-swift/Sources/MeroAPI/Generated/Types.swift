@@ -98,7 +98,7 @@ public protocol APIProtocol: Sendable {
     func blobList(_ input: Operations.BlobList.Input) async throws -> Operations.BlobList.Output
     /// Upload a blob
     ///
-    /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: sealed files go through `/files`.
+    /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -193,14 +193,14 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /apps/{app}/events`.
     /// - Remark: Generated from `#/paths//apps/{app}/events/get(events)`.
     func events(_ input: Operations.Events.Input) async throws -> Operations.Events.Output
-    /// List an app's sealed files
+    /// List an app's files
     ///
     /// **Who:** signed in (a session or an API key).
     ///
     /// - Remark: HTTP `GET /apps/{app}/files`.
     /// - Remark: Generated from `#/paths//apps/{app}/files/get(files_list)`.
     func filesList(_ input: Operations.FilesList.Input) async throws -> Operations.FilesList.Output
-    /// Upload a sealed file
+    /// Upload a file
     ///
     /// Up to 16 MiB in one request; the owner and the organization's members.
     ///
@@ -250,7 +250,7 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `PUT /apps/{app}/files/uploads/{upload}/parts/{k}`.
     /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/parts/{k}/put(upload_part)`.
     func uploadPart(_ input: Operations.UploadPart.Input) async throws -> Operations.UploadPart.Output
-    /// One sealed file
+    /// One file
     ///
     /// Its plaintext size and SHA-256, never its key.
     ///
@@ -259,18 +259,18 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /apps/{app}/files/{id}`.
     /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/get(file_info)`.
     func fileInfo(_ input: Operations.FileInfo.Input) async throws -> Operations.FileInfo.Output
-    /// Export a sealed file's key
+    /// A file's record, to export it
     ///
-    /// The owner and the organization's members. `recipient` is an X25519 public key (64 hex characters); the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public key. The node never answers plaintext or a key in the clear. 30 a minute per account.
+    /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
     /// - Remark: HTTP `POST /apps/{app}/files/{id}/export`.
     /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/export/post(exports_export)`.
     func exportsExport(_ input: Operations.ExportsExport.Input) async throws -> Operations.ExportsExport.Output
-    /// One segment of a sealed file
+    /// One segment of a file
     ///
-    /// Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members.
+    /// Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -450,7 +450,7 @@ public protocol APIProtocol: Sendable {
     func pipelineEventsEvents(_ input: Operations.PipelineEventsEvents.Input) async throws -> Operations.PipelineEventsEvents.Output
     /// Export a pipeline run's outputs
     ///
-    /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+    /// The owner and the organization's members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file's segments as for a file export. However many files, one export of the account's 30 a minute.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -655,7 +655,7 @@ public protocol APIProtocol: Sendable {
     func appUndo(_ input: Operations.AppUndo.Input) async throws -> Operations.AppUndo.Output
     /// Whether an update is available for an app
     ///
-    /// For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, or a release declaring `lineage: pinned` pins an instance that was not (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment's owner may use it), when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's). `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else "Nothing changes where your data goes" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from, which chooses its updates, else `null`.
+    /// For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, a release declaring `lineage: pinned` pins an instance that was not, or a release newly declares `files.grants = export` (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment's owner may use it), when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's). `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else "Nothing changes where your data goes" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from, which chooses its updates, else `null`.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -1994,7 +1994,7 @@ extension APIProtocol {
     }
     /// Upload a blob
     ///
-    /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: sealed files go through `/files`.
+    /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -2189,7 +2189,7 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// List an app's sealed files
+    /// List an app's files
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2204,7 +2204,7 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// Upload a sealed file
+    /// Upload a file
     ///
     /// Up to 16 MiB in one request; the owner and the organization's members.
     ///
@@ -2308,7 +2308,7 @@ extension APIProtocol {
             body: body
         ))
     }
-    /// One sealed file
+    /// One file
     ///
     /// Its plaintext size and SHA-256, never its key.
     ///
@@ -2325,9 +2325,9 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// Export a sealed file's key
+    /// A file's record, to export it
     ///
-    /// The owner and the organization's members. `recipient` is an X25519 public key (64 hex characters); the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public key. The node never answers plaintext or a key in the clear. 30 a minute per account.
+    /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2335,18 +2335,18 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/export/post(exports_export)`.
     public func exportsExport(
         path: Operations.ExportsExport.Input.Path,
-        headers: Operations.ExportsExport.Input.Headers = .init(),
-        body: Operations.ExportsExport.Input.Body
+        query: Operations.ExportsExport.Input.Query = .init(),
+        headers: Operations.ExportsExport.Input.Headers = .init()
     ) async throws -> Operations.ExportsExport.Output {
         try await exportsExport(Operations.ExportsExport.Input(
             path: path,
-            headers: headers,
-            body: body
+            query: query,
+            headers: headers
         ))
     }
-    /// One segment of a sealed file
+    /// One segment of a file
     ///
-    /// Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members.
+    /// Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2354,10 +2354,12 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/segments/{k}/get(exports_segment)`.
     public func exportsSegment(
         path: Operations.ExportsSegment.Input.Path,
+        query: Operations.ExportsSegment.Input.Query = .init(),
         headers: Operations.ExportsSegment.Input.Headers = .init()
     ) async throws -> Operations.ExportsSegment.Output {
         try await exportsSegment(Operations.ExportsSegment.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -2708,7 +2710,7 @@ extension APIProtocol {
     }
     /// Export a pipeline run's outputs
     ///
-    /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+    /// The owner and the organization's members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file's segments as for a file export. However many files, one export of the account's 30 a minute.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2716,13 +2718,11 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)`.
     public func exportsExportRun(
         path: Operations.ExportsExportRun.Input.Path,
-        headers: Operations.ExportsExportRun.Input.Headers = .init(),
-        body: Operations.ExportsExportRun.Input.Body
+        headers: Operations.ExportsExportRun.Input.Headers = .init()
     ) async throws -> Operations.ExportsExportRun.Output {
         try await exportsExportRun(Operations.ExportsExportRun.Input(
             path: path,
-            headers: headers,
-            body: body
+            headers: headers
         ))
     }
     /// A pipeline run's receipt
@@ -3123,7 +3123,7 @@ extension APIProtocol {
     }
     /// Whether an update is available for an app
     ///
-    /// For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, or a release declaring `lineage: pinned` pins an instance that was not (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment's owner may use it), when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's). `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else "Nothing changes where your data goes" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from, which chooses its updates, else `null`.
+    /// For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, a release declaring `lineage: pinned` pins an instance that was not, or a release newly declares `files.grants = export` (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment's owner may use it), when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's). `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else "Nothing changes where your data goes" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from, which chooses its updates, else `null`.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -7540,7 +7540,7 @@ public enum Components {
                 case next
             }
         }
-        /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses` and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+        /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a sealed file) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
         ///
         /// - Remark: Generated from `#/components/schemas/CapabilityCard`.
         public struct CapabilityCard: Codable, Hashable, Sendable {
@@ -7580,6 +7580,12 @@ public enum Components {
             ///
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/abi`.
             public var abi: OpenAPIRuntime.OpenAPIValueContainer
+            /// - Remark: Generated from `#/components/schemas/CapabilityCard/fileGrants`.
+            @frozen public enum FileGrantsPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case export = "export"
+            }
+            /// - Remark: Generated from `#/components/schemas/CapabilityCard/fileGrants`.
+            public var fileGrants: Components.Schemas.CapabilityCard.FileGrantsPayload?
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/destinations`.
             public var destinations: [Swift.String]?
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/members`.
@@ -7620,6 +7626,7 @@ public enum Components {
             ///   - secretBindings:
             ///   - uses: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             ///   - abi: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+            ///   - fileGrants:
             ///   - destinations:
             ///   - members:
             public init(
@@ -7638,6 +7645,7 @@ public enum Components {
                 secretBindings: [Swift.String],
                 uses: OpenAPIRuntime.OpenAPIValueContainer,
                 abi: OpenAPIRuntime.OpenAPIValueContainer,
+                fileGrants: Components.Schemas.CapabilityCard.FileGrantsPayload? = nil,
                 destinations: [Swift.String]? = nil,
                 members: Components.Schemas.CapabilityCard.MembersPayload? = nil
             ) {
@@ -7656,6 +7664,7 @@ public enum Components {
                 self.secretBindings = secretBindings
                 self.uses = uses
                 self.abi = abi
+                self.fileGrants = fileGrants
                 self.destinations = destinations
                 self.members = members
             }
@@ -7675,6 +7684,7 @@ public enum Components {
                 case secretBindings
                 case uses
                 case abi
+                case fileGrants
                 case destinations
                 case members
             }
@@ -7830,7 +7840,7 @@ public enum Components {
                 case summary
             }
         }
-        /// What `POST /apps/{app}/files/{id}/export` answers: the file's size, plaintext SHA-256 and segments, and its data key wrapped to the recipient (`ephemeral`, `wrapped`).
+        /// What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against.
         ///
         /// - Remark: Generated from `#/components/schemas/FileExport`.
         public struct FileExport: Codable, Hashable, Sendable {
@@ -7844,10 +7854,6 @@ public enum Components {
             public var sha256: Swift.String
             /// - Remark: Generated from `#/components/schemas/FileExport/segments`.
             public var segments: [Swift.String]
-            /// - Remark: Generated from `#/components/schemas/FileExport/ephemeral`.
-            public var ephemeral: Swift.String
-            /// - Remark: Generated from `#/components/schemas/FileExport/wrapped`.
-            public var wrapped: Swift.String
             /// Creates a new `FileExport`.
             ///
             /// - Parameters:
@@ -7856,24 +7862,18 @@ public enum Components {
             ///   - size:
             ///   - sha256:
             ///   - segments:
-            ///   - ephemeral:
-            ///   - wrapped:
             public init(
                 app: Swift.String,
                 id: Swift.String,
                 size: Swift.Int64,
                 sha256: Swift.String,
-                segments: [Swift.String],
-                ephemeral: Swift.String,
-                wrapped: Swift.String
+                segments: [Swift.String]
             ) {
                 self.app = app
                 self.id = id
                 self.size = size
                 self.sha256 = sha256
                 self.segments = segments
-                self.ephemeral = ephemeral
-                self.wrapped = wrapped
             }
             public enum CodingKeys: String, CodingKey {
                 case app
@@ -7881,8 +7881,6 @@ public enum Components {
                 case size
                 case sha256
                 case segments
-                case ephemeral
-                case wrapped
             }
         }
         /// What `POST /recover/holder` answers: each app restored from the holder's files.
@@ -10125,7 +10123,7 @@ public enum Components {
                 case files
             }
         }
-        /// A sealed file stored, and the index of the app's log entry that holds it.
+        /// A file stored, and the index of the app's log entry that holds it.
         ///
         /// - Remark: Generated from `#/components/schemas/FileStored`.
         public struct FileStored: Codable, Hashable, Sendable {
@@ -10168,7 +10166,7 @@ public enum Components {
                 case index
             }
         }
-        /// A sealed file of an app: its ids, plaintext size and SHA-256 (hex), never its key.
+        /// A file of an app: its ids, size and SHA-256 (hex).
         ///
         /// - Remark: Generated from `#/components/schemas/FileView`.
         public struct FileView: Codable, Hashable, Sendable {
@@ -14060,7 +14058,7 @@ public enum Components {
                 case profile
             }
         }
-        /// A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` only from a job node, never from this API.
+        /// A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API.
         ///
         /// - Remark: Generated from `#/components/schemas/AttestationDoc`.
         public struct AttestationDoc: Codable, Hashable, Sendable {
@@ -14092,6 +14090,8 @@ public enum Components {
             public var clusterIdentity: Swift.String?
             /// - Remark: Generated from `#/components/schemas/AttestationDoc/interval`.
             public var interval: Components.Schemas.IntervalProof?
+            /// - Remark: Generated from `#/components/schemas/AttestationDoc/scratch`.
+            public var scratch: Swift.String?
             /// Creates a new `AttestationDoc`.
             ///
             /// - Parameters:
@@ -14109,6 +14109,7 @@ public enum Components {
             ///   - jobKey:
             ///   - clusterIdentity:
             ///   - interval:
+            ///   - scratch:
             public init(
                 quote: Swift.String,
                 transportKey: Swift.String,
@@ -14123,7 +14124,8 @@ public enum Components {
                 kms: Components.Schemas.KmsKeys? = nil,
                 jobKey: Swift.String? = nil,
                 clusterIdentity: Swift.String? = nil,
-                interval: Components.Schemas.IntervalProof? = nil
+                interval: Components.Schemas.IntervalProof? = nil,
+                scratch: Swift.String? = nil
             ) {
                 self.quote = quote
                 self.transportKey = transportKey
@@ -14139,6 +14141,7 @@ public enum Components {
                 self.jobKey = jobKey
                 self.clusterIdentity = clusterIdentity
                 self.interval = interval
+                self.scratch = scratch
             }
             public enum CodingKeys: String, CodingKey {
                 case quote
@@ -14155,6 +14158,7 @@ public enum Components {
                 case jobKey
                 case clusterIdentity
                 case interval
+                case scratch
             }
         }
         /// With `form=interval`: the node's interval key (Ed25519, hex) that its quote binds, the quote's own nonce (hex) and when it was made (Unix seconds), and that key's signature (hex) over the request's nonce, app hash and transport key.
@@ -14693,7 +14697,7 @@ public enum Components {
                 case destinations
             }
         }
-        /// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher.
+        /// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files.
         ///
         /// - Remark: Generated from `#/components/schemas/UpdateReason`.
         @frozen public enum UpdateReason: Codable, Hashable, Sendable {
@@ -22932,7 +22936,7 @@ public enum Operations {
     }
     /// Upload a blob
     ///
-    /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: sealed files go through `/files`.
+    /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -24579,7 +24583,7 @@ public enum Operations {
             }
         }
     }
-    /// List an app's sealed files
+    /// List an app's files
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -24709,7 +24713,7 @@ public enum Operations {
             }
         }
     }
-    /// Upload a sealed file
+    /// Upload a file
     ///
     /// Up to 16 MiB in one request; the owner and the organization's members.
     ///
@@ -25582,7 +25586,7 @@ public enum Operations {
             }
         }
     }
-    /// One sealed file
+    /// One file
     ///
     /// Its plaintext size and SHA-256, never its key.
     ///
@@ -25721,9 +25725,9 @@ public enum Operations {
             }
         }
     }
-    /// Export a sealed file's key
+    /// A file's record, to export it
     ///
-    /// The owner and the organization's members. `recipient` is an X25519 public key (64 hex characters); the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public key. The node never answers plaintext or a key in the clear. 30 a minute per account.
+    /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -25752,6 +25756,19 @@ public enum Operations {
                 }
             }
             public var path: Operations.ExportsExport.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/query/grant`.
+                public var grant: Swift.String?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - grant:
+                public init(grant: Swift.String? = nil) {
+                    self.grant = grant
+                }
+            }
+            public var query: Operations.ExportsExport.Input.Query
             /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportsExport.AcceptableContentType>]
@@ -25764,51 +25781,20 @@ public enum Operations {
                 }
             }
             public var headers: Operations.ExportsExport.Input.Headers
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/requestBody`.
-            @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/requestBody/json`.
-                public struct JsonPayload: Codable, Hashable, Sendable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/requestBody/json/recipient`.
-                    public var recipient: Swift.String
-                    /// Creates a new `JsonPayload`.
-                    ///
-                    /// - Parameters:
-                    ///   - recipient:
-                    public init(recipient: Swift.String) {
-                        self.recipient = recipient
-                    }
-                    public enum CodingKeys: String, CodingKey {
-                        case recipient
-                    }
-                    public init(from decoder: any Decoder) throws {
-                        let container = try decoder.container(keyedBy: CodingKeys.self)
-                        self.recipient = try container.decode(
-                            Swift.String.self,
-                            forKey: .recipient
-                        )
-                        try decoder.ensureNoAdditionalProperties(knownKeys: [
-                            "recipient"
-                        ])
-                    }
-                }
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/requestBody/content/application\/json`.
-                case json(Operations.ExportsExport.Input.Body.JsonPayload)
-            }
-            public var body: Operations.ExportsExport.Input.Body
             /// Creates a new `Input`.
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
-            ///   - body:
             public init(
                 path: Operations.ExportsExport.Input.Path,
-                headers: Operations.ExportsExport.Input.Headers = .init(),
-                body: Operations.ExportsExport.Input.Body
+                query: Operations.ExportsExport.Input.Query = .init(),
+                headers: Operations.ExportsExport.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
-                self.body = body
             }
         }
         @frozen public enum Output: Sendable, Hashable {
@@ -25894,9 +25880,9 @@ public enum Operations {
             }
         }
     }
-    /// One segment of a sealed file
+    /// One segment of a file
     ///
-    /// Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members.
+    /// Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -25930,6 +25916,19 @@ public enum Operations {
                 }
             }
             public var path: Operations.ExportsSegment.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/segments/{k}/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/segments/{k}/GET/query/grant`.
+                public var grant: Swift.String?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - grant:
+                public init(grant: Swift.String? = nil) {
+                    self.grant = grant
+                }
+            }
+            public var query: Operations.ExportsSegment.Input.Query
             /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/segments/{k}/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportsSegment.AcceptableContentType>]
@@ -25946,12 +25945,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.ExportsSegment.Input.Path,
+                query: Operations.ExportsSegment.Input.Query = .init(),
                 headers: Operations.ExportsSegment.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }
@@ -25984,7 +25986,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// OK: the segment's ciphertext, `application/octet-stream`.
+            /// OK: the segment's bytes, `application/octet-stream`.
             ///
             /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/segments/{k}/get(exports_segment)/responses/200`.
             ///
@@ -29079,7 +29081,7 @@ public enum Operations {
     }
     /// Export a pipeline run's outputs
     ///
-    /// The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+    /// The owner and the organization's members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file's segments as for a file export. However many files, one export of the account's 30 a minute.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -29120,51 +29122,17 @@ public enum Operations {
                 }
             }
             public var headers: Operations.ExportsExportRun.Input.Headers
-            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody`.
-            @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody/json`.
-                public struct JsonPayload: Codable, Hashable, Sendable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody/json/recipient`.
-                    public var recipient: Swift.String
-                    /// Creates a new `JsonPayload`.
-                    ///
-                    /// - Parameters:
-                    ///   - recipient:
-                    public init(recipient: Swift.String) {
-                        self.recipient = recipient
-                    }
-                    public enum CodingKeys: String, CodingKey {
-                        case recipient
-                    }
-                    public init(from decoder: any Decoder) throws {
-                        let container = try decoder.container(keyedBy: CodingKeys.self)
-                        self.recipient = try container.decode(
-                            Swift.String.self,
-                            forKey: .recipient
-                        )
-                        try decoder.ensureNoAdditionalProperties(knownKeys: [
-                            "recipient"
-                        ])
-                    }
-                }
-                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/requestBody/content/application\/json`.
-                case json(Operations.ExportsExportRun.Input.Body.JsonPayload)
-            }
-            public var body: Operations.ExportsExportRun.Input.Body
             /// Creates a new `Input`.
             ///
             /// - Parameters:
             ///   - path:
             ///   - headers:
-            ///   - body:
             public init(
                 path: Operations.ExportsExportRun.Input.Path,
-                headers: Operations.ExportsExportRun.Input.Headers = .init(),
-                body: Operations.ExportsExportRun.Input.Body
+                headers: Operations.ExportsExportRun.Input.Headers = .init()
             ) {
                 self.path = path
                 self.headers = headers
-                self.body = body
             }
         }
         @frozen public enum Output: Sendable, Hashable {
@@ -32771,7 +32739,7 @@ public enum Operations {
     }
     /// Whether an update is available for an app
     ///
-    /// For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, or a release declaring `lineage: pinned` pins an instance that was not (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment's owner may use it), when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's). `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else "Nothing changes where your data goes" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from, which chooses its updates, else `null`.
+    /// For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, a release declaring `lineage: pinned` pins an instance that was not, or a release newly declares `files.grants = export` (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment's owner may use it), when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's). `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else "Nothing changes where your data goes" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from, which chooses its updates, else `null`.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///

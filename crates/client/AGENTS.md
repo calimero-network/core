@@ -151,9 +151,9 @@ retried on `503` with backoff; any other refusal (`413`, `429`) aborts the sessi
 Tests: `files::tests`, against a mock node over the real sealed channel, with a proxy that cuts
 the connection.
 
-`Client::export_file_to(app, id, out)` (`files.rs`, used by `meroctl file download`) streams a sealed file's plaintext to an `AsyncWrite` and returns `ExportedFile { size, sha256 }`.
-It makes a fresh X25519 key pair, asks `POST .../files/{id}/export`, unwraps the data key with `calimero_sealed::wrap::unwrap_export`, and fetches each segment from `GET .../segments/{k}` one at a time, so memory stays bounded by one segment.
-It checks the segment list against the file id, each segment against its hash before opening it, and the size and SHA-256 of the plaintext at the end.
+`Client::export_file_to(app, id, out)` (`files.rs`, used by `meroctl file download`; `export_run` serves `meroctl cloud compute pipeline download`) streams a file's bytes to an `AsyncWrite` and returns `ExportedFile { size, sha256 }`.
+It asks `POST .../files/{id}/export` (no body) for the file's record, `{ app, id, size, sha256, segments }`, and fetches each segment, the file's bytes, from `GET .../segments/{k}` one at a time over the sealed channel, so memory stays bounded by one segment.
+It checks the segment list against the file id, each segment against its hash before writing any of it, and the size and SHA-256 at the end.
 Until it returns `Ok`, `out` holds authentic bytes that may be a prefix of the file, so a caller writing to disk writes a temporary file and moves it into place after success (as `meroctl` does with `<target>.part`).
 `Client::export_file(app, id)` is the same call into a `Vec<u8>`.
 `Client::export_run(app, run)` takes every output of an ended pipeline run under one export (`POST .../pipeline-runs/{run}/export`) and answers a `RunExport`, whose `file_to(id, out)` writes one of them with the same checks; `meroctl cloud compute pipeline download` and `receipt --verify` use it.

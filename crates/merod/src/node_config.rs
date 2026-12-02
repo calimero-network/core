@@ -356,7 +356,6 @@ impl NodeArgs {
             ("--storage-key-file", self.storage_key_file.is_some()),
             ("--kms-url", self.kms_url.is_some()),
             ("--kms-identity", self.kms_identity.is_some()),
-            ("--kms-disk-evidence", self.kms_disk_evidence.is_some()),
             ("--ops-token", self.ops_token.is_some()),
             ("--ops-token-sha256", self.ops_token_sha256.is_some()),
             ("--metrics-listen", self.metrics_listen.is_some()),

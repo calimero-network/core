@@ -30,11 +30,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 
-/** mero-js `client/export-file.test.ts`: [exportFileTo] against a node holding one Rust vector. */
+/** mero-js `client/export-file.test.ts`: [exportFileTo] against a node holding one file. */
 class ExportFileTest {
-    private val three get() = SealedFileTest.three
-    private val full get() = SealedFileTest.full
-    private val empty get() = SealedFileTest.empty
+    private companion object {
+        val small by lazy { SealedFileTest.file(70_000) }
+        val empty by lazy { SealedFileTest.file(0) }
+        val big by lazy { SealedFileTest.file(SEGMENT_BYTES + 5) }
+    }
 
     private fun response(
         body: Source,
@@ -52,35 +54,29 @@ class ExportFileTest {
 
     private fun bytes(data: ByteArray): Source = Buffer().write(data)
 
-    /** A node holding [v]: its export answer (changeable with [change]) and its segment. */
+    /** A node holding [f]: its export answer (changeable with [change]) and its segments (each replaceable with [segmentOf]). */
     private inner class Node(
-        val v: SealedFileTest.Vector,
+        val f: SealedFileTest.TestFile,
         change: (MutableMap<String, JsonElement>) -> Unit = {},
-        val segment: ByteArray = v.segment0,
-        var respond: () -> Response = { response(bytes(segment)) },
+        val segmentOf: (Int) -> ByteArray = { f.segments[it] },
+        var respond: ((Int) -> Response)? = null,
     ) : ExportTransport {
         val calls = mutableListOf<String>()
-        var recipient: String? = null
         var answer: JsonElement =
             mutableMapOf<String, JsonElement>(
-                "app" to JsonPrimitive(v.app),
-                "id" to JsonPrimitive(v.id),
-                "size" to JsonPrimitive(v.size),
-                "sha256" to JsonPrimitive(v.plaintextSha256),
-                "segments" to JsonArray(v.segments.map(::JsonPrimitive)),
-                "ephemeral" to JsonPrimitive(Hex.encode(v.ephemeral)),
-                "wrapped" to JsonPrimitive(Hex.encode(v.wrapped)),
+                "app" to JsonPrimitive(f.app),
+                "id" to JsonPrimitive(f.id),
+                "size" to JsonPrimitive(f.size),
+                "sha256" to JsonPrimitive(f.sha256),
+                "segments" to JsonArray(f.hashes.map(::JsonPrimitive)),
             ).also(change).let(::JsonObject)
         var exportOverride: (suspend () -> JsonElement)? = null
-        var segmentOverride: (suspend () -> Response)? = null
 
         override suspend fun export(
             app: String,
             id: String,
-            recipient: String,
         ): JsonElement {
             calls += "POST apps/$app/files/$id/export"
-            this.recipient = recipient
             return exportOverride?.invoke() ?: answer
         }
 
@@ -90,7 +86,7 @@ class ExportFileTest {
             k: Int,
         ): Response {
             calls += "GET apps/$app/files/$id/segments/$k"
-            return segmentOverride?.invoke() ?: respond()
+            return respond?.invoke(k) ?: response(bytes(segmentOf(k)))
         }
     }
 
@@ -106,10 +102,10 @@ class ExportFileTest {
 
     private fun run(
         n: Node,
-        v: SealedFileTest.Vector = n.v,
+        f: SealedFileTest.TestFile = n.f,
         out: Sink = Sink(),
-        id: String = v.id,
-    ) = runBlocking { exportFileTo(n, v.app, id, out, v.recipientSecret) }
+        id: String = f.id,
+    ) = runBlocking { exportFileTo(n, f.app, id, out) }
 
     private fun codeOf(block: () -> Unit): String =
         try {
@@ -137,70 +133,71 @@ class ExportFileTest {
         assertTrue("'$got' does not contain '$message'", got.contains(message))
     }
 
+    private fun flipped(data: ByteArray) = data.copyOf().also { it[3] = (it[3].toInt() xor 1).toByte() }
+
     @Test
-    fun `decrypts the Rust vectors to exactly their plaintext`() {
-        for (v in SealedFileTest.vectors) {
-            val n = Node(v)
-            val out = Sink()
-            assertEquals(ExportedFile(v.size, v.plaintextSha256), run(n, v, out))
-            assertArrayEquals(v.name, SealedFileTest.plain(v.plaintextLen), out.joined())
-            assertEquals(v.plaintextSha256, Hex.encode(sha256(out.joined())))
-            assertEquals(listOf("POST apps/${v.app}/files/${v.id}/export", "GET apps/${v.app}/files/${v.id}/segments/0"), n.calls)
-            assertEquals(v.recipientPublic, n.recipient)
-        }
+    fun `writes a one-segment file and proves it`() {
+        val n = Node(small)
+        val out = Sink()
+        assertEquals(ExportedFile(small.size, small.sha256), run(n, out = out))
+        assertArrayEquals(small.content, out.joined())
+        assertEquals(listOf("POST apps/app-1/files/${small.id}/export", "GET apps/app-1/files/${small.id}/segments/0"), n.calls)
     }
 
     @Test
-    fun `hands the sink chunks of at most 64 KiB, in order`() {
+    fun `writes a file of several segments, one segment at a time`() {
         val out = Sink()
-        run(Node(three), out = out)
-        assertEquals(listOf(65536, 65536, 5), out.chunks.map { it.size })
+        run(Node(big), out = out)
+        assertEquals(listOf(SEGMENT_BYTES, 5), out.chunks.map { it.size })
+        assertEquals(big.sha256, Hex.encode(sha256(out.joined())))
     }
 
     @Test
     fun `writes nothing for an empty file`() {
         val out = Sink()
-        run(Node(empty), out = out)
+        assertEquals(ExportedFile(0, empty.sha256), run(Node(empty), out = out))
         assertTrue(out.chunks.isEmpty())
-    }
-
-    @Test
-    fun `works with a fresh export key, which cannot open a wrap made for another`() {
-        assertRefused("does not open") { runBlocking { exportFileTo(Node(three), three.app, three.id, Sink()) } }
-        assertRefused("does not open") { runBlocking { exportFile(Node(three), three.app, three.id) } }
     }
 
     @Test
     fun `exportFile returns the bytes`() {
-        val bytes = runBlocking { exportFile(Node(three), three.app, three.id, three.recipientSecret) }
-        assertArrayEquals(SealedFileTest.plain(three.plaintextLen), bytes)
+        assertArrayEquals(small.content, runBlocking { exportFile(Node(small), small.app, small.id) })
     }
 
     @Test
-    fun `fails a tampered segment before any of its bytes reach the sink`() {
-        val tampered = three.segment0.copyOf().also { it[3] = (it[3].toInt() xor 1).toByte() }
+    fun `refuses a segment with wrong bytes before any of them reach the sink`() {
         val out = Sink()
-        assertRefused("is not the one the file lists") { run(Node(three, segment = tampered), out = out) }
+        val n = Node(small, segmentOf = { flipped(small.segments[it]) })
+        assertEquals("TAMPERED", codeOf { run(n, out = out) })
+        assertRefused("is not the one the file lists") { run(n) }
         assertTrue(out.chunks.isEmpty())
     }
 
     @Test
-    fun `fails a segment list that does not hash to the id`() {
-        val n = Node(three, { it["segments"] = JsonArray(listOf(JsonPrimitive("07".repeat(32)))) })
-        assertRefused("are not the file") { run(n) }
+    fun `refuses a short segment before the last`() {
+        val out = Sink()
+        val n = Node(big, segmentOf = { if (it == 0) big.segments[0].copyOf(10) else big.segments[it] })
+        assertEquals("TAMPERED", codeOf { run(n, out = out) })
+        assertTrue(out.chunks.isEmpty())
+    }
+
+    @Test
+    fun `refuses a segment list that does not hash to the id, before fetching a segment`() {
+        val n = Node(small, { it["segments"] = JsonArray(listOf(JsonPrimitive("07".repeat(32)))) })
+        assertEquals("NOT_THE_FILE", codeOf { run(n) })
         assertEquals(1, n.calls.size)
     }
 
     @Test
-    fun `fails an answer that names another file than the one asked for`() {
-        assertRefused("are not the file") { run(Node(three), id = full.id) }
+    fun `refuses a consistent answer for a file other than the one asked for`() {
+        assertRefused("are not the file") { run(Node(empty), id = small.id) }
     }
 
     @Test
-    fun `fails an empty segment list even when it hashes to the requested id`() {
+    fun `refuses an empty segment list even when it hashes to the requested id`() {
         val id = Hex.encode(fileId(emptyList()))
         val n =
-            Node(three, {
+            Node(small, {
                 it["segments"] = JsonArray(emptyList())
                 it["id"] = JsonPrimitive(id)
             })
@@ -208,41 +205,13 @@ class ExportFileTest {
     }
 
     @Test
-    fun `fails a consistent answer for a file other than the one asked for`() {
-        val other = ByteArray(32) { 9 }
-        val n =
-            Node(three, {
-                it["segments"] = JsonArray(listOf(JsonPrimitive(Hex.encode(other))))
-                it["id"] = JsonPrimitive(Hex.encode(fileId(listOf(other))))
-            })
-        assertRefused("are not the file") { run(n) }
+    fun `refuses a wrong total SHA-256`() {
+        assertEquals("TAMPERED", codeOf { run(Node(small, { it["sha256"] = JsonPrimitive("00".repeat(32)) })) })
     }
 
     @Test
-    fun `fails a wrong final size, withholding the last chunk`() {
-        val out = Sink()
-        assertRefused("not the one that was sealed") { run(Node(three, { it["size"] = JsonPrimitive(three.size + 1) }), out = out) }
-        assertEquals(2 * 65536, out.joined().size)
-    }
-
-    @Test
-    fun `fails a wrong final SHA-256`() {
-        assertRefused("not the one that was sealed") { run(Node(three, { it["sha256"] = JsonPrimitive("00".repeat(32)) })) }
-    }
-
-    @Test
-    fun `fails a wrap made for another app`() {
-        val n = Node(three, { it["app"] = JsonPrimitive("another-app") })
-        assertRefused("does not open") { run(n) }
-        assertEquals(1, n.calls.size)
-    }
-
-    @Test
-    fun `fails a malformed answer`() {
-        assertRefused("ephemeral key") { run(Node(three, { it["ephemeral"] = JsonPrimitive("zz") })) }
-        assertRefused("sha256") { run(Node(three, { it["sha256"] = JsonPrimitive("ab") })) }
-        assertRefused("bad size") { run(Node(three, { it["size"] = JsonPrimitive(-1) })) }
-        assertRefused("bad size") { run(Node(three, { it["size"] = JsonPrimitive(1L shl 60) })) }
+    fun `refuses a wrong total size`() {
+        assertRefused("size and hash") { run(Node(small, { it["size"] = JsonPrimitive(small.size + 1) })) }
     }
 
     // ---------------------------------------------------------------- bounded segment reads
@@ -279,7 +248,7 @@ class ExportFileTest {
     fun `refuses a declared length past a whole segment without reading the body`() {
         val s = Endless(1024)
         val out = Sink()
-        val n = Node(three, respond = { response(s, mapOf("content-length" to (SEGMENT_BYTES + 1).toString())) })
+        val n = Node(small, respond = { _ -> response(s, mapOf("content-length" to (SEGMENT_BYTES + 1).toString())) })
         assertEquals("TOO_LARGE", codeOf { run(n, out = out) })
         assertTrue(s.reads <= 1)
         assertTrue(s.closed)
@@ -289,7 +258,7 @@ class ExportFileTest {
     @Test
     fun `stops reading a stream that runs past a whole segment, the last segment included`() {
         val s = Endless(1 shl 20)
-        val n = Node(three, respond = { response(s) })
+        val n = Node(small, respond = { _ -> response(s) })
         assertEquals("TOO_LARGE", codeOf { run(n) })
         assertTrue("${s.reads} reads", s.reads < 3_000)
         assertTrue(s.closed)
@@ -301,11 +270,11 @@ class ExportFileTest {
     fun `stops a download that never ends when the coroutine is cancelled`() =
         runBlocking {
             val s = Endless(16, delayMs = 5)
-            val n = Node(three, respond = { response(s) })
+            val n = Node(small, respond = { _ -> response(s) })
             val started = System.nanoTime()
             val outcome =
                 try {
-                    withTimeout(200) { exportFileTo(n, three.app, three.id, Sink(), three.recipientSecret) }
+                    withTimeout(200) { exportFileTo(n, small.app, small.id, Sink()) }
                     "resolved"
                 } catch (e: CancellationException) {
                     "cancelled"
@@ -319,11 +288,11 @@ class ExportFileTest {
     @Test
     fun `does not start when already cancelled`() =
         runBlocking {
-            val n = Node(three)
+            val n = Node(small)
             val job =
                 async(Dispatchers.Default) {
                     kotlinx.coroutines.currentCoroutineContext().let { (it[kotlinx.coroutines.Job])!!.cancel() }
-                    exportFileTo(n, three.app, three.id, Sink(), three.recipientSecret)
+                    exportFileTo(n, small.app, small.id, Sink())
                 }
             val outcome =
                 try {
@@ -339,15 +308,6 @@ class ExportFileTest {
     // ---------------------------------------------------------------- error codes
 
     @Test
-    fun `names the check that failed`() {
-        val tampered = three.segment0.copyOf().also { it[3] = (it[3].toInt() xor 1).toByte() }
-        assertEquals("TAMPERED", codeOf { run(Node(three, segment = tampered)) })
-        assertEquals("TAMPERED", codeOf { run(Node(three, { it["size"] = JsonPrimitive(1) })) })
-        assertEquals("TAMPERED", codeOf { run(Node(three, { it["app"] = JsonPrimitive("x") })) })
-        assertEquals("NOT_THE_FILE", codeOf { run(Node(three, { it["segments"] = JsonArray(listOf(JsonPrimitive("00".repeat(32)))) })) })
-    }
-
-    @Test
     fun `turns a malformed answer into BAD_ANSWER`() {
         val bad: List<(MutableMap<String, JsonElement>) -> Unit> =
             listOf(
@@ -358,19 +318,19 @@ class ExportFileTest {
                 { it.remove("id") },
                 { it["size"] = JsonPrimitive("3") },
                 { it["size"] = JsonPrimitive(1.5) },
+                { it["size"] = JsonPrimitive(-1) },
+                { it["size"] = JsonPrimitive(1L shl 60) },
                 { it["sha256"] = JsonNull },
-                { it["ephemeral"] = JsonPrimitive("ab") },
-                { it["wrapped"] = JsonPrimitive("abc") },
-                { it.remove("wrapped") },
+                { it["sha256"] = JsonPrimitive("ab") },
             )
-        for (change in bad) assertEquals("BAD_ANSWER", codeOf { run(Node(three, change)) })
-        val n = Node(three).also { it.exportOverride = { JsonNull } }
+        for (change in bad) assertEquals("BAD_ANSWER", codeOf { run(Node(small, change)) })
+        val n = Node(small).also { it.exportOverride = { JsonNull } }
         assertEquals("BAD_ANSWER", codeOf { run(n) })
     }
 
     @Test
     fun `leaves the node's own refusal as its error`() {
-        val n = Node(three).also { it.exportOverride = { throw NotFound("no such file") } }
+        val n = Node(small).also { it.exportOverride = { throw NotFound("no such file") } }
         assertTrue(codeOf { run(n) }.startsWith("not an ExportError"))
     }
 }

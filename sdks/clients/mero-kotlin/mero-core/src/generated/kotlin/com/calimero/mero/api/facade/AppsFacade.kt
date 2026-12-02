@@ -790,7 +790,7 @@ class AppsFacade internal constructor(
     /**
      * Whether an update is available for an app
      *
-     * For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, or a release declaring `lineage: pinned` pins an instance that was not (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment's owner may use it), when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's). `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else "Nothing changes where your data goes" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from, which chooses its updates, else `null`.
+     * For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, a release declaring `lineage: pinned` pins an instance that was not, or a release newly declares `files.grants = export` (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment's owner may use it), when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's). `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else "Nothing changes where your data goes" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from, which chooses its updates, else `null`.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -965,7 +965,7 @@ class AppsFacade internal constructor(
     /**
      * Upload a blob
      *
-     * A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*&#47;*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: sealed files go through `/files`.
+     * A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*&#47;*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -1001,9 +1001,9 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.events(app = app, from = from, watch = watch, stream = stream, last = last)
 
     /**
-     * Export a sealed file's key
+     * A file's record, to export it
      *
-     * The owner and the organization's members. `recipient` is an X25519 public key (64 hex characters); the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public key. The node never answers plaintext or a key in the clear. 30 a minute per account.
+     * The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -1014,14 +1014,14 @@ class AppsFacade internal constructor(
     suspend fun exportsExport(
         app: kotlin.String,
         id: kotlin.String,
-        recipient: kotlin.String,
+        grant: kotlin.String? = null,
     ): FileExport =
-        api(null, null, emptySet()).apps.exportsExport(app = app, id = id, exportsExportRequest = ExportsExportRequest(recipient = recipient))
+        api(null, null, emptySet()).apps.exportsExport(app = app, id = id, grant = grant)
 
     /**
      * Export a pipeline run's outputs
      *
-     * The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+     * The owner and the organization's members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file's segments as for a file export. However many files, one export of the account's 30 a minute.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -1032,14 +1032,13 @@ class AppsFacade internal constructor(
     suspend fun exportsExportRun(
         app: kotlin.String,
         run: kotlin.String,
-        recipient: kotlin.String,
     ): PipelineRunExport =
-        api(null, null, emptySet()).apps.exportsExportRun(app = app, run = run, exportsExportRunRequest = ExportsExportRunRequest(recipient = recipient))
+        api(null, null, emptySet()).apps.exportsExportRun(app = app, run = run)
 
     /**
-     * One segment of a sealed file
+     * One segment of a file
      *
-     * Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members.
+     * Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -1051,11 +1050,12 @@ class AppsFacade internal constructor(
         app: kotlin.String,
         id: kotlin.String,
         k: kotlin.String,
+        grant: kotlin.String? = null,
     ): kotlin.ByteArray =
-        api(null, null, emptySet()).apps.exportsSegment(app = app, id = id, k = k)
+        api(null, null, emptySet()).apps.exportsSegment(app = app, id = id, k = k, grant = grant)
 
     /**
-     * One sealed file
+     * One file
      *
      * Its plaintext size and SHA-256, never its key.
      *
@@ -1072,7 +1072,7 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.fileInfo(app = app, id = id)
 
     /**
-     * List an app's sealed files
+     * List an app's files
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -1086,7 +1086,7 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.filesList(app = app)
 
     /**
-     * Upload a sealed file
+     * Upload a file
      *
      * Up to 16 MiB in one request; the owner and the organization's members.
      *

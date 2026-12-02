@@ -640,6 +640,11 @@ pub struct PackageVersion {
     /// only from `Feature::FrontendConnect`, so every node's update check counts them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frontend_connect: Vec<String>,
+    /// Who its runs may let export a sealed file, from its signed manifest (`files.grants`,
+    /// [`calimero_bundle::FileGrants`]); absent: only the owner and the organization's
+    /// members. Installed only from `Feature::FileGrants`; left out when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_grants: Option<calimero_bundle::FileGrants>,
     /// The oldest runtime its signed manifest says it runs on
     /// (`minRuntimeVersion`), kept so placement and the reports judge it
     /// without the `.mpk` ([`crate::runtime`]). Absent in releases recorded

@@ -6,8 +6,8 @@ use std::time::Duration;
 /// The tag of the state rows that hold a blob record.
 pub const BLOB_ROWS: u8 = crate::app::rows::CBLOB;
 
-/// The tag of the state rows that hold a run key.
-pub const RUN_KEY_ROWS: u8 = crate::app::rows::CRUNKEY;
+/// The tag of the state rows that hold a run scope.
+pub const RUN_SCOPE_ROWS: u8 = crate::app::rows::CRUNSCOPE;
 
 /// Nodes whose `/attestation` answers late, by public URL.
 static SLOW_ATTESTATION: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());

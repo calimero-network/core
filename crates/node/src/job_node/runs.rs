@@ -24,7 +24,7 @@ use zeroize::Zeroizing;
 use super::admission::{admit_assignment, token_matches};
 use super::{exec, locked, JobNode};
 use crate::error::ApiError;
-use crate::files::{file_id, sealed_len, unwrap_for_job, JobWrap, WrapKind, SEGMENT_BYTES};
+use crate::files::{file_id, unwrap_for_job, JobWrap, WrapKind, SEGMENT_BYTES};
 use crate::job_wire::{assignment_message, is_hash, Assignment, Report, RunInput, SHA256_LEN};
 use crate::node::MAX_ARGS_BYTES;
 
@@ -39,16 +39,9 @@ pub const TOKEN_HEADER: &str = "x-run-token"; // the header carrying a run's cap
 pub const UNKNOWN_RUN: &str = "UNKNOWN_RUN"; // the code of an answer about a run this node does not hold
 pub const NEED_BUNDLE: &str = "NEED_BUNDLE"; // the code of an assignment whose component this node does not hold
 
-/// A run's secrets, unwrapped at admission and taken by the thread that runs it.
-pub(super) struct Keys {
-    pub seed: Zeroizing<[u8; 32]>,
-    pub inputs: Vec<Zeroizing<[u8; 32]>>,
-}
-
-/// A sealed output left on disk, and the data key that opens it.
+/// An output left on disk, its segments in order.
 pub(super) struct OutputFile {
     pub path: PathBuf,
-    pub key: Zeroizing<[u8; 32]>,
 }
 
 pub(super) struct Finished {
@@ -81,7 +74,8 @@ pub(super) struct Run {
     message: Vec<u8>,
     token: [u8; 32],
     pub prepared: Arc<Prepared>,
-    pub keys: Mutex<Option<Keys>>,
+    /// The run's noise seed, unwrapped at admission and taken by the thread that runs it.
+    pub seed: Mutex<Option<Zeroizing<[u8; 32]>>>,
     pub dir: PathBuf,
     pub cancel: Arc<AtomicBool>,
     created: Instant,
@@ -97,7 +91,7 @@ impl Run {
         message: Vec<u8>,
         token: [u8; 32],
         prepared: Arc<Prepared>,
-        keys: Keys,
+        seed: Zeroizing<[u8; 32]>,
         dir: PathBuf,
     ) -> Self {
         Self {
@@ -105,7 +99,7 @@ impl Run {
             message,
             token,
             prepared,
-            keys: Mutex::new(Some(keys)),
+            seed: Mutex::new(Some(seed)),
             dir,
             cancel: Arc::default(),
             created: Instant::now(),
@@ -286,8 +280,8 @@ fn finished_bytes(map: &HashMap<RunKey, Arc<Run>>) -> u64 {
 
 /// The sealed bytes a run may hold on disk: its inputs, and the most its outputs may add.
 fn reserve(a: &Assignment) -> u64 {
-    let inputs: u64 = a.inputs.iter().map(|i| sealed_len(i.size)).sum();
-    inputs.saturating_add(sealed_len(MAX_COMPUTE_FILE_BYTES))
+    let inputs: u64 = a.inputs.iter().map(|i| i.size).sum();
+    inputs.saturating_add(MAX_COMPUTE_FILE_BYTES)
 }
 
 /// Whether `held` sealed bytes of finished outputs, plus `reserved` for the runs that may
@@ -383,36 +377,18 @@ fn check_shape(a: &Assignment) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Opens every wrapped key of `a` with this node's transport key: a key made for another
-/// node, attempt, run or place does not open.
-fn unwrap_keys(job: &JobNode, a: &Assignment) -> Result<Keys, ApiError> {
-    let bad = |what: &str| {
-        ApiError::bad_request(
-            "BAD_WRAP",
-            &format!("the {what} does not open on this node"),
-        )
-    };
-    let wrap = |kind, index| JobWrap {
+/// Opens the noise seed of `a` with this node's transport key: a seed wrapped for another node,
+/// attempt or run does not open.
+fn unwrap_seed(job: &JobNode, a: &Assignment) -> Result<Zeroizing<[u8; 32]>, ApiError> {
+    let wrap = JobWrap {
         app_id: &a.app,
         run_id: &a.run,
         attempt: a.attempt,
-        kind,
-        index,
+        kind: WrapKind::NoiseSeed,
+        index: 0,
     };
-    let seed = unwrap_for_job(&job.transport, &wrap(WrapKind::NoiseSeed, 0), &a.seed)
-        .map_err(|_| bad("seed"))?;
-    let mut inputs = Vec::new();
-    for (i, input) in a.inputs.iter().enumerate() {
-        let index = u32::try_from(i).map_err(|_| bad("input key"))?;
-        let key = unwrap_for_job(
-            &job.transport,
-            &wrap(WrapKind::FileKey, index),
-            &input.wrapped,
-        )
-        .map_err(|_| bad("input key"))?;
-        inputs.push(key);
-    }
-    Ok(Keys { seed, inputs })
+    unwrap_for_job(&job.transport, &wrap, &a.seed)
+        .map_err(|_| ApiError::bad_request("BAD_WRAP", "the seed does not open on this node"))
 }
 
 /// `POST /job/runs`: take an assignment, or answer what became of it.
@@ -494,11 +470,11 @@ fn admit_run(
             "the bundle has no such compute method",
         ));
     }
-    let keys = unwrap_keys(job, &a)?;
+    let seed = unwrap_seed(job, &a)?;
     let dir = job.scratch.join(job.next_dir().to_string());
     let token = hash_hex(&a.token).unwrap_or_default();
     let key = key_of(&a);
-    let run = Arc::new(Run::new(a, message, token, prepared, keys, dir));
+    let run = Arc::new(Run::new(a, message, token, prepared, seed, dir));
     let _none = map.insert(key, Arc::clone(&run));
     Ok((run, true))
 }
@@ -516,7 +492,7 @@ fn find(
 }
 
 /// `PUT /job/runs/{app}/{run}/{attempt}/inputs/{i}/{k}`: segment `k` of the i-th input's
-/// ciphertext, in any order. The input is proved from disk when its last segment is in.
+/// bytes, in any order. The input is proved from disk when its last segment is in.
 pub(super) async fn put_segment(
     State(job): State<Arc<JobNode>>,
     Path((app, run, attempt, i, k)): Path<(String, String, u32, usize, usize)>,
@@ -535,7 +511,7 @@ pub(super) async fn put_segment(
         .ok_or_else(|| ApiError::new(404, "NO_SUCH_SEGMENT", "the input has no such segment"))?;
     let last = (hashes.len() - 1) as u64;
     let expected = if k as u64 == last {
-        sealed_len(input.size).checked_sub(last * SEGMENT_BYTES as u64)
+        input.size.checked_sub(last * SEGMENT_BYTES as u64)
     } else {
         Some(SEGMENT_BYTES as u64)
     };
@@ -558,7 +534,7 @@ pub(super) async fn put_segment(
     if !matches!(locked(&run.state).phase, Phase::Awaiting) {
         return Err(not_awaiting());
     }
-    if let Err(e) = exec::store_segment(&run.dir, i, k, &body).await {
+    if let Err(e) = exec::store_segment(&job.slots, &run.dir, i, k, &body).await {
         // A cancel removed the run's directory under this request.
         if e.kind() == std::io::ErrorKind::NotFound {
             return Err(not_awaiting());
@@ -574,16 +550,14 @@ pub(super) async fn put_segment(
         let _new = received.insert((i, k));
         return Ok(Json(run.status()));
     }
-    let key = locked(&run.keys)
-        .as_ref()
-        .map(|keys| Zeroizing::new(*keys.inputs[i]));
     let (size, sha256) = (input.size, hash_hex(&input.sha256));
-    let (Some(key), Some(sha256)) = (key, sha256) else {
+    let Some(sha256) = sha256 else {
         return Err(not_awaiting());
     };
     let part = exec::input_part(&run.dir, i);
+    let slots = job.slots.clone();
     let matches =
-        tokio::task::spawn_blocking(move || exec::input_matches(&part, &key, size, &sha256))
+        tokio::task::spawn_blocking(move || exec::input_matches(&slots, &part, size, &sha256))
             .await
             .map_err(|e| ApiError::internal(&e.to_string()))?;
     if !matches {
@@ -656,7 +630,7 @@ fn output_of<T>(run: &Run, i: usize, read: impl FnOnce(&OutputFile) -> T) -> Res
         .ok_or_else(|| ApiError::new(404, "NO_SUCH_OUTPUT", "the run wrote no such output"))
 }
 
-/// `GET /job/runs/{app}/{run}/{attempt}/outputs/{i}/{k}`: segment `k` of the output's ciphertext,
+/// `GET /job/runs/{app}/{run}/{attempt}/outputs/{i}/{k}`: segment `k` of the output's bytes,
 /// read by range from the scratch file.
 pub(super) async fn output_segment(
     State(job): State<Arc<JobNode>>,
@@ -668,10 +642,6 @@ pub(super) async fn output_segment(
 }
 
 /// Segment `k` of output `i`.
-#[cfg_attr(
-    not(feature = "testing"),
-    allow(unused_variables, reason = "only the test hooks read the node")
-)]
 async fn serve_segment(job: &JobNode, run: &Run, i: usize, k: usize) -> Result<Response, ApiError> {
     #[cfg(feature = "testing")]
     if job.outputs_fail.load(Ordering::Relaxed) || output_cut(job) {
@@ -693,7 +663,7 @@ async fn serve_segment(job: &JobNode, run: &Run, i: usize, k: usize) -> Result<R
         return Err(ApiError::internal("outputs are failing slowly"));
     }
     let path = output_of(run, i, |o| o.path.clone())?;
-    let bytes = read_segment(&path, k).await?;
+    let bytes = read_segment(&job.slots, &path, k).await?;
     #[cfg(feature = "testing")]
     {
         let mut log = locked(&job.output_log);
@@ -721,12 +691,16 @@ fn output_cut(job: &JobNode) -> bool {
 }
 
 /// Segment `k` of the file at `path`: one segment in memory, never the whole file.
-async fn read_segment(path: &std::path::Path, k: usize) -> Result<Vec<u8>, ApiError> {
+async fn read_segment(
+    slots: &super::scratch::Scratch,
+    path: &std::path::Path,
+    k: usize,
+) -> Result<Vec<u8>, ApiError> {
     let unreadable =
         |e: std::io::Error| ApiError::internal(&format!("cannot read the output: {e}"));
     let mut file = tokio::fs::File::open(path).await.map_err(unreadable)?;
     let len = file.metadata().await.map_err(unreadable)?.len();
-    let start = (k as u64).saturating_mul(SEGMENT_BYTES as u64);
+    let start = slots.slot_start(k);
     if start >= len && !(len == 0 && k == 0) {
         return Err(ApiError::new(
             404,
@@ -734,24 +708,12 @@ async fn read_segment(path: &std::path::Path, k: usize) -> Result<Vec<u8>, ApiEr
             "the output has no such segment",
         ));
     }
-    let mut bytes = vec![0; (len - start).min(SEGMENT_BYTES as u64) as usize];
+    let mut bytes = vec![0; (len - start).min(slots.slot_bytes() as u64) as usize];
     file.seek(std::io::SeekFrom::Start(start))
         .await
         .map_err(unreadable)?;
     file.read_exact(&mut bytes).await.map_err(unreadable)?;
-    Ok(bytes)
-}
-
-/// `GET /job/runs/{app}/{run}/{attempt}/outputs/{i}/key`: the output's data key, hex. It travels
-/// only inside the sealed channel.
-pub(super) async fn output_key(
-    State(job): State<Arc<JobNode>>,
-    Path((app, run, attempt, i)): Path<(String, String, u32, usize)>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    let run = find(&job, &app, &run, attempt, &headers)?;
-    let key = output_of(&run, i, |o| Zeroizing::new(hex::encode(*o.key)))?;
-    Ok(Json(json!({ "key": key.as_str() })))
+    slots.open(k, bytes).map_err(unreadable)
 }
 
 /// `GET /job/runs/{app}/{run}/{attempt}/log/{k}` and `.../log/key`, deprecated: a run keeps no log
@@ -812,10 +774,7 @@ mod tests {
         let mut a = sample_assignment();
         let input = a.inputs[0].clone();
         a.inputs = (0..MAX_PIPELINE_RUN_INPUTS)
-            .map(|_| RunInput {
-                wrapped: vec![7; 80],
-                ..input.clone()
-            })
+            .map(|_| input.clone())
             .collect();
         let body = serde_json::to_vec(&a).unwrap();
         assert!(body.len() <= MAX_ASSIGNMENT_BYTES, "{} bytes", body.len());
@@ -829,16 +788,12 @@ mod tests {
             abi: Abi::default(),
             inner: Arc::new(()),
         });
-        let keys = Keys {
-            seed: Zeroizing::new([0; 32]),
-            inputs: Vec::new(),
-        };
         Arc::new(Run::new(
             a,
             Vec::new(),
             [0; 32],
             prepared,
-            keys,
+            Zeroizing::new([0; 32]),
             PathBuf::new(),
         ))
     }
@@ -922,7 +877,7 @@ mod tests {
         let one = reserve(&sample_assignment());
         assert_eq!(
             one,
-            sealed_len(sample_assignment().inputs[0].size) + sealed_len(MAX_COMPUTE_FILE_BYTES)
+            sample_assignment().inputs[0].size + MAX_COMPUTE_FILE_BYTES
         );
         for active in 0..3u64 {
             let reserved = (active + 1) * one;

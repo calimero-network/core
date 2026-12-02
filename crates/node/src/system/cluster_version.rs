@@ -323,11 +323,11 @@ pub enum Feature {
     /// output until the run's record is dropped. An app's entry, not a system one: the leader
     /// writes both from the logged version.
     FileRetention,
-    /// `runKey` on a `pipelineStart` and `scope` on the files a run makes: a pipeline run's
-    /// inputs and intermediate files are wrapped under a key of the run that no backup carries
-    /// ([Run keys](https://calimero-network.github.io/core/protocol/blobs/#run-keys)). An earlier
-    /// release ignores both and would read such a file with the app's file key, which opens
-    /// nothing. An app's entry, not a system one: the leader writes both from the logged version.
+    /// `runScope` on a `pipelineStart` and `scope` on the files a run makes: a pipeline run's
+    /// inputs and intermediate files go with the run, and no backup or recovery file carries them
+    /// ([Run-scoped files](https://calimero-network.github.io/core/protocol/blobs/#run-scoped-files)).
+    /// An earlier release ignores both and would back them up as the app's own files. An app's
+    /// entry, not a system one: the leader writes both from the logged version.
     RunScopedFiles,
     /// `CreateRefresh { then }` and `SetOutboundApproval { at_sign_in }`: one sign-in
     /// assertion also approves outbound prefixes. An earlier release rebuilds the sign-in's
@@ -352,6 +352,11 @@ pub enum Feature {
     /// an earlier release would hold it as a compute component it cannot load, so its apps
     /// could neither be created nor start a run.
     PipelinesOnly,
+    /// `InstallPackage` of a release whose manifest declares `files.grants`, an upgrade class
+    /// carrying `grantsFileExports`, and `ImportHolder` bringing such a release: an earlier
+    /// release cannot read them, nor honour a grant its runs make
+    /// ([Export grants](https://calimero-network.github.io/core/protocol/blobs/#export-grants)).
+    FileGrants,
     /// `at` on `DeleteOrg`: the deleted organization still counts against its owner's
     /// `maxOrgsPerAccount` while every node drops its tenant group
     /// (`SystemState::held_deleted_orgs`). An earlier release drops the field and would
@@ -448,6 +453,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::FrontendConnect,
     Feature::SecretStreams,
     Feature::PipelinesOnly,
+    Feature::FileGrants,
     Feature::HeldDeletedOrgs,
     Feature::PlacedSystemGroups,
     Feature::IndexedSessions,
@@ -534,6 +540,7 @@ impl Feature {
             Self::FrontendConnect => "frontendConnect",
             Self::SecretStreams => "secretStreams",
             Self::PipelinesOnly => "pipelinesOnly",
+            Self::FileGrants => "fileGrants",
             Self::HeldDeletedOrgs => "heldDeletedOrgs",
             Self::PlacedSystemGroups => "placedSystemGroups",
             Self::IndexedSessions => "indexedSessions",
@@ -646,9 +653,10 @@ impl Feature {
             | Self::FrontendConnect
             | Self::SecretStreams
             | Self::PipelinesOnly => "1.0.0-rc.40",
-            Self::HeldDeletedOrgs | Self::PlacedSystemGroups | Self::IndexedSessions => {
-                "1.0.0-rc.41"
-            }
+            Self::HeldDeletedOrgs
+            | Self::PlacedSystemGroups
+            | Self::IndexedSessions
+            | Self::FileGrants => "1.0.0-rc.41",
         }
     }
 }
@@ -885,6 +893,23 @@ fn brings_lineage(slice: &super::HolderSlice) -> bool {
             .any(|v| !v.lineage.is_free())
 }
 
+/// Whether `slice` brings a release declaring `files.grants` ([`Feature::FileGrants`]).
+fn brings_file_grants(slice: &super::HolderSlice) -> bool {
+    slice
+        .packages
+        .values()
+        .flat_map(|p| p.versions.values())
+        .any(|v| v.file_grants.is_some())
+}
+
+/// Whether `class` carries a `grantsFileExports` reason ([`Feature::FileGrants`]).
+fn grants_file_exports(class: &crate::types::UpgradeClass) -> bool {
+    class
+        .reasons
+        .iter()
+        .any(|r| matches!(r, calimero_bundle::update::Reason::GrantsFileExports { .. }))
+}
+
 /// Whether `class` carries a `pinsLineage` reason ([`Feature::PinnedLineage`]).
 fn pins_lineage(class: &crate::types::UpgradeClass) -> bool {
     class
@@ -950,6 +975,9 @@ impl SystemCmd {
                 if class.as_ref().is_some_and(pins_lineage) {
                     f.push(Feature::PinnedLineage);
                 }
+                if class.as_ref().is_some_and(grants_file_exports) {
+                    f.push(Feature::FileGrants);
+                }
                 if *auto {
                     f.push(Feature::AutoUpdates);
                 }
@@ -972,6 +1000,9 @@ impl SystemCmd {
                 }
                 if pins_lineage(class) {
                     f.push(Feature::PinnedLineage);
+                }
+                if grants_file_exports(class) {
+                    f.push(Feature::FileGrants);
                 }
                 f
             }
@@ -1103,6 +1134,9 @@ impl SystemCmd {
                 if slice.apps.values().any(|a| a.access.site()) {
                     f.push(Feature::SiteGrants);
                 }
+                if brings_file_grants(slice) {
+                    f.push(Feature::FileGrants);
+                }
                 f
             }
             Self::SetBackupKey { .. } => vec![Feature::BackupKeys],
@@ -1205,6 +1239,9 @@ impl SystemCmd {
                 }
                 if release.pipelines_only() {
                     f.push(Feature::PipelinesOnly);
+                }
+                if release.file_grants.is_some() {
+                    f.push(Feature::FileGrants);
                 }
                 f
             }
@@ -1793,6 +1830,7 @@ mod tests {
                 "components": "computeOnly", "compute": { "": "h" },
                 "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
             })),
+            Feature::FileGrants => install(json!({ "fileGrants": "export" })),
             Feature::HeldDeletedOrgs => entry(json!({ "op": "deleteOrg", "args": { "org": "org",
                 "actor": "alice", "at": 1 } })),
             Feature::Pipelines => install(json!({
@@ -2533,7 +2571,7 @@ mod tests {
                 Feature::SiteGrants,
                 Feature::FrontendConnect,
                 Feature::SecretStreams,
-                Feature::PipelinesOnly
+                Feature::PipelinesOnly,
             ]
         );
         for &feature in &rc40 {
@@ -2557,10 +2595,15 @@ mod tests {
         // rc.41's wait past rc.40: an rc.40 node drops `DeleteOrg`'s time (a deleted
         // organization held against its owner's quota), and its group leaders would move a
         // placed tenant or session group back onto the system voters and cannot decode
-        // `DrainNode`.
+        // `DrainNode`, and it drops a release's `fileGrants`, so it cannot check the grants
+        // its runs make.
         assert_eq!(
             rc41,
-            [Feature::HeldDeletedOrgs, Feature::PlacedSystemGroups]
+            [
+                Feature::FileGrants,
+                Feature::HeldDeletedOrgs,
+                Feature::PlacedSystemGroups
+            ]
         );
         for &feature in &rc41 {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();

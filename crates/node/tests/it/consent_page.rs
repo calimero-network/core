@@ -98,6 +98,7 @@ fn release_of(
         lineage: None,
         services: None,
         pipelines: Vec::new(),
+        files: None,
         recipes: Vec::new(),
         signature: None,
     };
@@ -585,6 +586,7 @@ async fn an_app_asks_and_the_person_approves_on_the_nodes_page() {
     // Neither release's page connects anywhere else (`frontend.connect`); set apart
     // from the literal above, which is at `json!`'s recursion limit.
     expected["upgrade"]["frontend"]["connect"] = json!({ "added": [], "removed": [], "kept": [] });
+    expected["upgrade"]["fileGrants"] = json!({ "from": null, "to": null, "added": false });
     assert_eq!(
         snapshot,
         expected,

@@ -30,7 +30,7 @@ pub mod action;
 pub mod blobs;
 mod pipelines;
 mod proofs;
-pub mod run_keys;
+pub mod run_scope;
 mod runs;
 pub mod search;
 mod step_cache;
@@ -130,6 +130,11 @@ pub struct Outcome {
     /// ([Outbox](https://calimero-network.github.io/core/protocol/xcall/#outbox)).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_queue: bool,
+    /// The most linear memory the engine granted the run, in bytes, for this node's memory
+    /// meter ([`crate::usage`]); `None` for a run the engine never ran (a fault before it
+    /// started). Never in the entry: only the node that ran it bills it.
+    #[serde(skip)]
+    pub peak_memory: Option<u64>,
 }
 
 /// One outbound request of a logged run and its response, as the entry records it:
@@ -181,7 +186,7 @@ impl From<host::HttpExchange> for HttpRecord {
     }
 }
 
-/// What a run finished of a file, as the log carries it (ciphertext lives outside the log, by
+/// What a run finished of a file, as the log carries it (its bytes live outside the log, by
 /// `id`); applying it records the file as a blob of the app.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -190,13 +195,11 @@ pub struct FileMark {
     pub id: String,
     /// Plaintext bytes.
     pub size: u64,
-    /// SHA-256 of the plaintext.
+    /// SHA-256 of the content.
     pub sha256: Bytes,
-    /// The data key, wrapped under the app's file key.
-    pub wrapped_key: Bytes,
-    /// Hex SHA-256 of each segment of the ciphertext, in order; at least one.
+    /// Hex SHA-256 of each segment, in order; at least one.
     pub segments: Vec<String>,
-    /// The run key the data key is wrapped under instead of the app's file key.
+    /// The pipeline run the file goes with; only a path that judged it may take it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
 }
@@ -228,7 +231,6 @@ impl FileMark {
             id: hex::encode(Self::fixture_id(n)),
             size,
             sha256: Bytes(vec![n + 1; 32]),
-            wrapped_key: Bytes(vec![2; 60]),
             segments: vec![hex::encode([n; 32])],
             scope: None,
         }
@@ -397,6 +399,9 @@ impl Outcome {
                 .sum(),
             events: u32::try_from(outcome.events.len()).unwrap_or(u32::MAX),
         };
+        // 0: the engine never instantiated the module (not prepared, or its initial memory
+        // refused), which bills the declared memory as a run it never started.
+        outcome.peak_memory = (measured.peak_memory > 0).then_some(measured.peak_memory);
         outcome
     }
 
@@ -411,6 +416,7 @@ impl Outcome {
                 events: 0,
                 ..self.usage
             },
+            peak_memory: self.peak_memory,
             ..Self::trap(host::TrapKind::HostDenied, detail)
         }
     }
@@ -496,6 +502,7 @@ impl Outcome {
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             keep_queue: false,
+            peak_memory: None,
         }
     }
 
@@ -526,7 +533,6 @@ impl From<host::NewFile> for FileMark {
             id: file.id,
             size: file.size,
             sha256: Bytes(file.sha256),
-            wrapped_key: Bytes(file.wrapped_key),
             segments: file.segments.iter().map(|s| hex::encode(s.hash)).collect(),
             scope: None,
         }
@@ -1355,8 +1361,8 @@ impl AppMachine {
         if outcome.status == Status::Ok && !self.publishes_only_outputs(&outcome.published) {
             return host_answer(index, false, host::NOT_A_RUN_OUTPUT);
         }
-        if outcome.status == Status::Ok && self.refers_to_keyed(&outcome.diff) {
-            return host_answer(index, false, run_keys::REFERS_TO_KEYED);
+        if outcome.status == Status::Ok && self.refers_to_scoped(&outcome.diff) {
+            return host_answer(index, false, run_scope::REFERS_TO_SCOPED);
         }
         let mut touched = Vec::new();
         let c = &mut self.state.component;
@@ -1795,7 +1801,10 @@ impl AppMachine {
             }) => {
                 let c = &mut self.state.component;
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                let raw = parse_hex32(&mark.id).filter(|id| !c.blobs.records.contains_key(id));
+                // A file the app holds already is this one (a file is named by its bytes); any
+                // other record of the id refuses it.
+                let raw = parse_hex32(&mark.id)
+                    .filter(|id| c.blobs.records.get(id).is_none_or(|r| r.file.is_some()));
                 let a = if raw.is_some() {
                     c.blobs.add_uploaded(tx, &mark, ts_ms, uploader);
                     c.head.note_write(ts_ms);
@@ -2650,7 +2659,6 @@ mod tests {
                 id: fid(1),
                 size: 5,
                 sha256: vec![1; 32],
-                wrapped_key: vec![2; 60],
                 segments: vec![calimero_app_host::NewSegment {
                     hash: [1; 32],
                     bytes: vec![3; 21],
@@ -3240,11 +3248,7 @@ mod tests {
         let who = |r: &Rig, n: u8| r.machine.file_uploader(&FileMark::fixture_id(n));
         assert_eq!(who(&r, 1), Some("bob".to_owned()));
         let again = r.apply(3, &file_by(1, 6, None, Some("cy")));
-        assert_eq!(
-            again.status,
-            Status::AppError,
-            "the same id is the same file"
-        );
+        assert_eq!(again.status, Status::Ok, "the same bytes are the same file");
         assert_eq!(who(&r, 1), Some("bob".to_owned()));
         let _a = r.apply(4, &file_by(2, 7, None, None));
         assert_eq!(who(&r, 2), None);
@@ -3272,7 +3276,7 @@ mod tests {
     }
 
     #[test]
-    fn an_uploaded_file_is_held_idle_and_a_second_under_its_id_is_refused() {
+    fn an_uploaded_file_is_held_idle_and_a_second_under_its_id_is_held_again() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
         let up = r.apply(2, &file_cmd(1, 5, Some("node:k")));
@@ -3287,10 +3291,14 @@ mod tests {
             .component_replay(&Caller::System, "node:k")
             .unwrap();
         assert_eq!(kept.result["mark"]["id"], json!(fid(1)));
+        // The same bytes uploaded again are that file, held idle from the second upload.
         assert_eq!(
             r.apply(3, &file_cmd(1, 6, Some("node:k2"))).status,
-            Status::AppError
+            Status::Ok
         );
+        let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
+        assert!((record.refs, record.idle_since_ms) == (0, 6));
+        assert_eq!(held(&r), [fid(1)]);
     }
 
     #[test]
@@ -3380,7 +3388,7 @@ mod tests {
             &file_call(1, 1, Status::Ok, vec![mark(1), mark(2)], vec![]),
         );
         let stats = r.machine.storage_stats();
-        assert_eq!(stats.blob_bytes, 2 * (5 + 16));
+        assert_eq!(stats.blob_bytes, 2 * 5);
         assert!(stats.blobs.is_empty());
     }
 
@@ -3396,7 +3404,6 @@ mod tests {
         let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
         let seal = record.file.as_ref().expect("the seal is kept");
         assert_eq!(seal.sha256, mark(1).sha256);
-        assert_eq!(seal.wrapped_key, mark(1).wrapped_key);
         assert_eq!((record.size, record.refs), (5, 1));
     }
 

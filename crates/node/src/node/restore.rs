@@ -50,9 +50,6 @@ use crate::error::ApiError;
 use crate::system::{normalize_addr, SystemCmd, SystemState};
 use crate::types::{AppRecord, NodeRecord, NodeRole};
 
-/// The file key a recovery file's data keys are wrapped under, and this cluster's.
-pub(crate) type RewrapKeys = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>);
-
 /// How long the seed waits for its new group to elect it, for a snapshot and
 /// for the purge.
 pub const SEED_WAIT: Duration = Duration::from_secs(30);
@@ -418,19 +415,19 @@ impl Node {
     }
 
     /// Before a recovery file of `app_id` seeds its group: put every segment
-    /// its sealed files list, from beside it in `at`, into this node's store,
-    /// each checked against its hash; and answer how to wrap their data keys
-    /// again, `(old file key, this cluster's)`. Refused while a segment is
-    /// missing or altered: the restored app could not open that file, and its
-    /// replicas could not be handed it.
+    /// its files list, from beside it in `at`, into this node's store, each
+    /// opened with the app's file key the recovery file carries and checked
+    /// against its hash. Refused while a segment is missing or altered: the
+    /// restored app could not read that file, and its replicas could not be
+    /// handed it.
     pub(crate) fn load_recovery_segments(
         &self,
         at: &std::path::Path,
         app_id: &str,
         opened: &crate::recovery_disk::Opened,
         key: &[u8; 32],
-    ) -> Result<RewrapKeys, ApiError> {
-        use crate::node::recovery_disk::{segment_file, segments_of_row};
+    ) -> Result<(), ApiError> {
+        use crate::node::recovery_disk::{open_segment, segment_file, segments_of_row};
         let bad = |e: eyre::Report| ApiError::bad_request("BAD_RECOVERY_FILE", &format!("{e:#}"));
         let mut segments = Vec::new();
         let meta = super::off_workers(|| {
@@ -451,14 +448,11 @@ impl Node {
                 if self.engine.get_segment(&hash).ok().flatten().is_some() {
                     continue;
                 }
-                let Ok(bytes) = std::fs::read(at.join(segment_file(&hash))) else {
+                let sealed = std::fs::read(at.join(segment_file(app_id, &hash)));
+                let Some(bytes) = sealed.ok().and_then(|s| open_segment(&old, &hash, &s)) else {
                     missing += 1;
                     continue;
                 };
-                if hex::encode(ring::digest::digest(&ring::digest::SHA256, &bytes)) != hash {
-                    missing += 1;
-                    continue;
-                }
                 self.disk()
                     .put_segment(&hash, &bytes)
                     .map_err(|e| ApiError::internal(&e.to_string()))?;
@@ -474,10 +468,7 @@ impl Node {
                 ),
             ));
         }
-        Ok((
-            old,
-            Zeroizing::new(crate::backup::file_key(&self.cluster_key, app_id)),
-        ))
+        Ok(())
     }
 
     /// Keep code a recovery file holds in this node's store, its hash checked

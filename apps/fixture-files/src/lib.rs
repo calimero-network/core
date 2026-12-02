@@ -169,6 +169,12 @@ impl Files {
         Ok(calimero_sdk::files::uploader(&id))
     }
 
+    /// An export grant of the sealed file `id` for the caller, for `ttl` seconds.
+    #[app::view]
+    pub fn grant_export(&self, id: BlobRef, ttl: u32) -> app::Result<String> {
+        calimero_sdk::files::grant_export(&id, ttl)
+    }
+
     /// Asks for a download grant of the id; a sealed file is refused.
     #[app::view]
     pub fn share_file(&self, id: BlobRef) -> app::Result<String> {

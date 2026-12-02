@@ -6,6 +6,7 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..models.capability_card_file_grants import CapabilityCardFileGrants
 from ..types import UNSET, Unset
 from typing import cast
 from typing import cast, Union
@@ -21,8 +22,9 @@ T = TypeVar("T", bound="CapabilityCard")
 @_attrs_define
 class CapabilityCard:
     """`GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound
-    prefixes, the origins its page may connect to (`connect`), secrets, `uses` and ABI, as the consent page shows each
-    side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+    prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may
+    grant a caller the export of a sealed file) and ABI, as the consent page shows each side of an upgrade), and where
+    an instance of it could send data (`null`: a member release is not installed here).
 
         Attributes:
             package (str):
@@ -42,6 +44,7 @@ class CapabilityCard:
             destinations (Union[None, list[str]]):
             members (Union['CapabilityCardMembersType0', None]):
             connect (Union[Unset, list[str]]):
+            file_grants (Union[Unset, CapabilityCardFileGrants]):
     """
 
     package: str
@@ -61,6 +64,7 @@ class CapabilityCard:
     destinations: Union[None, list[str]]
     members: Union["CapabilityCardMembersType0", None]
     connect: Union[Unset, list[str]] = UNSET
+    file_grants: Union[Unset, CapabilityCardFileGrants] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -114,6 +118,10 @@ class CapabilityCard:
         if not isinstance(self.connect, Unset):
             connect = self.connect
 
+        file_grants: Union[Unset, str] = UNSET
+        if not isinstance(self.file_grants, Unset):
+            file_grants = self.file_grants.value
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -138,6 +146,8 @@ class CapabilityCard:
         )
         if connect is not UNSET:
             field_dict["connect"] = connect
+        if file_grants is not UNSET:
+            field_dict["fileGrants"] = file_grants
 
         return field_dict
 
@@ -221,6 +231,13 @@ class CapabilityCard:
 
         connect = cast(list[str], d.pop("connect", UNSET))
 
+        _file_grants = d.pop("fileGrants", UNSET)
+        file_grants: Union[Unset, CapabilityCardFileGrants]
+        if isinstance(_file_grants, Unset):
+            file_grants = UNSET
+        else:
+            file_grants = CapabilityCardFileGrants(_file_grants)
+
         capability_card = cls(
             package=package,
             version=version,
@@ -239,6 +256,7 @@ class CapabilityCard:
             destinations=destinations,
             members=members,
             connect=connect,
+            file_grants=file_grants,
         )
 
         capability_card.additional_properties = d
