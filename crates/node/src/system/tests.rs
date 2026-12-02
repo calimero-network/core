@@ -18246,6 +18246,132 @@ fn a_carried_standing_is_ignored_on_the_organizations_own_tenant() {
     assert_eq!(judged.role("alice"), Some(OrgRole::Admin));
 }
 
+/// Root with account `alice` and her organization `acme` created through the
+/// log, and a tenant state for `acme` that holds more than root's mirror does:
+/// a member added, an app and its invite.
+fn root_and_acme_tenant() -> (SystemMachine, SystemState) {
+    let mut root = SystemMachine::root(String::new());
+    let _prev = root.state.accounts.insert(
+        "alice".into(),
+        serde_json::from_value(json!({
+            "accountId": "alice", "name": "alice", "createdAt": 1, "passkeys": [],
+        }))
+        .unwrap(),
+    );
+    let _ok = root
+        .run_unproven(SystemCmd::CreateOrg {
+            org_id: "acme".into(),
+            name: "Acme".into(),
+            actor: "alice".into(),
+            release: None,
+            recovery_key: None,
+            at: 0,
+            name_fits: true,
+            personal: false,
+            app_team: None,
+            capabilities: None,
+        })
+        .unwrap();
+    let mut tenant = SystemState::default();
+    let mut org = root.state.orgs["acme"].clone();
+    let _prev = org.members.insert("bob".into(), OrgRole::Member);
+    let _prev = tenant.orgs.insert("acme".into(), org);
+    let app: crate::types::AppRecord = serde_json::from_value(json!({
+        "appId": "notes", "name": "notes", "group": 5, "bundle": "b1", "owner": "alice",
+        "org": "acme", "replicas": [1], "createdAt": 0
+    }))
+    .unwrap();
+    let _prev = tenant.apps.insert("notes".into(), app);
+    let _prev = tenant.app_invites.insert(
+        "k1".into(),
+        serde_json::from_value(json!({ "app": "notes", "expiresAt": 99, "usesLeft": 1 })).unwrap(),
+    );
+    (root, tenant)
+}
+
+/// A tenant mirror computed while its organization lived but committed after
+/// root applied the organization's deletion brings none of it back: not the
+/// organization, its apps or their invites, and root keeps no mirror base for
+/// it ([tenant sync](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md)).
+#[test]
+fn a_mirror_committed_after_its_organizations_deletion_brings_nothing_back() {
+    let (mut root, tenant) = root_and_acme_tenant();
+    let base = root.state.mirrored.get("acme").copied().unwrap_or_default();
+    let records = super::tenant_sync::mirror_diff("acme", &root.state, &tenant);
+    assert_eq!(records.len(), 3, "{records:?}");
+    let stale = SystemCmd::MirrorTenant {
+        org: "acme".into(),
+        base,
+        through: 9,
+        records,
+    };
+    let _deleted = root
+        .run_unproven(SystemCmd::DeleteOrg {
+            org: "acme".into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            at: 0,
+        })
+        .unwrap();
+    let refused = root.run_unproven(stale).unwrap_err();
+    assert!(refused.to_string().contains("no longer"), "{refused}");
+    assert!(!root.state.orgs.contains_key("acme"));
+    assert!(!root.state.tenant_groups.contains_key("acme"));
+    assert!(!root.state.apps.contains_key("notes"));
+    assert!(root.state.app_invites.is_empty());
+    assert!(!root.state.mirrored.contains_key("acme"));
+}
+
+/// An app its organization hands to one that root has since deleted is
+/// removed on root, as the deletion would have removed it had the move come
+/// first: root holds no app of an organization that is gone.
+#[test]
+fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
+    let (mut root, mut tenant) = root_and_acme_tenant();
+    // Root mirrors acme as its tenant holds it.
+    let records = super::tenant_sync::mirror_diff("acme", &root.state, &tenant);
+    let _ok = root
+        .run_unproven(SystemCmd::MirrorTenant {
+            org: "acme".into(),
+            base: 0,
+            through: 9,
+            records,
+        })
+        .unwrap();
+    assert!(root.state.apps.contains_key("notes"));
+    // The tenant hands the app to `gone`, an organization root deletes first.
+    let _prev = root
+        .state
+        .orgs
+        .insert("gone".into(), root.state.orgs["acme"].clone());
+    root.state.orgs.get_mut("gone").unwrap().org_id = "gone".into();
+    super::orgs::bind_tenant_group(&mut root.state, "gone");
+    let _deleted = root
+        .run_unproven(SystemCmd::DeleteOrg {
+            org: "gone".into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            at: 0,
+        })
+        .unwrap();
+    let _gone = tenant.apps.remove("notes");
+    let _prev = tenant.moved_out.insert("notes".into(), "gone".into());
+    let records = super::tenant_sync::mirror_diff("acme", &root.state, &tenant);
+    let _ok = root
+        .run_unproven(SystemCmd::MirrorTenant {
+            org: "acme".into(),
+            base: 9,
+            through: 12,
+            records,
+        })
+        .unwrap();
+    assert!(
+        !root.state.apps.contains_key("notes"),
+        "{:?}",
+        root.state.apps.get("notes")
+    );
+}
+
 /// Each audience reaches who it names and nobody else, judged against the
 /// state at delivery: someone who leaves after the event was sent no longer
 /// receives it.
