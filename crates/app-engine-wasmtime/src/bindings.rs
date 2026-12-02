@@ -480,6 +480,16 @@ impl runs::Host for StoreData {
     fn publish(&mut self, id: String) -> Result<std::result::Result<String, String>> {
         self.host.compute_publish(&id).map_err(denied)
     }
+
+    fn grant_export(
+        &mut self,
+        id: String,
+        ttl_seconds: u32,
+    ) -> Result<std::result::Result<String, String>> {
+        self.host
+            .files_grant_export(&id, ttl_seconds)
+            .map_err(denied)
+    }
 }
 
 impl xcall::Host for StoreData {
@@ -664,6 +674,9 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         charged!(i, "cancel", |d, run: String| runs::Host::cancel(d, run));
         charged!(i, "uploader", |d, id: String| runs::Host::uploader(d, id));
         charged!(i, "publish", |d, id: String| runs::Host::publish(d, id));
+        charged!(i, "grant-export", |d, id: String, ttl: u32| {
+            runs::Host::grant_export(d, id, ttl)
+        });
     }
     {
         let mut i = calimero(linker, "xcall")?;

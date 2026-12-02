@@ -97,6 +97,7 @@ fn mpk(package: &str, version: &str, wasm: &[u8], key: &ed25519_dalek::SigningKe
         uses: None,
         services: None,
         pipelines: Vec::new(),
+        files: None,
         recipes: Vec::new(),
         signature: None,
     };

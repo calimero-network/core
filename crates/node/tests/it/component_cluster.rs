@@ -505,14 +505,14 @@ async fn clients_refuse_unattested_nodes_and_plain_requests() {
 
     // A peer route without the cluster secret is refused, even sealed.
     let client = c.client(0);
-    let e = client
-        .transport()
-        .json(
-            Request::new(Method::POST, "internal/system")
-                .json(json!({ "op": "registerNode", "node": { "id": 9, "addr": "x" } })),
-        )
-        .await
-        .unwrap_err();
+    let e =
+        client
+            .transport()
+            .json(Request::new(Method::POST, "internal/system").json(
+                json!({ "op": "registerNode", "args": { "node": { "id": 9, "addr": "x" } } }),
+            ))
+            .await
+            .unwrap_err();
     assert_eq!(e.code(), Some("FORBIDDEN"));
 
     // The Ops API needs the operator credential and returns counts only.
@@ -6562,6 +6562,7 @@ pub(crate) fn mpk_bound(
         uses: serde_json::from_value(uses).unwrap(),
         services: None,
         pipelines: Vec::new(),
+        files: None,
         recipes: Vec::new(),
         signature: None,
     };

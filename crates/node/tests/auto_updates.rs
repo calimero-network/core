@@ -77,6 +77,7 @@ fn release_of(
         lineage: None,
         services: None,
         pipelines: Vec::new(),
+        files: None,
         recipes: Vec::new(),
         signature: None,
     };

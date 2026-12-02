@@ -1287,6 +1287,7 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
             upgrades: UpgradeAuthority::Owner,
             lineage: calimero_bundle::Lineage::Free,
             frontend_connect: Vec::new(),
+            file_grants: None,
             min_runtime_version: None,
             instance_org: None,
             guests: None,
@@ -1400,6 +1401,7 @@ fn a_compute_release_is_charged_each_parts_own_size() {
             upgrades: UpgradeAuthority::Owner,
             lineage: calimero_bundle::Lineage::Free,
             frontend_connect: Vec::new(),
+            file_grants: None,
             min_runtime_version: None,
             instance_org: None,
             guests: None,
@@ -1448,6 +1450,7 @@ fn a_release_whose_compute_component_an_app_still_uses_is_not_uninstalled() {
             upgrades: UpgradeAuthority::Owner,
             lineage: calimero_bundle::Lineage::Free,
             frontend_connect: Vec::new(),
+            file_grants: None,
             min_runtime_version: None,
             instance_org: None,
             guests: None,
@@ -3081,8 +3084,8 @@ fn accounts_and_sessions_from_before_the_times_read_and_write_as_they_did() {
     assert_eq!(read.opened_at, 0);
     assert_eq!(serde_json::to_value(&read).unwrap(), record);
     // An entry an earlier release logged replays as the same command.
-    let entry = json!({ "op": "addPasskey", "account": "alice",
-            "credential": { "id": "c2", "public_key": { "alg": "Es256", "key": "pk" }, "sign_count": 0 }, "consent": null });
+    let entry = json!({ "op": "addPasskey", "args": { "account": "alice",
+            "credential": { "id": "c2", "public_key": { "alg": "Es256", "key": "pk" }, "sign_count": 0 }, "consent": null } });
     let cmd: SystemCmd = serde_json::from_value(entry.clone()).unwrap();
     assert!(matches!(cmd, SystemCmd::AddPasskey { at: 0, .. }));
     assert_eq!(serde_json::to_value(&cmd).unwrap(), entry);
@@ -3454,11 +3457,11 @@ fn an_organization_is_renamed_with_an_admins_passkey() {
 fn a_create_org_entry_from_before_takes_any_name() {
     let (mut m, _alice, _bob, _carol) = proven_cluster();
     let cmd: SystemCmd = serde_json::from_value(json!({
-        "op": "createOrg", "org_id": "o1", "name": " padded ", "actor": "alice"
+        "op": "createOrg", "args": { "org_id": "o1", "name": " padded ", "actor": "alice" }
     }))
     .unwrap();
     let back = serde_json::to_value(&cmd).unwrap();
-    assert!(back.get("name_fits").is_none(), "{back}");
+    assert!(back["args"].get("name_fits").is_none(), "{back}");
     let _ok = m.run_unproven(cmd).unwrap();
     assert_eq!(m.state.orgs["o1"].name, " padded ");
     let create = |id: &str, name: &str| SystemCmd::CreateOrg {
@@ -3724,17 +3727,17 @@ fn sign_up_refusals_keep_their_wording_and_code() {
         &mut m,
         vec![
             (
-                json!({ "op": "createSignUpInvite", "invite_key": key,
-                        "invite": invite("alice"), "actor": OPERATOR }),
+                json!({ "op": "createSignUpInvite", "args": { "invite_key": key,
+                        "invite": invite("alice"), "actor": OPERATOR } }),
                 "a sign-up invite names who issued it",
             ),
             (
-                json!({ "op": "createSignUpInvite", "invite_key": "zz",
-                        "invite": invite(OPERATOR), "actor": OPERATOR }),
+                json!({ "op": "createSignUpInvite", "args": { "invite_key": "zz",
+                        "invite": invite(OPERATOR), "actor": OPERATOR } }),
                 "an invite key is 32 bytes, hex",
             ),
             (
-                json!({ "op": "revokeSignUpInvite", "invite_key": key, "actor": OPERATOR }),
+                json!({ "op": "revokeSignUpInvite", "args": { "invite_key": key, "actor": OPERATOR } }),
                 "no such sign-up invite",
             ),
         ],
@@ -3748,9 +3751,12 @@ fn fleet_refusals_keep_their_wording_and_code() {
     assert_rejected(
         &mut m,
         vec![
-            (json!({ "op": "removeNode", "id": 99 }), "no such node"),
             (
-                json!({ "op": "setOrgQuotas", "payer": "", "quotas": {} }),
+                json!({ "op": "removeNode", "args": { "id": 99 } }),
+                "no such node",
+            ),
+            (
+                json!({ "op": "setOrgQuotas", "args": { "payer": "", "quotas": {} } }),
                 "a payer is named, in at most 128 bytes",
             ),
             (
@@ -3769,16 +3775,16 @@ fn approval_refusals_keep_their_wording_and_code() {
         &mut m,
         vec![
             (
-                json!({ "op": "setOperatorRelease", "version": "2.0.0", "approved": true }),
+                json!({ "op": "setOperatorRelease", "args": { "version": "2.0.0", "approved": true } }),
                 "this cluster's releases are approved by each app's owner",
             ),
             (
-                json!({ "op": "setReleaseDeadline", "version": "soon", "after": null }),
+                json!({ "op": "setReleaseDeadline", "args": { "version": "soon", "after": null } }),
                 "a deadline names a semver release of at most 64 bytes",
             ),
             (
-                json!({ "op": "setEgress", "org": "org", "app": null, "egress": true,
-                        "actor": "bob" }),
+                json!({ "op": "setEgress", "args": { "org": "org", "app": null, "egress": true,
+                        "actor": "bob" } }),
                 "only the organization's owner or an admin turns its egress off or on",
             ),
         ],
@@ -3794,22 +3800,22 @@ fn package_refusals_keep_their_wording_and_code() {
         &mut m,
         vec![
             (
-                json!({ "op": "putBundle", "hash": "h", "size": 1, "actor": "nobody", "at": 0 }),
+                json!({ "op": "putBundle", "args": { "hash": "h", "size": 1, "actor": "nobody", "at": 0 } }),
                 "unknown account",
             ),
             (
-                json!({ "op": "uninstallPackage", "package": "nope", "version": null,
-                        "actor": "alice" }),
+                json!({ "op": "uninstallPackage", "args": { "package": "nope", "version": null,
+                        "actor": "alice" } }),
                 "no such package",
             ),
             (
-                json!({ "op": "bindPublisher", "signer_id": "s".repeat(129), "org": "org",
-                        "cluster": "", "proof": proof, "actor": "alice" }),
+                json!({ "op": "bindPublisher", "args": { "signer_id": "s".repeat(129), "org": "org",
+                        "cluster": "", "proof": proof, "actor": "alice" } }),
                 "a signer id or cluster name is at most 128 bytes",
             ),
             (
-                json!({ "op": "bindPublisher", "signer_id": "s", "org": "org",
-                        "cluster": "elsewhere", "proof": proof, "actor": "alice" }),
+                json!({ "op": "bindPublisher", "args": { "signer_id": "s", "org": "org",
+                        "cluster": "elsewhere", "proof": proof, "actor": "alice" } }),
                 "the binding names another cluster",
             ),
         ],
@@ -3824,22 +3830,22 @@ fn deployment_refusals_keep_their_wording_and_code() {
         &mut m,
         vec![
             (
-                json!({ "op": "grantDeployer", "deployer": { "account": "nobody" },
-                        "until": null, "at": 1, "actor": OPERATOR }),
+                json!({ "op": "grantDeployer", "args": { "deployer": { "account": "nobody" },
+                        "until": null, "at": 1, "actor": OPERATOR } }),
                 "no such account or organization",
             ),
             (
-                json!({ "op": "revokeDeployer", "deployer": { "account": "alice" },
-                        "at": 1, "actor": OPERATOR }),
+                json!({ "op": "revokeDeployer", "args": { "deployer": { "account": "alice" },
+                        "at": 1, "actor": OPERATOR } }),
                 "no such deployer grant",
             ),
             (
-                json!({ "op": "setClusterOwner", "owner": { "account": "alice" } }),
+                json!({ "op": "setClusterOwner", "args": { "owner": { "account": "alice" } } }),
                 "this cluster's operator grants its deployers; it has no owner to name",
             ),
             (
-                json!({ "op": "withdrawApp", "deployment": "nope", "app": "a",
-                        "actor": "alice" }),
+                json!({ "op": "withdrawApp", "args": { "deployment": "nope", "app": "a",
+                        "actor": "alice" } }),
                 "no such deployment",
             ),
         ],
@@ -3855,22 +3861,22 @@ fn account_refusals_keep_their_wording_and_code() {
         &mut m,
         vec![
             (
-                json!({ "op": "removePasskey", "account": "alice", "credential_id": passkey,
-                        "now": 1 }),
+                json!({ "op": "removePasskey", "args": { "account": "alice", "credential_id": passkey,
+                        "now": 1 } }),
                 "cannot remove the last passkey",
             ),
             (
-                json!({ "op": "setPasskeyLabel", "account": "alice", "credential": passkey,
-                        "label": "l".repeat(65) }),
+                json!({ "op": "setPasskeyLabel", "args": { "account": "alice", "credential": passkey,
+                        "label": "l".repeat(65) } }),
                 "a passkey label is at most 64 characters",
             ),
             (
-                json!({ "op": "revokeApiKey", "key_id": "nope", "actor": "alice" }),
+                json!({ "op": "revokeApiKey", "args": { "key_id": "nope", "actor": "alice" } }),
                 "no such key",
             ),
             (
-                json!({ "op": "setSignCount", "credential_id": "nope", "count": 1,
-                        "assertion": null }),
+                json!({ "op": "setSignCount", "args": { "credential_id": "nope", "count": 1,
+                        "assertion": null } }),
                 "unknown credential",
             ),
         ],
@@ -3885,17 +3891,17 @@ fn recovery_refusals_keep_their_wording_and_code() {
         &mut m,
         vec![
             (
-                json!({ "op": "setAccountRecoveryKey", "account": "nobody",
-                        "recovery_key": "k", "consent": null }),
+                json!({ "op": "setAccountRecoveryKey", "args": { "account": "nobody",
+                        "recovery_key": "k", "consent": null } }),
                 "unknown account",
             ),
             (
-                json!({ "op": "removeAccountRecoveryKey", "account": "alice", "consent": null }),
+                json!({ "op": "removeAccountRecoveryKey", "args": { "account": "alice", "consent": null } }),
                 "no recovery code is set",
             ),
             (
-                json!({ "op": "startRecovery", "org": "org", "account": "alice",
-                        "nonce": "n", "signature": "s", "at": 1 }),
+                json!({ "op": "startRecovery", "args": { "org": "org", "account": "alice",
+                        "nonce": "n", "signature": "s", "at": 1 } }),
                 "that account owns the organization already",
             ),
         ],
@@ -3910,18 +3916,18 @@ fn update_refusals_keep_their_wording_and_code() {
         &mut m,
         vec![
             (
-                json!({ "op": "setUpgradePolicy", "org": "nope", "app": null,
-                        "policy": null, "actor": "alice" }),
+                json!({ "op": "setUpgradePolicy", "args": { "org": "nope", "app": null,
+                        "policy": null, "actor": "alice" } }),
                 "no such organization",
             ),
             (
-                json!({ "op": "setUpgradePolicy", "org": "org", "app": "nope",
-                        "policy": null, "actor": "alice" }),
+                json!({ "op": "setUpgradePolicy", "args": { "org": "org", "app": "nope",
+                        "policy": null, "actor": "alice" } }),
                 "no such app in that organization",
             ),
             (
-                json!({ "op": "undoUpgrade", "app_id": "nope", "apps": {},
-                        "actor": "alice", "at": 1 }),
+                json!({ "op": "undoUpgrade", "args": { "app_id": "nope", "apps": {},
+                        "actor": "alice", "at": 1 } }),
                 "no such app",
             ),
         ],
@@ -4881,7 +4887,7 @@ fn a_team_deleted_keeping_its_instances_leaves_them_their_other_grants() {
     );
     assert!(delete("u", false, Value::Null).features().is_empty());
     assert_eq!(
-        serde_json::to_value(delete("u", false, Value::Null)).unwrap()["keep_apps"],
+        serde_json::to_value(delete("u", false, Value::Null)).unwrap()["args"]["keep_apps"],
         Value::Null,
         "an entry without the flag is written as before"
     );
@@ -4917,9 +4923,10 @@ fn a_team_deleted_keeping_its_instances_leaves_them_their_other_grants() {
         [Grant::Team { team: "t".into() }]
     );
     // The default deletes them, as an entry an earlier release logged does.
-    let logged: SystemCmd = serde_json::from_value(json!({ "op": "deleteTeam", "org": "org",
-        "team": "v", "actor": "alice" }))
-    .unwrap();
+    let logged: SystemCmd =
+        serde_json::from_value(json!({ "op": "deleteTeam", "args": { "org": "org",
+        "team": "v", "actor": "alice" } }))
+        .unwrap();
     let out = m.run_unproven(logged).unwrap();
     assert_eq!(out["apps"], json!(["d"]));
     assert!(!m.state.apps.contains_key("d"));
@@ -4933,7 +4940,7 @@ fn a_create_org_after_the_current_rules_mark_needs_a_name_that_fits() {
     let (mut m, _alice, _bob, _carol) = proven_cluster();
     let old = |id: &str| -> SystemCmd {
         serde_json::from_value(json!({
-            "op": "createOrg", "org_id": id, "name": " padded ", "actor": "alice"
+            "op": "createOrg", "args": { "org_id": id, "name": " padded ", "actor": "alice" }
         }))
         .unwrap()
     };
@@ -5191,11 +5198,11 @@ fn a_redemption_logged_before_free_redemptions_replays_as_it_did() {
     let key = crate::proof::invite_key("inv_link");
     // The entry as rc.10 logged it: no flag.
     let logged = json!({
-        "op": "redeemInvite",
+        "op": "redeemInvite", "args": {
         "invite_key": &key,
         "account": "alice",
         "now": 10,
-        "signature": crate::proof::sign_invite_redeem("inv_link", "alice", 10),
+        "signature": crate::proof::sign_invite_redeem("inv_link", "alice", 10) }
     });
     let old: SystemCmd = serde_json::from_value(logged).unwrap();
     let out = m.run(old).unwrap();
@@ -5206,7 +5213,7 @@ fn a_redemption_logged_before_free_redemptions_replays_as_it_did() {
     assert!(!m.state.orgs["org"].members.contains_key("carol"));
     // This release logs the flag, so its entries replay the new rule.
     let new = serde_json::to_value(redemption("inv_link", "alice", 10)).unwrap();
-    assert_eq!(new["free_when_unchanged"], json!(true), "{new}");
+    assert_eq!(new["args"]["free_when_unchanged"], json!(true), "{new}");
 }
 
 // ------------------------------------------- teams and leaving members
@@ -5371,8 +5378,8 @@ fn team_commands_logged_before_these_rules_replay_as_they_did() {
         &json!({ "team": "t", "account": "bob" }),
     );
     let old: SystemCmd = serde_json::from_value(json!({
-        "op": "removeTeamMember", "org": "org", "team": "t", "account": "bob",
-        "actor": "alice", "consent": c,
+        "op": "removeTeamMember", "args": { "org": "org", "team": "t", "account": "bob",
+        "actor": "alice", "consent": c }
     }))
     .unwrap();
     let _ok = m.run(old).unwrap();
@@ -5400,15 +5407,15 @@ fn team_commands_logged_before_these_rules_replay_as_they_did() {
         &super::invite_args(&key, &invite),
     );
     let old: SystemCmd = serde_json::from_value(json!({
-        "op": "createInvite", "invite_key": key, "invite": invite, "actor": "bob",
-        "consent": c,
+        "op": "createInvite", "args": { "invite_key": key, "invite": invite, "actor": "bob",
+        "consent": c }
     }))
     .unwrap();
     let _ok = m.run(old).unwrap();
     assert!(m.state.invites.contains_key(&key), "minted as it was");
 
     let old: SystemCmd = serde_json::from_value(json!({
-        "op": "deleteTeam", "org": "org", "team": "t", "actor": "alice",
+        "op": "deleteTeam", "args": { "org": "org", "team": "t", "actor": "alice" }
     }))
     .unwrap();
     let out = m.run(old).unwrap();
@@ -5423,7 +5430,7 @@ fn team_commands_logged_before_these_rules_replay_as_they_did() {
         consent: serde_json::Value::Null,
         subtree: true,
     });
-    assert_eq!(removal["subtree"], json!(true), "{removal}");
+    assert_eq!(removal["args"]["subtree"], json!(true), "{removal}");
     let deletion = new(SystemCmd::DeleteTeam {
         org: "org".into(),
         team: "t".into(),
@@ -5432,7 +5439,11 @@ fn team_commands_logged_before_these_rules_replay_as_they_did() {
         apps_need_consent: true,
         keep_apps: false,
     });
-    assert_eq!(deletion["apps_need_consent"], json!(true), "{deletion}");
+    assert_eq!(
+        deletion["args"]["apps_need_consent"],
+        json!(true),
+        "{deletion}"
+    );
 }
 
 /// From the `RequireCurrentRules` mark on, team commands apply under this
@@ -5453,8 +5464,8 @@ fn team_commands_after_the_current_rules_mark_apply_under_them() {
         &json!({ "team": "t", "account": "bob" }),
     );
     let old: SystemCmd = serde_json::from_value(json!({
-        "op": "removeTeamMember", "org": "org", "team": "t", "account": "bob",
-        "actor": "alice", "consent": c,
+        "op": "removeTeamMember", "args": { "org": "org", "team": "t", "account": "bob",
+        "actor": "alice", "consent": c }
     }))
     .unwrap();
     let _ok = m.run(old).unwrap();
@@ -5486,8 +5497,8 @@ fn team_commands_after_the_current_rules_mark_apply_under_them() {
         &super::invite_args(&key, &invite),
     );
     let old: SystemCmd = serde_json::from_value(json!({
-        "op": "createInvite", "invite_key": key, "invite": invite, "actor": "bob",
-        "consent": c,
+        "op": "createInvite", "args": { "invite_key": key, "invite": invite, "actor": "bob",
+        "consent": c }
     }))
     .unwrap();
     assert_eq!(
@@ -5496,7 +5507,7 @@ fn team_commands_after_the_current_rules_mark_apply_under_them() {
     );
 
     let old: SystemCmd = serde_json::from_value(json!({
-        "op": "deleteTeam", "org": "org", "team": "t", "actor": "alice",
+        "op": "deleteTeam", "args": { "org": "org", "team": "t", "actor": "alice" }
     }))
     .unwrap();
     assert_eq!(m.run(old).unwrap_err(), DELETE_TEAM_NEEDS_CONSENT);
@@ -5505,11 +5516,11 @@ fn team_commands_after_the_current_rules_mark_apply_under_them() {
     keep_invite(&mut m, "inv_link", "member", &[], 1);
     let key = crate::proof::invite_key("inv_link");
     let old: SystemCmd = serde_json::from_value(json!({
-        "op": "redeemInvite",
+        "op": "redeemInvite", "args": {
         "invite_key": &key,
         "account": "alice",
         "now": 10,
-        "signature": crate::proof::sign_invite_redeem("inv_link", "alice", 10),
+        "signature": crate::proof::sign_invite_redeem("inv_link", "alice", 10) }
     }))
     .unwrap();
     let _ok = m.run(old).unwrap();
@@ -5693,11 +5704,11 @@ fn scoping_judges_an_instance_by_its_release_and_old_entries_by_the_bundle() {
     );
     // Such an entry reads without the flag and writes as it was logged.
     let old = serde_json::to_value(scope(false)).unwrap();
-    assert!(old.get("by_release").is_none(), "{old}");
+    assert!(old["args"].get("by_release").is_none(), "{old}");
     let read: SystemCmd = serde_json::from_value(old.clone()).unwrap();
     assert_eq!(serde_json::to_value(&read).unwrap(), old);
     assert_eq!(
-        serde_json::to_value(scope(true)).unwrap()["by_release"],
+        serde_json::to_value(scope(true)).unwrap()["args"]["by_release"],
         json!(true)
     );
 }
@@ -6221,8 +6232,8 @@ fn closing_a_team_takes_the_rows_below_of_whoever_loses_it() {
     let o = &m.state.orgs["org"];
     assert!(!o.in_team("carol", "chat") && o.in_team("carol", "dm"));
     let logged: SystemCmd = serde_json::from_value(json!({
-        "op": "updateTeam", "org": "org", "team": "chat", "join": "invite",
-        "actor": "alice"
+        "op": "updateTeam", "args": { "org": "org", "team": "chat", "join": "invite",
+        "actor": "alice" }
     }))
     .unwrap();
     assert!(matches!(
@@ -7027,7 +7038,10 @@ fn a_moved_dm_brings_its_people_into_the_targets_closed_app_team() {
         *accounts_in_app_team = false;
     }
     let logged = serde_json::to_value(&cmd).unwrap();
-    assert!(logged.get("accounts_in_app_team").is_none(), "{logged}");
+    assert!(
+        logged["args"].get("accounts_in_app_team").is_none(),
+        "{logged}"
+    );
     let _ok = m
         .run_unproven(serde_json::from_value(logged).unwrap())
         .unwrap();
@@ -7113,7 +7127,7 @@ fn a_personal_app_moves_into_an_organization_its_owner_administers() {
 #[test]
 fn a_move_entry_without_its_optional_fields_reads_as_a_plain_move() {
     let cmd: SystemCmd = serde_json::from_value(json!({
-        "op": "moveApp", "app_id": "oa", "to_org": "new", "actor": "alice"
+        "op": "moveApp", "args": { "app_id": "oa", "to_org": "new", "actor": "alice" }
     }))
     .unwrap();
     let SystemCmd::MoveApp {
@@ -7236,8 +7250,8 @@ fn an_apps_owner_reaches_and_manages_an_app_on_a_team_only_while_in_it() {
     // An entry an earlier release logged replays as it judged it.
     let old = |cmd: SystemCmd| {
         let mut v = serde_json::to_value(cmd).unwrap();
-        assert_eq!(v["owner_in_team"], json!(true), "{v}");
-        let _flag = v.as_object_mut().unwrap().remove("owner_in_team");
+        assert_eq!(v["args"]["owner_in_team"], json!(true), "{v}");
+        let _flag = v["args"].as_object_mut().unwrap().remove("owner_in_team");
         serde_json::from_value::<SystemCmd>(v).unwrap()
     };
     assert!(m
@@ -7314,9 +7328,9 @@ fn app_commands_logged_before_the_membership_rule_replay_as_they_did() {
     let _gone = m.state.orgs.get_mut("org").unwrap().members.remove("bob");
     let old = |cmd: SystemCmd| {
         let mut v = serde_json::to_value(cmd).unwrap();
-        assert_eq!(v["owner_in_org"], json!(true), "{v}");
-        let _flag = v.as_object_mut().unwrap().remove("owner_in_org");
-        let _flag = v.as_object_mut().unwrap().remove("owner_in_team");
+        assert_eq!(v["args"]["owner_in_org"], json!(true), "{v}");
+        let _flag = v["args"].as_object_mut().unwrap().remove("owner_in_org");
+        let _flag = v["args"].as_object_mut().unwrap().remove("owner_in_team");
         serde_json::from_value::<SystemCmd>(v).unwrap()
     };
     assert!(!m.state.may_upgrade(&m.state.apps["oa"], "bob", false));
@@ -7353,8 +7367,8 @@ fn app_commands_after_the_current_rules_mark_apply_under_them() {
     let _gone = m.state.orgs.get_mut("org").unwrap().members.remove("bob");
     let old = |cmd: SystemCmd| {
         let mut v = serde_json::to_value(cmd).unwrap();
-        let _flag = v.as_object_mut().unwrap().remove("owner_in_org");
-        let _flag = v.as_object_mut().unwrap().remove("owner_in_team");
+        let _flag = v["args"].as_object_mut().unwrap().remove("owner_in_org");
+        let _flag = v["args"].as_object_mut().unwrap().remove("owner_in_team");
         serde_json::from_value::<SystemCmd>(v).unwrap()
     };
     m.index = 10;
@@ -7796,7 +7810,10 @@ fn a_finish_logged_before_key_revocation_replays_as_it_did() {
     let finish = ready_recovery(&mut m, &mut alice);
     let mut logged = serde_json::to_value(&finish).unwrap();
     assert_eq!(
-        logged.as_object_mut().unwrap().remove("revoke_api_keys"),
+        logged["args"]
+            .as_object_mut()
+            .unwrap()
+            .remove("revoke_api_keys"),
         Some(json!(true))
     );
     let old: SystemCmd = serde_json::from_value(logged).unwrap();
@@ -9327,10 +9344,10 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
 
     // A run: only the organization's owner or an admin starts one.
     let run = |by: &str, id: &str, flag: bool| -> SystemCmd {
-        serde_json::from_value(json!({ "op": "startUpgradeRun", "org": "cust",
+        serde_json::from_value(json!({ "op": "startUpgradeRun", "args": { "org": "cust",
             "run": { "runId": id, "package": "p", "version": "1.1.0", "by": by,
                 "startedAt": 1, "apps": [], "done": [], "failed": {}, "finished": false },
-            "owner_approves": flag }))
+            "owner_approves": flag } }))
         .unwrap()
     };
     assert_eq!(
@@ -11222,13 +11239,13 @@ fn unit_app(
     links: Value,
     unit_offer: Option<&str>,
 ) -> SystemCmd {
-    let mut v = json!({ "op": "createApp", "app": {
+    let mut v = json!({ "op": "createApp", "args": { "app": {
         "appId": id, "name": id, "group": 0, "bundle": bundle, "owner": owner, "org": p(owner),
         "replicas": [1], "createdAt": 10, "deployment": deployment, "release": release,
         "links": links,
-    }});
+    } }});
     if let Some(version) = unit_offer {
-        v["unit_offer"] = json!({ "package": "p", "version": version });
+        v["args"]["unit_offer"] = json!({ "package": "p", "version": version });
     }
     serde_json::from_value(v).unwrap()
 }
@@ -12302,17 +12319,17 @@ fn releases_and_entries_from_before_used_secrets_replay_unchanged() {
         .remove("uses");
     assert_eq!(after, before, "only the uses were filled in");
 
-    let entry = json!({ "op": "setDeploymentSecret", "deployment": "d", "name": "API_KEY",
-        "value": "v", "actor": "a", "at": 1 });
+    let entry = json!({ "op": "setDeploymentSecret", "args": { "deployment": "d", "name": "API_KEY",
+        "value": "v", "actor": "a", "at": 1 } });
     let cmd: SystemCmd = serde_json::from_value(entry.clone()).unwrap();
     assert!(matches!(
         cmd,
         SystemCmd::SetDeploymentSecret { used: false, .. }
     ));
     let written = serde_json::to_value(&cmd).unwrap();
-    assert!(written.get("used").is_none(), "{written}");
+    assert!(written["args"].get("used").is_none(), "{written}");
     let mut entry = entry;
-    entry["consent"] = Value::Null;
+    entry["args"]["consent"] = Value::Null;
     assert_eq!(written, entry);
 }
 
@@ -12901,8 +12918,8 @@ fn origins_from_before_served_ones_read_unserved_and_write_as_before() {
     assert!(!o.served);
     assert_eq!(serde_json::to_value(&o).unwrap(), record);
     let cmd = json!({
-        "op": "addPackageOrigin", "package": "p", "origin": NOTES,
-        "rp_id": "notes.example.com", "actor": "alice", "at": 1, "consent": null
+        "op": "addPackageOrigin", "args": { "package": "p", "origin": NOTES,
+        "rp_id": "notes.example.com", "actor": "alice", "at": 1, "consent": null }
     });
     let read: SystemCmd = serde_json::from_value(cmd.clone()).unwrap();
     assert!(matches!(
@@ -12969,8 +12986,8 @@ fn invites_teams_and_default_caps_from_before_app_teams_read_and_write_as_before
     assert_eq!(serde_json::to_value(&read).unwrap(), team);
 
     let cmd = json!({
-        "op": "setDefaultCapabilities", "org": "o", "capabilities": 4,
-        "actor": "a", "consent": null
+        "op": "setDefaultCapabilities", "args": { "org": "o", "capabilities": 4,
+        "actor": "a", "consent": null }
     });
     let read: SystemCmd = serde_json::from_value(cmd.clone()).unwrap();
     assert!(matches!(
@@ -12988,8 +13005,8 @@ fn invites_teams_and_default_caps_from_before_app_teams_read_and_write_as_before
 #[test]
 fn a_scope_apps_from_before_a_per_app_join_reads_writes_and_consents_as_before() {
     let cmd = json!({
-        "op": "scopeApps", "org": "o", "apps": [{ "package": "com.chat" }],
-        "shared": true, "nonce": "n", "actor": "a", "consent": null
+        "op": "scopeApps", "args": { "org": "o", "apps": [{ "package": "com.chat" }],
+        "shared": true, "nonce": "n", "actor": "a", "consent": null }
     });
     let read: SystemCmd = serde_json::from_value(cmd.clone()).unwrap();
     let SystemCmd::ScopeApps { apps, shared, .. } = &read else {
@@ -13264,7 +13281,7 @@ fn state_from_before_recovery_reads_with_none_and_writes_as_before() {
     assert_eq!(serde_json::to_value(&org).unwrap(), written);
     // `CreateOrg` as the previous release logged it.
     let cmd: SystemCmd = serde_json::from_value(json!({
-        "op": "createOrg", "org_id": "o2", "name": "N", "actor": "alice", "release": null,
+        "op": "createOrg", "args": { "org_id": "o2", "name": "N", "actor": "alice", "release": null }
     }))
     .unwrap();
     assert!(matches!(
@@ -13657,8 +13674,8 @@ mod sign_up {
         assert_eq!(serde_json::to_value(&restored).unwrap(), old);
         // A command the previous release logged.
         let cmd: SystemCmd = serde_json::from_value(json!({
-            "op": "createAccount",
-            "account": { "accountId": "a", "name": "a", "createdAt": 0, "passkeys": [] },
+            "op": "createAccount", "args": {
+            "account": { "accountId": "a", "name": "a", "createdAt": 0, "passkeys": [] } }
         }))
         .unwrap();
         let mut m = SystemMachine {
@@ -14076,7 +14093,7 @@ fn an_organization_created_with_capabilities_sets_its_member_default() {
 
     // An entry an earlier release logged has no field and replays unchanged.
     let old: SystemCmd = serde_json::from_value(json!({
-        "op": "createOrg", "org_id": "old", "name": "N", "actor": "alice", "release": null,
+        "op": "createOrg", "args": { "org_id": "old", "name": "N", "actor": "alice", "release": null }
     }))
     .unwrap();
     assert!(matches!(
@@ -14407,9 +14424,9 @@ fn an_all_apps_invite_grants_only_while_its_creator_is_still_an_admin() {
     let mut m = minted("inv_o");
     let _gone = m.state.orgs.get_mut("org").unwrap().members.remove("bob");
     let old: SystemCmd = serde_json::from_value(json!({
-        "op": "redeemInvite", "invite_key": crate::proof::invite_key("inv_o"),
+        "op": "redeemInvite", "args": { "invite_key": crate::proof::invite_key("inv_o"),
         "account": "carol", "now": 10,
-        "signature": crate::proof::sign_invite_redeem("inv_o", "carol", 10),
+        "signature": crate::proof::sign_invite_redeem("inv_o", "carol", 10) }
     }))
     .unwrap();
     assert!(old.features().is_empty());
@@ -14468,9 +14485,9 @@ fn the_all_apps_clamp_follows_the_logged_cluster_version() {
     };
     let unflagged = || -> SystemCmd {
         serde_json::from_value(json!({
-            "op": "redeemInvite", "invite_key": crate::proof::invite_key("inv_v"),
+            "op": "redeemInvite", "args": { "invite_key": crate::proof::invite_key("inv_v"),
             "account": "carol", "now": 10,
-            "signature": crate::proof::sign_invite_redeem("inv_v", "carol", 10),
+            "signature": crate::proof::sign_invite_redeem("inv_v", "carol", 10) }
         }))
         .unwrap()
     };
@@ -18564,4 +18581,238 @@ fn a_site_grant_is_listed_once() {
         .check_grants(&org, None, &[Grant::Site, Grant::Site])
         .unwrap_err();
     assert!(refused.message().contains("twice"), "{refused}");
+}
+
+/// A system entry in the shape 1.0.0-rc.40 logged (its fields beside `op`) does not decode,
+/// so the system group stops on it ([`super::SystemMachine`]'s `apply`), never reads it with
+/// its fields missing; the same command with its fields under `args` decodes, and a command
+/// with no fields reads the same in both.
+#[test]
+fn a_system_entry_of_the_earlier_shape_does_not_decode() {
+    let entry = |v: Value| crate::stored::entry(&v).unwrap();
+    let fields = json!({ "org_id": "o1", "name": "N", "actor": "a" });
+    let mut flat = json!({ "op": "createOrg" });
+    flat.as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    assert!(crate::system::decode_cmd(&entry(flat)).is_err());
+    let tagged = entry(json!({ "op": "createOrg", "args": fields }));
+    assert!(matches!(
+        crate::system::decode_cmd(&tagged).unwrap(),
+        SystemCmd::CreateOrg { .. }
+    ));
+    let unit = entry(json!({ "op": "expireProofs" }));
+    assert!(matches!(
+        crate::system::decode_cmd(&unit).unwrap(),
+        SystemCmd::ExpireProofs
+    ));
+}
+
+/// A refresh record as a live token holds it: every field set.
+fn full_record(session: &str, expires_at: u64) -> crate::types::RefreshRecord {
+    serde_json::from_value(json!({
+        "account": "alice", "session": session, "expiresAt": expires_at,
+        "passkey": "pk", "app": "app", "origin": "https://kv.example.com",
+        "registration": "reg", "key": "k".repeat(64), "openedAt": 5,
+    }))
+    .unwrap()
+}
+
+/// A state on a cluster version that brings `IndexedSessions`.
+fn bounded() -> SystemState {
+    SystemState {
+        cluster_version: Some(
+            super::cluster_version::Feature::IndexedSessions
+                .since()
+                .to_owned(),
+        ),
+        ..SystemState::default()
+    }
+}
+
+/// Once the cluster version brings `IndexedSessions`, a session keeps only its latest
+/// `MAX_ROTATED_PER_SESSION` exchanged tokens, each holding only what reuse detection reads.
+/// Before, a session refreshed every hour kept a whole record per exchange for the tokens'
+/// 30 days: about 700 for one in steady use, on every replica of its group.
+#[test]
+fn a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads() {
+    use super::MAX_ROTATED_PER_SESSION;
+    let mut s = bounded();
+    for i in 0..30_u64 {
+        s.note_rotated(format!("h{i:02}"), full_record("s1", 1_000 + i));
+    }
+    s.note_rotated("other".into(), full_record("s2", 2_000));
+    let kept: Vec<&String> = s
+        .rotated_refresh
+        .iter()
+        .filter(|(_, r)| r.session == "s1")
+        .map(|(h, _)| h)
+        .collect();
+    assert_eq!(kept.len(), MAX_ROTATED_PER_SESSION);
+    assert_eq!(
+        kept.first().map(|h| h.as_str()),
+        Some("h22"),
+        "the latest ones: {kept:?}"
+    );
+    assert!(
+        s.rotated_refresh.contains_key("other"),
+        "another session keeps its own"
+    );
+    let held = &s.rotated_refresh["h29"];
+    assert_eq!(
+        (
+            held.account.as_str(),
+            held.session.as_str(),
+            held.expires_at
+        ),
+        ("alice", "s1", 1_029)
+    );
+    assert_eq!(
+        (
+            held.passkey.as_ref(),
+            held.app.as_ref(),
+            held.origin.as_ref()
+        ),
+        (None, None, None)
+    );
+    assert!(held.registration.is_empty() && held.key.is_empty() && held.opened_at == 0);
+    // The indexes hold exactly what `rotated_refresh` holds.
+    assert_eq!(s.rotated_by_session["s1"].len(), MAX_ROTATED_PER_SESSION);
+    let indexed: usize = s.rotated_expiry.values().map(Vec::len).sum();
+    assert_eq!(indexed, s.rotated_refresh.len());
+}
+
+/// A prune forgets the exchanged tokens that expired, through the expiry index, and keeps the
+/// session index in step.
+#[test]
+fn a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry() {
+    let mut s = bounded();
+    s.note_rotated("a".into(), full_record("s1", 100));
+    s.note_rotated("b".into(), full_record("s1", 200));
+    s.note_rotated("c".into(), full_record("s2", 150));
+    s.prune_sessions(150);
+    let left: Vec<&String> = s.rotated_refresh.keys().collect();
+    assert_eq!(left, ["b"]);
+    assert_eq!(s.rotated_by_session.get("s1"), Some(&vec!["b".to_owned()]));
+    assert!(!s.rotated_by_session.contains_key("s2"));
+    assert_eq!(s.rotated_expiry.keys().collect::<Vec<_>>(), [&200]);
+}
+
+/// Tokens exchanged before the cluster version brought `IndexedSessions` are kept whole and
+/// unbounded, as before; the first prune past the mark indexes and trims them, the same on every
+/// replica.
+#[test]
+fn tokens_exchanged_before_the_mark_are_indexed_and_trimmed_once_it_comes() {
+    use super::MAX_ROTATED_PER_SESSION;
+    let mut s = SystemState::default();
+    for i in 0..12_u64 {
+        s.note_rotated(format!("h{i:02}"), full_record("s1", 1_000 + i));
+    }
+    assert_eq!(s.rotated_refresh.len(), 12, "unbounded below the mark");
+    assert_eq!(s.rotated_refresh["h00"].passkey.as_deref(), Some("pk"));
+    assert!(s.rotated_by_session.is_empty() && !s.rotated_indexed);
+
+    s.cluster_version = Some(
+        super::cluster_version::Feature::IndexedSessions
+            .since()
+            .to_owned(),
+    );
+    let mut other = s.clone();
+    s.prune_sessions(10);
+    other.prune_sessions(10);
+    assert_eq!(s.rotated_refresh.len(), MAX_ROTATED_PER_SESSION);
+    assert!(s.rotated_refresh.contains_key("h11") && !s.rotated_refresh.contains_key("h03"));
+    assert_eq!(s.rotated_refresh["h11"].passkey, None);
+    assert!(s.rotated_indexed);
+    assert_eq!(
+        crate::stored::row(&s).unwrap(),
+        crate::stored::row(&other).unwrap(),
+        "every replica ends with the same bytes"
+    );
+}
+
+/// A reused token's session is still revoked from the trimmed record; one exchanged earlier than
+/// the latest `MAX_ROTATED_PER_SESSION` is refused as unknown and leaves the session alone.
+#[test]
+fn reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown() {
+    use super::MAX_ROTATED_PER_SESSION;
+    let mut m = SystemMachine::default();
+    m.state.cluster_version = Some(
+        super::cluster_version::Feature::IndexedSessions
+            .since()
+            .to_owned(),
+    );
+    for i in 0..=MAX_ROTATED_PER_SESSION as u64 {
+        m.state
+            .note_rotated(format!("h{i:02}"), full_record("s1", 10_000 + i));
+    }
+    let reuse = |hash: &str| SystemCmd::RefreshReused {
+        hash: hash.into(),
+        now: 50,
+        holder_proof: None,
+        session: None,
+    };
+    assert!(
+        m.run_authorized(reuse("h00")).is_err(),
+        "the oldest, dropped: unknown"
+    );
+    assert!(!m.state.revoked_sessions.contains("s1"));
+    m.run_authorized(reuse("h05")).unwrap();
+    assert!(m.state.revoked_sessions.contains("s1"));
+}
+
+/// The session index (`refresh_by_session`) holds exactly the live tokens of each session, through
+/// puts, removals and revocations, and revoking one session leaves every other session's tokens.
+#[test]
+fn the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own() {
+    let mut s = bounded();
+    for (hash, session) in [("a", "s1"), ("b", "s1"), ("c", "s2"), ("d", "s3")] {
+        s.insert_refresh(hash.into(), full_record(session, 9_999));
+    }
+    let gone = s.remove_refresh("b").unwrap();
+    assert_eq!(gone.session, "s1");
+    s.revoke_session("s2", 10);
+    let live: Vec<&String> = s.refresh.keys().collect();
+    assert_eq!(live, ["a", "d"]);
+    let index: Vec<(&String, Vec<&String>)> = s
+        .refresh_by_session
+        .iter()
+        .map(|(k, v)| (k, v.iter().collect()))
+        .collect();
+    assert_eq!(
+        index,
+        [
+            (&"s1".to_owned(), vec![&"a".to_owned()]),
+            (&"s3".to_owned(), vec![&"d".to_owned()])
+        ]
+    );
+    assert!(s.revoked_sessions.contains("s2"));
+    assert_eq!(s.session_tokens("s1").len(), 1);
+}
+
+/// Live tokens issued before the cluster version brought `IndexedSessions` are indexed by the
+/// first change past the mark, the same on every replica; below the mark nothing is indexed.
+#[test]
+fn live_tokens_issued_before_the_mark_are_indexed_once_it_comes() {
+    let mut s = SystemState::default();
+    for i in 0..6_u64 {
+        s.insert_refresh(format!("h{i}"), full_record(&format!("s{}", i % 2), 9_999));
+    }
+    assert!(s.refresh_by_session.is_empty() && !s.refresh_indexed);
+    s.cluster_version = Some(
+        super::cluster_version::Feature::IndexedSessions
+            .since()
+            .to_owned(),
+    );
+    let mut other = s.clone();
+    s.revoke_session("s0", 10);
+    other.revoke_session("s0", 10);
+    assert!(s.refresh_indexed);
+    assert_eq!(s.refresh.len(), 3);
+    assert!(s.refresh.values().all(|r| r.session == "s1"));
+    assert_eq!(s.refresh_by_session["s1"].len(), 3);
+    assert_eq!(
+        crate::stored::row(&s).unwrap(),
+        crate::stored::row(&other).unwrap()
+    );
 }

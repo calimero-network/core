@@ -2715,6 +2715,48 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "# HELP calimero_replica_strong_views_total Strong views this replica answered itself after a read index from the app's leader, instead of sending them to the leader.\n# TYPE calimero_replica_strong_views_total counter\ncalimero_replica_strong_views_total {}",
         node.replica_strong_views.load(std::sync::atomic::Ordering::Relaxed)
     );
+    // The control plane's share of this node, by family: what grows with organizations and
+    // sessions, and what each scaling step should move off it.
+    let families = node.family_metrics();
+    let _r = writeln!(
+        out,
+        "# HELP calimero_system_family_groups Tenant and session groups this node hosts, by family and its role in them (voter, learner; leader counts the ones it also leads).\n# TYPE calimero_system_family_groups gauge"
+    );
+    for (family, c) in &families {
+        for (role, n) in [
+            ("voter", c.voter),
+            ("learner", c.learner),
+            ("leader", c.leader),
+        ] {
+            let _r = writeln!(
+                out,
+                "calimero_system_family_groups{{family=\"{family}\",role=\"{role}\"}} {n}"
+            );
+        }
+    }
+    let _r = writeln!(
+        out,
+        "# HELP calimero_system_family_applied The applied indexes of the system-family groups this node hosts, summed by family (root is the system group's): its rate is the entries of that family this node applies a second. It falls when a deleted organization's group is dropped.\n# TYPE calimero_system_family_applied gauge\ncalimero_system_family_applied{{family=\"root\"}} {}",
+        system.applied
+    );
+    for (family, c) in &families {
+        let _r = writeln!(
+            out,
+            "calimero_system_family_applied{{family=\"{family}\"}} {}",
+            c.applied
+        );
+    }
+    let (accounts, orgs, apps) = node.sys(|s| (s.accounts.len(), s.orgs.len(), s.apps.len()));
+    let _r = writeln!(
+        out,
+        "# HELP calimero_system_records Records the root system state holds here, by kind: what the control plane's size follows.\n# TYPE calimero_system_records gauge\ncalimero_system_records{{kind=\"accounts\"}} {accounts}\ncalimero_system_records{{kind=\"orgs\"}} {orgs}\ncalimero_system_records{{kind=\"apps\"}} {apps}"
+    );
+    let li = node.leader_index_counts();
+    let _r = writeln!(
+        out,
+        "# HELP calimero_leader_index_requests_total Read-index requests this node sent to other groups' leaders (internal/read-index, or one group's route), and the groups they asked for: more groups than requests is rounds sent together. Unanswered groups got no index (no leader, unreachable) and their rounds tried again.\n# TYPE calimero_leader_index_requests_total counter\ncalimero_leader_index_requests_total {}\n# TYPE calimero_leader_index_groups_total counter\ncalimero_leader_index_groups_total {}\n# TYPE calimero_leader_index_unanswered_total counter\ncalimero_leader_index_unanswered_total {}",
+        li.requests, li.groups, li.unanswered
+    );
     let _r = writeln!(
         out,
         "# HELP calimero_group_applied An app group's applied index here.\n# TYPE calimero_group_applied gauge"

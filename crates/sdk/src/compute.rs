@@ -72,6 +72,10 @@ mod backend {
     pub fn uploader(_id: &str) -> Option<String> {
         core::arch::wasm32::unreachable()
     }
+
+    pub fn grant_export(_id: &str, _ttl_secs: u32) -> Result<String, String> {
+        core::arch::wasm32::unreachable()
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", not(calimero_compute)))]
@@ -103,6 +107,10 @@ mod backend {
     pub fn uploader(id: &str) -> Option<String> {
         runs::uploader(id)
     }
+
+    pub fn grant_export(id: &str, ttl_secs: u32) -> Result<String, String> {
+        runs::grant_export(id, ttl_secs)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -131,6 +139,10 @@ mod backend {
 
     pub fn uploader(_id: &str) -> Option<String> {
         None
+    }
+
+    pub fn grant_export(_id: &str, _ttl_secs: u32) -> Result<String, String> {
+        Err("export grants need a node".to_owned())
     }
 }
 
@@ -175,6 +187,10 @@ pub fn cancel(run: &RunId) -> Result<()> {
 /// or a run made, and for an id the app does not hold. Not callable in a compute run.
 pub(crate) fn uploader(id: &BlobRef) -> Option<String> {
     backend::uploader(&id.id())
+}
+
+pub(crate) fn grant_export(id: &BlobRef, ttl_secs: u32) -> std::result::Result<String, String> {
+    backend::grant_export(&id.id(), ttl_secs)
 }
 
 /// Turns the output of one of this app's done compute runs into a plain blob, which downloads
