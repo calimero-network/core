@@ -3,9 +3,12 @@
 //!
 //! `calimero_app_egress_bytes_total{via,status}` counts response body bytes as
 //! the node hands them to the connection (a body's frames as they are polled,
-//! never a declared length), error responses included, by the class of the
-//! response's status (`2xx`, `3xx`, `4xx`, `5xx`; an informational status counts
-//! as `2xx`, one past 599 as `5xx`). `via` is where they went:
+//! never a declared length; a large frame in slices of [`MAX_SLICE`], so an
+//! abandoned download counts about what was written), error responses included
+//! (an unauthenticated caller's `4xx` too: the layer runs before auth), by the
+//! class of the response's status (`2xx`, `3xx`, `4xx`, `5xx`; an informational
+//! status counts as `2xx`, one past 599 as `5xx`), so billing can exclude error
+//! answers. `via` is where they went:
 //!
 //! - `api`: answers on the app's routes, `/apps/{app}` and below ([`via_of`]),
 //!   that are not one of the others: calls, views, runs, settings.
@@ -15,12 +18,23 @@
 //!   `/apps/{app}/blobs/{id}` and `/apps/{app}/files/{id}/segments/{k}`); a
 //!   file's metadata, an upload's or a deletion's answer is `api`.
 //! - `frontend`: the pages the node serves on an app host (`app_host`), under the
-//!   instance the request names (`/app/{app}/`), else the deployment its host or
-//!   request names (`app` = the deployment's id, `org` empty, `developer` the
-//!   deployment's owner), else the package (`app` = `package:{name}`, `org`
-//!   empty, `developer` the account that installed it): [`frontend_payer`].
+//!   instance, deployment or package [`frontend_payer`] finds in the request. What
+//!   that amounts to, as browsers load the pages (`/d/{id}/` redirects to the
+//!   entry page with `?deployment=`):
+//!   - on a deployment's own host every page counts to the deployment (`app` = the
+//!     deployment's id, `org` empty, `developer` the deployment's owner);
+//!   - on the package's shared host the entry page reached with `?deployment=`
+//!     counts to the deployment, and the rest counts to the package (`app` =
+//!     `package:{name}`, `org` empty, `developer` the account that installed it):
+//!     that page's assets (no query, and `Referrer-Policy: no-referrer`), and every
+//!     page of an instance link after its redirect;
+//!   - the `/app/{app}/` and `/d/{id}/` links themselves only answer a redirect
+//!     (or a 404), whose empty body counts to the instance or deployment they
+//!     name; the redirect to `/{version}/...` does not carry the instance, so an
+//!     instance's series only ever holds those redirects.
 //! - `outbound`: the request bodies the app's runs sent out to the internet, by
 //!   the class of the host's answer; one the host never answered counts as `5xx`.
+//!   A run of an app this node's state does not know is not metered.
 //!
 //! The layer sits on the router, inside the sealed envelope: a sealed request
 //! counts its answer's plaintext once, never the envelope around it, which the
@@ -241,10 +255,19 @@ pub fn via_of(method: &Method, route: &str) -> Option<Via> {
     })
 }
 
+/// The most a [`Counted`] body hands out at once: a larger data frame goes out in
+/// slices of this size, each counted as hyper polls it, so a download the client
+/// abandons counts about what was written for it, not the whole blob a handler
+/// answered in one frame.
+const MAX_SLICE: usize = 64 * 1024;
+
 /// A response body that adds each data frame's length to a counter as it goes
-/// out, and says what its inner body says of its size.
+/// out, in slices of at most [`MAX_SLICE`], and says what its inner body says of
+/// its size (plus the slices it holds).
 struct Counted {
     inner: Body,
+    /// What is left of the data frame being handed out.
+    rest: Bytes,
     bytes: Arc<AtomicU64>,
 }
 
@@ -253,31 +276,51 @@ impl HttpBody for Counted {
     type Error = axum::Error;
 
     fn poll_frame(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<http_body::Frame<Bytes>, axum::Error>>> {
-        let polled = Pin::new(&mut self.inner).poll_frame(cx);
-        if let Poll::Ready(Some(Ok(frame))) = &polled {
-            if let Some(data) = frame.data_ref() {
-                let _before = self.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
+        let this = self.get_mut();
+        if this.rest.is_empty() {
+            match Pin::new(&mut this.inner).poll_frame(cx) {
+                Poll::Ready(Some(Ok(frame))) => match frame.into_data() {
+                    Ok(data) => this.rest = data,
+                    Err(frame) => return Poll::Ready(Some(Ok(frame))),
+                },
+                other => return other,
             }
         }
-        polled
+        // Zero-copy: the slice and the rest share the frame's buffer.
+        let slice = this.rest.split_to(this.rest.len().min(MAX_SLICE));
+        let _before = this.bytes.fetch_add(slice.len() as u64, Ordering::Relaxed);
+        Poll::Ready(Some(Ok(http_body::Frame::data(slice))))
     }
 
     fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
+        self.rest.is_empty() && self.inner.is_end_stream()
     }
 
     fn size_hint(&self) -> http_body::SizeHint {
-        self.inner.size_hint()
+        let inner = self.inner.size_hint();
+        let rest = self.rest.len() as u64;
+        let mut hint = http_body::SizeHint::new();
+        hint.set_lower(inner.lower().saturating_add(rest));
+        if let Some(upper) = inner.upper() {
+            hint.set_upper(upper.saturating_add(rest));
+        }
+        hint
     }
 }
 
 /// `response`, its body's bytes counted in `bytes` as they go out.
 #[must_use]
 pub fn counted(response: Response, bytes: Arc<AtomicU64>) -> Response {
-    response.map(|inner| Body::new(Counted { inner, bytes }))
+    response.map(|inner| {
+        Body::new(Counted {
+            inner,
+            rest: Bytes::new(),
+            bytes,
+        })
+    })
 }
 
 /// The layer on the router's app routes: count each answer's body bytes for the
@@ -537,5 +580,34 @@ mod tests {
         );
         let _all = axum::body::to_bytes(streamed.into_body(), usize::MAX).await;
         assert_eq!(bytes.load(Ordering::Relaxed), 5 + 9 + 10);
+    }
+
+    /// A blob answered in one frame goes out in slices, each counted as it is
+    /// handed out: a client gone after the first slice was billed for that one, not
+    /// the blob. The size hint still says the whole length until it is out.
+    #[tokio::test]
+    async fn a_large_frame_is_counted_slice_by_slice() {
+        const MIB: usize = 1024 * 1024;
+        let bytes = Arc::new(AtomicU64::new(0));
+        let mut body = counted(
+            Response::new(Body::from(vec![7_u8; MIB])),
+            Arc::clone(&bytes),
+        )
+        .into_body();
+        assert_eq!(body.size_hint().exact(), Some(MIB as u64));
+        let first = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await;
+        let first = first
+            .and_then(Result::ok)
+            .and_then(|f| f.into_data().ok())
+            .map(|d| d.len());
+        assert_eq!(first, Some(MAX_SLICE));
+        assert_eq!(bytes.load(Ordering::Relaxed), MAX_SLICE as u64);
+        assert_eq!(body.size_hint().exact(), Some((MIB - MAX_SLICE) as u64));
+        assert!(!body.is_end_stream());
+        let rest = axum::body::to_bytes(body, usize::MAX)
+            .await
+            .map(|b| b.len());
+        assert_eq!(rest.ok(), Some(MIB - MAX_SLICE));
+        assert_eq!(bytes.load(Ordering::Relaxed), MIB as u64);
     }
 }

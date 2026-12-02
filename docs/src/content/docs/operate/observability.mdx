@@ -197,15 +197,29 @@ asked:
   the others: calls, views, runs, settings, an upload's answer.
 - `events`: the app's event streams (`/apps/{app}/events`, its presence stream, a
   pipeline run's events), counted as each event goes out.
-- `blobs`: downloads of the app's blobs and sealed files' segments.
-- `frontend`: the pages an app host serves, under the instance a `/app/{app}/`
-  link names, else the deployment its host, a `/d/{id}/` link or a `?deployment=`
-  query names (`app` is the deployment's id, `org` is empty, `developer` its
-  owner), else the package (`app` is `package:{name}`, `org` is empty,
-  `developer` the account that installed it), so who pays for a page can be
-  chosen later.
+- `blobs`: downloads of the app's blobs and sealed files' segments. A body goes
+  out in slices of at most 64 KiB, each counted as it is written, so a download
+  the client abandons counts about what was sent, not the whole blob.
+- `frontend`: the pages an app host serves. A page counts under the deployment
+  (`app` is the deployment's id, `org` is empty, `developer` its owner) or the
+  package (`app` is `package:{name}`, `org` is empty, `developer` the account
+  that installed it), so who pays for a page can be chosen later:
+  - on a deployment's own host, every page counts to the deployment;
+  - on the package's shared host, the entry page reached with `?deployment=`
+    counts to the deployment, and everything else counts to the package: that
+    page's assets (they carry no query, and pages send no referrer), and every
+    page of an instance link after its redirect;
+  - the `/app/{app}/` and `/d/{id}/` links themselves only answer redirects
+    (or a 404), whose empty bodies count to the instance or the deployment they
+    name. The redirect does not carry the instance, so an instance's series
+    holds only those redirects, never its pages' bytes.
 - `outbound`: the request bodies the app's runs sent to the internet, by the
   class of the host's answer; a request the host never answered counts as `5xx`.
+  A streamed answer that fails after its status came (a timeout, its size, a
+  reset) counts by that status, and what was read of it as received.
+
+Error answers are counted with their `status` class so billing can exclude
+them; `4xx` includes answers to callers who are not signed in.
 
 A sealed request counts its answer's plaintext once, never the envelope. Not an
 app's egress: what nodes send each other (`/internal/*`: Raft, forwarded calls,

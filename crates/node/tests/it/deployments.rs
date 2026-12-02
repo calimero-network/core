@@ -2642,11 +2642,14 @@ async fn an_offer_outlives_no_offerer_who_may_no_longer_use_its_release() {
 }
 
 /// Served pages count their body bytes as `calimero_app_egress_bytes_total{via="frontend"}`
-/// (`usage::egress`), as the browser received them, error answers included: under the
-/// instance a `/app/{app}/` link names, under the deployment its host or a
-/// `?deployment=` names (`org` empty, its owner the developer), else under the
-/// package (`package:{name}`, `org` empty, the account that installed it the
-/// developer). A host that is no package's counts for nobody.
+/// (`usage::egress`), as the browser received them, error answers included. On a
+/// deployment's own host every page counts to the deployment (`org` empty, its owner
+/// the developer). On the package's shared host the entry page reached with
+/// `?deployment=` counts to the deployment, and the rest counts to the package
+/// (`package:{name}`, `org` empty, the account that installed it the developer): that
+/// page's assets, which carry no query, and every page of an instance link after its
+/// redirect. A `/app/{app}/` link itself only answers the redirect, so the instance's
+/// series counts that empty body alone. A host that is no package's counts for nobody.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn served_pages_count_their_bytes_under_whoever_the_request_names() {
     let c = Cluster::start_with(1, |cfg| {
@@ -2708,20 +2711,41 @@ async fn served_pages_count_their_bytes_under_whoever_the_request_names() {
             .await
             .unwrap();
         let status = r.status().as_u16();
-        (status, r.bytes().await.unwrap().len() as u64)
+        let location = r
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .map(|l| l.to_str().unwrap().to_owned());
+        (status, r.bytes().await.unwrap().len() as u64, location)
     };
-    let (status, js) = fetch(package_host.clone(), "/1.0.0/app.js".into()).await;
-    assert_eq!((status, js), (200, script.len() as u64));
-    let (status, missing) = fetch(package_host.clone(), "/1.0.0/missing.png".into()).await;
+    let js = script.len() as u64;
+    let page = |host: &String, path: String| fetch(host.clone(), path);
+    let (status, n, _) = page(&package_host, "/1.0.0/app.js".into()).await;
+    assert_eq!((status, n), (200, js));
+    let (status, missing, _) = page(&package_host, "/1.0.0/missing.png".into()).await;
     assert_eq!(status, 404);
-    let (status, redirect) = fetch(package_host.clone(), format!("/app/{app}/")).await;
-    assert_eq!(status, 302);
-    let (status, entry) = fetch(deployment_host, "/1.0.0/".into()).await;
+    // An instance link answers a redirect, empty, that does not name the instance:
+    // the page it lands on and that page's assets are the package's.
+    let (status, redirect, location) = page(&package_host, format!("/app/{app}/")).await;
+    assert_eq!((status, redirect), (302, 0));
+    let location = location.expect("a redirect names where to go");
+    assert!(!location.contains(&app), "{location}");
+    let (status, landed, _) = page(&package_host, location).await;
+    assert_eq!((status, landed), (200, 6));
+    let (status, n, _) = page(&package_host, "/1.0.0/app.js".into()).await;
+    assert_eq!((status, n), (200, js));
+    // A deployment's own host: every page is the deployment's.
+    let (status, entry, _) = page(&deployment_host, "/1.0.0/".into()).await;
     assert_eq!((status, entry), (200, 6));
-    let (status, linked) = fetch(package_host.clone(), format!("/1.0.0/?deployment={d}")).await;
+    let (status, n, _) = page(&deployment_host, "/1.0.0/app.js".into()).await;
+    assert_eq!((status, n), (200, js));
+    // A deployment link on the package's host: its entry page is the deployment's,
+    // the assets that page loads (no query) the package's.
+    let (status, linked, _) = page(&package_host, format!("/1.0.0/?deployment={d}")).await;
     assert_eq!((status, linked), (200, 6));
+    let (status, n, _) = page(&package_host, "/1.0.0/app.js".into()).await;
+    assert_eq!((status, n), (200, js));
     // No package's host: nobody's bytes.
-    let (status, _) = fetch("nobody.localhost".into(), "/".into()).await;
+    let (status, _, _) = fetch("nobody.localhost".into(), "/".into()).await;
     assert_eq!(status, 404);
 
     let at = c.nodes[0].as_ref().unwrap().metrics_addr.unwrap();
@@ -2733,27 +2757,27 @@ async fn served_pages_count_their_bytes_under_whoever_the_request_names() {
         .unwrap();
     let dev = format!("account:{alice_id}");
     for line in [
-        format!("calimero_app_egress_bytes_total{{app=\"package:com.test.site\",org=\"\",developer=\"{dev}\",via=\"frontend\",status=\"2xx\"}} {js}"),
+        format!("calimero_app_egress_bytes_total{{app=\"package:com.test.site\",org=\"\",developer=\"{dev}\",via=\"frontend\",status=\"2xx\"}} {}", 3 * js + landed),
         format!("calimero_app_egress_bytes_total{{app=\"package:com.test.site\",org=\"\",developer=\"{dev}\",via=\"frontend\",status=\"4xx\"}} {missing}"),
-        format!("calimero_app_egress_bytes_total{{app=\"{d}\",org=\"\",developer=\"{dev}\",via=\"frontend\",status=\"2xx\"}} {}", entry + linked),
+        format!("calimero_app_egress_bytes_total{{app=\"{d}\",org=\"\",developer=\"{dev}\",via=\"frontend\",status=\"2xx\"}} {}", entry + js + linked),
     ] {
         assert!(text.lines().any(|l| l == line), "no `{line}` in\n{text}");
     }
-    let instance_line = text
+    // The instance's only series: the redirect's empty body.
+    let instance: Vec<&str> = text
         .lines()
-        .find(|l| {
-            l.starts_with(&format!("calimero_app_egress_bytes_total{{app=\"{app}\","))
-                && l.contains("via=\"frontend\",status=\"3xx\"")
-        })
-        .unwrap_or_else(|| panic!("no instance series in\n{text}"));
+        .filter(|l| l.starts_with(&format!("calimero_app_egress_bytes_total{{app=\"{app}\",")))
+        .collect();
+    let [instance] = instance.as_slice() else {
+        panic!("one instance series in\n{text}");
+    };
     assert!(
-        instance_line.contains(&format!("developer=\"{dev}\"")),
-        "{instance_line}"
+        instance.contains(&format!(
+            "developer=\"{dev}\",via=\"frontend\",status=\"3xx\"}}"
+        )),
+        "{instance}"
     );
-    assert!(
-        instance_line.ends_with(&format!(" {redirect}")),
-        "{instance_line}"
-    );
+    assert!(instance.ends_with(&format!(" {redirect}")), "{instance}");
     assert_eq!(
         text.lines()
             .filter(|l| l.starts_with("calimero_app_egress_bytes_total{"))
