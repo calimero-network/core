@@ -102,6 +102,7 @@ mod sign_up;
 mod undo;
 mod update_policies;
 pub(crate) mod upgrades;
+pub(crate) mod view_stream;
 mod watches;
 
 pub(crate) use approvals::{
