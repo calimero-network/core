@@ -7840,7 +7840,7 @@ public enum Components {
                 case summary
             }
         }
-        /// What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against.
+        /// What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against. A file sealed before 1.0.0-rc.41 and converted since answers under the id it has now (`id`, which its segments hash to) and names the old id it was asked by (`aliasOf`).
         ///
         /// - Remark: Generated from `#/components/schemas/FileExport`.
         public struct FileExport: Codable, Hashable, Sendable {
@@ -7848,6 +7848,8 @@ public enum Components {
             public var app: Swift.String
             /// - Remark: Generated from `#/components/schemas/FileExport/id`.
             public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/FileExport/aliasOf`.
+            public var aliasOf: Swift.String?
             /// - Remark: Generated from `#/components/schemas/FileExport/size`.
             public var size: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/FileExport/sha256`.
@@ -7859,18 +7861,21 @@ public enum Components {
             /// - Parameters:
             ///   - app:
             ///   - id:
+            ///   - aliasOf:
             ///   - size:
             ///   - sha256:
             ///   - segments:
             public init(
                 app: Swift.String,
                 id: Swift.String,
+                aliasOf: Swift.String? = nil,
                 size: Swift.Int64,
                 sha256: Swift.String,
                 segments: [Swift.String]
             ) {
                 self.app = app
                 self.id = id
+                self.aliasOf = aliasOf
                 self.size = size
                 self.sha256 = sha256
                 self.segments = segments
@@ -7878,6 +7883,7 @@ public enum Components {
             public enum CodingKeys: String, CodingKey {
                 case app
                 case id
+                case aliasOf
                 case size
                 case sha256
                 case segments

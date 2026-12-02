@@ -6,7 +6,9 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
 from typing import cast
+from typing import Union
 
 T = TypeVar("T", bound="FileExport")
 
@@ -14,7 +16,8 @@ T = TypeVar("T", bound="FileExport")
 @_attrs_define
 class FileExport:
     """What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments
-    (hex), in order, which the client checks each segment against.
+    (hex), in order, which the client checks each segment against. A file sealed before 1.0.0-rc.41 and converted since
+    answers under the id it has now (`id`, which its segments hash to) and names the old id it was asked by (`aliasOf`).
 
         Attributes:
             app (str):
@@ -22,6 +25,7 @@ class FileExport:
             size (int):
             sha256 (str):
             segments (list[str]):
+            alias_of (Union[Unset, str]):
     """
 
     app: str
@@ -29,6 +33,7 @@ class FileExport:
     size: int
     sha256: str
     segments: list[str]
+    alias_of: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -42,6 +47,8 @@ class FileExport:
 
         segments = self.segments
 
+        alias_of = self.alias_of
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -53,6 +60,8 @@ class FileExport:
                 "segments": segments,
             }
         )
+        if alias_of is not UNSET:
+            field_dict["aliasOf"] = alias_of
 
         return field_dict
 
@@ -69,12 +78,15 @@ class FileExport:
 
         segments = cast(list[str], d.pop("segments"))
 
+        alias_of = d.pop("aliasOf", UNSET)
+
         file_export = cls(
             app=app,
             id=id,
             size=size,
             sha256=sha256,
             segments=segments,
+            alias_of=alias_of,
         )
 
         file_export.additional_properties = d

@@ -29,13 +29,14 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against.
+ * What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against. A file sealed before 1.0.0-rc.41 and converted since answers under the id it has now (`id`, which its segments hash to) and names the old id it was asked by (`aliasOf`).
  *
  * @param app 
  * @param id 
  * @param propertySize 
  * @param sha256 
  * @param segments 
+ * @param aliasOf 
  */
 @Serializable
 
@@ -54,7 +55,10 @@ data class FileExport (
     val sha256: kotlin.String,
 
     @SerialName(value = "segments")
-    val segments: kotlin.collections.List<kotlin.String>
+    val segments: kotlin.collections.List<kotlin.String>,
+
+    @SerialName(value = "aliasOf")
+    val aliasOf: kotlin.String? = null
 
 ) {
 

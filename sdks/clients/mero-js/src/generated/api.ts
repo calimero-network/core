@@ -5010,10 +5010,11 @@ export interface components {
             offBy?: "organization" | "instance";
             summary?: string;
         };
-        /** @description What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against. */
+        /** @description What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against. A file sealed before 1.0.0-rc.41 and converted since answers under the id it has now (`id`, which its segments hash to) and names the old id it was asked by (`aliasOf`). */
         FileExport: {
             app: string;
             id: string;
+            aliasOf?: string;
             /** Format: int64 */
             size: number;
             sha256: string;
