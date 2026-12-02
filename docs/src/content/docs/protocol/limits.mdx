@@ -278,3 +278,12 @@ account's are those of every organization it owns. App teams `ScopeApps` makes c
 `maxTeamsPerOrg` but are not refused by it.
 Usage reads (`app_usage`, `internal/usage`, `replicas_usage_on`) use `replica_group`, never a group
 the node keeps after the app moved away.
+
+### Node-local API limiters
+
+Code: `api::ApiLimits` (`api/limits.rs`), held by `Node::api_limits`.
+
+The in-memory limiters of [Node limits](#node-limits) that the API layer meets before it does the
+work: `ExportLimits` (exports and public file reads), `SignUpLimit` (`SIGN_UPS_PER_MINUTE`),
+`VisitorLimits` (public-link visitors) and `UnknownApiKeys` (API keys a fresh read found missing).
+None is logged or replicated; a restart starts each empty.

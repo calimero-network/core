@@ -83,6 +83,7 @@ mod files;
 #[cfg(test)]
 mod golden;
 mod internal;
+mod limits;
 #[cfg(test)]
 mod openapi;
 mod ops;
@@ -111,6 +112,7 @@ pub(crate) use approvals::{
 use approvals::app_set_egress;
 pub(crate) use exports::ExportLimits;
 pub(crate) use internal::peer_only;
+pub(crate) use limits::ApiLimits;
 pub(crate) use orgs::{
     create_invite, create_org, delete_org, redeem_invite, remove_member, remove_member_teams,
     rename_org, revoke_invite, set_all_apps, set_capabilities, set_member_role, set_member_teams,
@@ -1274,7 +1276,7 @@ async fn api_key(node: &Node, token: &str) -> Result<Principal, ApiError> {
         return Err(unknown());
     }
     let hash = calimero_identity::api_key_hash(token);
-    if node.unknown_api_keys.holds(&hash) {
+    if node.api_limits.unknown_api_keys().holds(&hash) {
         return Err(unknown());
     }
     let (sys_index, caught_up) = node.sys_fresh_index().await;
@@ -1286,7 +1288,7 @@ async fn api_key(node: &Node, token: &str) -> Result<Principal, ApiError> {
     };
     let Some(rec) = found else {
         if caught_up {
-            node.unknown_api_keys.add(hash);
+            node.api_limits.unknown_api_keys().add(hash);
         }
         return Err(unknown());
     };
