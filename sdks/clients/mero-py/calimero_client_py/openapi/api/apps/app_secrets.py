@@ -86,7 +86,8 @@ def sync_detailed(
     `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits
     of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from
     holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound
-    one). Never a value. The owner, or whoever manages the organization's apps.
+    one); `managed: true` when the release marks it so, whose own value is never `source` nor sent.
+    Never a value. The owner, or whoever manages the organization's apps.
 
     **Who:** signed in (a session or an API key).
 
@@ -127,7 +128,8 @@ def sync(
     `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits
     of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from
     holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound
-    one). Never a value. The owner, or whoever manages the organization's apps.
+    one); `managed: true` when the release marks it so, whose own value is never `source` nor sent.
+    Never a value. The owner, or whoever manages the organization's apps.
 
     **Who:** signed in (a session or an API key).
 
@@ -163,7 +165,8 @@ async def asyncio_detailed(
     `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits
     of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from
     holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound
-    one). Never a value. The owner, or whoever manages the organization's apps.
+    one); `managed: true` when the release marks it so, whose own value is never `source` nor sent.
+    Never a value. The owner, or whoever manages the organization's apps.
 
     **Who:** signed in (a session or an API key).
 
@@ -202,7 +205,8 @@ async def asyncio(
     `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits
     of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from
     holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound
-    one). Never a value. The owner, or whoever manages the organization's apps.
+    one); `managed: true` when the release marks it so, whose own value is never `source` nor sent.
+    Never a value. The owner, or whoever manages the organization's apps.
 
     **Who:** signed in (a session or an API key).
 

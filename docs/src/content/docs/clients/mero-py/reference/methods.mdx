@@ -90,7 +90,7 @@ Generated from core's `docs/public/openapi.json`.
 | `run_logs(app, run)` | `GET /apps/{app}/runs/{run}/logs` | A compute run's attempt logs |
 | `runs(app, limit=…, before=…)` | `GET /apps/{app}/runs` | An app's compute runs. *Refusals:* `400 BAD_CURSOR`, `400 BAD_LIMIT` |
 | `secret_clear(app, name, confirm=None)` | `DELETE /apps/{app}/secrets/{name}` | Remove an app's own value of a secret. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CLUSTER_NOT_UPGRADED` |
-| `secret_set(app, name, value, confirm=None)` | `PUT /apps/{app}/secrets/{name}` | Set an app's own value of a declared secret. **passkey**. *Refusals:* `400 BAD_SECRET`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CLUSTER_NOT_UPGRADED`, `409 CONFLICT` |
+| `secret_set(app, name, value, confirm=None)` | `PUT /apps/{app}/secrets/{name}` | Set an app's own value of a declared secret. **passkey**. *Refusals:* `400 BAD_SECRET`, `403 ASSERTION_REFUSED`, `403 SECRET_MANAGED`, `403 SIGN_COUNT_REPLAYED`, `409 CLUSTER_NOT_UPGRADED`, `409 CONFLICT` |
 | `secrets(app)` | `GET /apps/{app}/secrets` | The secrets an app's release declares |
 | `set_egress(app, egress, confirm=None)` | `POST /apps/{app}/egress` | Turn one app's egress off or on. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 CONSENT_PAGE_REQUIRED`, `403 SIGN_COUNT_REPLAYED` |
 | `storage(app)` | `GET /apps/{app}/storage` | What an app stores |
