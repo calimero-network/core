@@ -555,7 +555,7 @@ mod tests {
         );
         assert_eq!(recipient_addr(&s, None, &peers, 7), None);
 
-        s.governance = Some(crate::system::Governance::default());
+        *s.governance = Some(crate::system::Governance::default());
         let _prev = s.nodes.insert(
             2,
             crate::types::NodeRecord {

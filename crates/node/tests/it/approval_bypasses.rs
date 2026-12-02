@@ -472,7 +472,7 @@ async fn credentials_and_members(c: &Cluster, account: &str, org: &str) -> Vec<(
         .map(|r| {
             r.node.sys(|s| {
                 (
-                    s.accounts[account].passkeys.len(),
+                    s.accounts.get(account).unwrap().passkeys.len(),
                     json!(s.orgs[org].members),
                 )
             })
@@ -661,7 +661,7 @@ async fn sign_ins(
                 .collect();
             r.node.sys(|s| {
                 json!({
-                    "counter": s.accounts[alice].passkeys[0].sign_count,
+                    "counter": s.accounts.get(alice).unwrap().passkeys[0].sign_count,
                     "refresh": refresh,
                     "key": s.api_keys.values().any(|k| k.key_id == key_id),
                     "account": s.accounts.contains_key(account),
@@ -703,7 +703,11 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
         .unwrap();
     let alices_refresh = alice_client.session().await.unwrap().refresh_token;
     let session = running(&c, 0).node.refresh_sys(&alices_refresh, |s| {
-        s.refresh[&refresh_hash(&alices_refresh)].session.clone()
+        s.refresh
+            .get(&refresh_hash(&alices_refresh))
+            .unwrap()
+            .session
+            .clone()
     });
     let theirs = "rt_the_leaders_own";
     let also_theirs = "rt_the_leaders_next";

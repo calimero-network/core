@@ -326,7 +326,8 @@ fn install_package(
             return reinstall(state, package, actor, release);
         }
     }
-    if state.attributes_by_release && state.ships_in_other_package(&package, &signer_id, &release) {
+    if *state.attributes_by_release && state.ships_in_other_package(&package, &signer_id, &release)
+    {
         return Err(SHIPS_IN_OTHER_PACKAGE.into());
     }
     if state

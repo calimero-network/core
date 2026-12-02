@@ -599,7 +599,7 @@ fn set_cluster_owner(state: &mut SystemState, owner: Deployer) -> Result<Value, 
     if !state.exists(&owner) {
         return Err(NO_SUCH_ACCOUNT_OR_ORG);
     }
-    state.cluster_owner = Some(owner.clone());
+    *state.cluster_owner = Some(owner.clone());
     Ok(json!(ClusterOwnerNamed { owner }))
 }
 

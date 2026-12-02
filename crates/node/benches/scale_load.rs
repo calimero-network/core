@@ -15,11 +15,15 @@
 //!   to back, all organizations at once, for `--org-write-secs` (rate, latency,
 //!   the root log's entries per second);
 //! - this process's resident memory after the sign-ups and at the end;
-//! - the root system state's snapshot (one JSON document, written at every
-//!   checkpoint and sent whole to a node that joins or falls behind): its size
-//!   and serialize / parse times as measured, and projected to
-//!   `--project-users` people by copying each real person's records (account,
-//!   passkey, activity, sessions, memberships) under new ids.
+//! - the root system state, as measured and projected to `--project-users` people
+//!   by copying each real person's records (account, passkey, activity, sessions,
+//!   memberships) under new ids: as one JSON document (what the system group wrote
+//!   whole at every checkpoint before it kept rows; its size and serialize / parse
+//!   times, for comparison) and as the rows it keeps now (their count and size, the
+//!   time to write them, to open a system machine on them as a restart does and the
+//!   memory that takes, to read an account, and to write a snapshot file of them);
+//!   and on node 1, root's rows and what its own snapshot build of them takes;
+//! - every system group's state, collection by collection (encoded whole, CBOR).
 //!
 //! ```text
 //! cargo bench -p calimero-node --bench scale_load -- [--orgs 100] [--users 1000] [--nodes 3] \
@@ -269,6 +273,77 @@ fn rss_mib() -> f64 {
         .map_or(0.0, |kb| kb / 1024.0)
 }
 
+/// Every system group's checkpoint (`stored::row`, CBOR, as the log writes it), field by
+/// field: per group kind (root, the tenant groups, the session groups) the bytes and entries
+/// of each top-level collection of `SystemState`, largest first, and the checkpoint's
+/// encode and decode times. Measured on one node, which holds every system group.
+fn family_breakdown(states: &[(String, SystemState)]) -> Value {
+    use std::collections::BTreeMap;
+    // kind -> (groups, total bytes, encode ms, decode ms, field -> (bytes, entries))
+    type Fields = BTreeMap<String, (usize, usize)>;
+    let mut kinds: BTreeMap<String, (usize, usize, f64, f64, Fields)> = BTreeMap::new();
+    for (name, state) in states {
+        let kind = name.split(':').next().unwrap_or("root").to_owned();
+        let t = Instant::now();
+        let bytes = calimero_node::stored::row(state).unwrap();
+        let encode_ms = t.elapsed().as_secs_f64() * 1e3;
+        let t = Instant::now();
+        let back: SystemState = calimero_node::stored::read(&bytes).unwrap();
+        let decode_ms = t.elapsed().as_secs_f64() * 1e3;
+        drop(back);
+        let k = kinds.entry(kind).or_default();
+        k.0 += 1;
+        k.1 += bytes.len();
+        k.2 += encode_ms;
+        k.3 += decode_ms;
+        let value: calimero_cbor::Value = calimero_cbor::from_slice(&bytes).unwrap();
+        if let calimero_cbor::Value::Map(fields) = value {
+            for (key, v) in fields {
+                let field = key.as_text().unwrap_or("?").to_owned();
+                let size = calimero_cbor::to_vec(&v).unwrap().len();
+                let entries = match &v {
+                    calimero_cbor::Value::Map(m) => m.len(),
+                    calimero_cbor::Value::Array(a) => a.len(),
+                    _ => 1,
+                };
+                let f = k.4.entry(field).or_default();
+                f.0 += size;
+                f.1 += entries;
+            }
+        }
+    }
+    let mut out = serde_json::Map::new();
+    for (kind, (groups, total, enc, dec, fields)) in kinds {
+        let mut fields: Vec<(String, (usize, usize))> = fields.into_iter().collect();
+        fields.sort_by_key(|f| std::cmp::Reverse(f.1 .0));
+        println!(
+            "system state, {kind}: {groups} group(s), {:.2} MiB, encode {enc:.1} ms, decode {dec:.1} ms",
+            total as f64 / (1024.0 * 1024.0)
+        );
+        for (f, (bytes, entries)) in fields.iter().take(12) {
+            println!(
+                "    {f:<28} {:>10.1} KiB {:>6.1}%  {entries} entries",
+                *bytes as f64 / 1024.0,
+                *bytes as f64 * 100.0 / total.max(1) as f64
+            );
+        }
+        let _ = out.insert(
+            kind,
+            json!({
+                "groups": groups,
+                "mib": total as f64 / (1024.0 * 1024.0),
+                "encodeMs": enc,
+                "decodeMs": dec,
+                "fields": fields
+                    .iter()
+                    .map(|(f, (b, e))| json!({ "field": f, "bytes": b, "entries": e }))
+                    .collect::<Vec<_>>(),
+            }),
+        );
+    }
+    Value::Object(out)
+}
+
 /// What one snapshot of `state` costs: its JSON size, the time to write it
 /// and the time to read it back.
 fn snapshot_cost(state: &SystemState) -> Value {
@@ -288,6 +363,125 @@ fn snapshot_cost(state: &SystemState) -> Value {
     })
 }
 
+/// A log transport for a store no group runs on: nothing is sent.
+struct Nowhere;
+
+impl calimero_log::Transport for Nowhere {
+    fn send(
+        &self,
+        _t: calimero_log::NodeId,
+        _a: String,
+        _g: calimero_log::GroupId,
+        _r: calimero_log::RpcRequest,
+    ) -> calimero_log::BoxFuture<Result<calimero_log::RpcResponse, String>> {
+        Box::pin(async { Err("no peers".into()) })
+    }
+}
+
+/// Root's rows on the node that holds them (the system group keeps its state as rows,
+/// [storage](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-rows)):
+/// how many and how many bytes, and what one snapshot of them costs to build (the group's
+/// own build) and weighs.
+async fn root_rows_cost(node: &calimero_node::Node) -> Value {
+    let state = node.engine.group_state(1);
+    let (mut rows, mut bytes) = (0_u64, 0_u64);
+    state
+        .scan(&[], |k, v| {
+            rows += 1;
+            bytes += (k.len() + v.len()) as u64;
+            Ok(true)
+        })
+        .unwrap();
+    let applied = node.system.applied();
+    let t = Instant::now();
+    node.system
+        .snapshot_through(applied, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let build_ms = t.elapsed().as_secs_f64() * 1e3;
+    let file = node
+        .engine
+        .snapshot_file(1)
+        .unwrap()
+        .and_then(|(_, _, p)| std::fs::metadata(p).ok())
+        .map_or(0, |m| m.len());
+    json!({
+        "rows": rows,
+        "mib": bytes as f64 / (1024.0 * 1024.0),
+        "snapshotBuildMs": build_ms,
+        "snapshotFileMib": file as f64 / (1024.0 * 1024.0),
+    })
+}
+
+/// What `state` costs as rows in a store of its own: writing them (as a snapshot install
+/// does), opening a system machine on them (what a restart does: the small fields are
+/// read, the collections stay on disk) and the memory that takes, reading an account, and
+/// a snapshot file of every row (scanned, sealed and written as a build does).
+fn rows_cost(state: &SystemState) -> Value {
+    use calimero_log::{Machine, StateTx};
+    use calimero_node::system::SystemMachine;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = calimero_log::Engine::open(
+        1,
+        dir.path(),
+        &[9; 32],
+        Arc::new(Nowhere),
+        calimero_log::Config::default(),
+    )
+    .unwrap();
+    let group = engine.group_state(1);
+    let rows = state.to_rows().unwrap();
+    let count = rows.len();
+    let bytes: usize = rows.iter().map(|(k, v)| k.len() + v.len()).sum();
+    let t = Instant::now();
+    for chunk in rows.chunks(10_000) {
+        let mut tx = StateTx::new(&group);
+        for (k, v) in chunk {
+            tx.put(k.clone(), v.clone());
+        }
+        tx.commit().unwrap();
+    }
+    let write_ms = t.elapsed().as_secs_f64() * 1e3;
+    drop(rows);
+    let rss_before = rss_mib();
+    let t = Instant::now();
+    let mut m = SystemMachine::root(String::new());
+    m.attach(group.clone());
+    let open_ms = t.elapsed().as_secs_f64() * 1e3;
+    let open_rss = rss_mib() - rss_before;
+    let ids: Vec<String> = state.accounts.keys().step_by(97).collect();
+    let t = Instant::now();
+    let found = ids
+        .iter()
+        .filter(|id| m.state.accounts.get(id.as_str()).is_some())
+        .count();
+    let read_us = t.elapsed().as_secs_f64() * 1e6 / ids.len().max(1) as f64;
+    assert_eq!(found, ids.len());
+    let t = Instant::now();
+    let mut all = Vec::new();
+    group
+        .scan(&[], |k, v| {
+            all.push((k.to_vec(), v.to_vec()));
+            Ok(true)
+        })
+        .unwrap();
+    let path = dir.path().join("bench.snap");
+    calimero_log::write_snapshot_file(&[9; 32], 1, "bench", &path, &all).unwrap();
+    let snapshot_ms = t.elapsed().as_secs_f64() * 1e3;
+    let file = std::fs::metadata(&path).map_or(0, |m| m.len());
+    json!({
+        "accounts": state.accounts.len(),
+        "rows": count,
+        "mib": bytes as f64 / (1024.0 * 1024.0),
+        "writeMs": write_ms,
+        "openMs": open_ms,
+        "openRssMib": open_rss,
+        "accountReadUs": read_us,
+        "snapshotMs": snapshot_ms,
+        "snapshotFileMib": file as f64 / (1024.0 * 1024.0),
+    })
+}
+
 /// `state` with each account's records copied `copies` more times under new
 /// ids (`<id>~<k>`): the account, its passkeys' credential index, its
 /// activity, its sessions and its organization memberships.
@@ -297,7 +491,7 @@ fn projected(state: &SystemState, copies: usize) -> SystemState {
     for k in 1..=copies {
         for (a, account) in &state.accounts {
             let mut copy = account.clone();
-            copy.account_id = id(a, k);
+            copy.account_id = id(&a, k);
             for pk in &mut copy.passkeys {
                 pk.id = id(&pk.id, k);
             }
@@ -306,21 +500,21 @@ fn projected(state: &SystemState, copies: usize) -> SystemState {
                 .iter()
                 .map(|(c, t)| (id(c, k), t.clone()))
                 .collect();
-            let _ = out.accounts.insert(id(a, k), copy);
+            let _ = out.accounts.insert(id(&a, k), copy);
         }
         for (a, log) in &state.activity {
-            let _ = out.activity.insert(id(a, k), log.clone());
+            let _ = out.activity.insert(id(&a, k), log.clone());
         }
         for (cred, a) in &state.credentials {
-            let _ = out.credentials.insert(id(cred, k), id(a, k));
+            let _ = out.credentials.insert(id(&cred, k), id(&a, k));
         }
         for (hash, rec) in &state.refresh {
             let mut copy = rec.clone();
             copy.account = id(&rec.account, k);
             copy.session = id(&rec.session, k);
-            let _ = out.refresh.insert(id(hash, k), copy);
+            let _ = out.refresh.insert(id(&hash, k), copy);
         }
-        for (org, o) in &state.orgs {
+        for (org, o) in &*state.orgs {
             let target = out.orgs.get_mut(org).unwrap();
             for (a, role) in &o.members {
                 let _ = target.members.insert(id(a, k), *role);
@@ -676,26 +870,47 @@ async fn main() {
         summary
     };
     let rss_end = rss_mib();
-    // The root state's snapshot, as measured and projected.
-    let (measured_snapshot, projected_snapshot) = match c.root() {
+    // The root state's snapshot, as measured and projected: as one JSON document (what
+    // the in-memory machine once wrote at every checkpoint, kept for comparison) and as
+    // the rows the system group now keeps.
+    let (measured_snapshot, projected_snapshot, measured_rows, projected_rows) = match c.root() {
         Some(root) => {
             let measured = snapshot_cost(&root);
+            let measured_rows = rows_cost(&root);
             let copies = (o.project_users / root.accounts.len().max(1)).saturating_sub(1);
-            let projected = if copies > 0 {
+            let (projected, projected_rows) = if copies > 0 {
                 let rss_before = rss_mib();
                 let big = projected(&root, copies);
                 let mut cost = snapshot_cost(&big);
                 cost["stateRssMib"] = json!(rss_mib() - rss_before);
+                let rows = rows_cost(&big);
                 drop(big);
-                cost
+                (cost, rows)
             } else {
-                Value::Null
+                (Value::Null, Value::Null)
             };
-            (measured, projected)
+            (measured, projected, measured_rows, projected_rows)
         }
-        None => (Value::Null, Value::Null),
+        None => (Value::Null, Value::Null, Value::Null, Value::Null),
     };
-    println!("root snapshot: measured {measured_snapshot}, projected {projected_snapshot}");
+    println!("root as one document: measured {measured_snapshot}, projected {projected_snapshot}");
+    println!("root as rows: measured {measured_rows}, projected {projected_rows}");
+    let live_rows = match c
+        .local
+        .as_ref()
+        .and_then(|l| l.nodes.iter().flatten().next())
+    {
+        Some(r) => root_rows_cost(&r.node).await,
+        None => Value::Null,
+    };
+    println!("root's rows on node 1: {live_rows}");
+    let family = c
+        .local
+        .as_ref()
+        .and_then(|l| l.nodes.iter().flatten().next())
+        .map_or(Value::Null, |r| {
+            family_breakdown(&r.node.system_family_states())
+        });
     let actions = writes.times.len() + reads.times.len() + refreshes.times.len();
     let errors = writes.errors + reads.errors + refreshes.errors;
     let report = json!({
@@ -724,6 +939,8 @@ async fn main() {
         },
         "rssMib": c.local.as_ref().map(|_| json!({ "signedUp": rss_signed_up, "end": rss_end })),
         "rootSnapshot": { "measured": measured_snapshot, "projected": projected_snapshot },
+        "rootRows": { "measured": measured_rows, "projected": projected_rows, "live": live_rows },
+        "systemFamily": family,
         "orgWrites": org_writes,
     });
     println!("{}", serde_json::to_string_pretty(&report).unwrap());

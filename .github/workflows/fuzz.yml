@@ -112,6 +112,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: nightly
+      # rust-cache hashes every installed toolchain into its key, so the runner image's
+      # own `stable` rolled it when the image moved 1.100.0 to 1.100.1, and the next
+      # run found no cache (as setup-rust-ci saw on 2026-10-01). Only the nightly the
+      # build uses and the one rust-toolchain.toml pins may stay.
+      - name: Remove every toolchain but nightly and the pinned one
+        run: |
+          set -euo pipefail
+          pinned=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          for name in $(rustup toolchain list | awk '{print $1}'); do
+            case "$name" in
+              nightly-* | "$pinned"-*) ;;
+              *) rustup toolchain uninstall "$name" ;;
+            esac
+          done
+          rustup toolchain list
       # The sanitized dependencies of the target (wasmtime and rocksdb for system_apply),
       # and cargo-fuzz in ~/.cargo/bin: most of a cold job's time. Saved by the nightly
       # run on master, one entry per target, which pull requests only restore. The key
@@ -155,6 +170,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: nightly
+      # rust-cache hashes every installed toolchain into its key, so the runner image's
+      # own `stable` rolled it when the image moved 1.100.0 to 1.100.1, and the next
+      # run found no cache (as setup-rust-ci saw on 2026-10-01). Only the nightly the
+      # build uses and the one rust-toolchain.toml pins may stay.
+      - name: Remove every toolchain but nightly and the pinned one
+        run: |
+          set -euo pipefail
+          pinned=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          for name in $(rustup toolchain list | awk '{print $1}'); do
+            case "$name" in
+              nightly-* | "$pinned"-*) ;;
+              *) rustup toolchain uninstall "$name" ;;
+            esac
+          done
+          rustup toolchain list
       # The nightly's entry for system_apply (see `smoke`); saved here too, so a
       # dependency change on master does not wait for the night to warm it.
       - name: Copy the root lockfile in
@@ -204,6 +234,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: nightly
+      # rust-cache hashes every installed toolchain into its key, so the runner image's
+      # own `stable` rolled it when the image moved 1.100.0 to 1.100.1, and the next
+      # run found no cache (as setup-rust-ci saw on 2026-10-01). Only the nightly the
+      # build uses and the one rust-toolchain.toml pins may stay.
+      - name: Remove every toolchain but nightly and the pinned one
+        run: |
+          set -euo pipefail
+          pinned=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          for name in $(rustup toolchain list | awk '{print $1}'); do
+            case "$name" in
+              nightly-* | "$pinned"-*) ;;
+              *) rustup toolchain uninstall "$name" ;;
+            esac
+          done
+          rustup toolchain list
       # The sanitized dependencies of the target (wasmtime and rocksdb for system_apply),
       # and cargo-fuzz in ~/.cargo/bin: most of a cold job's time. Saved by the nightly
       # run on master, one entry per target, which pull requests only restore. The key

@@ -296,7 +296,7 @@ impl Node {
         }
         answer.worst_case_fuel = Some(worst_case_fuel(&pipeline, &env).to_string());
         let _caught_up = self.sys_fresh().await;
-        if let Some(table) = self.sys(|s| s.price_table) {
+        if let Some(table) = self.sys(|s| *s.price_table) {
             answer.worst_case_cost = Some(worst_case_cost(&pipeline, &env, &table).to_string());
         }
         Ok(answer)

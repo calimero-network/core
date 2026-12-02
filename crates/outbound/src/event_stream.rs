@@ -251,6 +251,21 @@ impl<'r> Streamed<'r> {
         }
     }
 
+    /// The body bytes the host sent so far, as they came (before any event was read or
+    /// redacted): what the node meters as received.
+    pub(crate) const fn read(&self) -> usize {
+        self.read
+    }
+
+    /// The status the host answered, once its head came: known even when the body
+    /// failed part-way.
+    pub(crate) const fn status(&self) -> Option<u16> {
+        match self.answer {
+            Answer::Waiting => None,
+            Answer::Whole(status, _) | Answer::Events(status, _) => Some(status),
+        }
+    }
+
     /// The status and body the run gets, before the whole-body redaction.
     ///
     /// # Errors
