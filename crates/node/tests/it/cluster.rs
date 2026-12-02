@@ -5425,11 +5425,24 @@ async fn each_node_lists_its_control_plane_groups_for_the_operator() {
                 .iter()
                 .flat_map(|p| p["groups"].as_array().unwrap().clone())
                 .all(|g| !g["voters"].as_array().unwrap().is_empty());
-            if led == 1 && joined {
+            // And a node that has not formed the tenant group yet lists none of it: wait until
+            // every node lists it, not only the one that leads it.
+            let hosted = all
+                .iter()
+                .filter(|p| {
+                    p["groups"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|g| g["family"] == json!("tenant") && g["key"] == json!(org))
+                })
+                .count();
+            if led == 1 && joined && hosted == all.len() {
                 Ok(all)
             } else {
                 Err(format!(
-                    "{led} leaders of the tenant group, all joined: {joined}"
+                    "{led} leaders of the tenant group, {hosted} of {} nodes list it, all joined: {joined}",
+                    all.len()
                 ))
             }
         },
