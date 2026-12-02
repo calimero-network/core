@@ -48,7 +48,7 @@ the node meet only at the `calimero:app` WIT world (`calimero-app-wit`). The
 | Identity | `calimero-identity` | WebAuthn verification, session tokens, API keys, confirm challenges. |
 | Attestation | `calimero-tee-attestation`, `calimero-client::attest`, `calimero-tee-release` | Quote generation, and the one verification clients and peers share. |
 | Packages | `crates/node/src/packages.rs`, `calimero-bundle`, `calimero-app-downloader` | Signed `.mpk` verification and registry fetches. |
-| Compute and pipelines | `crates/node/src/component/runs.rs`, `component/pipelines.rs`, `node/component/compute.rs`, `job_node.rs`, `calimero-pipeline` | Compute runs queued in the system group and run on job nodes (`merod run --job-node`) over sealed files; pipelines compiled at install and driven by the app's leader. |
+| Compute and pipelines | `crates/node/src/component/runs.rs`, `component/pipelines.rs`, `node/component/compute.rs`, `job_node.rs`, `calimero-pipeline` | Compute runs queued in the system group and run on job nodes (`merod run --job-node`) over files; pipelines compiled at install and driven by the app's leader. |
 | Consent page | `crates/node/src/consent_page.rs` | The node's own page where a person approves what an app asks (releases, upgrades, outbound, organizations). |
 | Backups and recovery | `crates/node/src/backup.rs`, `recovery_disk.rs`, `node/restore.rs` | Sealed snapshot backups, restore and founding again, and the recovery disk (`--recovery-dir`) sealed to each holder's backup key. |
 | Outbound | `calimero-outbound` | The gated HTTPS client a run may use. |

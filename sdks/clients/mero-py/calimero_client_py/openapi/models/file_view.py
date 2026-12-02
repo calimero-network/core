@@ -11,7 +11,7 @@ T = TypeVar("T", bound="FileView")
 
 @_attrs_define
 class FileView:
-    """A sealed file of an app: its ids, plaintext size and SHA-256 (hex), never its key.
+    """A file of an app: its ids, size and SHA-256 (hex).
 
     Attributes:
         blob_id (str):

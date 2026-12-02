@@ -14,16 +14,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
-use zeroize::Zeroizing;
 
 use super::compute::path_of;
 use super::files::{
     files_unavailable, is_key_uploader, segment_blob, uploaded, Stored, Upload, Uploaded,
 };
 use crate::app::AppMachine;
-use crate::component::FileMark;
+use crate::component::{parse_hex32, FileMark};
 use crate::error::ApiError;
-use crate::files::{file_id, wrap_key, SegmentWriter, PART_BYTES, SEGMENT_BYTES};
+use crate::files::{file_id, SegmentWriter, PART_BYTES, SEGMENT_BYTES};
 use crate::node::{off_workers, Node};
 use crate::types::{AppRecord, Caller};
 
@@ -189,7 +188,6 @@ struct State {
 struct Finished {
     size: u64,
     sha256: [u8; 32],
-    wrapped_key: Vec<u8>,
 }
 
 /// Why a session cannot be begun.
@@ -727,7 +725,7 @@ impl Node {
             .map_err(|_| files_unavailable())?;
         let last = st.part_hashes.len() + 1 == session.parts;
         // The writer has advanced by the time a store fails: a retry would seal the part twice.
-        let sealed = off_workers(|| self.cut_part(session, st, bytes, last)).map_err(|e| {
+        let sealed = off_workers(|| self.cut_part(st, bytes, last)).map_err(|e| {
             self.end(session);
             ApiError::internal(&e.to_string())
         })?;
@@ -740,13 +738,7 @@ impl Node {
     }
 
     /// The hash of the segment `bytes` close, stored here; the last part finishes the file.
-    fn cut_part(
-        &self,
-        session: &Session,
-        st: &mut State,
-        bytes: &[u8],
-        last: bool,
-    ) -> eyre::Result<[u8; 32]> {
+    fn cut_part(&self, st: &mut State, bytes: &[u8], last: bool) -> eyre::Result<[u8; 32]> {
         let writer = st
             .writer
             .as_mut()
@@ -761,14 +753,10 @@ impl Node {
                 .writer
                 .take()
                 .ok_or_else(|| eyre::eyre!("session closed"))?;
-            let data_key = Zeroizing::new(*writer.data_key());
             let done = writer.finish()?;
-            let file_key =
-                Zeroizing::new(crate::backup::file_key(&self.cluster_key, &session.app_id));
             st.finished = Some(Finished {
                 size: done.size,
                 sha256: done.sha256,
-                wrapped_key: wrap_key(&file_key, &session.app_id, &data_key)?,
             });
             segments.push(done.last);
         }
@@ -828,6 +816,16 @@ impl Node {
     ) -> Result<Value, ApiError> {
         let delta =
             i64::try_from(session.size).map_err(|_| ApiError::internal("file too large"))?;
+        let mark = mark_of(&st)?;
+        // A file is named by its content: one the app holds already is charged already.
+        let held = parse_hex32(&mark.id).is_some_and(|id| {
+            g.read_local(|m, _| {
+                (m.state.component.blobs.records.get(&id)).is_some_and(|r| r.file.is_some())
+            })
+        });
+        if held {
+            st.charged = true;
+        }
         if !st.charged {
             match self.count_file_bytes(&session.app_id, delta).await {
                 Ok(()) => st.charged = true,
@@ -839,7 +837,6 @@ impl Node {
                 Err(e) => return Err(e),
             }
         }
-        let mark = mark_of(&st)?;
         match self
             .commit_mark(g, &session.app_id, mark, key, &session.account)
             .await
@@ -958,7 +955,6 @@ fn mark_of(st: &State) -> Result<FileMark, ApiError> {
         id: hex::encode(file_id(&st.segments)),
         size: done.size,
         sha256: calimero_log::Bytes(done.sha256.to_vec()),
-        wrapped_key: calimero_log::Bytes(done.wrapped_key.clone()),
         segments: st.segments.iter().map(hex::encode).collect(),
         scope: None,
     })

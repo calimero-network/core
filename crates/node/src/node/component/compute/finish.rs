@@ -12,7 +12,7 @@ use tracing::warn;
 use super::{stored_of, Blob, Drive, FinalPlan, Stored, Watch};
 use crate::app::AppMachine;
 use crate::component::{Attempt, FailedReason, FileMark, FinalOutcome, RunRecord, RunState};
-use crate::files::{file_id, sealed_len, wrap_key, SegmentReader, SEGMENT_BYTES};
+use crate::files::{file_id, SegmentReader, SEGMENT_BYTES};
 use crate::job_wire::{hash_bytes, FailReason, OutputRef, Report, ReportStatus};
 use crate::node::job::busy_here;
 use crate::node::{JobPeer, QUOTA_EXCEEDED, REJECTED};
@@ -140,7 +140,19 @@ impl Drive<'_> {
             return Staging::Lost;
         }
         let (node, app_id) = (self.node, &self.app.app_id);
-        let total: u64 = sizes.iter().sum();
+        // An output the app holds already is that file (a file is named by its bytes), charged
+        // when it was first made: only the new ones are charged.
+        let total: u64 = self.g.read_local(|m, _| {
+            let records = &m.state.component.blobs.records;
+            (report.outputs.iter())
+                .filter(|o| {
+                    !crate::component::parse_hex32(&o.id)
+                        .and_then(|id| records.get(&id))
+                        .is_some_and(|r| r.file.is_some())
+                })
+                .map(|o| o.size)
+                .sum()
+        });
         if total > 0 {
             match i64::try_from(total) {
                 Ok(delta) => {
@@ -194,7 +206,8 @@ impl Drive<'_> {
     }
 
     /// `out` of the attempt, fetched segment by segment: each checked against the signed list and
-    /// stored on the replicas, then the whole opened to prove size and hash; a cut fetch resumes.
+    /// stored on the replicas, then the whole checked against its size and hash; a cut fetch
+    /// resumes.
     async fn store_file(
         &self,
         peer: &JobPeer,
@@ -210,7 +223,7 @@ impl Drive<'_> {
             out.segments.iter().map(|s| hash_bytes(s).ok()).collect();
         let Some(hashes) = hashes.filter(|h| {
             hex::encode(file_id(h)) == out.id
-                && h.len() as u64 == sealed_len(out.size).div_ceil(SEGMENT_BYTES as u64)
+                && h.len() as u64 == out.size.div_ceil(SEGMENT_BYTES as u64).max(1)
         }) else {
             return Err(Staging::Lost);
         };
@@ -221,14 +234,13 @@ impl Drive<'_> {
                 Staging::Retry
             }
         };
-        let key = self.fetch_key(peer, attempt, i).await.map_err(cut)?;
-        let mut reader = SegmentReader::new(&key, hashes.clone());
+        let mut reader = SegmentReader::new(hashes.clone());
         let mut next = watch.fetched.get(&i).copied().unwrap_or(0);
         for k in 0..next {
             let held = self.node.local_segment(&out.segments[k]);
-            if held.is_none_or(|bytes| reader.push(&bytes).is_err()) {
+            if held.is_none_or(|bytes| reader.check(&bytes).is_err()) {
                 // A stored segment went missing: start this output over.
-                reader = SegmentReader::new(&key, hashes);
+                reader = SegmentReader::new(hashes);
                 next = 0;
                 break;
             }
@@ -236,7 +248,7 @@ impl Drive<'_> {
         for k in next..out.segments.len() {
             let bytes = self.fetch_segment(peer, attempt, i, k).await.map_err(cut)?;
             watch.saw();
-            if reader.push(&bytes).is_err() {
+            if reader.check(&bytes).is_err() {
                 return Err(Staging::Lost);
             }
             let blob = Blob {
@@ -253,23 +265,12 @@ impl Drive<'_> {
         if reader.finish_expecting(out.size, &plain_hash).is_err() {
             return Err(Staging::Lost);
         }
+        // A step the pipeline's `outputs` do not name goes with its run.
         let scope = self.g.read_local(|m, _| m.output_scope(self.rec));
-        let wrapping = match &scope {
-            Some(id) => self
-                .g
-                .read_local(|m, _| m.run_wrap_key(&self.app.app_id, id))
-                .ok_or(Staging::Lost)?,
-            None => zeroize::Zeroizing::new(crate::backup::file_key(
-                &self.node.cluster_key,
-                &self.app.app_id,
-            )),
-        };
-        let wrapped = wrap_key(&wrapping, &self.app.app_id, &key).map_err(|_| Staging::Lost)?;
         Ok(FileMark {
             id: out.id.clone(),
             size: out.size,
             sha256: Bytes(plain_hash.to_vec()),
-            wrapped_key: Bytes(wrapped),
             segments: out.segments.clone(),
             scope,
         })

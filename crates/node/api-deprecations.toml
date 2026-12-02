@@ -86,3 +86,26 @@ why = "a release's secrets are credential bindings: each names one host and one 
 field = "contextId"
 pr = 5426
 why = "answers name an app instance by its app id only: POST /apps and GET /orgs/{org}/teams/{team} (each of its apps) no longer answer contextId; a client that read it derives it as hex(SHA-256(appId)), which every /apps/{app} route still accepts"
+
+# App files are stored as their bytes (no file-level encryption): the TD's encrypted disk and
+# the sealed channels protect them, so an export hands no wrapped key and a job node gets no
+# key of its own for its inputs or outputs.
+[[cutover]]
+field = "recipient"
+pr = 5688
+why = "POST /apps/{app}/files/{id}/export takes no body: a file is exported as its bytes over the sealed channel, so clients that send a recipient key and unwrap a data key must update"
+
+[[cutover]]
+field = "ephemeral"
+pr = 5688
+why = "the export answer carries no wrapped data key: its segments are the file's bytes, checked against their hashes"
+
+[[cutover]]
+field = "wrapped"
+pr = 5688
+why = "the export answer carries no wrapped data key, and a job assignment's inputs no wrapped key: segments are the file's bytes"
+
+[[cutover]]
+route = "GET /job/runs/{app}/{run}/{attempt}/outputs/{i}/key"
+pr = 5688
+why = "a job node's outputs are their bytes, so it has no output key to hand over; a leader of an earlier release cannot read this release's job nodes, and clusters are recreated, not rolled"

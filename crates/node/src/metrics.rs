@@ -218,6 +218,7 @@ struct Registry {
     /// Client requests answered `503` at once because the node served as many
     /// as it takes (`api::admit`).
     requests_shed: u64,
+    job_scratch_refused: u64,
     /// Live views' runs and answers, by [`LiveView`].
     live_views: [u64; LiveView::ALL.len()],
     /// `(group, peer)` → the index at which this leader last found that
@@ -331,6 +332,12 @@ pub fn undecodable_entry(log: LogKind) -> u64 {
 /// served as many as `Config::max_inflight_requests` allows (`api::admit`).
 pub fn request_shed() {
     registry().requests_shed += 1;
+}
+
+/// Count one job node this node sent no work to because its attestation does not keep its runs'
+/// files from the host (no mero-kms disk record, and not in memory).
+pub fn job_scratch_refused() {
+    registry().job_scratch_refused += 1;
 }
 
 /// What happened to a watched view due a run ([`crate::watch::Runs`]).
@@ -631,6 +638,11 @@ pub fn render(out: &mut String) {
         out,
         "# HELP calimero_http_requests_shed_total Client requests answered 503 at once because the node already served as many as --max-inflight-requests allows; clients retry them. Steady growth means the node is past what it can serve.\n# TYPE calimero_http_requests_shed_total counter\ncalimero_http_requests_shed_total {}",
         r.requests_shed
+    );
+    let _w = writeln!(
+        out,
+        "# HELP calimero_job_nodes_refused_unprotected_scratch_total Job node attestations this node refused because the job node keeps its runs' files in the clear on a disk no mero-kms key encrypts (neither --kms-disk-evidence, memory, nor sealed scratch): no work goes to it. Anything but zero is a job node that does not keep its runs' files from the host.\n# TYPE calimero_job_nodes_refused_unprotected_scratch_total counter\ncalimero_job_nodes_refused_unprotected_scratch_total {}",
+        r.job_scratch_refused
     );
     let _w = writeln!(
         out,

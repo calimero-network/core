@@ -25,7 +25,7 @@ fn blob_json(id: &[u8; 32], size: u64) -> BlobView {
     }
 }
 
-/// A sealed file as the routes show it: its plaintext size and SHA-256, never its key.
+/// A file as the routes show it: its size and SHA-256.
 fn file_json(id: &[u8; 32], size: u64, sha256: &[u8; 32]) -> FileView {
     FileView {
         blob: blob_json(id, size),
@@ -42,7 +42,7 @@ pub(super) struct BlobView {
     size: u64,
 }
 
-/// A sealed file of an app: its ids, plaintext size and SHA-256 (hex), never its key.
+/// A file of an app: its ids, size and SHA-256 (hex).
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct FileView {
     #[serde(flatten)]
@@ -58,7 +58,7 @@ pub(super) struct BlobStored {
     index: u64,
 }
 
-/// A sealed file stored, and the index of the app's log entry that holds it.
+/// A file stored, and the index of the app's log entry that holds it.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct FileStored {
     #[serde(flatten)]
@@ -84,7 +84,7 @@ pub(super) struct Logged {
     index: u64,
 }
 
-/// Refuses `raw` when it is one of the component `app`'s sealed files: only its code reads
+/// Refuses `raw` when it is one of the component `app`'s files: only its code reads
 /// those, so no route serves, replaces or deletes one.
 async fn refuse_sealed_file(
     node: &Node,
@@ -139,7 +139,7 @@ async fn blob_upload(
     }
     // A component records the upload's content type.
     let mime = blob_mime(&headers)?;
-    // The bytes of a sealed file would claim its id.
+    // The bytes of a file would claim its id.
     refuse_sealed_file(&node, &app, &sha256(&body)).await?;
     // Charged to the app's payer before any byte is stored, once every node keeps the charge
     // with the blob's record; below that version an upload is not charged.

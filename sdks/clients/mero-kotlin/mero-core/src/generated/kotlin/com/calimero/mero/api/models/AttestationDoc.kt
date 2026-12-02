@@ -33,7 +33,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` only from a job node, never from this API.
+ * A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API.
  *
  * @param quote 
  * @param transportKey 
@@ -49,6 +49,7 @@ import kotlinx.serialization.Contextual
  * @param jobKey 
  * @param clusterIdentity 
  * @param interval 
+ * @param scratch 
  */
 @Serializable
 
@@ -94,7 +95,10 @@ data class AttestationDoc (
     val clusterIdentity: kotlin.String? = null,
 
     @SerialName(value = "interval")
-    val interval: IntervalProof? = null
+    val interval: IntervalProof? = null,
+
+    @SerialName(value = "scratch")
+    val scratch: kotlin.String? = null
 
 ) {
 

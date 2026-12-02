@@ -7,7 +7,13 @@ target=${1:?usage: scripts/fuzz-ci.sh <target> <seconds>}
 seconds=${2:?usage: scripts/fuzz-ci.sh <target> <seconds>}
 cd "$(git rev-parse --show-toplevel)"
 
-FUZZ_LOG=$(mktemp) scripts/fuzz.sh "$target" "$seconds" && exit 0
+log=$(mktemp)
+status=0
+FUZZ_LOG=$log scripts/fuzz.sh "$target" "$seconds" || status=$?
+# cargo's own lines and libFuzzer's summary carry no input: whether the run rebuilt
+# anything, and how many runs it did.
+grep -E '^ *(Compiling|Finished) |^Done [0-9]+ runs' "$log" || true
+[ "$status" -eq 0 ] && exit 0
 
 shopt -s nullglob
 inputs=(fuzz/artifacts/"$target"/*)

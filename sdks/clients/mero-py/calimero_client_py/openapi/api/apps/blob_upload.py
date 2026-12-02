@@ -120,7 +120,7 @@ def sync_detailed(
     with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`),
     `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which
     would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400
-    USE_FILES_API`: sealed files go through `/files`.
+    USE_FILES_API`: files go through `/files`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -167,7 +167,7 @@ def sync(
     with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`),
     `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which
     would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400
-    USE_FILES_API`: sealed files go through `/files`.
+    USE_FILES_API`: files go through `/files`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -209,7 +209,7 @@ async def asyncio_detailed(
     with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`),
     `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which
     would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400
-    USE_FILES_API`: sealed files go through `/files`.
+    USE_FILES_API`: files go through `/files`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -254,7 +254,7 @@ async def asyncio(
     with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`),
     `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which
     would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400
-    USE_FILES_API`: sealed files go through `/files`.
+    USE_FILES_API`: files go through `/files`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 

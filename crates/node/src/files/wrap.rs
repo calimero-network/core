@@ -1,27 +1,24 @@
-//! A file's data key, wrapped under the app's file key (`backup::file_key`), and
-//! re-wrapped to the X25519 transport key of the job node that reads it.
+//! A compute run's noise seed, wrapped to the X25519 transport key of the job node that runs it.
+//! Files are not wrapped: they are not encrypted on their own.
 
 use calimero_sealed::{derive_shared, SealedTransport};
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use eyre::{bail, eyre, Result as EyreResult};
-use ring::aead::{LessSafeKey, NONCE_LEN};
+use ring::aead::NONCE_LEN;
 use zeroize::Zeroizing;
 
 use crate::backup::tag;
 use calimero_sealed::file::cipher;
 use calimero_sealed::wrap::{open, push_prefixed, seal};
 
-const FILE_WRAP_LABEL: &str = "calimero.file-wrap.v1"; // HMAC label of a wrap subkey
 const JOB_WRAP_SALT: &[u8] = b"calimero.job-wrap.v1"; // HKDF salt of a job wrap
 const PUBLIC_LEN: usize = 32; // an X25519 public key
-const SALT_LEN: usize = 16; // the per-wrap salt of a file-key wrap
 const DERIVED_EPHEMERAL_LABEL: &[u8] = b"calimero.job-wrap.ephemeral.v1|"; // HMAC label of a derived wrap's ephemeral key
 const DERIVED_NONCE_LABEL: &[u8] = b"calimero.job-wrap.nonce.v1|"; // HMAC label of a derived wrap's nonce
 
 /// What a job wrap carries; part of its key, so one kind never opens as another.
 #[derive(Clone, Copy)]
 pub enum WrapKind {
-    FileKey = 0,
     NoiseSeed = 1,
 }
 
@@ -48,51 +45,6 @@ impl JobWrap<'_> {
     }
 }
 
-/// A fresh subkey per wrap, so the random nonce has no per-key bound.
-fn file_wrap_key(file_key: &[u8; 32], salt: &[u8]) -> LessSafeKey {
-    let label = [FILE_WRAP_LABEL.as_bytes(), salt].concat();
-    cipher(&Zeroizing::new(tag(file_key, label)))
-}
-
-/// `salt || nonce || AES-256-GCM(HMAC(file_key, label || salt), data_key)`, bound to `app_id`.
-pub fn wrap_key(file_key: &[u8; 32], app_id: &str, data_key: &[u8; 32]) -> EyreResult<Vec<u8>> {
-    wrap_key_with(
-        file_key,
-        app_id,
-        data_key,
-        calimero_identity::random(),
-        calimero_identity::random(),
-    )
-}
-
-fn wrap_key_with(
-    file_key: &[u8; 32],
-    app_id: &str,
-    data_key: &[u8; 32],
-    salt: [u8; SALT_LEN],
-    nonce: [u8; NONCE_LEN],
-) -> EyreResult<Vec<u8>> {
-    let sealed = seal(
-        &file_wrap_key(file_key, &salt),
-        nonce,
-        app_id.as_bytes(),
-        data_key,
-    )?;
-    Ok([salt.as_slice(), &sealed].concat())
-}
-
-/// Open what [`wrap_key`] wrote, for the same app and key.
-pub fn unwrap_key(
-    file_key: &[u8; 32],
-    app_id: &str,
-    wrapped: &[u8],
-) -> EyreResult<Zeroizing<[u8; 32]>> {
-    let Some((salt, rest)) = wrapped.split_first_chunk::<SALT_LEN>() else {
-        bail!("the wrapped key is truncated");
-    };
-    open(&file_wrap_key(file_key, salt), app_id.as_bytes(), rest)
-}
-
 /// `ephemeral public || nonce || AES-256-GCM(HKDF(X25519(ephemeral, job_pub)), secret)`,
 /// bound to both public keys and to `wrap`.
 pub fn wrap_for_job(
@@ -109,7 +61,8 @@ pub fn wrap_for_job(
     )
 }
 
-/// [`wrap_for_job`] with the ephemeral key and nonce derived from `file_key`, so a new leader
+/// [`wrap_for_job`] with the ephemeral key and nonce derived from `file_key` (the app's compute
+/// key, `backup::file_key`), so a new leader
 /// rebuilds the bytes its predecessor signed; `wrap` fixes what is wrapped, so no nonce serves two secrets.
 pub fn wrap_for_job_derived(
     file_key: &[u8; 32],
@@ -168,54 +121,7 @@ mod tests {
 
     const FILE_KEY: [u8; 32] = [1; 32];
     const DATA_KEY: [u8; 32] = [42; 32];
-    const KEY_WRAP: &str = "02020202020202020202020202020202030303030303030303030303504c01ed29c7602e41d243fe4eb131c2c4c494803499b899e2dabf22677ee932070f72b431d0286044594dacff064fca";
-    const JOB_WRAP: &str = "ac01b2209e86354fb853237b5de0f4fab13c7fcbf433a61c019369617fecf10b030303030303030303030303e277fe45d072c5b49cb9122e5489d9273b2572e35f1bc9a656bf514099efc3c687f41a53e5d7e47256c3662a555ef78f";
-
-    #[test]
-    fn a_data_key_unwraps_for_its_app() {
-        let wrapped = wrap_key(&FILE_KEY, "app", &DATA_KEY).unwrap();
-        assert_eq!(*unwrap_key(&FILE_KEY, "app", &wrapped).unwrap(), DATA_KEY);
-    }
-
-    #[test]
-    fn a_data_key_does_not_unwrap_for_another_app_or_key() {
-        let wrapped = wrap_key(&FILE_KEY, "app", &DATA_KEY).unwrap();
-        assert!(unwrap_key(&FILE_KEY, "other", &wrapped).is_err());
-        assert!(unwrap_key(&[2; 32], "app", &wrapped).is_err());
-    }
-
-    #[test]
-    fn a_tampered_or_short_wrap_does_not_unwrap() {
-        let mut wrapped = wrap_key(&FILE_KEY, "app", &DATA_KEY).unwrap();
-        assert!(unwrap_key(&FILE_KEY, "app", &wrapped[..5]).is_err());
-        assert!(unwrap_key(&FILE_KEY, "app", &wrapped[..SALT_LEN + 5]).is_err());
-        wrapped[SALT_LEN + NONCE_LEN] ^= 1;
-        assert!(unwrap_key(&FILE_KEY, "app", &wrapped).is_err());
-    }
-
-    #[test]
-    fn a_wrap_with_another_salt_does_not_unwrap() {
-        let mut wrapped = wrap_key(&FILE_KEY, "app", &DATA_KEY).unwrap();
-        wrapped[0] ^= 1;
-        assert!(unwrap_key(&FILE_KEY, "app", &wrapped).is_err());
-    }
-
-    #[test]
-    fn wrapping_twice_gives_different_bytes() {
-        assert_ne!(
-            wrap_key(&FILE_KEY, "app", &DATA_KEY).unwrap(),
-            wrap_key(&FILE_KEY, "app", &DATA_KEY).unwrap()
-        );
-    }
-
-    #[test]
-    fn a_key_wrap_matches_its_known_answer() {
-        let wrapped =
-            wrap_key_with(&FILE_KEY, "app", &DATA_KEY, [2; SALT_LEN], [3; NONCE_LEN]).unwrap();
-        assert_eq!(hex::encode(&wrapped), KEY_WRAP);
-        let known = hex::decode(KEY_WRAP).unwrap();
-        assert_eq!(*unwrap_key(&FILE_KEY, "app", &known).unwrap(), DATA_KEY);
-    }
+    const JOB_WRAP: &str = "ac01b2209e86354fb853237b5de0f4fab13c7fcbf433a61c019369617fecf10b030303030303030303030303ee6dae397bee2d9d00f4698c3d083b57f3271345dfefab53b004ef320c09b0638d444b20aa9ff075a6e7a00f3039f5d8";
 
     fn job() -> SealedTransport {
         SealedTransport::generate(&SealedOptions::default())
@@ -225,7 +131,7 @@ mod tests {
         app_id: "app",
         run_id: "run",
         attempt: 2,
-        kind: WrapKind::FileKey,
+        kind: WrapKind::NoiseSeed,
         index: 3,
     };
 
@@ -242,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn a_derived_wrap_differs_by_key_node_attempt_index_and_kind() {
+    fn a_derived_wrap_differs_by_key_node_attempt_and_index() {
         let (job, other) = (job(), job());
         let wrap = |wrap: &JobWrap| {
             wrap_for_job_derived(&FILE_KEY, &job.public_key(), wrap, &DATA_KEY).unwrap()
@@ -258,13 +164,6 @@ mod tests {
         );
         assert_ne!(base, wrap(&JobWrap { attempt: 3, ..WRAP }));
         assert_ne!(base, wrap(&JobWrap { index: 4, ..WRAP }));
-        assert_ne!(
-            base,
-            wrap(&JobWrap {
-                kind: WrapKind::NoiseSeed,
-                ..WRAP
-            })
-        );
     }
 
     #[test]
@@ -275,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn a_job_wrap_is_bound_to_its_run_attempt_index_kind_and_app() {
+    fn a_job_wrap_is_bound_to_its_run_attempt_index_and_app() {
         let job = job();
         let wrapped = wrap_for_job(&job.public_key(), &WRAP, &DATA_KEY).unwrap();
         let opens = |wrap: JobWrap| unwrap_for_job(&job, &wrap, &wrapped).is_ok();
@@ -288,10 +187,6 @@ mod tests {
         assert!(!opens(JobWrap { index: 4, ..WRAP }));
         assert!(!opens(JobWrap {
             app_id: "other",
-            ..WRAP
-        }));
-        assert!(!opens(JobWrap {
-            kind: WrapKind::NoiseSeed,
             ..WRAP
         }));
     }
