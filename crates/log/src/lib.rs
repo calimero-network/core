@@ -1564,16 +1564,20 @@ impl<M: Machine> RpcTarget for Group<M> {
     }
 
     fn quiet_view(&self, full: bool) -> quiet::View {
+        // Read before taking the metrics' read guard: `stopped` reads them again, and a second
+        // read behind a writer the core queued meanwhile (parking_lot favours it) would wait
+        // for the first guard forever. Regression: `component_cluster` under the full suite.
+        let (stopped, applied) = (self.stopped().is_some(), self.applied());
         let raft = self.raft();
         let metrics = raft.metrics();
         let m = metrics.borrow_watched();
         let mut view = quiet::View {
             is_leader: m.state == ServerState::Leader,
-            stopped: self.stopped().is_some(),
+            stopped,
             leader: m.current_leader,
             term: m.current_term,
             last_log: m.last_log_index,
-            applied: self.applied(),
+            applied,
             ..quiet::View::default()
         };
         if full {
