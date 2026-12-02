@@ -18,6 +18,7 @@ use tokio::time::Instant;
 use super::compute::path_of;
 use super::files::{
     files_unavailable, is_key_uploader, segment_blob, uploaded, Stored, Upload, Uploaded,
+    FILES_UNAVAILABLE,
 };
 use crate::app::AppMachine;
 use crate::component::{parse_hex32, FileMark};
@@ -55,6 +56,8 @@ const PART_FORWARD_TIMEOUT: Duration = Duration::from_secs(25);
 const UPLOAD_ID_LEN: usize = 22;
 /// The code of an answer about a session that does not exist.
 const UNKNOWN_CODE: &str = "UPLOAD_UNKNOWN";
+/// The code of a call whose byte body did not reach a majority of the app's replicas.
+const BYTES_UNAVAILABLE: &str = "BYTES_UNAVAILABLE";
 /// The idempotency key `complete` commits its mark under; a retried `complete` replays it.
 const COMPLETE_KEY: &str = "upload-";
 
@@ -80,6 +83,15 @@ fn key_room(files: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+/// `503 BYTES_UNAVAILABLE`: [`files_unavailable`] for a call's byte body, with `Retry-After`.
+pub(crate) fn bytes_unavailable() -> ApiError {
+    let mut e = files_unavailable();
+    e.code = BYTES_UNAVAILABLE.to_owned();
+    e.message = "the replicas could not take the body; retry with the same key".to_owned();
+    e.retry_after = Some(1);
+    e
 }
 
 /// What an upload request asks, as it travels from the node that got it to the leader.
@@ -390,6 +402,27 @@ impl Node {
             }
         }
         Err(ApiError::unavailable("the app's leader kept changing"))
+    }
+
+    /// The byte body of a call, stored as a file the app holds: its id. A body no majority took
+    /// is `503 BYTES_UNAVAILABLE`, and nothing of it is logged.
+    pub(crate) async fn upload_body(
+        &self,
+        app: &AppRecord,
+        bytes: Bytes,
+        account: &str,
+    ) -> Result<String, ApiError> {
+        let up = self
+            .upload_file(app, bytes, account, None)
+            .await
+            .map_err(|e| {
+                if e.code == FILES_UNAVAILABLE {
+                    bytes_unavailable()
+                } else {
+                    e
+                }
+            })?;
+        Ok(up.mark.id)
     }
 
     /// Sends the only part and completes, retrying a `complete` that answered `503` until `deadline`.

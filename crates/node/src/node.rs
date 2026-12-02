@@ -85,7 +85,7 @@ pub struct SignedPipelineReceipt {
 }
 // The refusals the OpenAPI registry's tests build, to hold `details` to its schema.
 #[cfg(test)]
-pub(crate) use component::{files_unavailable, upload_refusal};
+pub(crate) use component::{bytes_unavailable, files_unavailable, upload_refusal};
 
 /// The system group's id.
 pub const SYSTEM_GROUP: GroupId = 1;
@@ -428,6 +428,11 @@ pub struct CallRequest {
     /// the leader judges the instance's site grant on it again. Set only by the API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<crate::origins::SiteSession>,
+    /// The id of the file the call's byte body made, already marked in the app's log: the run
+    /// reads it as `bytes.body`. Set only by the API, after it stored the body; peers pass it
+    /// along on `internal/call`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -482,6 +487,7 @@ impl CallRequest {
             sys_index: None,
             chain_budget: None,
             site: None,
+            body: None,
         }
     }
 

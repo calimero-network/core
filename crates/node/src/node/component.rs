@@ -37,7 +37,10 @@ pub(super) use self::files::{MAX_OPEN_FILE_BYTES, MAX_PENDING_FILE_BYTES, MAX_PU
 pub(crate) use self::uploads::{PartTaken, UploadStatus, UploadView};
 pub(crate) use self::uploads::{UploadOp, Uploads};
 #[cfg(test)]
-pub(crate) use self::{files::files_unavailable, uploads::refusal as upload_refusal};
+pub(crate) use self::{
+    files::files_unavailable,
+    uploads::{bytes_unavailable, refusal as upload_refusal},
+};
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -1052,7 +1055,8 @@ impl Node {
         let directory = Arc::new(SysDirectory::new(this, app_id.to_owned()));
         let held = Arc::clone(&blobs);
         let files = NodeFiles::new(self, app_id, Arc::clone(&blobs), invocation.kind)
-            .running(&prepared.hash);
+            .running(&prepared.hash)
+            .with_body(extras.body.clone());
         let pending = files.pending();
         let files = Arc::new(files);
         let blobs = Arc::new(RunBlobs {
@@ -1705,6 +1709,7 @@ impl Node {
                                 searches: None,
                                 xcall_budget: None,
                                 read_set: false,
+                                body: None,
                             },
                         );
                         let outcome = ran.outcome;
@@ -1977,6 +1982,7 @@ impl Node {
                                     .and_then(|x| x.budget)
                                     .or(req.chain_budget),
                                 read_set: false,
+                                body: req.body.clone(),
                             },
                         );
                         ran_for = Some(started.elapsed());
@@ -2712,6 +2718,7 @@ impl Node {
                         searches,
                         xcall_budget: None,
                         read_set: record,
+                        body: None,
                     },
                     search,
                 )
@@ -3814,6 +3821,8 @@ struct RunExtras {
     ahead: Option<Arc<AtomicBool>>,
     /// Record what the run reads (a watched view's read set).
     read_set: bool,
+    /// The id of the file a call's byte body made (`CallRequest::body`): `bytes.body` here.
+    body: Option<String>,
 }
 
 /// How long a call, timer or delivery waits for one outbound response: within the

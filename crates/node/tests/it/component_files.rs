@@ -23,6 +23,8 @@ use calimero_node::types::Caller;
 use common::{signed_up, typed, wire, Cluster};
 use serde_json::{json, Value};
 
+mod bytes_bodies;
+
 const MIB: usize = 1024 * 1024;
 const SLOW_SERVE_MS: u64 = 2_000; // a slow replica the pass waits on
 const STALLED_SERVE_MS: u64 = 5_000; // outlasts the test's 2 s peer timeout

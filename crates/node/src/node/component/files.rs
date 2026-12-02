@@ -377,6 +377,8 @@ pub(super) struct NodeFiles {
     /// only when the run asks; none for a run that does neither (a compute run, a background
     /// read).
     bundle: Option<String>,
+    /// The id of the file the call's byte body made, which `bytes.body` answers.
+    body: Option<String>,
 }
 
 fn pending_of(node: &Node) -> PendingBytes {
@@ -405,7 +407,14 @@ impl NodeFiles {
                 InvocationKind::View | InvocationKind::Action | InvocationKind::Migrate
             ),
             bundle: None,
+            body: None,
         }
+    }
+
+    /// The call's byte body: the id of a file the app holds.
+    pub(super) fn with_body(mut self, body: Option<String>) -> Self {
+        self.body = body;
+        self
     }
 
     /// The bundle the run runs: a run of a release declaring `files.grants = export` may then
@@ -543,6 +552,10 @@ impl Files for NodeFiles {
 
     fn uploader(&self, id: &str) -> Option<String> {
         self.sealed(id)?.1.uploader.clone()
+    }
+
+    fn body(&self) -> Option<String> {
+        self.body.clone().filter(|id| self.sealed(id).is_some())
     }
 
     fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {
@@ -1712,8 +1725,19 @@ mod tests {
             made: Arc::default(),
             waits: false,
             bundle: None,
+            body: None,
         };
         (files, mark.id)
+    }
+
+    #[test]
+    fn the_body_is_answered_only_for_a_file_the_app_holds() {
+        let (files, id) = files_with(false, 0);
+        assert_eq!(files.body(), None);
+        let held = files.with_body(Some(id.clone()));
+        assert_eq!(held.body(), Some(id));
+        let unknown = held.with_body(Some("ab".repeat(32)));
+        assert_eq!(unknown.body(), None);
     }
 
     #[test]

@@ -147,6 +147,9 @@ enum Body {
     OptionalJson(Input),
     /// The raw bytes (`axum::body::Bytes`), of this media type.
     Raw(&'static str, &'static str),
+    /// `Json<T>`, or raw bytes of another media type that the handler reads from the request
+    /// itself; the document lists the JSON, and the description says what the bytes are.
+    JsonOrBytes(Input),
     /// Raw bytes the handler reads as optional JSON of `T` (an empty body is none).
     RawJson(Input),
     /// Raw bytes the handler deserializes as JSON of `T` itself (after capping their size).
@@ -249,6 +252,15 @@ impl Op {
 
     fn json<T: DeserializeOwned>(mut self, shape: &'static str) -> Self {
         self.body = Body::Json(Input {
+            shape,
+            ty: Some(ty::<T>()),
+        });
+        self
+    }
+
+    /// `Json<T>`, or raw bytes the handler reads from the request itself.
+    fn json_or_bytes<T: DeserializeOwned>(mut self, shape: &'static str) -> Self {
+        self.body = Body::JsonOrBytes(Input {
             shape,
             ty: Some(ty::<T>()),
         });
@@ -473,6 +485,7 @@ fn out_ty<T: DeserializeOwned + Serialize>() -> OutTy {
 const ERROR_DETAILS: &[(&str, &str)] = &[
     ("APP_ERROR", "AppError"),
     ("BAD_BUNDLE", "ServiceRefused"),
+    ("BYTES_UNAVAILABLE", "RetryAfter"),
     ("COMPILE_TIMEOUT", "ServiceRefused"),
     ("COMPUTE_ABI_MISMATCH", "ServiceRefused"),
     ("CONFIRM_REQUIRED", "ConfirmRequired"),
@@ -1932,7 +1945,7 @@ fn components() -> Vec<Component> {
         ),
         component(
             "RetryAfter",
-            "`details` of a `503 TIMEOUT` or `503 FILES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again.",
+            "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE` or `503 BYTES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again.",
             "{ retryAfter: uint }",
         ),
         component(
@@ -2702,10 +2715,10 @@ fn operations() -> Vec<Op> {
             .errors(&[(422, "APP_ERROR"), (422, "TRAP"), (503, "NOT_CAUGHT_UP"), (503, "TIMEOUT")])
             .retry_safe(),
         post("/apps/{app}/methods/{method}", "app_method", AppAccess, "Call a method by its path")
-            .about("The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.")
-            .json::<super::MethodBody>(r#"{ args?: any, idempotencyKey?: string, confirm?: #Confirm, consistency?: "strong" | "stale", minIndex?: uint }"#)
+            .about("The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is logged and the key is not spent. A body the method does not store is collected as an unreferenced file is.")
+            .json_or_bytes::<super::MethodBody>(r#"{ args?: any, idempotencyKey?: string, confirm?: #Confirm, consistency?: "strong" | "stale", minIndex?: uint }"#)
             .ok("#MethodResult")
-            .errors(&[(400, "RESERVED_IDEMPOTENCY_KEY"), (400, "RESERVED_METHOD"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RELEASE_DEADLINE"), (412, "CONFIRM_REQUIRED"), (413, "ARGS_TOO_LARGE"), (422, "APP_ERROR"), (422, "TRAP"), (429, "QUOTA_EXCEEDED"), (503, "NOT_CAUGHT_UP"), (503, "TIMEOUT"), (503, "UNAVAILABLE")])
+            .errors(&[(400, "BAD_ARGS_HEADER"), (400, "NO_BODY_EXPECTED"), (400, "RESERVED_IDEMPOTENCY_KEY"), (400, "RESERVED_METHOD"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RELEASE_DEADLINE"), (412, "CONFIRM_REQUIRED"), (413, "ARGS_TOO_LARGE"), (413, "TOO_LARGE"), (422, "APP_ERROR"), (422, "TRAP"), (429, "QUOTA_EXCEEDED"), (503, "BYTES_UNAVAILABLE"), (503, "NOT_CAUGHT_UP"), (503, "TIMEOUT"), (503, "UNAVAILABLE")])
             .step_up_when("the method is a `confirm` method of the app's ABI")
             .retry_safe_with("idempotencyKey"),
         get("/apps/{app}/events", "events", AppAccess, "An app's events as server-sent events")
@@ -3838,7 +3851,7 @@ fn operation(op: &Op, ops: &[Op], shapes: &BTreeMap<&'static str, Shape>) -> Val
     }
     let body = match &op.body {
         Body::None => None,
-        Body::Json(i) | Body::BytesJson(i) => {
+        Body::Json(i) | Body::BytesJson(i) | Body::JsonOrBytes(i) => {
             Some((true, "application/json", input_schema(i, shapes), ""))
         }
         Body::OptionalJson(i) | Body::RawJson(i) => Some((
@@ -4356,6 +4369,7 @@ mod tests {
                     input_matches(i, ty)
                 }
                 (Body::Raw(..) | Body::RawJson(_) | Body::BytesJson(_), None) => raw,
+                (Body::JsonOrBytes(_), None) => sig.contains("Request"),
                 _ => false,
             };
             let query_ok = match (&op.query, extracted(&sig, "Query")) {
@@ -4392,9 +4406,11 @@ mod tests {
         let ops = operations();
         let inputs = ops.iter().flat_map(|op: &Op| {
             let body = match &op.body {
-                Body::Json(i) | Body::OptionalJson(i) | Body::RawJson(i) | Body::BytesJson(i) => {
-                    Some((i, false))
-                }
+                Body::Json(i)
+                | Body::OptionalJson(i)
+                | Body::RawJson(i)
+                | Body::BytesJson(i)
+                | Body::JsonOrBytes(i) => Some((i, false)),
                 Body::None | Body::Raw(..) => None,
             };
             body.into_iter()
@@ -4838,6 +4854,7 @@ mod tests {
             crate::node::upload_refusal(409, "PART_OUT_OF_ORDER", "m", 1),
             crate::node::upload_refusal(409, "UPLOAD_INCOMPLETE", "m", 1),
             crate::node::files_unavailable(),
+            crate::node::bytes_unavailable(),
             crate::packages::of_service(ApiError::unsupported_bundle(), "svc", false),
             crate::packages::of_service(bundle(crate::node::BAD_BUNDLE), "svc", true),
             crate::packages::of_service(
