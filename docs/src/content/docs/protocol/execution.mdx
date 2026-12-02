@@ -124,7 +124,7 @@ The `calimero:app` world (`crates/app-wit/wit/calimero-app.wit`):
 | `events` | Emit an event to an audience (`all`, the caller, listed accounts, a team, the org's members or admins); a removed member stops receiving at once |
 | `blobs`, `files` | The app's [blobs](/protocol/blobs/) and files |
 | `search` | The app's own full-text indexes, in views |
-| `crypto` | `sign` and `verify` an HMAC-SHA256 tag under a key derived from the cluster key and the app (0.5.10): every node of the cluster checks a tag, no other cluster or app does, and the key never reaches the app; data over 512 KiB is refused |
+| `crypto` | `sign` and `verify` an HMAC-SHA256 tag under a key derived from the cluster key and the app (0.5.10): every node of the cluster checks a tag, no other cluster or app does, and the key never reaches the app; data over 64 KiB is refused; allowed in every run but a migration and a compute run |
 | `xcall` | Send a call into another app (outbox), or call or view one synchronously |
 | `runs` | Start or cancel a [compute run](/protocol/compute-actions/) on a job node, the uploader of a file, publish a done run's output (logged writes only), an [export grant](/protocol/blobs/#export-grants) of a file for the run's caller (0.5.8; calls and views), and a request that a file be [public](/protocol/blobs/#public-files), or private again (0.5.9; logged writes only) |
 | `rebuild` | A migration's new key space; migrations are refused (`MigrationsNotSupported`), so no run gets it |
@@ -132,6 +132,8 @@ The `calimero:app` world (`crates/app-wit/wit/calimero-app.wit`):
 | `wasi:clocks`, `wasi:random` | The run's clock and randomness, served by the host ([Time and randomness](#time-and-randomness)) |
 | `wasi:cli/stdout`, `stderr` | The app's log ([Logging](/build/host-functions/#logging)); `wasi:cli/environment` is empty: no variables, no arguments |
 | `wasi:http` | Outbound HTTPS, from actions and as recorded requests of a call (below) |
+
+A tag proves only that this app signed the data: sign only data the app's own logic built, never caller-chosen bytes in a view or a public method, or any caller can mint tags.
 
 A package may also ship a **compute component** (world `compute`: `files`,
 `job` and WASI's clocks and randomness, no storage, no network), which job

@@ -159,7 +159,7 @@ fn sign_and_verify_work_in_a_call_and_a_view_and_refuse_a_tampered_tag_or_data()
 fn signing_data_over_the_cap_is_an_app_error() {
     use base64::Engine as _;
     let mut t = app();
-    let big = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(vec![0_u8; 512 * 1024 + 1]);
+    let big = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(vec![0_u8; 64 * 1024 + 1]);
     let r = t.as_("bob").view("macSign", json!({ "data": big }));
     assert_eq!(app_code(r), "Crypto");
 }

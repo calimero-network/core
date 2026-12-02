@@ -224,6 +224,20 @@ impl Kv {
         env::verify(&data, &tag)
     }
 
+    /// An action: signs `data` and writes the tag, as a JSON byte array, under `key`.
+    #[app::action]
+    pub fn mac_sign_action(ctx: &mut ActionCtx, key: String, data: Vec<u8>) -> app::Result<()> {
+        let tag = serde_json::to_string(&env::sign(&data)?).unwrap_or_default();
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &key,
+                value: &tag,
+            },
+        )?;
+        Ok(())
+    }
+
     /// The instance whose unit this app is a member of (`env::unit_of`): the one whose
     /// release created it; none for an app created on its own.
     #[app::view]
