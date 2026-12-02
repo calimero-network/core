@@ -4866,6 +4866,11 @@ impl Node {
             if mirrored || tokio::time::Instant::now() >= deadline {
                 return;
             }
+            // Deleted meanwhile: root refuses every mirror of it
+            // (`tenant_sync::MIRROR_OF_DELETED_ORG`), so stop rather than retry.
+            if !self.sys(|s| s.tenant_groups.contains_key(org)) {
+                return;
+            }
         }
     }
 
