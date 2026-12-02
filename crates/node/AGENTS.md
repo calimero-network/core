@@ -172,7 +172,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `view-changed` over `MAX_PUSHED_ANSWER_BYTES`)).
 - **Packages and releases**: `packages.rs`, `packages/pipelines.rs`, `runtime.rs`,
   `node/runtime.rs`, `report.rs`, `egress.rs`.
-- **Upgrades**: `node/cluster_version.rs`, `node/auto_updates.rs`, `node/restore_points.rs`,
+- **Upgrades**: `node/cluster_version.rs`, `node/auto_updates.rs` (`AutoUpdates`: the passes'
+  due time, turn and memory), `node/restore_points.rs`,
   `api/upgrades.rs`, `api/update_policies.rs`, `api/undo.rs`.
 - **Peers**: `node/peers.rs`: `Peers` owns the channels to peers and their attested releases,
   the callers identified, the session issuers attested and the attestations under way; the
