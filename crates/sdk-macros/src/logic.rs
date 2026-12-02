@@ -429,6 +429,9 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
     if attrs.accepts_body && (kind != Kind::Call || attrs.compute_result) {
         return fail("`accepts_body` goes on a plain call method");
     }
+    if attrs.accepts_body && attrs.confirm {
+        return fail("`accepts_body` does not go on a `confirm` method: the body would be lost across the step-up");
+    }
     if attrs.compute_result && attrs.public {
         return fail("a `compute_result` method is not public: only the node runs it");
     }
@@ -1148,6 +1151,17 @@ mod tests {
             impl S { #[app::view] #[app::accepts_body] pub fn m(&self) -> Result<()> { Ok(()) } }
         });
         assert!(msg.contains("accepts_body"), "{msg}");
+    }
+
+    #[test]
+    fn a_confirm_method_takes_no_body() {
+        let msg = refused(parse_quote! {
+            impl S { #[app::confirm] #[app::accepts_body] pub fn m(&mut self) -> Result<()> { Ok(()) } }
+        });
+        assert!(
+            msg.contains("accepts_body") && msg.contains("confirm"),
+            "{msg}"
+        );
     }
 
     #[test]

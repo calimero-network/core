@@ -176,6 +176,11 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
             "{name}: `acceptsBody` is only for call methods"
         )));
     }
+    if accepts_body && flag(fields, "confirm", name)? {
+        return Err(bad(format!(
+            "{name}: a `confirm` method takes no body, which would be lost across the step-up"
+        )));
+    }
     if subscribable && kind != MethodKind::View {
         return Err(bad(format!("{name}: `subscribable` is only for views")));
     }

@@ -382,3 +382,14 @@ fn only_a_call_accepts_a_body() {
         assert!(err.to_string().contains("only for call"), "{kind}: {err}");
     }
 }
+
+/// A `confirm` call's body would be lost across the step-up, so the ABI refuses both flags.
+#[test]
+fn a_confirm_method_cannot_accept_a_body() {
+    let err = Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": { "x": { "kind": "call", "confirm": true, "acceptsBody": true } }
+    }))
+    .unwrap_err();
+    assert!(err.to_string().contains("`confirm`"), "{err}");
+}
