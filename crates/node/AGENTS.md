@@ -148,6 +148,9 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `node/runtime.rs`, `report.rs`, `egress.rs`.
 - **Upgrades**: `node/cluster_version.rs`, `node/auto_updates.rs`, `node/restore_points.rs`,
   `api/upgrades.rs`, `api/update_policies.rs`, `api/undo.rs`.
+- **Peers**: `node/peers.rs` (`Peers`: the channels to peers and their attested releases, the
+  callers identified, the session issuers attested, and the attestations under way; `Node` decides
+  who is a peer and where it is reached, then calls in).
 - **Keys and attestation**: `kms.rs` (K_r), `cluster_key.rs` (K_c), `signing_key.rs` (receipt
   key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs`.
 - **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,

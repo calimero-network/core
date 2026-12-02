@@ -32,6 +32,7 @@ mod component;
 pub mod digests;
 pub(crate) mod disk;
 mod job;
+mod peers;
 pub(crate) mod read_index;
 pub(crate) mod recovery_disk;
 pub(crate) mod restore;
@@ -56,6 +57,7 @@ pub const COMPONENT_CACHE_SWEEP_EVERY: std::time::Duration =
 pub use component::ComputeLimits;
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
+pub use peers::{Issuer, PeerIdentity};
 
 use component::NoOutbound;
 pub use component::{
@@ -579,24 +581,6 @@ impl Drop for MoveGuard {
 /// node's address attests ([`Node::identify_peer`]).
 pub const PEER_NODE_HEADER: &str = "x-calimero-node";
 
-/// A peer that called identified, as this node verified it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PeerIdentity {
-    pub node: NodeId,
-    /// The release its attestation named.
-    pub release: Option<String>,
-}
-
-/// A node that signs sessions, as this node attested it: its receipt key and
-/// release, from one quote ([`Node::session_issuer`]).
-#[derive(Clone, Debug)]
-pub struct Issuer {
-    pub key: [u8; 32],
-    pub release: Option<String>,
-    /// When it was attested (Unix seconds).
-    pub at: u64,
-}
-
 /// How often a token's verification attests its issuer again (a token under
 /// another key than the one attested: the issuer's data directory was
 /// replaced), or tries one this node holds no key of: at most once per
@@ -755,37 +739,17 @@ pub struct Node {
     /// Compiles the components installs and uploads hand this node, off the
     /// async workers and one at a time (`compile`).
     pub(crate) compiler: crate::compile::Compiler,
-    peers: Mutex<HashMap<String, Arc<calimero_sealed::client::SealedTransport>>>,
     pub(crate) http: reqwest::Client,
+    /// What this node holds about its peers: channels, callers, issuers ([`peers`]).
+    peers: peers::Peers,
     cluster_secret: String,
     /// K_c (`cluster_key`): what the cluster's data is sealed under.
     cluster_key: [u8; 32],
     /// Bounds the cluster-key releases this node answers at once.
     pub(crate) key_releases: tokio::sync::Semaphore,
     pub challenges: Mutex<crate::api::Ceremonies>,
-    /// The release each peer's verified attestation named, by address.
-    peer_releases: Mutex<HashMap<String, Arc<Mutex<Option<String>>>>>,
     /// The runtime each peer named, by node, and when (`Self::runtime_of_node`).
     peer_runtimes: Mutex<HashMap<NodeId, (tokio::time::Instant, crate::runtime::NodeRuntime)>>,
-    /// Peers that called this node identified, by the transport key they
-    /// proved: the node registered at the address that attests that key, and
-    /// the release that attestation named ([`Self::identify_peer`]).
-    callers: Mutex<HashMap<[u8; 32], PeerIdentity>>,
-    /// One attestation of a caller at a time.
-    identifying: Arc<tokio::sync::Mutex<()>>,
-    /// Attestations of callers under way, by key and claimed node: each runs
-    /// in a task of its own, so a caller that hangs up does not abort it.
-    identifications: Mutex<HashMap<CallerClaim, Detached<Option<PeerIdentity>>>>,
-    /// Channels to peers being opened, by address: each in a task of its own
-    /// ([`Self::connected`]).
-    connecting: Mutex<HashMap<String, Detached<Result<(), String>>>>,
-    /// The issuers of node-signed sessions this node has attested, by node id
-    /// ([`Self::session_issuer`]), every peer's ahead of time
-    /// ([`Self::warm_issuers`]).
-    issuers: Mutex<HashMap<NodeId, Issuer>>,
-    /// When a token's verification last attested each issuer
-    /// ([`ISSUER_RETRY_SECS`]).
-    issuer_tries: Mutex<HashMap<NodeId, u64>>,
     /// Job nodes this node attested, with when ([`Node::attest_job`]).
     job_peers: Mutex<HashMap<NodeId, (std::time::Instant, u64, JobPeer)>>,
     /// Whether every replica was lately at this release: what [`Node::replicas_take_logs`] answers.
@@ -814,8 +778,6 @@ pub struct Node {
     pub consent: crate::consent_page::ConsentRequests,
     /// Nodes being added to the system group now.
     joining: Mutex<std::collections::HashSet<NodeId>>,
-    /// Registered nodes that did not attest as cluster nodes (logged once each).
-    unattested: Mutex<HashSet<NodeId>>,
     /// Apps whose replicas this node is moving now ([`Node::begin_move`]).
     moving: Mutex<HashSet<String>>,
     /// Per account, the turn to make an API key on this node ([`Node::api_key_turn`]).
@@ -962,43 +924,6 @@ async fn led_read_index(g: &Group<SystemMachine>, rounds: &ReadRounds) -> Result
 /// What a tenant group's backup holds that root's mirror does not: its pending
 /// invites (by key) and the proofs it used.
 pub(crate) type TenantRestore = (Vec<(String, crate::types::Invite)>, Vec<String>);
-
-/// Work that runs to the end in a task of its own, whoever still waits on it.
-type Detached<T> = futures_util::future::Shared<futures_util::future::BoxFuture<'static, T>>;
-
-/// A caller's proven transport key and the node it claims to be.
-type CallerClaim = ([u8; 32], NodeId);
-
-/// Most detached attestations of one kind under way at once (callers being
-/// identified, peer channels being opened); past it the request is refused
-/// and its caller tries again.
-const MAX_DETACHED: usize = 64;
-
-/// Start `work` in a task of its own, unless `map` holds unfinished work under
-/// `key`; either way, the work to wait on. Finished work is dropped from `map`.
-fn detach<K, T>(
-    map: &Mutex<HashMap<K, Detached<T>>>,
-    key: K,
-    work: impl FnOnce() -> futures_util::future::BoxFuture<'static, T>,
-) -> Option<Detached<T>>
-where
-    K: std::hash::Hash + Eq,
-    T: Clone + Send + Sync + 'static,
-{
-    use futures_util::FutureExt as _;
-    let mut map = map.lock().ok()?;
-    map.retain(|_, w| w.peek().is_none());
-    if let Some(w) = map.get(&key) {
-        return Some(w.clone());
-    }
-    if map.len() >= MAX_DETACHED {
-        return None;
-    }
-    let w = work().shared();
-    drop(tokio::spawn(w.clone()));
-    let _prev = map.insert(key, w.clone());
-    Some(w)
-}
 
 /// Raft RPCs to peers, over their sealed channels.
 struct PeerTransport {
@@ -1449,8 +1374,8 @@ impl Node {
             quoter,
             intervals: crate::attest::IntervalQuotes::default(),
             compiler,
-            peers: Mutex::new(HashMap::new()),
             http,
+            peers: peers::Peers::default(),
             challenges: Mutex::new(crate::api::Ceremonies::default()),
             event_streams: std::sync::Arc::default(),
             watches: crate::watch::Watches::default(),
@@ -1460,7 +1385,6 @@ impl Node {
             frontends: crate::app_host::FrontendCache::default(),
             consent: crate::consent_page::ConsentRequests::default(),
             joining: Mutex::default(),
-            unattested: Mutex::default(),
             moving: Mutex::default(),
             api_key_turns: Mutex::default(),
             promoting: std::sync::atomic::AtomicBool::new(false),
@@ -1469,14 +1393,7 @@ impl Node {
             auto_updating: std::sync::atomic::AtomicBool::new(false),
             auto_update_memory: Mutex::default(),
             auto_update_turn: tokio::sync::Mutex::new(()),
-            peer_releases: Mutex::new(HashMap::new()),
             peer_runtimes: Mutex::default(),
-            callers: Mutex::new(HashMap::new()),
-            identifying: Arc::default(),
-            identifications: Mutex::default(),
-            connecting: Mutex::default(),
-            issuers: Mutex::new(HashMap::new()),
-            issuer_tries: Mutex::new(HashMap::new()),
             job_peers: Mutex::new(HashMap::new()),
             replicas_current: job::TtlFlag::default(),
             job_ops: tokio::sync::Semaphore::new(job::MAX_INFLIGHT_JOB_OPS),
@@ -1595,30 +1512,21 @@ impl Node {
         let Some(addr) = self.replica_addr_of(addr) else {
             eyre::bail!("{addr} is not a node of this cluster");
         };
-        let addr = addr.as_str();
-        let mut peers = self.peers.lock().map_err(|e| eyre::eyre!("{e}"))?;
-        if let Some(p) = peers.get(addr) {
-            return Ok(Arc::clone(p));
-        }
         let url: Url = addr.parse()?;
-        let seen_release = Arc::new(Mutex::new(None));
-        if let Ok(mut r) = self.peer_releases.lock() {
-            let _prev = r.insert(addr.to_owned(), Arc::clone(&seen_release));
-        }
-        let attestor = self.peer_attestor(HttpAttestor {
-            seen_release,
-            policy: self.config.peer_policy(),
-        });
-        // Identified (Noise IK, with this node's transport key), so the peer
-        // knows which node calls and can judge its release.
-        let t = Arc::new(calimero_sealed::client::SealedTransport::identified_as(
-            url,
-            self.http.clone(),
-            Arc::new(attestor),
-            self.transport.static_key(),
-        ));
-        let _prev = peers.insert(addr.to_owned(), Arc::clone(&t));
-        Ok(t)
+        self.peers.channel(&addr, |seen_release| {
+            let attestor = self.peer_attestor(HttpAttestor {
+                seen_release,
+                policy: self.config.peer_policy(),
+            });
+            // Identified (Noise IK, with this node's transport key), so the peer
+            // knows which node calls and can judge its release.
+            Arc::new(calimero_sealed::client::SealedTransport::identified_as(
+                url,
+                self.http.clone(),
+                Arc::new(attestor),
+                self.transport.static_key(),
+            ))
+        })
     }
 
     /// The sealed channel to the peer at `addr`, opened first if it is not.
@@ -1638,11 +1546,12 @@ impl Node {
         if peer.is_open() {
             return Ok(peer);
         }
-        let opening = detach(&self.connecting, addr.to_owned(), || {
-            let peer = Arc::clone(&peer);
-            async move { peer.connect().await.map_err(|e| format!("{e:#}")) }.boxed()
-        })
-        .ok_or_else(|| eyre::eyre!("too many peer channels are being opened"))?;
+        let opening = (self.peers)
+            .opening(addr, || {
+                let peer = Arc::clone(&peer);
+                async move { peer.connect().await.map_err(|e| format!("{e:#}")) }.boxed()
+            })
+            .ok_or_else(|| eyre::eyre!("too many peer channels are being opened"))?;
         opening.await.map_err(|e| eyre::eyre!(e))?;
         Ok(peer)
     }
@@ -3436,13 +3345,13 @@ impl Node {
             return self.job_attestation(id).await.ok().map(|p| p.release);
         }
         let addr = self.sys(|s| s.nodes.get(&id).map(|n| n.addr.clone()))?;
-        if self.release_at(&addr).is_none() {
+        if self.peers.release_at(&addr).is_none() {
             // Any sealed request attests it.
             let _ = self
                 .peer_post(&addr, "internal/system/index", &json!({}))
                 .await;
         }
-        self.release_at(&addr)
+        self.peers.release_at(&addr)
     }
 
     /// Which node holds `key`, the transport key a caller proved on an
@@ -3458,7 +3367,7 @@ impl Node {
     /// gives up must not abort it, or no RPC from that peer is ever taken.
     pub async fn identify_peer(&self, key: [u8; 32], claimed: NodeId) -> Option<PeerIdentity> {
         use futures_util::FutureExt as _;
-        if let Some(p) = self.cached_caller(&key, claimed) {
+        if let Some(p) = self.peers.cached_caller(&key, claimed) {
             return self.is_peer(p.node).then_some(p);
         }
         if !self.is_peer(claimed) {
@@ -3471,14 +3380,14 @@ impl Node {
         let (http, policy, turn) = (
             self.http.clone(),
             self.config.peer_policy(),
-            Arc::clone(&self.identifying),
+            self.peers.identifying_turn(),
         );
         let (cluster_key, cluster) = (self.cluster_key, self.config.cluster.clone());
         let node = self.this.lock().ok()?.clone();
-        let identifying = detach(&self.identifications, (key, claimed), || {
+        let identifying = self.peers.identification(key, claimed, || {
             async move {
                 let _one = turn.lock().await;
-                if let Some(p) = node.upgrade()?.cached_caller(&key, claimed) {
+                if let Some(p) = node.upgrade()?.peers.cached_caller(&key, claimed) {
                     return Some(p);
                 }
                 let release = Arc::new(Mutex::new(None));
@@ -3511,25 +3420,14 @@ impl Node {
                     node: claimed,
                     release: release.lock().ok()?.clone(),
                 };
-                if let Ok(mut callers) = node.upgrade()?.callers.lock() {
-                    // A restarted node has a new key: forget its old one.
-                    callers.retain(|_, p| p.node != claimed);
-                    let _prev = callers.insert(key, identity.clone());
-                }
+                node.upgrade()?
+                    .peers
+                    .remember_caller(key, identity.clone());
                 Some(identity)
             }
             .boxed()
         })?;
         identifying.await.filter(|p| self.is_peer(p.node))
-    }
-
-    fn cached_caller(&self, key: &[u8; 32], claimed: NodeId) -> Option<PeerIdentity> {
-        self.callers
-            .lock()
-            .ok()?
-            .get(key)
-            .filter(|p| p.node == claimed)
-            .cloned()
     }
 
     /// Whether `id` is a node of this cluster: registered as a replica node (or
@@ -3571,9 +3469,7 @@ impl Node {
         }
         if !self.is_peer(id) {
             // Removed: its sessions stop verifying with the removal.
-            if let Ok(mut issuers) = self.issuers.lock() {
-                let _gone = issuers.remove(&id);
-            }
+            self.peers.forget_issuer(id);
             return None;
         }
         let known = self.known_issuer(id);
@@ -3581,16 +3477,7 @@ impl Node {
             return known;
         }
         let now = crate::types::now_secs();
-        let may_try = self.issuer_tries.lock().is_ok_and(|mut tries| {
-            let due = tries
-                .get(&id)
-                .is_none_or(|at| at + ISSUER_RETRY_SECS <= now);
-            if due {
-                let _prev = tries.insert(id, now);
-            }
-            due
-        });
-        if !may_try {
+        if !self.peers.issuer_try_due(id, now, ISSUER_RETRY_SECS) {
             return known;
         }
         self.attest_issuer(id).await.or(known)
@@ -3599,7 +3486,7 @@ impl Node {
     /// The issuer `id` as this node last attested it, without reaching it.
     #[must_use]
     pub fn known_issuer(&self, id: NodeId) -> Option<Issuer> {
-        self.issuers.lock().ok()?.get(&id).cloned()
+        self.peers.known_issuer(id)
     }
 
     /// Attest peer `id`'s receipt key at the address the cluster has for it,
@@ -3661,9 +3548,7 @@ impl Node {
             release: Some(release),
             at: crate::types::now_secs(),
         };
-        if let Ok(mut issuers) = self.issuers.lock() {
-            let _prev = issuers.insert(id, issuer.clone());
-        }
+        self.peers.keep_issuer(id, issuer.clone());
         Some(issuer)
     }
 
@@ -3683,16 +3568,8 @@ impl Node {
             .into_iter()
             .filter(|id| self.is_peer(*id))
             .collect();
-        let missing: Vec<NodeId> = match self.issuers.lock() {
-            Ok(mut issuers) => {
-                issuers.retain(|id, _| peers.contains(id));
-                peers
-                    .iter()
-                    .filter(|id| !issuers.contains_key(id))
-                    .copied()
-                    .collect()
-            }
-            Err(_) => return,
+        let Some(missing) = self.peers.issuers_missing(&peers) else {
+            return;
         };
         futures_util::stream::iter(missing)
             .for_each_concurrent(MAX_CONCURRENT_ISSUER_ATTESTS, |id| async move {
@@ -3701,12 +3578,6 @@ impl Node {
                 }
             })
             .await;
-    }
-
-    fn release_at(&self, addr: &str) -> Option<String> {
-        let slot = self.peer_releases.lock().ok()?.get(addr).cloned()?;
-        let r = slot.lock().ok()?.clone();
-        r
     }
 
     /// Whether the peer at `addr` may be sent `group`'s data: its attested
@@ -3722,13 +3593,13 @@ impl Node {
         if self.sys_machine(|m| m.app_of_group(group).is_none()) {
             return true;
         }
-        if self.release_at(addr).is_none() {
+        if self.peers.release_at(addr).is_none() {
             // Not attested yet: any sealed request attests it.
             let _ = self
                 .peer_post(addr, "internal/system/index", &json!({}))
                 .await;
         }
-        let release = self.release_at(addr);
+        let release = self.peers.release_at(addr);
         // An app deleted meanwhile has no data left to send.
         self.sys_machine(|m| m.group_may_hold(group, release.as_deref()))
             .unwrap_or(true)
@@ -4110,16 +3981,10 @@ impl Node {
                 .map(|_key| ())
         };
         let Err(e) = attested.await else {
-            if let Ok(mut u) = self.unattested.lock() {
-                let _was = u.remove(&id);
-            }
+            self.peers.attested(id);
             return true;
         };
-        let first = self
-            .unattested
-            .lock()
-            .map(|mut u| u.insert(id))
-            .unwrap_or(false);
+        let first = self.peers.first_unattested(id);
         if first {
             let unreachable = e
                 .downcast_ref::<reqwest::Error>()
