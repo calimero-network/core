@@ -18348,10 +18348,8 @@ fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
         .unwrap();
     assert!(root.state.apps.contains_key("notes"));
     // The tenant hands the app to `gone`, an organization root deletes first.
-    let _prev = root
-        .state
-        .orgs
-        .insert("gone".into(), root.state.orgs["acme"].clone());
+    let acme = root.state.orgs["acme"].clone();
+    let _prev = root.state.orgs.insert("gone".into(), acme);
     root.state.orgs.get_mut("gone").unwrap().org_id = "gone".into();
     super::orgs::bind_tenant_group(&mut root.state, "gone");
     let _deleted = root
