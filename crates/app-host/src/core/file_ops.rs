@@ -12,12 +12,14 @@ use std::collections::BTreeMap;
 use super::HostCore;
 use crate::files::{
     is_content_type, FileError, FileInfo, FileRead, FileWrite, NewFile, PublicChange,
-    PublishedFile, ReadError, BAD_CONTENT_TYPE, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED,
-    FILE_TOO_LARGE, FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, GRANT_NO_HOLDER,
-    GRANT_TTL, MAX_COMPUTE_FILE_BYTES, MAX_EXPORT_GRANT_SECS, MAX_FILE_BYTES, MAX_NEW_FILES,
-    MAX_OPEN_FILES, MAX_PUBLIC_CHANGES_PER_RUN, MAX_PUBLISHED_BYTES, MAX_PUBLISHED_PER_RUN,
-    MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, NO_SUCH_FILE, PUBLIC_DISABLED, PUBLIC_NOT_DECLARED,
-    PUBLIC_TOO_MANY, RUN_PUBLISHED_TOO_MUCH, RUN_WROTE_TOO_MUCH,
+    PublishedFile, ReadError, StreamPart, BAD_CONTENT_TYPE, FILE_CORRUPT, FILE_FAILED,
+    FILE_FINISHED, FILE_TOO_LARGE, FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE,
+    GRANT_NO_HOLDER, GRANT_TTL, MAX_COMPUTE_FILE_BYTES, MAX_EXPORT_GRANT_SECS, MAX_FILE_BYTES,
+    MAX_NEW_FILES, MAX_OPEN_FILES, MAX_PUBLIC_CHANGES_PER_RUN, MAX_PUBLISHED_BYTES,
+    MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, MAX_RUN_READ_BYTES,
+    MAX_STREAM_PARTS, NO_SUCH_FILE, PUBLIC_DISABLED, PUBLIC_NOT_DECLARED, PUBLIC_TOO_MANY,
+    READ_TOO_LARGE, RUN_PUBLISHED_TOO_MUCH, RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH,
+    STREAM_BAD_RANGE, STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE,
 };
 use crate::fuel::FUEL_HOST_CALL;
 use crate::read_set::ReadSet;
@@ -69,6 +71,10 @@ pub(crate) struct FileTable {
     created: Vec<NewFile>,
     published: Vec<PublishedFile>,
     public: Vec<PublicChange>,
+    /// What `bytes.open` readers returned so far.
+    read: u64,
+    /// The parts the view streams; none until it does.
+    stream: Option<Vec<StreamPart>>,
     /// A logged run lost a file to node load: it ends as a timeout, not logged.
     unavailable: bool,
 }
@@ -76,6 +82,10 @@ pub(crate) struct FileTable {
 impl FileTable {
     pub(crate) fn unavailable(&self) -> bool {
         self.unavailable
+    }
+
+    pub(crate) fn take_stream(&mut self) -> Vec<StreamPart> {
+        self.stream.take().unwrap_or_default()
     }
 
     pub(crate) fn into_outputs(self) -> (Vec<NewFile>, Vec<PublishedFile>, Vec<PublicChange>) {
@@ -281,6 +291,60 @@ impl HostCore {
                 "files.open: a sealed file is readable only inside a compute run",
             ));
         }
+        self.open_reader(id)
+    }
+
+    /// Opens a file the app holds, in a call, a view or a timer.
+    pub fn bytes_open(&mut self, id: &str) -> Result<Result<ReaderId, String>, HostDenied> {
+        self.burn(per_byte(id.len()));
+        if !matches!(
+            self.inv.kind,
+            InvocationKind::Call | InvocationKind::View | InvocationKind::Timer
+        ) {
+            return Err(self.denied("bytes.open"));
+        }
+        self.open_reader(id)
+    }
+
+    /// Answers the view with the concatenation of `parts` instead of a value, for the node to
+    /// send. Views only, once, and every ref must be a file the app holds.
+    pub fn bytes_stream(&mut self, parts: &[StreamPart]) -> Result<Result<(), String>, HostDenied> {
+        self.burn(per_byte(parts.iter().map(|p| p.id.len()).sum()));
+        if self.inv.kind != InvocationKind::View {
+            return Err(self.denied("bytes.stream"));
+        }
+        if self.files.stream.is_some() {
+            return Ok(Err(STREAM_TWICE.to_owned()));
+        }
+        if parts.is_empty() {
+            return Ok(Err(STREAM_NO_PARTS.to_owned()));
+        }
+        if parts.len() > MAX_STREAM_PARTS {
+            return Ok(Err(STREAM_TOO_MANY_PARTS.to_owned()));
+        }
+        let mut total = 0u64;
+        for part in parts {
+            let Some(info) = self.provider.info(&part.id) else {
+                return Ok(Err(NO_SUCH_FILE.to_owned()));
+            };
+            let (start, end) = part.range.unwrap_or((0, info.size));
+            let len = end
+                .checked_sub(start)
+                .filter(|len| *len > 0 && end <= info.size);
+            let Some(len) = len else {
+                return Ok(Err(STREAM_BAD_RANGE.to_owned()));
+            };
+            let Some(sum) = total.checked_add(len) else {
+                return Ok(Err(STREAM_BAD_RANGE.to_owned()));
+            };
+            total = sum;
+        }
+        self.note(ReadSet::blobs);
+        self.files.stream = Some(parts.to_vec());
+        Ok(Ok(()))
+    }
+
+    fn open_reader(&mut self, id: &str) -> Result<Result<ReaderId, String>, HostDenied> {
         if self.files.open_count() >= MAX_OPEN_FILES {
             return Ok(Err(FILE_TOO_MANY_OPEN.to_owned()));
         }
@@ -310,6 +374,19 @@ impl HostCore {
     ) -> Result<Result<Vec<u8>, String>, HostDenied> {
         self.may_read_files("files.read", None)?;
         let compute = self.is_compute();
+        if !self.files.readers.contains_key(&id.0) {
+            return Err(HostDenied::new("unknown reader"));
+        }
+        if !compute {
+            if max > MAX_READ_CHUNK {
+                return Ok(Err(READ_TOO_LARGE.to_owned()));
+            }
+            let asked = u64::from(max.max(1));
+            if self.files.read.saturating_add(asked) > MAX_RUN_READ_BYTES {
+                return Ok(Err(RUN_READ_TOO_MUCH.to_owned()));
+            }
+            self.files.read += asked;
+        }
         let Some(reader) = self.files.readers.get_mut(&id.0) else {
             return Err(HostDenied::new("unknown reader"));
         };
