@@ -266,3 +266,9 @@ not_covered("Blobs and files", "A call that carries a byte body (`POST /apps/{ap
             "only in the new release, so the release the upgrade path starts on has no such call to seed and "
             "refuses an app built against the import. "
             "`tests/it/component_files/bytes_bodies.rs` covers the call, its refusals and its retention on one build")
+
+not_covered("Blobs and files", "A view that answers a stream of byte parts (`bytes.answer-stream`, `Content-Type: "
+            "application/vnd.calimero.stream`) and a call, view or timer that reads a file with `bytes.open`",
+            "the `bytes.open` and `bytes.answer-stream` imports exist only in the new release, so the release the "
+            "upgrade path starts on has no component to seed one with, and the stream is an answer, never stored. "
+            "`tests/it/component_files/streamed_views.rs` covers the stream, its refusals, its cap and the read bounds on one build")
