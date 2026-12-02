@@ -388,7 +388,7 @@ cluster version brings `indexedSessions`:
 The tokens exchanged before the mark are indexed and trimmed once, by the first prune past it, the
 same on every replica. Before the mark, a session refreshed hourly kept a whole record per exchange
 for 30 days: about 700 for one in steady use, on every replica of its group.
-Tests: `system::tests::a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads`,
+Tests: `system::tests::accounts::a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads`,
 `a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry`,
 `tokens_exchanged_before_the_mark_are_indexed_and_trimmed_once_it_comes`,
 `reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown`,

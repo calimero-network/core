@@ -6985,7 +6985,7 @@ pub(crate) async fn publisher_binding(
 /// run moves only the instances of organizations its starter is an owner or admin
 /// of, none of the customer's. A later release may give upgrades to owners, never
 /// back. Before the rule, entries replay as they applied
-/// (`system::tests::only_an_organizations_owner_and_admins_approve_its_upgrades`).
+/// (`system::tests::apps::only_an_organizations_owner_and_admins_approve_its_upgrades`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_publisher_package_is_upgraded_by_its_customers_owner_and_admins() {
     use calimero_bundle::UpgradeAuthority::{Owner, Publisher};

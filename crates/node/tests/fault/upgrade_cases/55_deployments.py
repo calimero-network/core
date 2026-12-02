@@ -387,5 +387,5 @@ not_covered("Deployments", "A customer's instance outside every deployment on a 
             "become without turning every case that installs after the switch red; an entry without `offers_only` "
             "replays as it applied below cluster version 1.0.0-rc.36. "
             "`on_a_granted_cluster_a_customer_creates_only_from_an_offer` (`deployments.rs`) and "
-            "`system::tests::on_a_granted_cluster_an_instance_outside_every_deployment_is_a_deployers` and "
+            "`system::tests::deployments::on_a_granted_cluster_an_instance_outside_every_deployment_is_a_deployers` and "
             "`..._keeps_out_of_a_deployers_package` (the replay) cover it on one build")

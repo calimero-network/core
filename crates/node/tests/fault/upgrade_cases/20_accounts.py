@@ -311,7 +311,7 @@ not_covered("Keys", "An API key made with follow-ups (`POST /auth/apikeys { then
             "it adds no stored shape: the key's record is unchanged and each follow-up is an ordinary call entry of its "
             "app with the key's consent; `CreateApiKey::then` is new in the log only behind cluster version "
             "1.0.0-rc.38 (`Feature::KeyFollowUps`), and an entry without it replays as before. "
-            "`tests/it/key_follow_ups.rs` and `system::tests::credentials_need_the_accounts_own_passkey` cover it on one build")
+            "`tests/it/key_follow_ups.rs` and `system::tests::accounts::credentials_need_the_accounts_own_passkey` cover it on one build")
 
 not_covered("Accounts", ("A session bound to a browser's holder key (`login/begin { holderKey }`, `refresh "
                          "{ holderProof }`, `RefreshRecord::holder`): refreshed only with the key's proof, 7 days"),
