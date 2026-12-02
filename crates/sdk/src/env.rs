@@ -392,8 +392,8 @@ pub fn search_query(
     backend::search_query(table, text, mode, cursor, limit)
 }
 
-/// The tag of `data` under this app's key: HMAC-SHA256, the same on every node of the cluster
-/// and never valid for another cluster or app. `Crypto` for data over 64 KiB.
+/// HMAC-SHA256 tag of `data` under this app's key, valid cluster-wide for this app only; `Crypto` over 64 KiB.
+/// Tags never expire: sign a purpose label and expiry, and keep a revocation counter in state to withdraw one.
 pub fn sign(data: &[u8]) -> Result<Vec<u8>> {
     backend::crypto_sign(data).map_err(|message| AppError::host_soft("Crypto", message))
 }
