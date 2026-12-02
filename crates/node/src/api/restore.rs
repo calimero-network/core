@@ -153,7 +153,9 @@ pub(super) async fn recover_holder(
             .await?;
         let app_id = opened.header.app.clone().unwrap_or_default();
         if !slice.apps.contains_key(&app_id)
-            || files.iter().any(|(id, ..): &(String, _, _)| *id == app_id)
+            || files
+                .iter()
+                .any(|(id, ..): &(String, _, _, _)| *id == app_id)
         {
             return Err(bad(eyre::eyre!(
                 "{} is not one more app of the slice",
@@ -162,8 +164,8 @@ pub(super) async fn recover_holder(
         }
         // The key must open it, and its files' segments be here, before the
         // operator is asked to sign.
-        node.load_recovery_segments(&at, &app_id, &opened, &key)?;
-        files.push((app_id, opened, key));
+        let conversion = node.load_recovery_segments(&at, &app_id, &opened, &key)?;
+        files.push((app_id, opened, key, conversion));
     }
     let mut code = Vec::new();
     for f in &b.code {
@@ -236,7 +238,7 @@ pub(super) async fn recover_holder(
         );
     }
     let mut restored = Vec::new();
-    for (app_id, opened, key) in files {
+    for (app_id, opened, key, conversion) in files {
         let group = out["apps"]
             .as_array()
             .and_then(|a| a.iter().find(|x| x["app"] == app_id.as_str()))
@@ -255,7 +257,7 @@ pub(super) async fn recover_holder(
         let index = opened.header.index;
         let done = node
             .seed_with(&app_id, group, index, backup, |g| {
-                g.replace_state_rows(|stage| opened.app(&key, stage).map(|_meta| ()))
+                g.replace_state_rows(|stage| conversion.seed(&opened, &key, stage))
             })
             .await?;
         restored.push(done);
@@ -460,7 +462,7 @@ async fn ops_restore_recovery(
             "this app's replicas are being moved or restored; retry once that answers",
         ));
     };
-    node.load_recovery_segments(&at, &app_id, &opened, &key)?;
+    let conversion = node.load_recovery_segments(&at, &app_id, &opened, &key)?;
     let index = h.index;
     let backup = crate::node::restore::RestoredFrom {
         name: Some(r.file.clone()),
@@ -485,7 +487,7 @@ async fn ops_restore_recovery(
             .as_u64()
             .ok_or_else(|| ApiError::internal("the restore recorded no group"))?;
         node.seed_with(&app_id, group, index, backup, |g| {
-            g.replace_state_rows(|stage| opened.app(&key, stage).map(|_meta| ()))
+            g.replace_state_rows(|stage| conversion.seed(&opened, &key, stage))
         })
         .await
         .map(|r| Json(json!(r)))

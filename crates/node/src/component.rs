@@ -1213,7 +1213,7 @@ impl AppMachine {
     /// The blobs a component's run sees: the current records, shared.
     #[must_use]
     pub fn blob_view(&self) -> blobs::Blobs {
-        Arc::clone(&self.state.component.blobs.records)
+        self.state.component.blobs.view()
     }
 
     /// Pending action `id`, if it has not ended.
@@ -1825,6 +1825,8 @@ impl AppMachine {
             }
             Ok(ComponentCmd::BlobForget { id }) => {
                 let c = &mut self.state.component;
+                // The owner may name a converted file by the id it had before 1.0.0-rc.41.
+                let id = c.blobs.resolve_hex(&id);
                 let forgotten = parse_hex32(&id).and_then(|raw| c.blobs.forget_blob(tx, &raw));
                 if let Some(size) = forgotten.filter(|size| *size > 0) {
                     c.queue_collect(id, Some(size));
@@ -3225,6 +3227,73 @@ mod tests {
             uploader: uploader.map(str::to_owned),
         })
         .unwrap()
+    }
+
+    /// A file converted from the form before 1.0.0-rc.41 keeps its old id as an alias: a stored
+    /// value's `BlobRef` by the old id counts on the file, a run's view finds it by either id, and
+    /// a run started on the old id records the new one.
+    #[test]
+    fn an_old_id_names_its_converted_file_in_a_value_a_view_and_a_run() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        assert_eq!(r.apply(2, &file_cmd(1, 5, None)).status, Status::Ok);
+        let (old, new) = ([0x77; 32], FileMark::fixture_id(1));
+        {
+            let state = r.engine.group_state(5);
+            let mut tx = StateTx::new(&state);
+            tx.put_hidden(rows::CFALIAS, &old, &new);
+            tx.commit().unwrap();
+        }
+        let mut again = AppMachine::new("app".into());
+        calimero_log::Machine::attach(&mut again, r.engine.group_state(5));
+        calimero_log::Machine::restore(&mut again, &[]).unwrap();
+        r.machine = again;
+        let refs = |r: &Rig| {
+            r.machine
+                .state
+                .component
+                .blobs
+                .records
+                .get(&new)
+                .map(|b| b.refs)
+        };
+        assert_eq!(
+            r.apply(3, &call(2, None, vec![store_blob("k", old)]))
+                .status,
+            Status::Ok
+        );
+        assert_eq!(
+            refs(&r),
+            Some(1),
+            "a reference by the old id counts on the file"
+        );
+        assert_eq!(r.machine.state.component.blobs.records.get(&old), None);
+        let view = r.machine.blob_view();
+        assert_eq!(
+            view.get(&old),
+            view.get(&new),
+            "a run finds it by either id"
+        );
+        assert!(view.get(&new).is_some());
+        assert_eq!(
+            r.apply(4, &call(3, None, vec![remove("k")])).status,
+            Status::Ok
+        );
+        assert_eq!(refs(&r), Some(0), "and dropping it uncounts it");
+        let mut start = runs::started("run-1");
+        start.inputs[0].id = hex::encode(old);
+        let mut cmd: ComponentCmd = decode_entry(&call(4, None, Vec::new())).unwrap();
+        if let ComponentCmd::Call(c) = &mut cmd {
+            c.outcome.compute_starts = vec![start];
+        }
+        assert_eq!(r.apply(5, &enc(&cmd).unwrap()).status, Status::Ok);
+        let record = r.machine.run_record("run-1").expect("the run is recorded");
+        assert_eq!(
+            record.inputs[0].id,
+            hex::encode(new),
+            "under the file's id now"
+        );
+        assert_eq!(refs(&r), Some(1), "its input pins the file");
     }
 
     #[test]

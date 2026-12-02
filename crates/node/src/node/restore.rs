@@ -408,22 +408,29 @@ impl Node {
     /// Before a recovery file of `app_id` seeds its group: put every segment
     /// its files list, from beside it in `at`, into this node's store, each
     /// opened with the app's file key the recovery file carries and checked
-    /// against its hash. Refused while a segment is missing or altered: the
-    /// restored app could not read that file, and its replicas could not be
-    /// handed it.
+    /// against its hash. A file sealed before 1.0.0-rc.41 is converted to its
+    /// bytes under today's id ([`crate::files::legacy`]); the answer seeds the
+    /// group with it ([`Conversion::seed`]). Refused while a segment is missing
+    /// or altered: the restored app could not read that file, and its replicas
+    /// could not be handed it.
     pub(crate) fn load_recovery_segments(
         &self,
         at: &std::path::Path,
         app_id: &str,
         opened: &crate::recovery_disk::Opened,
         key: &[u8; 32],
-    ) -> Result<(), ApiError> {
+    ) -> Result<Conversion, ApiError> {
         use crate::node::recovery_disk::{open_segment, segment_file, segments_of_row};
         let bad = |e: eyre::Report| ApiError::bad_request("BAD_RECOVERY_FILE", &format!("{e:#}"));
         let mut segments = Vec::new();
+        let mut old_files = Vec::new();
         let meta = super::off_workers(|| {
             opened.app(key, |row| {
-                segments.extend(segments_of_row(&row)?);
+                if let Some((id, file)) = legacy_row(&row)? {
+                    old_files.push((id, file));
+                } else {
+                    segments.extend(segments_of_row(&row)?);
+                }
                 Ok(())
             })
         })
@@ -459,7 +466,51 @@ impl Node {
                 ),
             ));
         }
-        Ok(())
+        let mut conversion = Conversion::default();
+        let mut unconverted = 0_usize;
+        super::off_workers(|| {
+            for (old_id, file) in &old_files {
+                let read = |hash: &str| {
+                    let path = at.join(crate::files::legacy::segment_file(hash));
+                    Ok(std::fs::read(path).ok())
+                };
+                let store = |segment: calimero_sealed::file::Segment| {
+                    let hash = hex::encode(segment.hash);
+                    if self.engine.get_segment(&hash)?.is_none() {
+                        self.disk().put_segment(&hash, &segment.bytes)?;
+                    }
+                    Ok(())
+                };
+                match crate::files::legacy::convert(app_id, &old, file, read, store) {
+                    Ok(done) => conversion.add(*old_id, done),
+                    Err(e) => {
+                        unconverted += 1;
+                        tracing::warn!(
+                            app = %app_id,
+                            error = %crate::log_safe::kind(e.as_ref()),
+                            "a file sealed before 1.0.0-rc.41 does not convert"
+                        );
+                    }
+                }
+            }
+        });
+        if unconverted > 0 {
+            return Err(ApiError::new(
+                409,
+                "RECOVERY_SEGMENTS_MISSING",
+                &format!(
+                    "{unconverted} file(s) of {app_id} sealed before 1.0.0-rc.41 are missing, altered or under another key on the recovery disk"
+                ),
+            ));
+        }
+        if !conversion.aliases.is_empty() {
+            tracing::info!(
+                app = %app_id,
+                files = conversion.aliases.len(),
+                "converted the files a recovery file holds sealed before 1.0.0-rc.41"
+            );
+        }
+        Ok(conversion)
     }
 
     /// Keep code a recovery file holds in this node's store, its hash checked
@@ -671,5 +722,91 @@ mod unsharded_tests {
         assert!(e.to_string().contains("1.0.0-rc.40"), "{e}");
         let _prev = state.tenant_groups.insert("acme".into(), 1 << 32);
         refuse_unsharded(&state).unwrap();
+    }
+}
+
+/// The file a recovery file's row records in the form before 1.0.0-rc.41, by its old id; none for
+/// any other row.
+fn legacy_row(
+    row: &calimero_log::PortableRow,
+) -> eyre::Result<Option<([u8; 32], crate::files::legacy::Legacy)>> {
+    let calimero_log::PortableRow::Hidden { tag, key, value } = row else {
+        return Ok(None);
+    };
+    let Ok(id) = <[u8; 32]>::try_from(key.as_slice()) else {
+        return Ok(None);
+    };
+    if *tag != crate::app::rows::CBLOB {
+        return Ok(None);
+    }
+    Ok(crate::files::legacy::legacy(value)?.map(|file| (id, file)))
+}
+
+/// The files of one recovery file converted from the form before 1.0.0-rc.41: each record under
+/// its new id (two old copies of the same bytes are one file, their references added up), and
+/// each old id an alias of its new one.
+#[derive(Default)]
+pub(crate) struct Conversion {
+    records: std::collections::BTreeMap<[u8; 32], crate::component::blobs::BlobRecord>,
+    aliases: std::collections::BTreeMap<[u8; 32], [u8; 32]>,
+}
+
+impl Conversion {
+    fn add(&mut self, old: [u8; 32], done: crate::files::legacy::Converted) {
+        let _alias = self.aliases.insert(old, done.id);
+        match self.records.entry(done.id) {
+            std::collections::btree_map::Entry::Vacant(v) => {
+                let _new = v.insert(done.record);
+            }
+            std::collections::btree_map::Entry::Occupied(mut o) => {
+                let r = o.get_mut();
+                r.refs = r.refs.saturating_add(done.record.refs);
+                r.idle_since_ms = r.idle_since_ms.max(done.record.idle_since_ms);
+            }
+        }
+    }
+
+    /// Seed a group with `opened`'s rows, each converted file under its new id beside an alias
+    /// row from its old one in place of its old record.
+    pub(crate) fn seed(
+        &self,
+        opened: &crate::recovery_disk::Opened,
+        key: &[u8; 32],
+        stage: &mut dyn FnMut(calimero_log::PortableRow) -> eyre::Result<()>,
+    ) -> eyre::Result<()> {
+        use calimero_log::PortableRow;
+        let mut kept = std::collections::BTreeSet::new();
+        let _meta = opened.app(key, |row| {
+            if let PortableRow::Hidden { tag, key, .. } = &row {
+                if *tag == crate::app::rows::CBLOB {
+                    if let Ok(id) = <[u8; 32]>::try_from(key.as_slice()) {
+                        if self.aliases.contains_key(&id) {
+                            return Ok(());
+                        }
+                        let _seen = kept.insert(id);
+                    }
+                }
+            }
+            stage(row)
+        })?;
+        for (id, record) in &self.records {
+            // A file already held under its new id keeps that record.
+            if kept.contains(id) {
+                continue;
+            }
+            stage(PortableRow::Hidden {
+                tag: crate::app::rows::CBLOB,
+                key: id.to_vec(),
+                value: crate::stored::row(record)?,
+            })?;
+        }
+        for (old, new) in &self.aliases {
+            stage(PortableRow::Hidden {
+                tag: crate::app::rows::CFALIAS,
+                key: old.to_vec(),
+                value: new.to_vec(),
+            })?;
+        }
+        Ok(())
     }
 }

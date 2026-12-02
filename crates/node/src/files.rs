@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 use crate::backup::tag;
 
 mod grants;
+pub mod legacy;
 mod wrap;
 
 pub use calimero_sealed::file::{

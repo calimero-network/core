@@ -585,6 +585,16 @@ impl Node {
         }
     }
 
+    /// Writes this node's recovery files as a release before 1.0.0-rc.41 did: each file of an
+    /// app sealed under a key of its own, its record and every `BlobRef` to it by its old id, its
+    /// sealed segments as `seg-<hash>`. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn write_recovery_as_before_rc41(&self) {
+        self.probes
+            .recovery_before_rc41
+            .store(true, Ordering::Relaxed);
+    }
+
     /// Fails the next segment an upload session stores here. Tests only.
     #[cfg(feature = "testing")]
     pub fn fail_next_segment_store(&self) {

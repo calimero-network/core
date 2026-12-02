@@ -199,9 +199,70 @@ pub struct BlobTable {
     /// its size, type or hash changed; not its reference count): live views that read a
     /// blob's metadata run again when it moves.
     pub visible_changes: u64,
+    /// The id a file had when it was sealed under a key of its own, before 1.0.0-rc.41, to the id
+    /// it has since a recovery converted it ([`legacy`]): every id the app or a client kept still
+    /// names the file. Written once, by the restore that converts; never grows after.
+    aliases: Arc<BTreeMap<[u8; 32], [u8; 32]>>,
+    /// [`Self::records`] with an entry under each alias, for a run's view; rebuilt when
+    /// either changes.
+    view: Arc<std::sync::Mutex<Option<(Blobs, Blobs)>>>,
 }
 
 impl BlobTable {
+    /// The id `id` names now: the converted file's for an id it had before 1.0.0-rc.41, else `id`.
+    #[must_use]
+    pub fn resolve(&self, id: &[u8; 32]) -> [u8; 32] {
+        self.aliases.get(id).copied().unwrap_or(*id)
+    }
+
+    /// [`Self::resolve`] of a hex id; an id that does not parse is answered as it is.
+    #[must_use]
+    pub fn resolve_hex(&self, id: &str) -> String {
+        match super::parse_hex32(id) {
+            Some(raw) if self.aliases.contains_key(&raw) => hex::encode(self.resolve(&raw)),
+            _ => id.to_owned(),
+        }
+    }
+
+    /// The record `id` names, through an alias.
+    #[must_use]
+    pub fn get(&self, id: &[u8; 32]) -> Option<&BlobRecord> {
+        self.records.get(&self.resolve(id))
+    }
+
+    /// How many ids are aliases of converted files.
+    #[must_use]
+    pub fn aliases(&self) -> usize {
+        self.aliases.len()
+    }
+
+    /// What a run sees of the records: each converted file also under its old id, so a lookup by
+    /// either finds it. The records themselves when no file was converted.
+    #[must_use]
+    pub fn view(&self) -> Blobs {
+        if self.aliases.is_empty() {
+            return Arc::clone(&self.records);
+        }
+        let mut cached = self
+            .view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((of, view)) = cached.as_ref() {
+            if Arc::ptr_eq(of, &self.records) {
+                return Arc::clone(view);
+            }
+        }
+        let mut merged = (*self.records).clone();
+        for (old, new) in self.aliases.iter() {
+            if let Some(r) = self.records.get(new) {
+                let _alias = merged.insert(*old, r.clone());
+            }
+        }
+        let view = Arc::new(merged);
+        *cached = Some((Arc::clone(&self.records), Arc::clone(&view)));
+        view
+    }
+
     /// Whether `id` is a file that goes with a pipeline run.
     #[must_use]
     pub fn is_scoped(&self, id: &[u8; 32]) -> bool {
@@ -275,6 +336,14 @@ impl BlobTable {
         }
         self.records = Arc::new(records);
         self.floor = floor;
+        let mut aliases = BTreeMap::new();
+        state.scan_hidden(rows::CFALIAS, |k, v| {
+            if let (Ok(old), Ok(new)) = (<[u8; 32]>::try_from(k), <[u8; 32]>::try_from(v)) {
+                let _prev = aliases.insert(old, new);
+            }
+            Ok(true)
+        })?;
+        self.aliases = Arc::new(aliases);
         Ok(())
     }
 
@@ -507,6 +576,19 @@ impl BlobTable {
     /// Change the reference counts by `deltas` (from one applied diff). References to a blob
     /// the app does not hold change nothing; a count reaching zero starts the idle time.
     pub fn count(&mut self, tx: &mut StateTx<'_>, deltas: &BTreeMap<[u8; 32], i64>, ts_ms: u64) {
+        // A value may still refer to a converted file by the id it had before 1.0.0-rc.41.
+        let resolved: BTreeMap<[u8; 32], i64>;
+        let deltas = if self.aliases.is_empty() {
+            deltas
+        } else {
+            let mut merged = BTreeMap::new();
+            for (id, d) in deltas {
+                *merged.entry(self.resolve(id)).or_insert(0) += d;
+            }
+            merged.retain(|_, d| *d != 0);
+            resolved = merged;
+            &resolved
+        };
         for (id, delta) in deltas {
             let Some(mut r) = self.records.get(id).cloned() else {
                 continue;

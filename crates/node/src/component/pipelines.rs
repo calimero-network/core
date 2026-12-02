@@ -799,6 +799,28 @@ impl AppMachine {
         entry: &PipelineStartEntry,
     ) -> Applied {
         let no_op = |why| host_answer(index, false, why);
+        // An input named by the id it had before 1.0.0-rc.41 is recorded under its own.
+        let canonical;
+        let entry = if self.state.component.blobs.aliases() == 0 {
+            entry
+        } else {
+            let blobs = &self.state.component.blobs;
+            let mut e = entry.clone();
+            for ids in e.inputs.values_mut() {
+                for id in ids.iter_mut() {
+                    *id = blobs.resolve_hex(id);
+                }
+            }
+            if let Some(grant) = e.run_scope.as_mut() {
+                grant.inputs = grant
+                    .inputs
+                    .iter()
+                    .map(|id| blobs.resolve_hex(id))
+                    .collect();
+            }
+            canonical = e;
+            &canonical
+        };
         let head = &self.state.component.head;
         let well_formed = name_fits(&entry.id)
             && !entry.steps.is_empty()

@@ -522,7 +522,9 @@ impl AppMachine {
             let Some(bundle) = self.state.bundle.clone() else {
                 continue;
             };
-            if !self.holds_files(&start.inputs) {
+            // An input named by the id it had before 1.0.0-rc.41 is recorded under its own.
+            let inputs = self.canonical_inputs(&start.inputs);
+            if !self.holds_files(&inputs) {
                 continue;
             }
             let record = RunRecord {
@@ -530,7 +532,7 @@ impl AppMachine {
                 method: start.method.clone(),
                 args: start.args.clone(),
                 args_hash: hex::encode(calimero_identity::sha256(&start.args.0)),
-                inputs: start.inputs.clone(),
+                inputs: inputs.clone(),
                 caps: start.caps,
                 result_method: start.result_method.clone(),
                 bundle,
@@ -554,7 +556,7 @@ impl AppMachine {
                 .head
                 .active_runs
                 .insert(start.run.clone());
-            self.pin_inputs(tx, &start.inputs, 1, ts_ms);
+            self.pin_inputs(tx, &inputs, 1, ts_ms);
         }
         for run in &outcome.compute_cancels {
             if !self.state.component.head.active_runs.contains(run) {
@@ -679,6 +681,20 @@ impl AppMachine {
         let mut records = (*self.blob_view()).clone();
         records.extend(outputs.iter().filter_map(|o| BlobRecord::sealed(o, ts_ms)));
         Arc::new(records)
+    }
+
+    /// `inputs` with each id the app's file goes by now ([`BlobTable::resolve_hex`]).
+    ///
+    /// [`BlobTable::resolve_hex`]: crate::component::blobs::BlobTable::resolve_hex
+    pub(super) fn canonical_inputs(&self, inputs: &[RunInputRef]) -> Vec<RunInputRef> {
+        let blobs = &self.state.component.blobs;
+        inputs
+            .iter()
+            .map(|i| RunInputRef {
+                id: blobs.resolve_hex(&i.id),
+                ..i.clone()
+            })
+            .collect()
     }
 
     /// Whether every input is a sealed file the app holds and may let a run read, as the app's code

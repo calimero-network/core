@@ -22,6 +22,7 @@ use super::files::{files_gate_p, reach_file, reach_segment};
 use super::pipeline_receipt::ended_run;
 use super::pipelines::component_app;
 use super::{gate, may_handle_files, parse_blob_id, ApiResult};
+use crate::component::parse_hex32;
 use crate::component::StepState;
 use crate::error::ApiError;
 use crate::files::export_grant_holds;
@@ -162,9 +163,16 @@ async fn file_export(
     raw: [u8; 32],
 ) -> Result<FileExport, ApiError> {
     let (size, seal) = sealed_file(node, app, &raw).await?;
+    // A file converted from the form before 1.0.0-rc.41 answers under the id it has now, which its
+    // segments hash to, and names the old id the caller asked by.
+    let hashes: Option<Vec<[u8; 32]>> = seal.segments.iter().map(|h| parse_hex32(h)).collect();
+    let id = hashes
+        .filter(|h| !h.is_empty())
+        .map_or(raw, |h| crate::files::file_id(&h));
     Ok(FileExport {
         app: app.app_id.clone(),
-        id: hex::encode(raw),
+        id: hex::encode(id),
+        alias_of: (id != raw).then(|| hex::encode(raw)),
         size,
         sha256: hex::encode(&seal.sha256.0),
         segments: seal.segments,
@@ -287,6 +295,11 @@ pub async fn segment(
 pub struct FileExport {
     app: String,
     id: String,
+    /// The id the caller asked by, when it is the one the file had before 1.0.0-rc.41
+    /// ([Files sealed before 1.0.0-rc.41](https://calimero-network.github.io/core/protocol/blobs/#files-sealed-before-100-rc41)):
+    /// `id` is the one it has now.
+    #[serde(default, rename = "aliasOf", skip_serializing_if = "Option::is_none")]
+    alias_of: Option<String>,
     size: u64,
     sha256: String,
     segments: Vec<String>,
@@ -307,6 +320,7 @@ mod tests {
 
     fn exported(id: &str) -> FileExport {
         FileExport {
+            alias_of: None,
             app: "app".into(),
             id: id.into(),
             size: 1,

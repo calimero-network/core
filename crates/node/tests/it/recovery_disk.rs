@@ -428,3 +428,149 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     let key = cl.orgs().backup_key(&mine).await.map(wire).unwrap();
     assert_eq!(key["key"]["publicKey"], hex::encode(public));
 }
+
+/// A file sealed under a key of its own, as a release before 1.0.0-rc.41 kept it, comes back from
+/// a recovery file of that form as its bytes under today's id, and the id it had still names it:
+/// read, exported and counted alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_file_sealed_before_rc41_comes_back_under_its_old_id_and_its_new_one() {
+    let mut old = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&old, 0, "alice").await;
+    let kv = deploy(&alice).await;
+    let mine = home_org(&alice).await;
+    let holder = BackupHolder::Org(mine.clone());
+    let plain: Vec<u8> = (0..70_000_u32).map(|i| (i % 253) as u8).collect();
+    let uploaded = alice
+        .upload_file(&kv, std::io::Cursor::new(plain.clone()), plain.len() as u64)
+        .await
+        .unwrap();
+    let new_id = uploaded["id"].as_str().unwrap().to_owned();
+
+    let (secret, public) = disk::new_keypair();
+    let _set = alice
+        .orgs()
+        .set_backup_key(&mine, &hex::encode(public), Some(&mut pk))
+        .await
+        .unwrap();
+    let survivor = old.nodes[2].as_ref().unwrap().node.clone();
+    survivor.write_recovery_as_before_rc41();
+    let mut written = 0;
+    for _ in 0..100 {
+        written += survivor.write_recovery().await.unwrap().written;
+        if written >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(written >= 3, "the slice, the app and its code: {written}");
+    let recovery = survivor.config.recovery_dir.clone().unwrap();
+    let at = disk::holder_dir(&recovery, &holder);
+    // The disk holds the file the old way: its sealed segments by hash, no plaintext.
+    let sealed: Vec<PathBuf> = std::fs::read_dir(&at)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            name.starts_with("seg-") && !name.contains('.')
+        })
+        .collect();
+    assert_eq!(sealed.len(), 1, "one sealed segment");
+    let on_disk = std::fs::read(&sealed[0]).unwrap();
+    assert!(
+        !on_disk.windows(64).any(|w| w == &plain[1000..1064]),
+        "sealed"
+    );
+    let disk_copy = tempfile::tempdir().unwrap();
+    copy_dir(&recovery, disk_copy.path());
+    // Only the old form reaches the new cluster.
+    for entry in std::fs::read_dir(disk::holder_dir(disk_copy.path(), &holder)).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(&format!("seg-{kv}."))
+        {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    for i in 0..3 {
+        old.stop(i).await;
+    }
+
+    let copy = disk_copy.path().to_owned();
+    let new = Cluster::start_with(3, move |c| {
+        if c.node_id == 1 {
+            c.recovery_dir = Some(copy.clone());
+        }
+    })
+    .await;
+    let at = disk::holder_dir(disk_copy.path(), &holder);
+    let app_file = newest(&at, &format!("app-{kv}."));
+    // The recovery file names the file by its old id: the hash of its sealed segments.
+    let old_id = {
+        let opened = disk::read(&at.join(&app_file)).unwrap();
+        let key = disk::open_key(&opened.header, &secret).unwrap();
+        let mut ids = Vec::new();
+        let _meta = opened
+            .app(&key, |row| {
+                if let calimero_log::PortableRow::Hidden { tag, key, .. } = row {
+                    // `rows::CBLOB`: the app's blob records.
+                    if tag == b'b' && key.len() == 32 {
+                        ids.push(hex::encode(key));
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(ids.len(), 1, "{ids:?}");
+        ids.remove(0)
+    };
+    assert_ne!(old_id, new_id);
+    let code: Vec<Value> = disk::files_of(&at, "code-")
+        .unwrap()
+        .iter()
+        .map(|p| opened(&at, &p.file_name().unwrap().to_string_lossy(), &secret))
+        .collect();
+    let body = json!({
+        "holder": holder.key(),
+        "slice": opened(&at, &newest(&at, "holder."), &secret),
+        "apps": [opened(&at, &app_file, &secret)],
+        "code": code,
+    });
+    let device = new.client(0);
+    let _out = recover_holder(&device, &body, true)
+        .await
+        .map(wire)
+        .unwrap();
+
+    let cl = new.client(1);
+    let _session = cl.sign_in(&mut pk).await.unwrap();
+    for id in [&old_id, &new_id] {
+        let info = cl.apps().file_info(&kv, id).await.map(wire).unwrap();
+        assert_eq!(info["size"], json!(plain.len()), "{id}");
+        assert!(cl.export_file(&kv, id).await.unwrap() == plain, "{id}");
+    }
+    // Every replica holds it under its new id, the old one an alias of it.
+    for i in 0..3 {
+        let node = &new.nodes[i].as_ref().unwrap().node;
+        let g = node.hosted(&kv).unwrap();
+        let (record, alias) = g.read_local(|m, _| {
+            let blobs = &m.state.component.blobs;
+            let raw = |h: &str| <[u8; 32]>::try_from(hex::decode(h).unwrap()).unwrap();
+            (
+                blobs.records.get(&raw(&new_id)).cloned(),
+                blobs.resolve(&raw(&old_id)),
+            )
+        });
+        let record = record.expect("held under its new id");
+        assert_eq!(hex::encode(alias), new_id, "node {i}");
+        assert_eq!(record.size, plain.len() as u64);
+        assert_eq!(
+            node.read_sealed_file(&kv, &old_id, 1).unwrap(),
+            plain,
+            "a run reads it by its old id on node {i}"
+        );
+    }
+}

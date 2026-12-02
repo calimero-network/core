@@ -117,6 +117,9 @@ pub(crate) mod rows {
     /// A pipeline run's scope, the runs that hold it (`crate::component::run_scope`), keyed by
     /// the run id. Never in a backup or a recovery file.
     pub const CRUNSCOPE: u8 = b'r';
+    /// A component's file aliases (`crate::component::blobs`): the id a file had before
+    /// 1.0.0-rc.41, sealed under a key of its own, to the id a recovery converted it to.
+    pub const CFALIAS: u8 = b'f';
 
     pub fn cjob(pipeline_run: &str, job_key: &str) -> String {
         format!("{pipeline_run}/{job_key}")
@@ -412,7 +415,7 @@ impl AppMachine {
     /// app holds none: it runs nothing that could open one.
     #[must_use]
     pub fn holds_blob(&self, id: &[u8; 32]) -> bool {
-        self.is_component() && self.state.component.blobs.records.contains_key(id)
+        self.is_component() && self.state.component.blobs.get(id).is_some()
     }
 
     /// Whether a sealed file of this app lists the segment with hex hash `hash`.
@@ -437,7 +440,7 @@ impl AppMachine {
     /// The account that uploaded the sealed file `id`; none for a file a call or a run made.
     #[must_use]
     pub fn file_uploader(&self, id: &[u8; 32]) -> Option<String> {
-        let record = self.state.component.blobs.records.get(id)?;
+        let record = self.state.component.blobs.get(id)?;
         record.file.as_ref()?.uploader.clone()
     }
 
@@ -445,7 +448,7 @@ impl AppMachine {
     /// output (served only through a grant) and its revocation count; `None` if not held.
     #[must_use]
     pub fn blob_standing(&self, id: &[u8; 32]) -> Option<(bool, u32)> {
-        let record = self.state.component.blobs.records.get(id)?;
+        let record = self.state.component.blobs.get(id)?;
         self.is_component()
             .then_some((record.charged, record.epoch))
     }
@@ -460,7 +463,6 @@ impl AppMachine {
         self.state
             .component
             .blobs
-            .records
             .get(id)
             .is_some_and(|r| r.file.is_some())
     }
@@ -468,7 +470,7 @@ impl AppMachine {
     /// A sealed file's plaintext size and seal; `None` for anything else.
     #[must_use]
     pub fn file_record(&self, id: &[u8; 32]) -> Option<(u64, crate::component::blobs::FileSeal)> {
-        let record = self.state.component.blobs.records.get(id)?;
+        let record = self.state.component.blobs.get(id)?;
         Some((record.size, record.file.clone()?))
     }
 

@@ -134,9 +134,18 @@ fn hex32(text: &str, what: &str) -> eyre::Result<[u8; 32]> {
 }
 
 /// Whether `segments` is the segment list of the file the caller asked for: it hashes to the id
-/// the node named, which must be the requested one, so a node cannot hand over another file.
-fn names_requested_file(requested: &str, named: &[u8; 32], segments: &[[u8; 32]]) -> bool {
-    !segments.is_empty() && file_id(segments) == *named && hex::encode(named) == requested
+/// the node named, which must be the requested one, so a node cannot hand over another file. A
+/// file sealed before 1.0.0-rc.41 and converted since is named by the id it has now, the node
+/// saying that the requested one is its old id (`alias_of`).
+fn names_requested_file(
+    requested: &str,
+    named: &[u8; 32],
+    alias_of: Option<&str>,
+    segments: &[[u8; 32]],
+) -> bool {
+    !segments.is_empty()
+        && file_id(segments) == *named
+        && (hex::encode(named) == requested || alias_of == Some(requested))
 }
 
 async fn write_plaintext<W: AsyncWrite + Unpin>(out: &mut W, bytes: &[u8]) -> Result<()> {
@@ -251,7 +260,7 @@ impl Client {
             .map(|h| hex32(h, "segment hash"))
             .collect::<eyre::Result<Vec<_>>>()?;
         let named = hex32(&export.id, "file id")?;
-        if !names_requested_file(id, &named, &segments) {
+        if !names_requested_file(id, &named, export.alias_of.as_deref(), &segments) {
             return Err(
                 eyre::eyre!("the node answered segments that are not the file {id}").into(),
             );
@@ -1257,27 +1266,44 @@ mod tests {
         assert!(out.is_empty());
     }
 
-    /// The client trusts no list the node answers: it must hash to the id the caller asked for.
+    /// The client trusts no list the node answers: it must hash to the id the caller asked for,
+    /// or to the id a converted file has now when the node says the requested one is its old id.
     #[test]
     fn only_the_requested_files_segment_list_is_accepted() {
         let segments = [[1u8; 32], [2u8; 32]];
         let id = calimero_sealed::file::file_id(&segments);
         let requested = hex::encode(id);
-        assert!(names_requested_file(&requested, &id, &segments));
+        assert!(names_requested_file(&requested, &id, None, &segments));
         let other = [[3u8; 32]];
         let other_id = calimero_sealed::file::file_id(&other);
         assert!(
-            !names_requested_file(&requested, &other_id, &other),
+            !names_requested_file(&requested, &other_id, None, &other),
             "another file"
         );
         assert!(
-            !names_requested_file(&requested, &id, &segments[..1]),
+            !names_requested_file(&requested, &id, None, &segments[..1]),
             "a list that is not the id's"
         );
         assert!(
-            !names_requested_file(&hex::encode(other_id), &id, &segments),
+            !names_requested_file(&hex::encode(other_id), &id, None, &segments),
             "an id not asked for"
         );
-        assert!(!names_requested_file(&requested, &id, &[]), "no segments");
+        assert!(
+            !names_requested_file(&requested, &id, None, &[]),
+            "no segments"
+        );
+        let old = hex::encode([9u8; 32]);
+        assert!(
+            names_requested_file(&old, &id, Some(&old), &segments),
+            "a converted file asked by its old id"
+        );
+        assert!(
+            !names_requested_file(&old, &id, Some(&requested), &segments),
+            "an alias of another id"
+        );
+        assert!(
+            !names_requested_file(&old, &other_id, Some(&old), &segments),
+            "an alias whose list is not the named file's"
+        );
     }
 }

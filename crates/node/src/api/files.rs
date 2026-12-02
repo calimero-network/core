@@ -335,8 +335,9 @@ async fn blob_info(
     let p = gate(&node, &headers, &app, "__blob", false).await?;
     let raw = parse_blob_id(&id)?;
     reach_file(&node, &app, &p, &raw).await?;
+    let now = file_id_now(&node, &app, &raw).await;
     let stats = node.storage_stats_strong(&app).await?;
-    if stats.files.iter().any(|(f, ..)| *f == raw) {
+    if stats.files.iter().any(|(f, ..)| *f == now) {
         return Err(ApiError::new(
             409,
             "NOT_SUPPORTED",
@@ -540,10 +541,33 @@ async fn file_info(
     let (app, _account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
     let raw = parse_blob_id(&id)?;
     reach_file(&node, &app, &p, &raw).await?;
+    let now = file_id_now(&node, &app, &raw).await;
     let stats = node.storage_stats_strong(&app).await?;
-    let (_, size, sha256) = (stats.files.iter().find(|(f, ..)| *f == raw))
+    let (_, size, sha256) = (stats.files.iter().find(|(f, ..)| *f == now))
         .ok_or_else(|| ApiError::not_found("no such file in this app"))?;
-    Ok(Json(file_json(&raw, *size, sha256)))
+    Ok(Json(file_json(&now, *size, sha256)))
+}
+
+/// The id file `raw` of `app` goes by now: a file sealed before 1.0.0-rc.41 and converted since is
+/// asked by the id it had
+/// ([Files sealed before 1.0.0-rc.41](https://calimero-network.github.io/core/protocol/blobs/#files-sealed-before-100-rc41)).
+/// `raw` itself for any other id, held or not.
+pub(super) async fn file_id_now(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    raw: &[u8; 32],
+) -> [u8; 32] {
+    let Some(Some((_, seal))) = node.file_record_strong(app, raw).await else {
+        return *raw;
+    };
+    let hashes: Option<Vec<[u8; 32]>> = seal
+        .segments
+        .iter()
+        .map(|h| crate::component::parse_hex32(h))
+        .collect();
+    hashes
+        .filter(|h| !h.is_empty())
+        .map_or(*raw, |h| crate::files::file_id(&h))
 }
 
 #[derive(Deserialize)]

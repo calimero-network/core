@@ -257,6 +257,8 @@ impl Node {
             };
             let cluster_key = self.cluster_key;
             let group = g.id();
+            #[cfg(feature = "testing")]
+            let before_rc41 = self.recovery_before_rc41(&g, &at, &app_id)?;
             let wrote = super::off_workers(|| {
                 disk::write(&at, subject, &to, &signer, |out| {
                     disk::write_app_meta(out, &meta)?;
@@ -266,6 +268,8 @@ impl Node {
                         &snapshot_id,
                         &file,
                         |r| {
+                            #[cfg(feature = "testing")]
+                            let r = before_rc41.row(r);
                             if on_disk(&r) {
                                 disk::write_row(out, &r)
                             } else {
@@ -428,6 +432,107 @@ fn prune_segments(at: &Path, keep: &std::collections::HashSet<String>) -> EyreRe
         }
     }
     Ok(gone)
+}
+
+/// Tests only: what a recovery file of a release before 1.0.0-rc.41 held in place of today's
+/// rows ([`Node::write_recovery_as_before_rc41`]).
+#[cfg(feature = "testing")]
+#[derive(Default)]
+struct BeforeRc41 {
+    /// Today's id of each file to its old id and its old record.
+    files: std::collections::BTreeMap<[u8; 32], ([u8; 32], Vec<u8>)>,
+}
+
+#[cfg(feature = "testing")]
+impl BeforeRc41 {
+    /// `row` as the earlier release wrote it: a file's record by its old id, a stored value's
+    /// `BlobRef` to a file by its old id.
+    fn row(&self, row: calimero_log::PortableRow) -> calimero_log::PortableRow {
+        use crate::app::rows;
+        use calimero_log::PortableRow;
+        let PortableRow::Hidden { tag, key, value } = row else {
+            return row;
+        };
+        if tag == rows::CBLOB {
+            if let Some((old, record)) = <[u8; 32]>::try_from(key.as_slice())
+                .ok()
+                .and_then(|id| self.files.get(&id))
+            {
+                return PortableRow::Hidden {
+                    tag,
+                    key: old.to_vec(),
+                    value: record.clone(),
+                };
+            }
+        }
+        if tag == rows::CKV {
+            let mut value = value;
+            for (new, (old, _)) in &self.files {
+                let tagged = [&[0xD9, 0xCA, 0x1B, 0x58, 0x20][..], new].concat();
+                let mut at = 0;
+                while let Some(i) = value[at..].windows(tagged.len()).position(|w| w == tagged) {
+                    let start = at + i + 5;
+                    value[start..start + 32].copy_from_slice(old);
+                    at = start + 32;
+                }
+            }
+            return PortableRow::Hidden { tag, key, value };
+        }
+        PortableRow::Hidden { tag, key, value }
+    }
+}
+
+#[cfg(feature = "testing")]
+impl Node {
+    /// Tests only: when [`Node::write_recovery_as_before_rc41`] is set, seal each of the app's
+    /// files the old way, write its sealed segments to `at` as `seg-<hash>`, and answer how its
+    /// rows change.
+    fn recovery_before_rc41(
+        &self,
+        g: &calimero_log::Group<crate::app::AppMachine>,
+        at: &Path,
+        app_id: &str,
+    ) -> EyreResult<BeforeRc41> {
+        let mut out = BeforeRc41::default();
+        if !self
+            .probes
+            .recovery_before_rc41
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Ok(out);
+        }
+        let files: Vec<([u8; 32], u64, u64, Vec<String>)> = g.read_local(|m, _| {
+            m.state
+                .component
+                .blobs
+                .records
+                .iter()
+                .filter_map(|(id, r)| {
+                    let f = r.file.as_ref().filter(|f| f.scope.is_none())?;
+                    Some((*id, r.refs, r.idle_since_ms, f.segments.clone()))
+                })
+                .collect()
+        });
+        let file_key = crate::backup::file_key(&self.cluster_key, app_id);
+        std::fs::create_dir_all(at)?;
+        for (id, refs, idle_since_ms, segments) in files {
+            let mut bytes = Vec::new();
+            for hash in &segments {
+                bytes.extend(
+                    self.engine
+                        .get_segment(hash)?
+                        .ok_or_else(|| eyre::eyre!("segment {hash} is not here"))?,
+                );
+            }
+            let old =
+                crate::files::legacy::old_file(app_id, &file_key, &bytes, refs, idle_since_ms)?;
+            for (hash, sealed) in &old.segments {
+                std::fs::write(at.join(crate::files::legacy::segment_file(hash)), sealed)?;
+            }
+            let _prev = out.files.insert(id, (old.id, old.value));
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]

@@ -913,8 +913,8 @@ fn components() -> Vec<Component> {
         .of::<super::upgrades::EgressView>(),
         component(
             "FileExport",
-            "What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against.",
-            "{ app: string, id: string, size: uint, sha256: string, segments: string[] }",
+            "What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against. A file sealed before 1.0.0-rc.41 and converted since answers under the id it has now (`id`, which its segments hash to) and names the old id it was asked by (`aliasOf`).",
+            "{ app: string, id: string, aliasOf?: string, size: uint, sha256: string, segments: string[] }",
         )
         .of::<super::exports::FileExport>(),
         component(

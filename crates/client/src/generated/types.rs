@@ -958,11 +958,14 @@ pub struct EgressView {
     pub extra: Map<String, Value>,
 }
 
-/// What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against.
+/// What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against. A file sealed before 1.0.0-rc.41 and converted since answers under the id it has now (`id`, which its segments hash to) and names the old id it was asked by (`aliasOf`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FileExport {
     pub app: String,
     pub id: String,
+    #[serde(rename = "aliasOf")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_of: Option<String>,
     pub size: u64,
     pub sha256: String,
     pub segments: Vec<String>,

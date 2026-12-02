@@ -230,6 +230,9 @@ pub(crate) struct Probes {
     pub deletion_hold: std::sync::Mutex<Option<Hold>>,
     /// While set, a development (mock) job node is held to the scratch rule a TDX one is.
     pub strict_job_scratch: std::sync::atomic::AtomicBool,
+    /// While set, this node writes its recovery files as a release before 1.0.0-rc.41 did: each
+    /// file sealed under a key of its own, by its old id.
+    pub recovery_before_rc41: std::sync::atomic::AtomicBool,
 }
 
 /// A test's hold on a code path: it notifies `.0` on arrival and waits for `.1` to go on.
@@ -288,6 +291,7 @@ impl Default for Probes {
             push_hold: std::sync::Mutex::new(None),
             deletion_hold: std::sync::Mutex::new(None),
             strict_job_scratch: std::sync::atomic::AtomicBool::new(false),
+            recovery_before_rc41: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -1380,7 +1384,7 @@ impl Node {
     pub fn read_sealed_file(&self, app_id: &str, id: &str, open: usize) -> Result<Vec<u8>, String> {
         let blobs = self
             .hosted(app_id)
-            .map(|g| g.read_local(|m, _| Arc::clone(&m.state.component.blobs.records)))
+            .map(|g| g.read_local(|m, _| m.blob_view()))
             .unwrap_or_default();
         off_workers(|| {
             let files = NodeFiles::new(self, app_id, blobs, InvocationKind::Action);
