@@ -883,6 +883,20 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
     }
 }
 
+/// What an exchanged token's record keeps from `IndexedSessions` on: the account, the
+/// session, its expiry and its holder key, which reuse detection reads; the rest (its passkey,
+/// package, origin, registration, signing key, opening time) is the live token's business and is
+/// dropped, so the record serializes small.
+fn rotated_only(mut record: RefreshRecord) -> RefreshRecord {
+    record.passkey = None;
+    record.app = None;
+    record.origin = None;
+    record.registration = String::new();
+    record.key = String::new();
+    record.opened_at = 0;
+    record
+}
+
 /// Fold a session group's sessions into root's state `root`, for a system
 /// backup or recovery file that holds the cluster's sessions whole: a cluster
 /// founded again from it starts with empty session groups, and each session
@@ -893,18 +907,14 @@ pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
     let held: BTreeSet<String> = group
         .refresh
         .values()
-        .chain(group.rotated_refresh.values().cloned())
+        .chain(group.rotated_refresh.values().map(|r| r.record))
         .map(|r| r.session)
         .chain(group.revoked_sessions.iter().cloned())
         .collect();
     root.refresh.retain(|_, r| !held.contains(&r.session));
     root.refresh.extend(group.refresh.iter());
-    root.rotated_refresh.extend(
-        group
-            .rotated_refresh
-            .iter()
-            .map(|(h, r)| (h.clone(), r.clone())),
-    );
+    root.rotated_refresh.extend(group.rotated_refresh.iter());
+    *root.rotated_seq = (*root.rotated_seq).max(*group.rotated_seq);
     root.revoked_sessions
         .extend(group.revoked_sessions.iter().cloned());
     root.revoked_at
@@ -1116,10 +1126,17 @@ pub struct SystemState {
     /// it can be forgotten once no token of it can still be valid.
     #[serde(default)]
     pub revoked_at: TrackedMap<String, u64>,
-    /// Refresh tokens already exchanged (hash -> whose session, until when): a
-    /// second use is a stolen token, and revokes the session.
+    /// Refresh tokens already exchanged (hash -> whose session, until when), indexed by
+    /// session (in the order they were exchanged) and by expiry: a second use is a stolen
+    /// token, and revokes the session. From `IndexedSessions` on, each holds only what that
+    /// judgement reads (account, session, expiry, holder key: `SystemState::note_rotated`),
+    /// and a session keeps its latest [`MAX_ROTATED_PER_SESSION`].
     #[serde(default)]
-    pub rotated_refresh: TrackedMap<String, RefreshRecord>,
+    pub rotated_refresh: Rows<RotatedRows>,
+    /// The order of the last exchanged token noted in `rotated_refresh`: each one's `seq`,
+    /// which orders a session's exchanged tokens oldest first. Left out when 0.
+    #[serde(default, skip_serializing_if = "rows::skip::zero")]
+    pub rotated_seq: Tracked<u64>,
     /// The proofs decisions were logged with ([`crate::proof`]), each usable
     /// once: a node cannot log a decision again after its maker reversed it.
     #[serde(default)]
@@ -1299,6 +1316,33 @@ impl rows::Collection for RefreshRows {
     }
 }
 
+/// An exchanged refresh token as [`SystemState::rotated_refresh`] keeps it: its record and
+/// the order it was exchanged in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rotated {
+    pub seq: u64,
+    pub record: RefreshRecord,
+}
+
+/// [`SystemState::rotated_refresh`]'s table: exchanged token hash -> record, indexed by
+/// session in the order they were exchanged (what bounds a session's) and by expiry (what a
+/// prune forgets).
+pub struct RotatedRows;
+impl rows::Collection for RotatedRows {
+    const NAME: &'static str = "rotatedRefresh";
+    type Key = String;
+    type Value = Rotated;
+    const INDEXES: &'static [calimero_collections::table::FieldSet] =
+        &[("session", &["session", "seq"]), ("expiry", &["expiry"])];
+    fn field(value: &Rotated, field: &str) -> KeyPart {
+        match field {
+            "session" => KeyPart::Str(value.record.session.clone()),
+            "seq" => KeyPart::Int(value.seq.into()),
+            _ => KeyPart::Int(value.record.expires_at.into()),
+        }
+    }
+}
+
 /// [`SystemState::used_proofs`]'s table: a proof spent -> when it is forgotten (Unix seconds;
 /// `None`: kept for good), indexed by that time, so the expired ones are a range of the index.
 pub struct UsedProofRows;
@@ -1427,6 +1471,7 @@ macro_rules! small_fields {
             quotas,
             governance,
             operator_releases,
+            rotated_seq,
             operator_key,
             session_proofs_from,
             attributes_by_release,
@@ -1467,7 +1512,6 @@ macro_rules! map_fields {
             unbound_publishers,
             held_deleted_orgs,
             revoked_at,
-            rotated_refresh,
             deployers,
             deployments,
             deployment_secrets,
@@ -1493,7 +1537,14 @@ macro_rules! set_fields {
 /// Calls `$m!` with every table of [`SystemState`] ([`rows::Rows`]).
 macro_rules! table_fields {
     ($m:ident) => {
-        $m!(accounts, activity, credentials, refresh, used_proofs)
+        $m!(
+            accounts,
+            activity,
+            credentials,
+            refresh,
+            rotated_refresh,
+            used_proofs
+        )
     };
 }
 
@@ -2521,6 +2572,14 @@ impl PublisherProof {
 /// How long a revoked session is remembered: past every token it could have
 /// minted (sessions live 15 minutes), with room for clock differences.
 pub const REVOKED_SESSION_KEEP_SECS: u64 = 60 * 60;
+
+/// The most exchanged refresh tokens a session keeps for reuse detection, once the cluster
+/// version brings `IndexedSessions`. A token exchanged earlier than the latest this many
+/// is refused as unknown when presented again, rather than revoking its session: refused either
+/// way, it only no longer ends the session. Without a bound, a session refreshed every hour keeps
+/// one record per exchange for the tokens' 30 days, about 700 for one in steady use, held by every
+/// replica of its group.
+pub const MAX_ROTATED_PER_SESSION: usize = 8;
 
 /// `addr` as the same node's other spellings share it: scheme and host
 /// lowercased, the default port dropped, trailing slashes trimmed.
@@ -6566,9 +6625,79 @@ impl SystemState {
             let _gone = self.revoked_at.remove(&s);
             let _gone = self.revoked_sessions.remove(&s);
         }
-        self.rotated_refresh.retain(|_, r| r.expires_at > now);
+        self.forget_expired_rotated(now);
         if *self.expires_proofs {
             self.forget_expired_proofs(now);
+        }
+    }
+
+    /// Put live refresh token `hash` (the table indexes it by account and session).
+    pub(crate) fn insert_refresh(&mut self, hash: String, record: RefreshRecord) {
+        let _new = self.refresh.insert(hash, record);
+    }
+
+    /// Take live refresh token `hash` out.
+    pub(crate) fn remove_refresh(&mut self, hash: &str) -> Option<RefreshRecord> {
+        self.refresh.remove(hash)
+    }
+
+    /// The live tokens of `session` (their records), by the session index.
+    pub(crate) fn session_tokens(&self, session: &str) -> Vec<RefreshRecord> {
+        self.refresh
+            .find("session", &[KeyPart::Str(session.into())], None, None)
+            .into_iter()
+            .map(|(_, r)| r)
+            .collect()
+    }
+
+    /// Exchanged refresh token `hash`'s record, if it is still remembered.
+    #[must_use]
+    pub fn rotated(&self, hash: &str) -> Option<RefreshRecord> {
+        self.rotated_refresh.get(hash).map(|r| r.record)
+    }
+
+    /// Note refresh token `hash` exchanged: before `IndexedSessions`, its whole record; from
+    /// it on, only what a second use is judged by (`accounts::authorize_reuse` reads the holder
+    /// key, `RefreshReused` the session), and the session's oldest exchanged tokens dropped past
+    /// [`MAX_ROTATED_PER_SESSION`], read through the session index.
+    pub(crate) fn note_rotated(&mut self, hash: String, record: RefreshRecord) {
+        let bounded = self.cluster_brings(cluster_version::Feature::IndexedSessions);
+        let record = if bounded {
+            rotated_only(record)
+        } else {
+            record
+        };
+        *self.rotated_seq += 1;
+        let session = record.session.clone();
+        let _new = self.rotated_refresh.insert(
+            hash,
+            Rotated {
+                seq: *self.rotated_seq,
+                record,
+            },
+        );
+        if !bounded {
+            return;
+        }
+        let held = self
+            .rotated_refresh
+            .find("session", &[KeyPart::Str(session)], None, None);
+        let over = held.len().saturating_sub(MAX_ROTATED_PER_SESSION);
+        for (old, _) in held.into_iter().take(over) {
+            let _gone = self.rotated_refresh.remove(&old);
+        }
+    }
+
+    /// Forget the exchanged tokens that expired by `now`, by the expiry index: only those.
+    fn forget_expired_rotated(&mut self, now: u64) {
+        let expired = self.rotated_refresh.find(
+            "expiry",
+            &[],
+            None,
+            Some(vec![KeyPart::Int(i128::from(now) + 1)]),
+        );
+        for (hash, _) in expired {
+            let _gone = self.rotated_refresh.remove(&hash);
         }
     }
 

@@ -360,6 +360,44 @@ A refresh token younger than that mints a session from the system state at a rea
 older, unkeyed, not caught up or not held fresh, it goes through `UseRefresh` as above.
 Every active session then writes once per rotation, not once per `SESSION_TTL`.
 
+### Session state, indexed
+
+Code: `SystemState::note_rotated`, `MAX_ROTATED_PER_SESSION` (8), `insert_refresh`,
+`remove_refresh`, `session_tokens`, `system::RefreshRows`, `system::RotatedRows`,
+`Feature::IndexedSessions`.
+
+**Live tokens.** The live tokens (`refresh`) are a table indexed by account and by session
+([The system group's tables](/protocol/storage/#the-system-groups-tables)). Revoking a session
+(`RevokeSession`, a reused token, a removed passkey's sessions) removes its own tokens through the
+session index, revoking an account's sessions reads its own through the account index, and
+`RevokeSession`'s check that the session is the caller's reads only that session's tokens. Each was
+a pass over every live token of the group before: about 50 ms at 200,000 live tokens, 8 µs through
+an index (debug build).
+
+**Exchanged tokens.** An exchanged token's record stays in `rotated_refresh`, a table indexed by
+session (in the order they were exchanged) and by expiry, until the token would have expired, so a
+second use of it is told from an unknown token and revokes its session (`RefreshReused`). A prune
+reads only what expired, through the expiry index. Once the cluster version brings
+`indexedSessions`:
+
+- **It keeps only what that judgement reads:** the account, the session, its expiry and its holder
+  key. The passkey, package, origin, registration, signing key and opening time stay with the live
+  token.
+- **A session keeps its latest 8.** An older one, presented again, is refused as an unknown token,
+  and its session is not revoked: it is refused either way. Reuse in the case that matters (a copied
+  token used by the thief and its holder in turn, one exchange apart) still revokes.
+
+A session's tokens exchanged before the mark are kept whole until its next exchange past it, which
+trims them to its latest 8, the same on every replica. Before the mark, a session refreshed hourly
+kept a whole record per exchange for 30 days: about 700 for one in steady use, on every replica of
+its group.
+Tests: `system::tests::a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads`,
+`a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry`,
+`tokens_exchanged_before_the_mark_are_trimmed_by_the_next_exchange_past_it`,
+`reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown`,
+`the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own`,
+`system::rows_tests::revoking_an_accounts_sessions_reads_only_its_sessions`.
+
 ### Holder-bound refresh tokens
 
 Code: `RefreshRecord::holder` (`types::HOLDER_REFRESH_TTL_SECS`, 7 days, against

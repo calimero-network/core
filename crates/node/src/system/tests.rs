@@ -1,3 +1,4 @@
+use calimero_collections::KeyPart;
 use serde_json::{json, Value};
 
 use super::{
@@ -2721,7 +2722,7 @@ fn a_reused_holder_bound_token_revokes_only_with_its_holders_proof() {
     let (other, _) = device();
     let (_t, hash, mut held) = refresh_token("alice", &alice.credential_id(), "s-held");
     held.holder = Some(public);
-    let _prev = m.state.rotated_refresh.insert(hash.clone(), held);
+    m.state.note_rotated(hash.clone(), held);
     let now = 1_700_000_000;
     let reuse = |holder_proof| SystemCmd::RefreshReused {
         hash: hash.clone(),
@@ -2743,7 +2744,7 @@ fn a_reused_holder_bound_token_revokes_only_with_its_holders_proof() {
 
     // An unbound token's reuse needs no proof, as before.
     let (_t, plain_hash, plain) = refresh_token("alice", &alice.credential_id(), "s-plain");
-    let _prev = m.state.rotated_refresh.insert(plain_hash.clone(), plain);
+    m.state.note_rotated(plain_hash.clone(), plain);
     let _ok = m
         .run(SystemCmd::RefreshReused {
             hash: plain_hash,
@@ -18619,4 +18620,205 @@ fn a_system_entry_of_the_earlier_shape_does_not_decode() {
         crate::system::decode_cmd(&unit).unwrap(),
         SystemCmd::ExpireProofs
     ));
+}
+
+/// A refresh record as a live token holds it: every field set.
+fn full_record(session: &str, expires_at: u64) -> crate::types::RefreshRecord {
+    serde_json::from_value(json!({
+        "account": "alice", "session": session, "expiresAt": expires_at,
+        "passkey": "pk", "app": "app", "origin": "https://kv.example.com",
+        "registration": "reg", "key": "k".repeat(64), "openedAt": 5,
+    }))
+    .unwrap()
+}
+
+/// A state on a cluster version that brings `IndexedSessions`.
+fn bounded() -> SystemState {
+    SystemState {
+        cluster_version: Some(
+            super::cluster_version::Feature::IndexedSessions
+                .since()
+                .to_owned(),
+        )
+        .into(),
+        ..SystemState::default()
+    }
+}
+
+/// Once the cluster version brings `IndexedSessions`, a session keeps only its latest
+/// `MAX_ROTATED_PER_SESSION` exchanged tokens, each holding only what reuse detection reads.
+/// Before, a session refreshed every hour kept a whole record per exchange for the tokens'
+/// 30 days: about 700 for one in steady use, on every replica of its group.
+#[test]
+fn a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads() {
+    use super::MAX_ROTATED_PER_SESSION;
+    let mut s = bounded();
+    for i in 0..30_u64 {
+        s.note_rotated(format!("h{i:02}"), full_record("s1", 1_000 + i));
+    }
+    s.note_rotated("other".into(), full_record("s2", 2_000));
+    let kept: Vec<String> = s
+        .rotated_refresh
+        .iter()
+        .filter(|(_, r)| r.record.session == "s1")
+        .map(|(h, _)| h)
+        .collect();
+    assert_eq!(kept.len(), MAX_ROTATED_PER_SESSION);
+    assert_eq!(
+        kept.first().map(|h| h.as_str()),
+        Some("h22"),
+        "the latest ones: {kept:?}"
+    );
+    assert!(
+        s.rotated_refresh.contains_key("other"),
+        "another session keeps its own"
+    );
+    let held = &s.rotated("h29").unwrap();
+    assert_eq!(
+        (
+            held.account.as_str(),
+            held.session.as_str(),
+            held.expires_at
+        ),
+        ("alice", "s1", 1_029)
+    );
+    assert_eq!(
+        (
+            held.passkey.as_ref(),
+            held.app.as_ref(),
+            held.origin.as_ref()
+        ),
+        (None, None, None)
+    );
+    assert!(held.registration.is_empty() && held.key.is_empty() && held.opened_at == 0);
+    // The indexes hold exactly what `rotated_refresh` holds.
+    let s1 = KeyPart::Str("s1".into());
+    assert_eq!(
+        s.rotated_refresh.find("session", &[s1], None, None).len(),
+        MAX_ROTATED_PER_SESSION
+    );
+    assert_eq!(
+        s.rotated_refresh.find("expiry", &[], None, None).len(),
+        s.rotated_refresh.len()
+    );
+}
+
+/// A prune forgets the exchanged tokens that expired, through the expiry index, and keeps the
+/// session index in step.
+#[test]
+fn a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry() {
+    let mut s = bounded();
+    s.note_rotated("a".into(), full_record("s1", 100));
+    s.note_rotated("b".into(), full_record("s1", 200));
+    s.note_rotated("c".into(), full_record("s2", 150));
+    s.prune_sessions(150);
+    let left: Vec<String> = s.rotated_refresh.keys().collect();
+    assert_eq!(left, ["b"]);
+    let by_session = |session: &str| -> Vec<String> {
+        s.rotated_refresh
+            .find("session", &[KeyPart::Str(session.into())], None, None)
+            .into_iter()
+            .map(|(h, _)| h)
+            .collect()
+    };
+    assert_eq!(by_session("s1"), ["b"]);
+    assert!(by_session("s2").is_empty());
+    let expiries: Vec<u64> = s
+        .rotated_refresh
+        .find("expiry", &[], None, None)
+        .into_iter()
+        .map(|(_, r)| r.record.expires_at)
+        .collect();
+    assert_eq!(expiries, [200]);
+}
+
+/// Tokens exchanged before the cluster version brought `IndexedSessions` are kept whole and
+/// unbounded, as before; past the mark a session's next exchange trims it to its latest
+/// `MAX_ROTATED_PER_SESSION`, oldest first, the same on every replica.
+#[test]
+fn tokens_exchanged_before_the_mark_are_trimmed_by_the_next_exchange_past_it() {
+    use super::MAX_ROTATED_PER_SESSION;
+    let mut s = SystemState::default();
+    for i in 0..12_u64 {
+        s.note_rotated(format!("h{i:02}"), full_record("s1", 1_000 + i));
+    }
+    assert_eq!(s.rotated_refresh.len(), 12, "unbounded below the mark");
+    assert_eq!(s.rotated("h00").unwrap().passkey.as_deref(), Some("pk"));
+
+    *s.cluster_version = Some(
+        super::cluster_version::Feature::IndexedSessions
+            .since()
+            .to_owned(),
+    );
+    let mut other = s.clone();
+    s.note_rotated("h12".into(), full_record("s1", 1_012));
+    other.note_rotated("h12".into(), full_record("s1", 1_012));
+    assert_eq!(s.rotated_refresh.len(), MAX_ROTATED_PER_SESSION);
+    assert!(s.rotated_refresh.contains_key("h12") && !s.rotated_refresh.contains_key("h04"));
+    assert_eq!(s.rotated("h12").unwrap().passkey, None);
+    assert_eq!(
+        s.to_rows().unwrap(),
+        other.to_rows().unwrap(),
+        "every replica ends with the same rows"
+    );
+}
+
+/// A reused token's session is still revoked from the trimmed record; one exchanged earlier than
+/// the latest `MAX_ROTATED_PER_SESSION` is refused as unknown and leaves the session alone.
+#[test]
+fn reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown() {
+    use super::MAX_ROTATED_PER_SESSION;
+    let mut m = SystemMachine::default();
+    *m.state.cluster_version = Some(
+        super::cluster_version::Feature::IndexedSessions
+            .since()
+            .to_owned(),
+    );
+    for i in 0..=MAX_ROTATED_PER_SESSION as u64 {
+        m.state
+            .note_rotated(format!("h{i:02}"), full_record("s1", 10_000 + i));
+    }
+    let reuse = |hash: &str| SystemCmd::RefreshReused {
+        hash: hash.into(),
+        now: 50,
+        holder_proof: None,
+        session: None,
+    };
+    assert!(
+        m.run_authorized(reuse("h00")).is_err(),
+        "the oldest, dropped: unknown"
+    );
+    assert!(!m.state.revoked_sessions.contains("s1"));
+    m.run_authorized(reuse("h05")).unwrap();
+    assert!(m.state.revoked_sessions.contains("s1"));
+}
+
+/// The session index (`refresh_by_session`) holds exactly the live tokens of each session, through
+/// puts, removals and revocations, and revoking one session leaves every other session's tokens.
+#[test]
+fn the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own() {
+    let mut s = bounded();
+    for (hash, session) in [("a", "s1"), ("b", "s1"), ("c", "s2"), ("d", "s3")] {
+        s.insert_refresh(hash.into(), full_record(session, 9_999));
+    }
+    let gone = s.remove_refresh("b").unwrap();
+    assert_eq!(gone.session, "s1");
+    s.revoke_session("s2", 10);
+    let live: Vec<String> = s.refresh.keys().collect();
+    assert_eq!(live, ["a", "d"]);
+    let index: Vec<(String, String)> = s
+        .refresh
+        .find("session", &[], None, None)
+        .into_iter()
+        .map(|(h, r)| (r.session, h))
+        .collect();
+    assert_eq!(
+        index,
+        [
+            ("s1".to_owned(), "a".to_owned()),
+            ("s3".to_owned(), "d".to_owned())
+        ]
+    );
+    assert!(s.revoked_sessions.contains("s2"));
+    assert_eq!(s.session_tokens("s1").len(), 1);
 }

@@ -113,13 +113,14 @@ led by the field's name. None is hidden:
 | `(activity, "r", account)` | An account's activity, its last entries |
 | `(credentials, "r", credential)`, `(credentials, "i", "account", account, credential)` | The account a passkey belongs to; indexed by account |
 | `(refresh, "r", token hash)`, `(refresh, "i", "account", account, hash)`, `(refresh, "i", "session", session, hash)` | A live session's refresh token (a session group's); indexed by account and by session, so revoking an account's or a session's tokens reads only theirs |
+| `(rotatedRefresh, "r", token hash)`, `(rotatedRefresh, "i", "session", session, order, hash)`, `(rotatedRefresh, "i", "expiry", at, hash)` | An exchanged refresh token, kept until it would have expired so a second use revokes its session; indexed by session in the order they were exchanged (a session keeps its latest 8) and by expiry |
 | `(usedProofs, "r", proof)`, `(usedProofs, "i", "expiry", at or none, proof)` | A proof spent (a sign-in, an invite redemption, a consent) and when it is forgotten; indexed by that time, so the expired ones are a range of the index |
 | `(<table>, "n")`, `(<table>, "l")` | A table's length and the mark that it keeps one |
 | `(orgs, "m", org)` | An organization's record, without its members |
 | `(orgMembers, "c", org, "m", account)`, and `orgCapabilities`, `orgMemberMetadata` alike | An organization's members, their capabilities and their metadata, a map per organization |
 | `(<field>, "m", key)`, `(<field>, "n")` | One entry of a map that grows with organizations, apps, invites, bundles or packages (`apps`, `bundles`, `invites`, `inviteOrg` as `invite_org`, `tenant_groups`, `packages`, `compute`, …), and the map's count |
 | `(<field>, "s", element)` | One element of a set field (`revoked_sessions`, `formed_groups`) |
-| `(<field>, "v")` | One fixed-size setting (`nodes`, `quotas`, `governance`, `next_group`, …) |
+| `(<field>, "v")` | One fixed-size setting (`nodes`, `quotas`, `governance`, `next_group`, `rotated_seq`, …) |
 
 A table is read from the store when asked for, never held whole in memory: the tables
 are what grows with the people a cluster serves. The maps, sets and settings are held

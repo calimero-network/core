@@ -323,16 +323,11 @@ fn authorize_reuse(
     now: u64,
     holder_proof: Option<&crate::types::HolderProof>,
 ) -> Result<Option<String>, Rejection> {
-    let Some(holder) = proofs
-        .s
-        .rotated_refresh
-        .get(hash)
-        .and_then(|r| r.holder.as_deref())
-    else {
+    let Some(holder) = proofs.s.rotated(hash).and_then(|r| r.holder) else {
         return Ok(None);
     };
     let proof = holder_proof.ok_or(NO_HOLDER_PROOF)?;
-    crate::proof::verify_refresh_holder(holder, hash, proof.at, &proof.signature, now)
+    crate::proof::verify_refresh_holder(&holder, hash, proof.at, &proof.signature, now)
         .map_err(|_| NO_HOLDER_PROOF)?;
     Ok(None)
 }
@@ -400,9 +395,9 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             // A session this group revoked stays out.
             if !state.refresh_known(&hash) && !state.revoked_sessions.contains(&record.session) {
                 if exchanged {
-                    let _prev = state.rotated_refresh.insert(hash, record);
+                    state.note_rotated(hash, record);
                 } else {
-                    let _prev = state.refresh.insert(hash, record);
+                    state.insert_refresh(hash, record);
                 }
             }
             Ok(Value::Null)
@@ -432,11 +427,7 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             Ok(json!(SessionsRevoked { revoked }))
         }
         SystemCmd::RefreshReused { hash, now, .. } => {
-            let reused = state
-                .rotated_refresh
-                .get(&hash)
-                .cloned()
-                .ok_or(UNKNOWN_REFRESH_TOKEN)?;
+            let reused = state.rotated(&hash).ok_or(UNKNOWN_REFRESH_TOKEN)?;
             state.revoke_session(&reused.session, now);
             Ok(json!({ "revoked": reused.session }))
         }
@@ -485,9 +476,9 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
         } => {
             // Only the session's own account revokes it.
             let theirs = !state
-                .refresh
-                .values()
-                .any(|token| token.session == session && token.account != actor);
+                .session_tokens(&session)
+                .iter()
+                .any(|token| token.account != actor);
             if theirs {
                 state.revoke_session(&session, now);
             }
@@ -809,7 +800,7 @@ fn create_refresh(
         return Err(REFRESH_ISSUED);
     }
     note_sign_in(state, &record);
-    let _prev = state.refresh.insert(hash, record);
+    state.insert_refresh(hash, record);
     Ok(Value::Null)
 }
 
@@ -854,8 +845,7 @@ fn use_refresh(
         return Err(REFRESH_ISSUED);
     }
     let old = state
-        .refresh
-        .remove(&old_hash)
+        .remove_refresh(&old_hash)
         .ok_or(UNKNOWN_REFRESH_TOKEN)?;
     if old.expires_at <= now || old.account != record.account {
         return Err(REFRESH_EXPIRED);
@@ -866,8 +856,8 @@ fn use_refresh(
     // The session opened when its first token did, whatever the exchange
     // states (an earlier release's states none).
     record.opened_at = old.opened_at;
-    let _prev = state.rotated_refresh.insert(old_hash, old);
-    let _prev = state.refresh.insert(new_hash, record);
+    state.note_rotated(old_hash, old);
+    state.insert_refresh(new_hash, record);
     state.prune_sessions(now);
     Ok(Value::Null)
 }
