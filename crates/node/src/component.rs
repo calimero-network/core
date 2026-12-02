@@ -123,6 +123,9 @@ pub struct Outcome {
     /// The files the run asked to make public or made private, in order; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub public: Vec<PublicMark>,
+    /// The parts a view answered as a stream (a file's id and byte range); never logged.
+    #[serde(skip)]
+    pub stream: Vec<(String, Option<(u64, u64)>)>,
     /// The compute runs the run started; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compute_starts: Vec<ComputeStart>,
@@ -404,6 +407,7 @@ impl Outcome {
         let files = out.new_files;
         let published = out.published;
         let public = out.public_changes;
+        let stream = out.stream;
         let (starts, cancels) = (out.compute_starts, out.compute_cancels);
         let mut outcome = match out.status {
             host::Status::Ok => Self::ok(out.result, out.diff, out.events, out.xcalls, out.actions),
@@ -429,6 +433,7 @@ impl Outcome {
                 .collect();
             outcome.compute_starts = starts.into_iter().map(ComputeStart::from).collect();
             outcome.compute_cancels = cancels;
+            outcome.stream = stream.into_iter().map(|p| (p.id, p.range)).collect();
         }
         outcome.usage = RunUsage {
             fuel: measured.fuel,
@@ -542,6 +547,7 @@ impl Outcome {
             files: Vec::new(),
             published: Vec::new(),
             public: Vec::new(),
+            stream: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             keep_queue: false,
@@ -2495,6 +2501,7 @@ mod tests {
         };
         let ok = host::Outcome {
             public_changes: Vec::new(),
+            stream: Vec::new(),
             status: host::Status::Ok,
             result: br#"{"id":"7","n":[1,2.5,"\u00e9"]}"#.to_vec(),
             diff: vec![
@@ -2764,6 +2771,7 @@ mod tests {
         });
         let out = Outcome::from_host(host::Outcome {
             public_changes: Vec::new(),
+            stream: Vec::new(),
             status: host::Status::AppError {
                 code: "No".into(),
                 message: "{}".into(),
@@ -2798,6 +2806,7 @@ mod tests {
     fn the_outcome_of_a_run_carries_its_new_files_as_marks_and_only_when_ok() {
         let run = |status| host::Outcome {
             public_changes: Vec::new(),
+            stream: Vec::new(),
             status,
             result: Vec::new(),
             diff: Vec::new(),
@@ -2841,6 +2850,7 @@ mod tests {
         const LINE: &str = "user typed: my secret diagnosis";
         let run = |status| host::Outcome {
             public_changes: Vec::new(),
+            stream: Vec::new(),
             status,
             result: b"null".to_vec(),
             diff: Vec::new(),

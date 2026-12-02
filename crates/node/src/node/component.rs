@@ -2731,6 +2731,7 @@ impl Node {
                 result: json!({ "resultDays": days }),
                 error: Value::Null,
                 timeout: false,
+                stream: Vec::new(),
             });
         }
         if req.method == crate::node::SECRETS_VIEW {
@@ -2750,6 +2751,7 @@ impl Node {
                 result: Value::Object(result),
                 error: Value::Null,
                 timeout: false,
+                stream: Vec::new(),
             });
         }
         Ok(self.view_component(g, req, searches, false).await?.answer)
@@ -2880,6 +2882,7 @@ impl Node {
                 status: out.status,
                 result: out.result,
                 error: out.error,
+                stream: out.stream,
             },
             read_set,
             last_entry,
