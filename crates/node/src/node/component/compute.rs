@@ -1811,6 +1811,7 @@ mod tests {
     fn a_new_term_keeps_the_outputs_staged_for_the_same_attempt_and_hands_back_another_attempts() {
         let state = ComputeState::default();
         let marks = vec![FileMark {
+            content_type: None,
             id: "ab".repeat(32),
             size: 3,
             sha256: calimero_log::Bytes(vec![1; 32]),

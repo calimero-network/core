@@ -9,6 +9,10 @@ pub fn create() -> Result<Writer, String> {
     files::create()
 }
 
+pub fn create_typed(content_type: &str) -> Result<Writer, String> {
+    files::create_typed(content_type)
+}
+
 pub fn open(id: &str) -> Result<Reader, String> {
     files::open(id)
 }
@@ -17,5 +21,6 @@ pub fn info(id: &str) -> Option<FileInfo> {
     files::info(id).map(|i| FileInfo {
         size: i.size,
         sha256: i.sha256,
+        content_type: i.mime,
     })
 }

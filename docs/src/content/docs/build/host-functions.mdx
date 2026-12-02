@@ -139,7 +139,7 @@ To diagnose a production app, reproduce the call on a development node.
 
 ## The world underneath
 
-An app is a component of the world `calimero:app@0.5.8`
+An app is a component of the world `calimero:app@0.5.9`
 (`crates/app-wit/wit/calimero-app.wit`). It exports one function,
 `handle(kind, method, args) -> result<list<u8>, app-error>`, which
 `#[app::logic]` generates, and imports the interfaces below. The node refuses at
@@ -157,7 +157,7 @@ system, a socket or the network except through these.
 | `files` | `files::create`, `files::open`, `files::info` |
 | `xcall` (`send`, `batch`; `call` and `view` for components built before 0.5.4) | `env::xcall`; `env::xcall_call`, `env::xcall_view` and typed clients, awaited, through `batch` |
 | `action` | `ActionCtx::key`, `view`, `call` inside an `#[app::action]` |
-| `runs` | `compute::start`, `cancel`, `publish`, `files::uploader`, `files::grant_export` (0.5.8) |
+| `runs` | `compute::start`, `cancel`, `publish`, `files::uploader`, `files::grant_export` (0.5.8), `files::request_public` and `files::make_private` (0.5.9) |
 | `wasi:clocks`, `wasi:random` | `env::time_now`, `env::random_bytes` (and `std`'s clock and `HashMap` seed), served by the host so a logged run is deterministic |
 | `wasi:cli/stdout`, `stderr` | `env::log` |
 | `wasi:http` | `env::fetch`, `ActionCtx::fetch` |

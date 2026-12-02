@@ -95,6 +95,10 @@ struct StatsWire {
     #[serde(default)]
     files: Vec<(String, u64, String)>,
     #[serde(default)]
+    public: Vec<crate::app::PublicRow>,
+    #[serde(default)]
+    content_types: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
     hidden_files: u64,
 }
 
@@ -121,6 +125,8 @@ impl From<StatsWire> for crate::app::StorageStats {
                     Some((id, size, hex::decode(sha256).ok()?.try_into().ok()?))
                 })
                 .collect(),
+            public: w.public,
+            content_types: w.content_types,
         }
     }
 }
@@ -427,6 +433,8 @@ pub const HOST_METHODS: &[&str] = &[
     "__blob",
     "__blob_forget",
     "__blob_revoke",
+    "__file_public",
+    "__file_private",
     "__pipeline_start",
     "__pipeline_cancel",
     "__secret_set",
@@ -6180,7 +6188,7 @@ impl Node {
             && req.host
             && matches!(
                 req.method.as_str(),
-                "__blob" | "__blob_forget" | "__blob_revoke"
+                "__blob" | "__blob_forget" | "__blob_revoke" | "__file_public" | "__file_private"
             )
         {
             return self.component_blob_cmd(g, req).await;

@@ -4,11 +4,13 @@ use std::collections::BTreeMap;
 
 use super::HostCore;
 use crate::files::{
-    FileError, FileInfo, FileRead, FileWrite, NewFile, PublishedFile, ReadError, FILE_CORRUPT,
-    FILE_FAILED, FILE_FINISHED, FILE_TOO_LARGE, FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN,
-    FILE_UNAVAILABLE, GRANT_NO_HOLDER, GRANT_TTL, MAX_COMPUTE_FILE_BYTES, MAX_EXPORT_GRANT_SECS,
-    MAX_FILE_BYTES, MAX_NEW_FILES, MAX_OPEN_FILES, MAX_PUBLISHED_BYTES, MAX_PUBLISHED_PER_RUN,
-    MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, NO_SUCH_FILE, RUN_PUBLISHED_TOO_MUCH, RUN_WROTE_TOO_MUCH,
+    is_content_type, FileError, FileInfo, FileRead, FileWrite, NewFile, PublicChange,
+    PublishedFile, ReadError, BAD_CONTENT_TYPE, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED,
+    FILE_TOO_LARGE, FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, GRANT_NO_HOLDER,
+    GRANT_TTL, MAX_COMPUTE_FILE_BYTES, MAX_EXPORT_GRANT_SECS, MAX_FILE_BYTES, MAX_NEW_FILES,
+    MAX_OPEN_FILES, MAX_PUBLIC_CHANGES_PER_RUN, MAX_PUBLISHED_BYTES, MAX_PUBLISHED_PER_RUN,
+    MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, NO_SUCH_FILE, PUBLIC_DISABLED, PUBLIC_NOT_DECLARED,
+    PUBLIC_TOO_MANY, RUN_PUBLISHED_TOO_MUCH, RUN_WROTE_TOO_MUCH,
 };
 use crate::fuel::{per_byte, FUEL_HOST_CALL};
 use crate::read_set::ReadSet;
@@ -32,6 +34,8 @@ enum Sink {
 struct Writer {
     sink: Sink,
     bytes: u64,
+    /// What `files.create-typed` named.
+    content_type: Option<String>,
 }
 
 struct Reader {
@@ -53,6 +57,7 @@ pub(crate) struct FileTable {
     written: u64,
     created: Vec<NewFile>,
     published: Vec<PublishedFile>,
+    public: Vec<PublicChange>,
     /// A logged run lost a file to node load: it ends as a timeout, not logged.
     unavailable: bool,
 }
@@ -62,8 +67,8 @@ impl FileTable {
         self.unavailable
     }
 
-    pub(crate) fn into_outputs(self) -> (Vec<NewFile>, Vec<PublishedFile>) {
-        (self.created, self.published)
+    pub(crate) fn into_outputs(self) -> (Vec<NewFile>, Vec<PublishedFile>, Vec<PublicChange>) {
+        (self.created, self.published, self.public)
     }
 
     /// Whether this run published the blob `id` (hex).
@@ -87,7 +92,29 @@ impl FileTable {
 impl HostCore {
     /// Opens a writer. Logged writes only.
     pub fn files_create(&mut self) -> Result<Result<WriterId, String>, HostDenied> {
-        self.may_write_files("files.create")?;
+        self.create_writer("files.create", None)
+    }
+
+    /// Opens a writer whose file carries `content_type` (1 to 127 bytes of printable ASCII,
+    /// else the soft [`BAD_CONTENT_TYPE`]). Logged writes and compute runs only.
+    pub fn files_create_typed(
+        &mut self,
+        content_type: &str,
+    ) -> Result<Result<WriterId, String>, HostDenied> {
+        self.burn(per_byte(content_type.len()));
+        self.may_write_files("files.create-typed")?;
+        if !is_content_type(content_type) {
+            return Ok(Err(BAD_CONTENT_TYPE.to_owned()));
+        }
+        self.create_writer("files.create-typed", Some(content_type.to_owned()))
+    }
+
+    fn create_writer(
+        &mut self,
+        what: &str,
+        content_type: Option<String>,
+    ) -> Result<Result<WriterId, String>, HostDenied> {
+        self.may_write_files(what)?;
         if self.files.open_count() >= MAX_OPEN_FILES {
             return Ok(Err(FILE_TOO_MANY_OPEN.to_owned()));
         }
@@ -103,6 +130,7 @@ impl HostCore {
             Writer {
                 sink: Sink::Open(sink),
                 bytes: 0,
+                content_type,
             },
         );
         Ok(Ok(WriterId(id)))
@@ -177,8 +205,10 @@ impl HostCore {
                 return Ok(Err(FILE_FAILED.to_owned()));
             }
         };
+        let content_type = writer.content_type.take();
         match sink.finish() {
-            Ok(file) => {
+            Ok(mut file) => {
+                file.content_type = content_type;
                 let id = file.id.clone();
                 // A file is named by its content: one this run made already, or (outside a
                 // compute run, whose outputs are each reported) one the app holds, is that file.
@@ -378,12 +408,53 @@ impl HostCore {
         Ok(self.provider.grant_export(id, &holder, ttl_secs))
     }
 
-    /// A sealed file's metadata: one the provider holds or this run finished.
+    /// Asks that the file `id`, one the app holds, be readable by anyone; a person approves it
+    /// before it is. Logged writes only, and only a release that declares public files.
+    pub fn files_request_public(&mut self, id: &str) -> Result<Result<(), String>, HostDenied> {
+        self.burn(per_byte(id.len()));
+        if !self.is_logged_write() {
+            return Err(self.denied("runs.request-public"));
+        }
+        if !self.provider.declares_public() {
+            return Ok(Err(PUBLIC_NOT_DECLARED.to_owned()));
+        }
+        self.change_public(id, true)
+    }
+
+    /// Makes the file `id`, one the app holds, private again and drops a pending request; no
+    /// approval needed. Logged writes only.
+    pub fn files_make_private(&mut self, id: &str) -> Result<Result<(), String>, HostDenied> {
+        self.burn(per_byte(id.len()));
+        if !self.is_logged_write() {
+            return Err(self.denied("runs.make-private"));
+        }
+        if !self.provider.public_enabled() {
+            return Ok(Err(PUBLIC_DISABLED.to_owned()));
+        }
+        self.change_public(id, false)
+    }
+
+    fn change_public(&mut self, id: &str, public: bool) -> Result<Result<(), String>, HostDenied> {
+        if self.provider.info(id).is_none() {
+            return Ok(Err(NO_SUCH_FILE.to_owned()));
+        }
+        if self.files.public.len() >= MAX_PUBLIC_CHANGES_PER_RUN {
+            return Ok(Err(PUBLIC_TOO_MANY.to_owned()));
+        }
+        self.files.public.push(PublicChange {
+            id: id.to_owned(),
+            public,
+        });
+        Ok(Ok(()))
+    }
+
+    /// A file's metadata: one the provider holds or this run finished.
     pub(super) fn file_info(&self, id: &str) -> Option<FileInfo> {
         match self.files.created.iter().find(|f| f.id == id) {
             Some(f) => Some(FileInfo {
                 size: f.size,
                 sha256: f.sha256.clone(),
+                content_type: f.content_type.clone().unwrap_or_default(),
             }),
             None => self.provider.info(id),
         }

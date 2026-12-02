@@ -93,6 +93,7 @@ mod passkeys;
 mod pipeline_events;
 pub(crate) mod pipeline_receipt;
 pub(crate) mod pipelines;
+pub(crate) mod public_files;
 mod public_links;
 mod recovery;
 mod restore;
