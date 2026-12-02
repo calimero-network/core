@@ -5,6 +5,7 @@
 //! [`apply`] is one call to a function of its own, in the order of the arms.
 //! `AcquireRun` answers its refusals as codes in its result
 //! (`acquire_refused`), not as a [`Rejection`].
+//! The `SystemState` queries only this area calls are in its `impl SystemState` block.
 
 #[allow(
     clippy::wildcard_imports,

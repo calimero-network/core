@@ -4,6 +4,7 @@
 //! `system.rs` sends a command here by its [`super::Area`]. Each arm of either
 //! is one call to a function of its own, in the order of the arms, and each
 //! refusal of this area's own rules is a named [`Rejection`] below.
+//! The `SystemState` queries only this area calls are in its `impl SystemState` block.
 
 #[allow(
     clippy::wildcard_imports,
