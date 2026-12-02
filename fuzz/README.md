@@ -8,8 +8,10 @@ scripts/fuzz.sh <target> [seconds]
 ```
 
 The script installs nightly and `cargo-fuzz` if they are missing, and runs until a crash, or for `seconds`.
+It builds with 16 codegen units, not cargo-fuzz's default of one, which compiles `calimero-node` on one core and runs out of memory on a 16 GB machine; `FUZZ_CODEGEN_UNITS=1` gets the default back, for a faster fuzzer on a long run.
 New inputs go to `fuzz/corpus/<target>/`, a crash to `fuzz/artifacts/<target>/`; neither is committed.
-After one script run has copied the root lock in, replay a crash with `cargo +nightly fuzz run <target> <file>` from this directory.
+After one script run has copied the root lock in, replay a crash with `cargo +nightly fuzz run <target> --features <target> --codegen-units 16 <file>` from this directory.
+Each target is a feature of `Cargo.toml` that turns on only its own dependencies, so only `system_apply` builds `calimero-node`; a new target adds its feature and `required-features`.
 
 | Target | Entry point | Invariant |
 | --- | --- | --- |
@@ -25,7 +27,8 @@ v1's `wire_decode`, `provider_record`, `signed_ops` and `governance_apply` fuzze
 Private entry points are reached through `fuzz_api` modules compiled only under `cfg(fuzzing)`; they wrap the real function and hold no logic.
 Seeds, where a target has them, live in `fuzz/seeds/<target>/`; a target that guards a fixed finding includes its reproduction input.
 
-CI (`.github/workflows/fuzz.yml`) runs `scripts/fuzz-ci.sh <target> 60` for each target whose sources a pull request changes, and every target for 30 minutes nightly with its corpus cached between runs.
+CI (`.github/workflows/fuzz.yml`) runs `scripts/fuzz-ci.sh <target> 60` for each target whose sources a pull request changes, except `system_apply`, whose build of all of `calimero-node` takes about half an hour: it runs once a change to its sources reaches master. Every target fuzzes for 30 minutes nightly, with its corpus cached between runs.
+The nightly run on master also saves each target's sanitized build (rust-cache, one entry per target), which a pull request's smoke job restores; the post-merge `system_apply` run saves its own.
 `scripts/fuzz-ci.sh` is `scripts/fuzz.sh` with the fuzzer's output kept out of the job log, which is public.
 A crash fails the run and prints only the target and the failing input's SHA-256; the input is neither shown nor uploaded, and nothing opens an issue, since it can be a working exploit.
 To get the input, fuzz that target locally with `scripts/fuzz.sh`; the hash tells whether a local find is the same one.
