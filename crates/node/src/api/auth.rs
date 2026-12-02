@@ -976,7 +976,7 @@ async fn refresh(
         // refused at apply for a token never exchanged, so a replica that
         // could not catch up lets the system log decide rather than answer
         // "unknown" to a thief from a stale view.
-        let rotated = node.refresh_sys(token, |s| s.rotated_refresh.get(&old_hash).cloned());
+        let rotated = node.refresh_sys(token, |s| s.rotated_refresh.get(&old_hash));
         let known_here = rotated.is_some();
         // A token bound to a holder key ends its session only with that key's proof: a copy
         // of an old token taken off the device cannot sign its owner out. Judged here before
@@ -1142,7 +1142,7 @@ async fn rehome_root_session(
     holder_proof: Option<&crate::types::HolderProof>,
 ) -> Result<Option<crate::types::RefreshRecord>, ApiError> {
     let _caught_up = node.sys_fresh_with(std::time::Duration::ZERO).await;
-    let (live, rotated) = node.sys(|s| (s.refresh.get(hash), s.rotated_refresh.get(hash).cloned()));
+    let (live, rotated) = node.sys(|s| (s.refresh.get(hash), s.rotated_refresh.get(hash)));
     if let Some(old) = rotated {
         check_holder(&old, hash, holder_proof)?;
         let session = old.session.clone();

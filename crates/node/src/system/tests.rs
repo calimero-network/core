@@ -18790,7 +18790,7 @@ fn a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads() {
         s.note_rotated(format!("h{i:02}"), full_record("s1", 1_000 + i));
     }
     s.note_rotated("other".into(), full_record("s2", 2_000));
-    let kept: Vec<&String> = s
+    let kept: Vec<String> = s
         .rotated_refresh
         .iter()
         .filter(|(_, r)| r.session == "s1")
@@ -18806,7 +18806,7 @@ fn a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads() {
         s.rotated_refresh.contains_key("other"),
         "another session keeps its own"
     );
-    let held = &s.rotated_refresh["h29"];
+    let held = s.rotated_refresh.get("h29").unwrap();
     assert_eq!(
         (
             held.account.as_str(),
@@ -18825,8 +18825,11 @@ fn a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads() {
     );
     assert!(held.registration.is_empty() && held.key.is_empty() && held.opened_at == 0);
     // The indexes hold exactly what `rotated_refresh` holds.
-    assert_eq!(s.rotated_by_session["s1"].len(), MAX_ROTATED_PER_SESSION);
-    let indexed: usize = s.rotated_expiry.values().map(Vec::len).sum();
+    assert_eq!(
+        s.rotated_by_session.get("s1").unwrap().len(),
+        MAX_ROTATED_PER_SESSION
+    );
+    let indexed: usize = s.rotated_expiry.values().map(|v| v.len()).sum();
     assert_eq!(indexed, s.rotated_refresh.len());
 }
 
@@ -18839,11 +18842,11 @@ fn a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry() {
     s.note_rotated("b".into(), full_record("s1", 200));
     s.note_rotated("c".into(), full_record("s2", 150));
     s.prune_sessions(150);
-    let left: Vec<&String> = s.rotated_refresh.keys().collect();
+    let left: Vec<String> = s.rotated_refresh.keys().collect();
     assert_eq!(left, ["b"]);
-    assert_eq!(s.rotated_by_session.get("s1"), Some(&vec!["b".to_owned()]));
+    assert_eq!(s.rotated_by_session.get("s1"), Some(vec!["b".to_owned()]));
     assert!(!s.rotated_by_session.contains_key("s2"));
-    assert_eq!(s.rotated_expiry.keys().collect::<Vec<_>>(), [&200]);
+    assert_eq!(s.rotated_expiry.keys().collect::<Vec<_>>(), [200]);
 }
 
 /// Tokens exchanged before the cluster version brought `IndexedSessions` are kept whole and
@@ -18857,7 +18860,10 @@ fn tokens_exchanged_before_the_mark_are_indexed_and_trimmed_once_it_comes() {
         s.note_rotated(format!("h{i:02}"), full_record("s1", 1_000 + i));
     }
     assert_eq!(s.rotated_refresh.len(), 12, "unbounded below the mark");
-    assert_eq!(s.rotated_refresh["h00"].passkey.as_deref(), Some("pk"));
+    assert_eq!(
+        s.rotated_refresh.get("h00").unwrap().passkey.as_deref(),
+        Some("pk")
+    );
     assert!(s.rotated_by_session.is_empty() && !*s.rotated_indexed);
 
     *s.cluster_version = Some(
@@ -18870,7 +18876,7 @@ fn tokens_exchanged_before_the_mark_are_indexed_and_trimmed_once_it_comes() {
     other.prune_sessions(10);
     assert_eq!(s.rotated_refresh.len(), MAX_ROTATED_PER_SESSION);
     assert!(s.rotated_refresh.contains_key("h11") && !s.rotated_refresh.contains_key("h03"));
-    assert_eq!(s.rotated_refresh["h11"].passkey, None);
+    assert_eq!(s.rotated_refresh.get("h11").unwrap().passkey, None);
     assert!(*s.rotated_indexed);
     assert_eq!(
         crate::stored::row(&s).unwrap(),
@@ -18922,20 +18928,78 @@ fn the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own
     s.revoke_session("s2", 10);
     let live: Vec<String> = s.refresh.keys().collect();
     assert_eq!(live, ["a", "d"]);
-    let index: Vec<(&String, Vec<&String>)> = s
+    let index: Vec<(String, Vec<String>)> = s
         .refresh_by_session
         .iter()
-        .map(|(k, v)| (k, v.iter().collect()))
+        .map(|(k, v)| (k, v.into_iter().collect()))
         .collect();
     assert_eq!(
         index,
         [
-            (&"s1".to_owned(), vec![&"a".to_owned()]),
-            (&"s3".to_owned(), vec![&"d".to_owned()])
+            ("s1".to_owned(), vec!["a".to_owned()]),
+            ("s3".to_owned(), vec!["d".to_owned()])
         ]
     );
     assert!(s.revoked_sessions.contains("s2"));
     assert_eq!(s.session_tokens("s1").len(), 1);
+}
+
+/// Revoking every session of an account reads that account's sessions through
+/// `sessions_by_account`, not every live token: it revokes exactly the sessions it opened by
+/// then, leaves every other account's, and keeps the indexes in step with the live tokens.
+#[test]
+fn revoking_an_accounts_sessions_takes_its_own_through_the_account_index() {
+    let token = |account: &str, session: &str, opened: u64| {
+        let mut r = full_record(session, 9_999);
+        r.account = account.into();
+        r.opened_at = opened;
+        r
+    };
+    let mut s = bounded();
+    s.insert_refresh("a1".into(), token("alice", "sa", 5));
+    s.insert_refresh("a2".into(), token("alice", "sa", 5));
+    s.insert_refresh("a3".into(), token("alice", "sb", 5));
+    // Opened after the revocation's time: a retried revocation never ends it.
+    s.insert_refresh("a4".into(), token("alice", "sc", 50));
+    s.insert_refresh("b1".into(), token("bob", "sx", 5));
+    assert_eq!(
+        s.sessions_by_account.get("alice"),
+        Some(["sa", "sb", "sc"].map(String::from).into())
+    );
+
+    assert_eq!(s.revoke_account_sessions("alice", 10), 2);
+    let live: Vec<String> = s.refresh.keys().collect();
+    assert_eq!(live, ["a4", "b1"]);
+    assert!(s.revoked_sessions.contains("sa") && s.revoked_sessions.contains("sb"));
+    assert!(!s.revoked_sessions.contains("sc") && !s.revoked_sessions.contains("sx"));
+    assert_eq!(
+        s.sessions_by_account.get("alice"),
+        Some(["sc"].map(String::from).into())
+    );
+    assert_eq!(
+        s.sessions_by_account.get("bob"),
+        Some(["sx"].map(String::from).into())
+    );
+    assert!(s.refresh_by_session.get("sa").is_none());
+    // The last token of a session gone, the session leaves its account's index.
+    let _gone = s.remove_refresh("b1");
+    assert!(s.sessions_by_account.get("bob").is_none());
+}
+
+/// Revocations are forgotten by their time index once no token of theirs can be valid, and
+/// only those.
+#[test]
+fn old_revocations_are_forgotten_by_their_time() {
+    let mut s = bounded();
+    s.revoke_session("old", 10);
+    s.revoke_session("new", 10 + super::REVOKED_SESSION_KEEP_SECS);
+    s.prune_sessions(10 + super::REVOKED_SESSION_KEEP_SECS);
+    assert!(!s.revoked_sessions.contains("old") && s.revoked_at.get("old").is_none());
+    assert!(s.revoked_sessions.contains("new"));
+    assert_eq!(
+        s.revoked_by_time.keys().collect::<Vec<_>>(),
+        [10 + super::REVOKED_SESSION_KEEP_SECS]
+    );
 }
 
 /// Live tokens issued before the cluster version brought `IndexedSessions` are indexed by the
@@ -18958,7 +19022,7 @@ fn live_tokens_issued_before_the_mark_are_indexed_once_it_comes() {
     assert!(*s.refresh_indexed);
     assert_eq!(s.refresh.len(), 3);
     assert!(s.refresh.values().all(|r| r.session == "s1"));
-    assert_eq!(s.refresh_by_session["s1"].len(), 3);
+    assert_eq!(s.refresh_by_session.get("s1").unwrap().len(), 3);
     assert_eq!(
         crate::stored::row(&s).unwrap(),
         crate::stored::row(&other).unwrap()

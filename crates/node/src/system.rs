@@ -917,26 +917,21 @@ pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
     let held: BTreeSet<String> = group
         .refresh
         .values()
-        .chain(group.rotated_refresh.values().cloned())
+        .chain(group.rotated_refresh.values())
         .map(|r| r.session)
-        .chain(group.revoked_sessions.iter().cloned())
+        .chain(group.revoked_sessions.iter())
         .collect();
     root.refresh.retain(|_, r| !held.contains(&r.session));
     root.refresh.extend(group.refresh.iter());
-    // Root's indexes (`rotated_by_session`, `rotated_expiry`) are built again from the folded
-    // tokens on its next prune.
+    // Root's indexes (`rotated_by_session`, `rotated_expiry`, `refresh_by_session`,
+    // `sessions_by_account`) are built again from the folded tokens on their next use.
     *root.rotated_indexed = false;
     *root.refresh_indexed = false;
-    root.rotated_refresh.extend(
-        group
-            .rotated_refresh
-            .iter()
-            .map(|(h, r)| (h.clone(), r.clone())),
-    );
-    root.revoked_sessions
-        .extend(group.revoked_sessions.iter().cloned());
-    root.revoked_at
-        .extend(group.revoked_at.iter().map(|(s, t)| (s.clone(), *t)));
+    root.rotated_refresh.extend(group.rotated_refresh.iter());
+    root.revoked_sessions.extend(group.revoked_sessions.iter());
+    for (s, at) in group.revoked_at.iter() {
+        root.note_revoked_at(s, at);
+    }
     root.used_proofs.extend(group.used_proofs.iter());
 }
 
@@ -1019,7 +1014,8 @@ pub struct SystemState {
     pub account_recoveries: Tracked<BTreeMap<AccountId, crate::types::PendingAccountRecovery>>,
     /// refresh token hash -> record
     pub refresh: Rows<RefreshRows>,
-    pub revoked_sessions: Tracked<BTreeSet<String>>,
+    /// Sessions revoked, one row each ([`RevokedRows`]).
+    pub revoked_sessions: RowSet<RevokedRows>,
     /// Every organization, held decoded and stored one row each ([`OrgRows`]): an entry that
     /// changes one organization rewrites its row alone, not every organization's.
     pub orgs: TrackedMap<OrgRows>,
@@ -1030,6 +1026,11 @@ pub struct SystemState {
     /// judged by it, never by the standing it carries ([`Self::org_judged`]).
     #[serde(skip)]
     pub(crate) own_org: Option<OrgId>,
+    /// Small-field rows a store written before these collections were rows holds
+    /// (`f/<field>`): read into the collections when the state attached, deleted by the next
+    /// flush ([`Self::attach`]).
+    #[serde(skip)]
+    pub(crate) legacy_fields: Vec<&'static str>,
     /// The group store the rows are read from (none: a state held whole in memory). Never
     /// copied: a copy holds what it read ([`rows::Rows`]'s `Clone`).
     #[serde(skip)]
@@ -1145,26 +1146,35 @@ pub struct SystemState {
     /// When each session in `revoked_sessions` was revoked (Unix seconds), so
     /// it can be forgotten once no token of it can still be valid.
     #[serde(default)]
-    pub revoked_at: Tracked<BTreeMap<String, u64>>,
+    pub revoked_at: Rows<RevokedAtRows>,
+    /// The sessions in `revoked_at` by when they were revoked, so a prune forgets the old ones
+    /// without reading the rest.
+    #[serde(default)]
+    pub revoked_by_time: Rows<RevokedByTimeRows>,
     /// Refresh tokens already exchanged (hash -> whose session, until when): a
     /// second use is a stolen token, and revokes the session. From
     /// `IndexedSessions` on, each holds only what that judgement reads (account, session,
     /// expiry, holder key: `SystemState::note_rotated`), and a session keeps its latest
     /// [`MAX_ROTATED_PER_SESSION`].
     #[serde(default)]
-    pub rotated_refresh: Tracked<BTreeMap<String, RefreshRecord>>,
+    pub rotated_refresh: Rows<RotatedRows>,
     /// The hashes in `rotated_refresh` of each session, oldest first, from
     /// `IndexedSessions` on: what bounds a session's exchanged tokens.
-    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
-    pub rotated_by_session: Tracked<BTreeMap<String, Vec<String>>>,
+    #[serde(default)]
+    pub rotated_by_session: Rows<RotatedBySessionRows>,
     /// The hashes in `rotated_refresh` by when they expire, from `IndexedSessions` on: an
     /// entry forgets the expired ones without reading the rest (`SystemState::prune_sessions`).
-    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
-    pub rotated_expiry: Tracked<BTreeMap<u64, Vec<String>>>,
+    #[serde(default)]
+    pub rotated_expiry: Rows<RotatedExpiryRows>,
     /// The hashes in `refresh` of each session, from `IndexedSessions` on: revoking a session
     /// reads its own tokens, not every live one (`SystemState::revoke_session`).
-    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
-    pub refresh_by_session: Tracked<BTreeMap<String, BTreeSet<String>>>,
+    #[serde(default)]
+    pub refresh_by_session: Rows<RefreshBySessionRows>,
+    /// The sessions of each account that hold live tokens, kept with `refresh_by_session`:
+    /// revoking every session of an account reads its own, not every live token
+    /// (`SystemState::revoke_account_sessions`).
+    #[serde(default)]
+    pub sessions_by_account: Rows<SessionsByAccountRows>,
     /// Whether `refresh_by_session` indexes every live token: set by the first change of
     /// `refresh` once `IndexedSessions` is active, which indexes the ones issued before it.
     #[serde(default, skip_serializing_if = "rows::skip::not")]
@@ -1320,6 +1330,70 @@ impl rows::Collection for AccountRows {
     type Value = Account;
 }
 
+/// [`SystemState::revoked_sessions`]'s rows.
+pub struct RevokedRows;
+impl rows::Collection for RevokedRows {
+    const NAME: &'static str = "revokedSessions";
+    type Key = String;
+    type Value = ();
+}
+
+/// [`SystemState::revoked_at`]'s rows.
+pub struct RevokedAtRows;
+impl rows::Collection for RevokedAtRows {
+    const NAME: &'static str = "revokedAt";
+    type Key = String;
+    type Value = u64;
+}
+
+/// [`SystemState::revoked_by_time`]'s rows.
+pub struct RevokedByTimeRows;
+impl rows::Collection for RevokedByTimeRows {
+    const NAME: &'static str = "revokedByTime";
+    type Key = u64;
+    type Value = BTreeSet<String>;
+}
+
+/// [`SystemState::rotated_refresh`]'s rows.
+pub struct RotatedRows;
+impl rows::Collection for RotatedRows {
+    const NAME: &'static str = "rotated";
+    type Key = String;
+    type Value = RefreshRecord;
+}
+
+/// [`SystemState::rotated_by_session`]'s rows.
+pub struct RotatedBySessionRows;
+impl rows::Collection for RotatedBySessionRows {
+    const NAME: &'static str = "rotatedBySession";
+    type Key = String;
+    type Value = Vec<String>;
+}
+
+/// [`SystemState::rotated_expiry`]'s rows.
+pub struct RotatedExpiryRows;
+impl rows::Collection for RotatedExpiryRows {
+    const NAME: &'static str = "rotatedExpiry";
+    type Key = u64;
+    type Value = Vec<String>;
+}
+
+/// [`SystemState::refresh_by_session`]'s rows.
+pub struct RefreshBySessionRows;
+impl rows::Collection for RefreshBySessionRows {
+    const NAME: &'static str = "refreshBySession";
+    type Key = String;
+    type Value = BTreeSet<String>;
+}
+
+/// [`SystemState::sessions_by_account`]'s rows.
+pub struct SessionsByAccountRows;
+impl rows::Collection for SessionsByAccountRows {
+    const NAME: &'static str = "sessionsByAccount";
+    type Key = String;
+    type Value = BTreeSet<String>;
+}
+
 /// [`SystemState::orgs`]'s rows.
 pub struct OrgRows;
 impl rows::Collection for OrgRows {
@@ -1387,7 +1461,6 @@ macro_rules! small_fields {
             recovery_keys,
             delegations,
             account_recoveries,
-            revoked_sessions,
             tenant_groups,
             next_tenant_group,
             root_through,
@@ -1407,11 +1480,6 @@ macro_rules! small_fields {
             publishers,
             unbound_publishers,
             held_deleted_orgs,
-            revoked_at,
-            rotated_refresh,
-            rotated_by_session,
-            rotated_expiry,
-            refresh_by_session,
             refresh_indexed,
             rotated_indexed,
             operator_key,
@@ -1448,6 +1516,15 @@ impl Clone for SystemState {
                 Self {
                     $( $f: Tracked::new((*self.$f).clone()), )*
                     accounts: self.accounts.clone(),
+                    revoked_sessions: self.revoked_sessions.clone(),
+                    revoked_at: self.revoked_at.clone(),
+                    revoked_by_time: self.revoked_by_time.clone(),
+                    rotated_refresh: self.rotated_refresh.clone(),
+                    rotated_by_session: self.rotated_by_session.clone(),
+                    rotated_expiry: self.rotated_expiry.clone(),
+                    refresh_by_session: self.refresh_by_session.clone(),
+                    sessions_by_account: self.sessions_by_account.clone(),
+                    legacy_fields: Vec::new(),
                     orgs: TrackedMap::new((*self.orgs).clone()),
                     activity: self.activity.clone(),
                     credentials: self.credentials.clone(),
@@ -1477,12 +1554,60 @@ impl SystemState {
         small_fields!(load);
         self.orgs = TrackedMap::load(&store);
         self.accounts.attach(store.clone());
+        self.revoked_sessions.attach(store.clone());
+        self.revoked_at.attach(store.clone());
+        self.revoked_by_time.attach(store.clone());
+        self.rotated_refresh.attach(store.clone());
+        self.rotated_by_session.attach(store.clone());
+        self.rotated_expiry.attach(store.clone());
+        self.refresh_by_session.attach(store.clone());
+        self.sessions_by_account.attach(store.clone());
+        self.adopt_legacy_fields(&store);
         self.activity.attach(store.clone());
         self.credentials.attach(store.clone());
         self.refresh.attach(store.clone());
         self.used_proofs.attach(store.clone());
         self.proof_expiry.attach(store.clone());
         self.store = rows::StoreSlot(Some(store));
+    }
+
+    /// Read the session collections a store written before they were rows holds as small
+    /// fields (`f/<field>`: a development build between the system rows and these) into
+    /// their rows, which the next flush writes, deleting the old rows.
+    fn adopt_legacy_fields(&mut self, store: &rows::Store) {
+        fn old<T: serde::de::DeserializeOwned>(store: &rows::Store, field: &str) -> Option<T> {
+            let bytes = store.get(&rows::field_key(field))?;
+            crate::stored::read(&bytes).ok()
+        }
+        self.legacy_fields.clear();
+        if let Some(m) = old::<BTreeSet<String>>(store, "revoked_sessions") {
+            self.revoked_sessions.extend(m);
+            self.legacy_fields.push("revoked_sessions");
+        }
+        if let Some(m) = old::<BTreeMap<String, u64>>(store, "revoked_at") {
+            for (s, at) in m {
+                self.note_revoked_at(s, at);
+            }
+            self.legacy_fields.push("revoked_at");
+        }
+        if let Some(m) = old::<BTreeMap<String, RefreshRecord>>(store, "rotated_refresh") {
+            self.rotated_refresh.extend(m);
+            self.legacy_fields.push("rotated_refresh");
+        }
+        if let Some(m) = old::<BTreeMap<String, Vec<String>>>(store, "rotated_by_session") {
+            self.rotated_by_session.extend(m);
+            self.legacy_fields.push("rotated_by_session");
+        }
+        if let Some(m) = old::<BTreeMap<u64, Vec<String>>>(store, "rotated_expiry") {
+            self.rotated_expiry.extend(m);
+            self.legacy_fields.push("rotated_expiry");
+        }
+        if let Some(m) = old::<BTreeMap<String, BTreeSet<String>>>(store, "refresh_by_session") {
+            self.refresh_by_session.extend(m);
+            self.legacy_fields.push("refresh_by_session");
+            // The account index is new: built again from the live tokens.
+            *self.refresh_indexed = false;
+        }
     }
 
     /// The store the state reads, if any.
@@ -1499,6 +1624,17 @@ impl SystemState {
         small_fields!(flush);
         self.orgs.flush(tx);
         self.accounts.flush(tx);
+        self.revoked_sessions.flush(tx);
+        self.revoked_at.flush(tx);
+        self.revoked_by_time.flush(tx);
+        self.rotated_refresh.flush(tx);
+        self.rotated_by_session.flush(tx);
+        self.rotated_expiry.flush(tx);
+        self.refresh_by_session.flush(tx);
+        self.sessions_by_account.flush(tx);
+        for field in std::mem::take(&mut self.legacy_fields) {
+            tx.delete(rows::field_key(field));
+        }
         self.activity.flush(tx);
         self.credentials.flush(tx);
         self.refresh.flush(tx);
@@ -1509,6 +1645,15 @@ impl SystemState {
     /// The batch committed: the collections let go of what they held for it.
     pub(crate) fn committed(&mut self) {
         self.accounts.committed();
+        self.revoked_sessions.committed();
+        self.revoked_at.committed();
+        self.revoked_by_time.committed();
+        self.rotated_refresh.committed();
+        self.rotated_by_session.committed();
+        self.rotated_expiry.committed();
+        self.refresh_by_session.committed();
+        self.sessions_by_account.committed();
+
         self.activity.committed();
         self.credentials.committed();
         self.refresh.committed();
@@ -1531,6 +1676,15 @@ impl SystemState {
         small_fields!(put);
         self.orgs.rows_of(&mut out)?;
         rows::rows_of(&self.accounts, &mut out)?;
+        rows::rows_of(self.revoked_sessions.rows(), &mut out)?;
+        rows::rows_of(&self.revoked_at, &mut out)?;
+        rows::rows_of(&self.revoked_by_time, &mut out)?;
+        rows::rows_of(&self.rotated_refresh, &mut out)?;
+        rows::rows_of(&self.rotated_by_session, &mut out)?;
+        rows::rows_of(&self.rotated_expiry, &mut out)?;
+        rows::rows_of(&self.refresh_by_session, &mut out)?;
+        rows::rows_of(&self.sessions_by_account, &mut out)?;
+
         rows::rows_of(&self.activity, &mut out)?;
         rows::rows_of(&self.credentials, &mut out)?;
         rows::rows_of(&self.refresh, &mut out)?;
@@ -1569,6 +1723,14 @@ impl SystemState {
         small_fields!(take);
         if self.orgs.take_row(key, value)?
             || self.accounts.take_row(key, value)?
+            || self.revoked_sessions.take_row(key, value)?
+            || self.revoked_at.take_row(key, value)?
+            || self.revoked_by_time.take_row(key, value)?
+            || self.rotated_refresh.take_row(key, value)?
+            || self.rotated_by_session.take_row(key, value)?
+            || self.rotated_expiry.take_row(key, value)?
+            || self.refresh_by_session.take_row(key, value)?
+            || self.sessions_by_account.take_row(key, value)?
             || self.activity.take_row(key, value)?
             || self.credentials.take_row(key, value)?
             || self.refresh.take_row(key, value)?
@@ -6450,14 +6612,44 @@ impl SystemState {
     fn revoke_session(&mut self, session: &str, now: u64) {
         if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
             self.index_refresh();
-            for hash in self.refresh_by_session.remove(session).unwrap_or_default() {
-                let _gone = self.refresh.remove(&hash);
+            let hashes = self.refresh_by_session.remove(session).unwrap_or_default();
+            let mut account = None;
+            for hash in hashes {
+                if let Some(gone) = self.refresh.remove(&hash) {
+                    account = Some(gone.account);
+                }
+            }
+            if let Some(account) = account {
+                self.unindex_account_session(&account, session);
             }
         } else {
             self.refresh.retain(|_, r| r.session != session);
         }
         let _new = self.revoked_sessions.insert(session.to_owned());
-        let _prev = self.revoked_at.insert(session.to_owned(), now);
+        self.note_revoked_at(session.to_owned(), now);
+    }
+
+    /// Note `session` revoked at `at`, in both of the revocations' rows.
+    fn note_revoked_at(&mut self, session: String, at: u64) {
+        if let Some(before) = self.revoked_at.get(&session) {
+            self.unindex_revoked(&session, before);
+        }
+        let _new = self.revoked_at.insert(session.clone(), at);
+        let _new = self.revoked_by_time.entry(at).or_default().insert(session);
+    }
+
+    /// Drop `session` from the revocations of time `at`.
+    fn unindex_revoked(&mut self, session: &str, at: u64) {
+        let empty = match self.revoked_by_time.get_mut(&at) {
+            Some(mut sessions) => {
+                let _gone = sessions.remove(session);
+                sessions.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            let _gone = self.revoked_by_time.remove(&at);
+        }
     }
 
     /// Revoke every session `account` has, and forget what no token can
@@ -6466,19 +6658,45 @@ impl SystemState {
         // Only sessions opened by `now`: a revocation retried later (a session group that did
         // not take it at once, `Node::revoke_sessions_everywhere`) never ends a session the
         // account opened after it.
-        // Two passes over the sessions' rows, not one per session: which sessions, then
-        // every refresh token of theirs.
-        let sessions: BTreeSet<String> = self
-            .refresh
-            .values()
-            .filter(|r| r.account == account && r.opened_at <= now)
-            .map(|r| r.session)
-            .collect();
+        let indexed = self.cluster_brings(cluster_version::Feature::IndexedSessions);
+        if indexed {
+            self.index_refresh();
+        }
+        let sessions: BTreeSet<String> = if indexed {
+            // The account's own sessions, by the index: not every live token.
+            self.sessions_by_account
+                .get(account)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|s| {
+                    self.session_tokens(s)
+                        .iter()
+                        .any(|r| r.account == account && r.opened_at <= now)
+                })
+                .collect()
+        } else {
+            // Two passes over the sessions' rows, not one per session: which sessions, then
+            // every refresh token of theirs.
+            self.refresh
+                .values()
+                .filter(|r| r.account == account && r.opened_at <= now)
+                .map(|r| r.session)
+                .collect()
+        };
         let n = sessions.len();
-        self.refresh.retain(|_, r| !sessions.contains(&r.session));
+        if indexed {
+            for session in &sessions {
+                for hash in self.refresh_by_session.remove(session).unwrap_or_default() {
+                    let _gone = self.refresh.remove(&hash);
+                }
+                self.unindex_account_session(account, session);
+            }
+        } else {
+            self.refresh.retain(|_, r| !sessions.contains(&r.session));
+        }
         for session in sessions {
             let _new = self.revoked_sessions.insert(session.clone());
-            let _prev = self.revoked_at.insert(session, now);
+            self.note_revoked_at(session, now);
         }
         self.prune_sessions(now);
         n
@@ -6487,15 +6705,16 @@ impl SystemState {
     /// Forget revocations no token can outlive, and exchanged refresh tokens
     /// past their expiry.
     fn prune_sessions(&mut self, now: u64) {
-        let old: Vec<String> = self
-            .revoked_at
-            .iter()
-            .filter(|(_, at)| **at + REVOKED_SESSION_KEEP_SECS <= now)
-            .map(|(s, _)| s.clone())
-            .collect();
-        for s in old {
-            let _gone = self.revoked_at.remove(&s);
-            let _gone = self.revoked_sessions.remove(&s);
+        // By the revocations' time index: only the old ones are read.
+        let old = self
+            .revoked_by_time
+            .up_to(&now.saturating_sub(REVOKED_SESSION_KEEP_SECS));
+        for (at, sessions) in old {
+            let _gone = self.revoked_by_time.remove(&at);
+            for s in sessions {
+                let _gone = self.revoked_at.remove(&s);
+                let _gone = self.revoked_sessions.remove(&s);
+            }
         }
         if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
             self.index_rotated();
@@ -6508,21 +6727,32 @@ impl SystemState {
         }
     }
 
-    /// Put live refresh token `hash`, indexed by its session from `IndexedSessions` on.
+    /// Put live refresh token `hash`, indexed by its session (and the session by its account)
+    /// from `IndexedSessions` on.
     pub(crate) fn insert_refresh(&mut self, hash: String, record: RefreshRecord) {
         if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
             self.index_refresh();
-            let _new = self
-                .refresh_by_session
-                .entry(record.session.clone())
-                .or_default()
-                .insert(hash.clone());
+            self.index_token(&hash, &record);
         }
         let prev = self.refresh.get(&hash);
         let _new = self.refresh.insert(hash.clone(), record);
         if let Some(prev) = prev {
-            self.unindex_refresh(&hash, &prev.session);
+            self.unindex_refresh(&hash, &prev);
         }
+    }
+
+    /// Note live token `hash` (of `record`) in its session's and its account's index.
+    fn index_token(&mut self, hash: &str, record: &RefreshRecord) {
+        let _new = self
+            .refresh_by_session
+            .entry(record.session.clone())
+            .or_default()
+            .insert(hash.to_owned());
+        let _new = self
+            .sessions_by_account
+            .entry(record.account.clone())
+            .or_default()
+            .insert(record.session.clone());
     }
 
     /// Take live refresh token `hash` out, and out of its session's index.
@@ -6531,25 +6761,48 @@ impl SystemState {
             self.index_refresh();
         }
         let gone = self.refresh.remove(hash)?;
-        self.unindex_refresh(hash, &gone.session);
+        self.unindex_refresh(hash, &gone);
         Some(gone)
     }
 
-    /// Drop `hash` from `session`'s index, if it is indexed.
-    fn unindex_refresh(&mut self, hash: &str, session: &str) {
+    /// Drop `hash` (whose record was `record`) from its session's index, and the session from
+    /// its account's once it holds no live token, if they are indexed.
+    fn unindex_refresh(&mut self, hash: &str, record: &RefreshRecord) {
         if !*self.refresh_indexed {
             return;
         }
         // A token re-put under another session (never, in practice) keeps the new one indexed.
-        let still = self.refresh.get(hash).is_some_and(|r| r.session == session);
+        let still = self
+            .refresh
+            .get(hash)
+            .is_some_and(|r| r.session == record.session);
         if still {
             return;
         }
-        if let Some(hashes) = self.refresh_by_session.get_mut(session) {
-            let _gone = hashes.remove(hash);
-            if hashes.is_empty() {
-                let _gone = self.refresh_by_session.remove(session);
+        let empty = match self.refresh_by_session.get_mut(&record.session) {
+            Some(mut hashes) => {
+                let _gone = hashes.remove(hash);
+                hashes.is_empty()
             }
+            None => false,
+        };
+        if empty {
+            let _gone = self.refresh_by_session.remove(&record.session);
+            self.unindex_account_session(&record.account, &record.session);
+        }
+    }
+
+    /// Drop `session` from `account`'s sessions.
+    fn unindex_account_session(&mut self, account: &str, session: &str) {
+        let empty = match self.sessions_by_account.get_mut(account) {
+            Some(mut sessions) => {
+                let _gone = sessions.remove(session);
+                sessions.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            let _gone = self.sessions_by_account.remove(account);
         }
     }
 
@@ -6562,7 +6815,7 @@ impl SystemState {
                 .get(session)
                 .into_iter()
                 .flatten()
-                .filter_map(|h| self.refresh.get(h))
+                .filter_map(|h| self.refresh.get(&h))
                 .collect();
         }
         self.refresh
@@ -6578,13 +6831,11 @@ impl SystemState {
             return;
         }
         *self.refresh_indexed = true;
-        self.refresh_by_session.clear();
-        for (hash, record) in &self.refresh {
-            let _new = self
-                .refresh_by_session
-                .entry(record.session.clone())
-                .or_default()
-                .insert(hash.clone());
+        self.refresh_by_session.retain(|_, _| false);
+        self.sessions_by_account.retain(|_, _| false);
+        let all: Vec<(String, RefreshRecord)> = self.refresh.iter().collect();
+        for (hash, record) in all {
+            self.index_token(&hash, &record);
         }
     }
 
@@ -6604,46 +6855,62 @@ impl SystemState {
     /// [`Self::note_rotated`] from `IndexedSessions` on, the index complete.
     fn insert_rotated(&mut self, hash: String, record: RefreshRecord) {
         let record = rotated_only(record);
-        if let Some(prev) = self.rotated_refresh.insert(hash.clone(), record.clone()) {
+        if let Some(prev) = self.rotated_refresh.get(&hash) {
             self.unindex_rotated(&hash, &prev);
         }
+        let _new = self.rotated_refresh.insert(hash.clone(), record.clone());
         self.rotated_expiry
             .entry(record.expires_at)
             .or_default()
             .push(hash.clone());
-        let order = self
-            .rotated_by_session
-            .entry(record.session.clone())
-            .or_default();
-        order.push(hash);
-        let over = order.len().saturating_sub(MAX_ROTATED_PER_SESSION);
-        let dropped: Vec<String> = order.drain(..over).collect();
+        let dropped: Vec<String> = {
+            let mut order = self
+                .rotated_by_session
+                .entry(record.session.clone())
+                .or_default();
+            order.push(hash);
+            let over = order.len().saturating_sub(MAX_ROTATED_PER_SESSION);
+            order.drain(..over).collect()
+        };
         for old in dropped {
             if let Some(gone) = self.rotated_refresh.remove(&old) {
-                if let Some(at) = self.rotated_expiry.get_mut(&gone.expires_at) {
-                    at.retain(|h| h != &old);
-                    if at.is_empty() {
-                        let _gone = self.rotated_expiry.remove(&gone.expires_at);
-                    }
-                }
+                self.unindex_expiry(&old, gone.expires_at);
             }
+        }
+    }
+
+    /// Drop `hash` from the exchanged tokens expiring at `at`.
+    fn unindex_expiry(&mut self, hash: &str, at: u64) {
+        let empty = match self.rotated_expiry.get_mut(&at) {
+            Some(mut hashes) => {
+                hashes.retain(|h| h != hash);
+                hashes.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            let _gone = self.rotated_expiry.remove(&at);
+        }
+    }
+
+    /// Drop `hash` from `session`'s exchanged tokens.
+    fn unindex_rotated_session(&mut self, hash: &str, session: &str) {
+        let empty = match self.rotated_by_session.get_mut(session) {
+            Some(mut order) => {
+                order.retain(|h| h != hash);
+                order.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            let _gone = self.rotated_by_session.remove(session);
         }
     }
 
     /// Drop `hash` (whose record was `record`) from both indexes.
     fn unindex_rotated(&mut self, hash: &str, record: &RefreshRecord) {
-        if let Some(at) = self.rotated_expiry.get_mut(&record.expires_at) {
-            at.retain(|h| h != hash);
-            if at.is_empty() {
-                let _gone = self.rotated_expiry.remove(&record.expires_at);
-            }
-        }
-        if let Some(order) = self.rotated_by_session.get_mut(&record.session) {
-            order.retain(|h| h != hash);
-            if order.is_empty() {
-                let _gone = self.rotated_by_session.remove(&record.session);
-            }
-        }
+        self.unindex_expiry(hash, record.expires_at);
+        self.unindex_rotated_session(hash, &record.session);
     }
 
     /// Index (and trim) the tokens exchanged before `IndexedSessions`, once: every replica
@@ -6654,11 +6921,10 @@ impl SystemState {
             return;
         }
         *self.rotated_indexed = true;
-        self.rotated_by_session.clear();
-        self.rotated_expiry.clear();
-        let mut held: Vec<(String, RefreshRecord)> = std::mem::take(&mut *self.rotated_refresh)
-            .into_iter()
-            .collect();
+        self.rotated_by_session.retain(|_, _| false);
+        self.rotated_expiry.retain(|_, _| false);
+        let mut held: Vec<(String, RefreshRecord)> = self.rotated_refresh.iter().collect();
+        self.rotated_refresh.retain(|_, _| false);
         // Oldest first within a session: the ones that expire first were issued first.
         held.sort_by(|(ha, a), (hb, b)| (a.expires_at, ha).cmp(&(b.expires_at, hb)));
         for (hash, record) in held {
@@ -6668,15 +6934,11 @@ impl SystemState {
 
     /// Forget the exchanged tokens that expired by `now`, by the expiry index: only those.
     fn forget_expired_rotated(&mut self, now: u64) {
-        let live = self.rotated_expiry.split_off(&now.saturating_add(1));
-        let expired = std::mem::replace(&mut *self.rotated_expiry, live);
-        for hash in expired.into_values().flatten() {
-            if let Some(gone) = self.rotated_refresh.remove(&hash) {
-                if let Some(order) = self.rotated_by_session.get_mut(&gone.session) {
-                    order.retain(|h| h != &hash);
-                    if order.is_empty() {
-                        let _gone = self.rotated_by_session.remove(&gone.session);
-                    }
+        for (at, hashes) in self.rotated_expiry.up_to(&now) {
+            let _gone = self.rotated_expiry.remove(&at);
+            for hash in hashes {
+                if let Some(gone) = self.rotated_refresh.remove(&hash) {
+                    self.unindex_rotated_session(&hash, &gone.session);
                 }
             }
         }

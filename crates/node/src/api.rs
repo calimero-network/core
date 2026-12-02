@@ -1863,7 +1863,7 @@ fn session_use(node: &Node, now: u64) -> BTreeMap<String, (usize, u64)> {
     let mut seen: BTreeMap<String, (String, u64)> = BTreeMap::new();
     let mut revoked: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut take = |s: &SystemState| {
-        revoked.extend(s.revoked_sessions.iter().cloned());
+        revoked.extend(s.revoked_sessions.iter());
         for r in s.refresh.values().filter(|r| r.expires_at > now) {
             let at = r.issued_at();
             let _prev = seen

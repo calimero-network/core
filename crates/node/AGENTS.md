@@ -31,7 +31,9 @@ that implements it. A module's own detail is in its `//!` doc. Read
 - **The system state is rows** (`system/rows.rs`; [storage](../../docs/src/content/docs/protocol/storage.mdx),
   "The system group's rows"). `SystemMachine` is a disk machine like `AppMachine`: the
   collections that grow with people (`accounts`, `activity`, `credentials`, `refresh`,
-  `used_proofs`, `proof_expiry`) are `Rows`/`RowSet`, one row per entry (`r/<collection>/<key>`,
+  `used_proofs`, `proof_expiry`, and the session indexes and revocations: `refresh_by_session`,
+  `sessions_by_account`, `rotated_refresh`, `rotated_by_session`, `rotated_expiry`,
+  `revoked_sessions`, `revoked_at`, `revoked_by_time`) are `Rows`/`RowSet`, one row per entry (`r/<collection>/<key>`,
   count `n/<collection>`), read from the store (`get` answers an owned value; `get_mut` and
   `entry` answer a guard that writes back as it drops; `iter`/`keys`/`values` scan); `orgs`
   is a `TrackedMap`: held decoded (read as a `BTreeMap`), one row per organization

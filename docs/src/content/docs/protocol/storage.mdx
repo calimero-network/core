@@ -112,6 +112,13 @@ the same write as the applied index, as an app group's are
 | `r/activity/<account id>` | An account's activity, its last entries |
 | `r/credentials/<credential id>` | The account a passkey belongs to |
 | `r/refresh/<token hash>` | A live session's refresh token (a session group's) |
+| `r/refreshBySession/<session>` | The hashes of a session's live tokens |
+| `r/sessionsByAccount/<account id>` | An account's sessions that hold live tokens |
+| `r/rotated/<token hash>` | An exchanged token: what a second use of it is judged by |
+| `r/rotatedBySession/<session>` | A session's exchanged tokens, oldest first |
+| `r/rotatedExpiry/<at (u64 BE)>` | The exchanged tokens that expire at `at` |
+| `r/revokedSessions/<session>` | A revoked session (`null`) |
+| `r/revokedAt/<session>`, `r/revokedByTime/<at (u64 BE)>` | When a session was revoked, and the sessions revoked at `at` |
 | `r/usedProofs/<proof>` | A proof spent (`null`): a sign-in, an invite redemption, a consent |
 | `r/proofExpiry/<at (u64 BE)>` | The proofs forgotten once their sessions expire at `at` |
 | `n/<collection>` | How many rows `r/<collection>/` holds |

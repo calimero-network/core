@@ -359,6 +359,108 @@ fn organizations_kept_as_one_small_field_are_read_and_moved_to_their_rows() {
     assert_eq!(reopened(&group).orgs["acme"].name, "Acme");
 }
 
+fn session_token(account: &str, session: &str) -> RefreshRecord {
+    serde_json::from_value(serde_json::json!({
+        "account": account, "session": session, "expiresAt": 9_999, "openedAt": 1,
+    }))
+    .unwrap()
+}
+
+/// The session indexes and the revocations are rows, one per entry, never a whole map
+/// rewritten (as small fields, a refresh rewrote every session's index of its shard): a
+/// session's tokens, its account's sessions, its exchanged tokens and a revocation each
+/// write their own rows.
+#[test]
+fn the_session_indexes_and_revocations_are_rows_one_per_entry() {
+    let (_dir, _engine, group, mut state) = attached();
+    *state.cluster_version = Some(
+        super::cluster_version::Feature::IndexedSessions
+            .since()
+            .to_owned(),
+    );
+    let mut tx = StateTx::new(&group);
+    state.insert_refresh("h1".into(), session_token("alice", "s1"));
+    state.insert_refresh("h2".into(), session_token("bob", "s2"));
+    state.note_rotated("h0".into(), session_token("alice", "s1"));
+    state.revoke_session("s2", 10);
+    state.flush(&mut tx);
+    tx.commit().unwrap();
+    state.committed();
+    for key in [
+        "r/refreshBySession/s1",
+        "r/sessionsByAccount/alice",
+        "r/rotated/h0",
+        "r/rotatedBySession/s1",
+        "r/revokedSessions/s2",
+        "r/revokedAt/s2",
+    ] {
+        assert!(group.get(key.as_bytes()).is_some(), "{key}");
+    }
+    for field in [
+        "refresh_by_session",
+        "rotated_refresh",
+        "rotated_by_session",
+        "rotated_expiry",
+        "revoked_sessions",
+        "revoked_at",
+    ] {
+        assert!(
+            group.get(&super::rows::field_key(field)).is_none(),
+            "no whole-map row for {field}"
+        );
+    }
+    let back = reopened(&group);
+    assert_eq!(back.session_tokens("s1").len(), 1);
+    assert!(back.revoked_sessions.contains("s2"));
+}
+
+/// A store written by a build between the system rows and these collections' rows holds them
+/// as small fields (`f/<field>`): they are read, not lost, and the next entry writes their rows
+/// and deletes the old ones.
+#[test]
+fn session_collections_kept_as_small_fields_are_read_and_moved_to_their_rows() {
+    let (_dir, _engine, group, _state) = attached();
+    let mut tx = StateTx::new(&group);
+    let put = |tx: &mut StateTx<'_>, field: &str, value: serde_json::Value| {
+        tx.put(
+            super::rows::field_key(field),
+            crate::stored::row(&value).unwrap(),
+        );
+    };
+    put(&mut tx, "revoked_sessions", serde_json::json!(["s9"]));
+    put(&mut tx, "revoked_at", serde_json::json!({ "s9": 7 }));
+    put(
+        &mut tx,
+        "refresh_by_session",
+        serde_json::json!({ "s1": ["h1"] }),
+    );
+    tx.commit().unwrap();
+
+    let mut state = reopened(&group);
+    assert!(
+        state.revoked_sessions.contains("s9"),
+        "read from the old row"
+    );
+    assert_eq!(state.revoked_at.get("s9"), Some(7));
+    assert_eq!(
+        state.refresh_by_session.get("s1"),
+        Some(["h1".to_owned()].into())
+    );
+    let mut tx = StateTx::new(&group);
+    state.flush(&mut tx);
+    tx.commit().unwrap();
+    state.committed();
+    for field in ["revoked_sessions", "revoked_at", "refresh_by_session"] {
+        assert!(
+            group.get(&super::rows::field_key(field)).is_none(),
+            "{field} went"
+        );
+    }
+    let back = reopened(&group);
+    assert!(back.revoked_sessions.contains("s9"));
+    assert_eq!(back.revoked_by_time.get(&7), Some(["s9".to_owned()].into()));
+}
+
 /// A row the machine cannot decode reads as absent and is kept as a fault, which fails the
 /// entry applying ([`calimero_log::StateTx::fail`]) rather than letting it apply
 /// differently from the other replicas.

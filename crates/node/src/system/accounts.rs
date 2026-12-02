@@ -323,16 +323,11 @@ fn authorize_reuse(
     now: u64,
     holder_proof: Option<&crate::types::HolderProof>,
 ) -> Result<Option<String>, Rejection> {
-    let Some(holder) = proofs
-        .s
-        .rotated_refresh
-        .get(hash)
-        .and_then(|r| r.holder.as_deref())
-    else {
+    let Some(holder) = proofs.s.rotated_refresh.get(hash).and_then(|r| r.holder) else {
         return Ok(None);
     };
     let proof = holder_proof.ok_or(NO_HOLDER_PROOF)?;
-    crate::proof::verify_refresh_holder(holder, hash, proof.at, &proof.signature, now)
+    crate::proof::verify_refresh_holder(&holder, hash, proof.at, &proof.signature, now)
         .map_err(|_| NO_HOLDER_PROOF)?;
     Ok(None)
 }
@@ -435,7 +430,6 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             let reused = state
                 .rotated_refresh
                 .get(&hash)
-                .cloned()
                 .ok_or(UNKNOWN_REFRESH_TOKEN)?;
             state.revoke_session(&reused.session, now);
             Ok(json!({ "revoked": reused.session }))
