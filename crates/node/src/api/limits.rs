@@ -1,0 +1,59 @@
+//! The API layer's node-local limiters, under one owner.
+//!
+//! Spec: [Node limits](https://calimero-network.github.io/core/protocol/limits/#node-limits)
+//!
+//! [`ApiLimits`] holds the four in-memory limiters requests meet before they
+//! cost the node work: sealed-file exports and public file reads
+//! ([`ExportLimits`]), sign-ups ([`SignUpLimit`]), visitors' calls through
+//! public links ([`VisitorLimits`]) and API keys a fresh read found missing
+//! ([`UnknownApiKeys`]). Each keeps its own private state and lock; nothing is
+//! logged or replicated, so a restart starts every one of them empty.
+
+use super::{ExportLimits, SignUpLimit, UnknownApiKeys, VisitorLimits};
+
+/// The API layer's limiters, one per kind of request they bound.
+pub(crate) struct ApiLimits {
+    /// How many exports each account (and each app with a grant, and public
+    /// file reads) has asked of this node lately.
+    exports: ExportLimits,
+    /// The accounts this node created lately.
+    sign_ups: SignUpLimit,
+    /// Visitors' calls through each public link, per visitor key.
+    visitors: VisitorLimits,
+    /// API keys a fresh read found missing lately, refused with no read
+    /// (`api::credential`).
+    unknown_api_keys: UnknownApiKeys,
+}
+
+impl ApiLimits {
+    /// Empty limiters around `sign_ups`, the node's sign-up limit
+    /// (merod's `--sign-ups-per-minute`).
+    pub(crate) fn new(sign_ups: SignUpLimit) -> Self {
+        Self {
+            exports: ExportLimits::default(),
+            sign_ups,
+            visitors: VisitorLimits::default(),
+            unknown_api_keys: UnknownApiKeys::default(),
+        }
+    }
+
+    /// Exports and public file reads, per bucket key.
+    pub(crate) fn exports(&self) -> &ExportLimits {
+        &self.exports
+    }
+
+    /// Accounts created on this node.
+    pub(crate) fn sign_ups(&self) -> &SignUpLimit {
+        &self.sign_ups
+    }
+
+    /// Visitors' calls through public links.
+    pub(crate) fn visitors(&self) -> &VisitorLimits {
+        &self.visitors
+    }
+
+    /// API keys a fresh read found missing.
+    pub(crate) fn unknown_api_keys(&self) -> &UnknownApiKeys {
+        &self.unknown_api_keys
+    }
+}

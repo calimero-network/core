@@ -194,7 +194,7 @@ pub(super) async fn read(
 async fn serve(node: &Arc<Node>, app_id: &str, id: &str) -> Result<Response, ApiError> {
     let raw = parse_blob_id(id).map_err(|_| not_found())?;
     let app = component_app(node, app_id).await?;
-    let limits = &node.export_limits;
+    let limits = &node.api_limits.exports();
     if !limits.take("public:*", MAX_NODE_PUBLIC_READS_PER_MINUTE)
         || !limits.take(
             &format!("public:{}", app.app_id),

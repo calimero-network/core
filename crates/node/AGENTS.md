@@ -155,6 +155,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   and pipeline runs), `compile.rs`.
 - **HTTP API**: `api.rs` (router, `principal`, `gate`, shared helpers), `api/<area>.rs` (one per
   area, each with its `routes()`), `api/openapi.rs` (`docs/public/openapi.json`),
+  `api/limits.rs` (`ApiLimits`: the node-local export, sign-up, visitor and unknown-API-key
+  limiters),
   `error.rs`, `metrics.rs`, `consent_page.rs` and `consent_page/`, `app_host.rs` (frontends),
   `origins.rs`, `presence.rs`, `watch.rs` with `api/watches.rs` (live views: watch streams
   on `/apps/{app}/events?watch=true`, each watch's read set checked against every applied

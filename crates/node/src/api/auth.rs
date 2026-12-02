@@ -161,7 +161,7 @@ async fn begin_rp_id(node: &Node, origin: Option<&str>) -> Result<String, ApiErr
 /// judged again on fresh state, so a replica behind a policy change or a new
 /// invite does not refuse what the log would take; `apply` decides in the end.
 async fn refuse_sign_up(node: &Node, invite: Option<&str>) -> Result<(), ApiError> {
-    node.sign_up_limit.check(Instant::now())?;
+    node.api_limits.sign_ups().check(Instant::now())?;
     let key = invite.map(crate::proof::invite_key);
     let now = now_secs();
     let judge = |s: &SystemState| s.admits_key(key.as_deref().map(|k| (k, now))).map(|_| ());
@@ -185,6 +185,16 @@ async fn refuse_sign_up(node: &Node, invite: Option<&str>) -> Result<(), ApiErro
         return Ok(());
     }
     let _caught_up = node.sys_fresh().await;
+    // Root's round does not cover the organization's tenant group, where the invite lives
+    // ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)):
+    // an invite made through another node a moment ago must not read as gone on a replica
+    // that has not applied it yet.
+    if let Some(org) = key
+        .as_deref()
+        .and_then(|k| node.sys(|s| s.invite_org.get(k).cloned()))
+    {
+        let _tenant_caught_up = node.org_fresh(&org).await;
+    }
     judged(node).map_err(crate::node::rejected)
 }
 
@@ -480,7 +490,7 @@ async fn sign_up_confirmed(
             release: Some(node.own_release()),
         });
     // Spent once the new passkey has signed the account, whatever the log then answers.
-    node.sign_up_limit.take(Instant::now())?;
+    node.api_limits.sign_ups().take(Instant::now())?;
     let invite = invite.map(|token| crate::system::SignUpRedemption {
         invite_key: crate::proof::invite_key(token),
         now,
