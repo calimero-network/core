@@ -1020,7 +1020,9 @@ pub struct SystemState {
     /// refresh token hash -> record
     pub refresh: Rows<RefreshRows>,
     pub revoked_sessions: Tracked<BTreeSet<String>>,
-    pub orgs: Tracked<BTreeMap<OrgId, Org>>,
+    /// Every organization, held decoded and stored one row each ([`OrgRows`]): an entry that
+    /// changes one organization rewrites its row alone, not every organization's.
+    pub orgs: TrackedMap<OrgRows>,
     /// The organization whose tenant group holds this state; `None` on root and on a
     /// session group. Not replicated: each machine knows its own shard
     /// (`SystemMachine::role`), and sets it at start and on every restore. On its own
@@ -1304,7 +1306,7 @@ pub struct SystemState {
 /// Who holds the key that opens an app's recovery-disk backups: the party
 /// that upgrades it ([`SystemState::backup_holder`]); shared with clients,
 /// which read the files.
-pub use rows::{RowSet, Rows, Tracked};
+pub use rows::{RowSet, Rows, Tracked, TrackedMap};
 
 /// [`SystemState::delegations`]: per account, per source app, the target apps and the methods
 /// granted on each.
@@ -1316,6 +1318,14 @@ impl rows::Collection for AccountRows {
     const NAME: &'static str = "accounts";
     type Key = AccountId;
     type Value = Account;
+}
+
+/// [`SystemState::orgs`]'s rows.
+pub struct OrgRows;
+impl rows::Collection for OrgRows {
+    const NAME: &'static str = "orgs";
+    type Key = OrgId;
+    type Value = Org;
 }
 
 /// [`SystemState::activity`]'s rows.
@@ -1378,7 +1388,6 @@ macro_rules! small_fields {
             delegations,
             account_recoveries,
             revoked_sessions,
-            orgs,
             tenant_groups,
             next_tenant_group,
             root_through,
@@ -1439,6 +1448,7 @@ impl Clone for SystemState {
                 Self {
                     $( $f: Tracked::new((*self.$f).clone()), )*
                     accounts: self.accounts.clone(),
+                    orgs: TrackedMap::new((*self.orgs).clone()),
                     activity: self.activity.clone(),
                     credentials: self.credentials.clone(),
                     refresh: self.refresh.clone(),
@@ -1465,6 +1475,7 @@ impl SystemState {
             ($($f:ident),*) => { $( self.$f = Tracked::load(&store, stringify!($f)); )* };
         }
         small_fields!(load);
+        self.orgs = TrackedMap::load(&store);
         self.accounts.attach(store.clone());
         self.activity.attach(store.clone());
         self.credentials.attach(store.clone());
@@ -1486,6 +1497,7 @@ impl SystemState {
             ($($f:ident),*) => { $( self.$f.flush(stringify!($f), tx); )* };
         }
         small_fields!(flush);
+        self.orgs.flush(tx);
         self.accounts.flush(tx);
         self.activity.flush(tx);
         self.credentials.flush(tx);
@@ -1517,6 +1529,7 @@ impl SystemState {
             };
         }
         small_fields!(put);
+        self.orgs.rows_of(&mut out)?;
         rows::rows_of(&self.accounts, &mut out)?;
         rows::rows_of(&self.activity, &mut out)?;
         rows::rows_of(&self.credentials, &mut out)?;
@@ -1554,7 +1567,8 @@ impl SystemState {
             };
         }
         small_fields!(take);
-        if self.accounts.take_row(key, value)?
+        if self.orgs.take_row(key, value)?
+            || self.accounts.take_row(key, value)?
             || self.activity.take_row(key, value)?
             || self.credentials.take_row(key, value)?
             || self.refresh.take_row(key, value)?
