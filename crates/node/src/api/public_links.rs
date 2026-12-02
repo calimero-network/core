@@ -138,7 +138,11 @@ pub(super) async fn visitor_gate(
     if of != app.app_id {
         return Err(ApiError::not_found("no such app"));
     }
-    if !node.visitor_limits.take(link, key, l.rate_per_minute) {
+    if !node
+        .api_limits
+        .visitors()
+        .take(link, key, l.rate_per_minute)
+    {
         return Err(ApiError::new(
             429,
             TOO_MANY_VISITS,
