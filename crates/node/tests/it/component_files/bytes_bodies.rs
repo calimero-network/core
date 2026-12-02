@@ -4,6 +4,8 @@
 
 use super::*;
 
+use calimero_node::component::{CallBody, FileMark};
+
 /// The bytes the call route takes in one request.
 const BODY_MAX: usize = 16 * MIB;
 
@@ -235,6 +237,23 @@ async fn a_caller_the_call_gate_refuses_stores_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_oversize_body_is_refused_before_the_caller_is_judged() {
+    let f = start().await;
+    let stranger = f.c.client(1);
+    let e = stranger
+        .call_with_body(
+            &f.app,
+            "putBody",
+            &json!({}),
+            None,
+            stream(BODY_MAX + 1, 15),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), (413, "TOO_LARGE".to_owned()), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_method_that_fails_leaves_no_charge_and_no_record() {
     let f = start().await;
     let before = f.blob_counts();
@@ -396,4 +415,123 @@ async fn a_body_is_attributed_to_its_caller_and_a_removed_member_cannot_send_one
         .unwrap_err();
     assert!(matches!(code(&e).0, 401 | 403 | 404), "{e}");
     assert_eq!((f.blob_counts(), f.marks()), before);
+}
+
+/// A body that reached a node as a forwarded call, with a mark of `n`'s one segment.
+fn forwarded(f: &Fixture, method: &str, account: String, mark: FileMark) -> CallRequest {
+    CallRequest {
+        body: Some(CallBody {
+            mark,
+            uploader: account.clone(),
+        }),
+        ..CallRequest::new(
+            f.app.clone(),
+            method.to_owned(),
+            json!({ "len": "10", "seed": "1" }),
+            Caller::Account { account },
+        )
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_leader_judges_a_forwarded_body_itself() {
+    let f = start().await;
+    let follower = (f.leader() + 1) % 3;
+    let account = f.account().await;
+    let (applied, before) = (f.applied(), f.blob_counts());
+    let segment = [7u8; 32];
+    let sound = FileMark {
+        id: hex::encode(calimero_node::files::file_id(&[segment])),
+        size: 10,
+        sha256: calimero_log::Bytes(vec![1; 32]),
+        segments: vec![hex::encode(segment)],
+        scope: None,
+        content_type: None,
+    };
+    // A method without the flag: the leader refuses a body the receiving node let through.
+    let e = f
+        .node(follower)
+        .call_component(&forwarded(&f, "putFile", account.clone(), sound.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "NO_BODY_EXPECTED", "{e}");
+    // A method with it, but a mark that is not a file's.
+    let broken = FileMark {
+        id: "00".repeat(32),
+        ..sound
+    };
+    let e = f
+        .node(follower)
+        .call_component(&forwarded(&f, "putBody", account, broken))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "BAD_BODY", "{e}");
+    assert_eq!(
+        (f.applied(), f.blob_counts(), f.charged().await),
+        (applied, before, 0)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_visitor_without_an_account_cannot_send_a_body() {
+    let f = start().await;
+    let made = f.clients[0]
+        .apps()
+        .public_link_create(
+            &f.app,
+            Some("Body"),
+            None,
+            Some(5),
+            Some(&mut *f.passkey.lock().await),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    let token = made["token"].as_str().unwrap().to_owned();
+    let visitor = f.c.client(1);
+    visitor
+        .use_visitor(calimero_client::visitor::Visitor::new(&token, [1; 32]))
+        .await;
+    let before = (f.blob_counts(), f.applied(), f.marks());
+    let e = visitor
+        .call_with_body(&f.app, "publicBody", &json!({}), None, stream(5_000, 50))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e).0, 403, "{e}");
+    assert_eq!((f.blob_counts(), f.applied(), f.marks()), before);
+    assert_eq!(f.charged().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_change_between_storing_the_body_and_the_call_still_records_it_once() {
+    let mut f = start().await;
+    let (old, account) = (f.leader(), f.account().await);
+    let app = f.node(old).sys(|s| s.apps[&f.app].clone());
+    let bytes = stream(30_000, 60);
+    let mark = f
+        .node(old)
+        .store_body(&app, axum::body::Bytes::from(bytes), &account)
+        .await
+        .unwrap();
+    assert_eq!(f.charged().await, 0, "stored bodies are not charged");
+
+    f.c.stop(old).await;
+    let new = f.until_leader_is_not(old).await;
+    let req = CallRequest {
+        body: Some(CallBody {
+            mark: mark.clone(),
+            uploader: account.clone(),
+        }),
+        ..CallRequest::new(
+            f.app.clone(),
+            "putBody".to_owned(),
+            json!({}),
+            Caller::Account { account },
+        )
+    };
+    let done = f.node(new).call_component(&req).await.unwrap();
+    assert_eq!(done.result, json!(mark.id));
+    assert!(f.holders(&mark.id).len() >= 2, "{:?}", f.holders(&mark.id));
+    let usage = f.clients[new].auth().usage().await.map(wire).unwrap();
+    assert_eq!(used(&usage, &f.payer().await), 30_000);
 }

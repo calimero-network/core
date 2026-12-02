@@ -445,7 +445,7 @@ impl Node {
     /// The byte body of a call, its segments on a majority of the app's voters: its mark. Nothing
     /// is logged or charged until the call's entry carries it; a body no majority took is
     /// `503 BYTES_UNAVAILABLE`.
-    pub(crate) async fn store_body(
+    pub async fn store_body(
         &self,
         app: &AppRecord,
         bytes: Bytes,

@@ -98,9 +98,8 @@ pub fn info(id: &BlobRef) -> Option<FileInfo> {
     backend::info(&id.id())
 }
 
-/// The byte body of the call being run, as the ref of a file the app holds; none when the call
-/// carried none and in every run but a client's call. Only a method marked `#[app::accepts_body]`
-/// receives one. Store the ref to keep the bytes: a file no state refers to is collected.
+/// The byte body of the call being run as a file ref, in a `#[app::accepts_body]` method; none otherwise.
+/// It is attributed to the call's caller, not to `uploader(&body)`; store the ref to keep the bytes.
 pub fn body() -> Option<BlobRef> {
     backend::body().and_then(|id| BlobRef::parse(&id))
 }

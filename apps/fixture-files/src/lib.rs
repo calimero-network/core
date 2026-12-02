@@ -148,6 +148,14 @@ impl Files {
         Ok(calimero_sdk::files::body().map(|id| id.to_string()))
     }
 
+    /// A body a public link's visitor may send: the node refuses it, as a visitor has no account.
+    #[app::public]
+    #[app::accepts_body]
+    pub fn public_body(&mut self) -> app::Result<Option<String>> {
+        self.puts.add(1)?;
+        Ok(calimero_sdk::files::body().map(|id| id.to_string()))
+    }
+
     /// Reads the byte body, then fails: the body must not outlive the call.
     #[app::accepts_body]
     pub fn fail_body(&mut self) -> app::Result<()> {
