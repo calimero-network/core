@@ -284,6 +284,13 @@ impl Quiet {
         let enabled = self.enabled();
         let (notices, peers, silent) = {
             let mut s = self.state();
+            // A group no longer hosted here (removed, or the engine shut down) is quiet here no
+            // longer: an `Alive` speaks only for groups this node still runs, so a stopped
+            // engine's followers stop hearing it and elect.
+            s.led.retain(|g, _| targets.contains_key(g));
+            s.pending.retain(|g, _| targets.contains_key(g));
+            s.idle.retain(|g, _| targets.contains_key(g));
+            s.by.retain(|g, _| targets.contains_key(g));
             let mut notices: HashMap<NodeId, (String, Vec<(GroupId, QuietNotice)>)> =
                 HashMap::new();
             for (group, p) in &mut s.pending {

@@ -2201,6 +2201,8 @@ impl Engine {
 
     /// Stop every group (for shutdown or tests).
     pub async fn shutdown(&self) {
+        // No quiet notice or `Alive` for groups this engine no longer runs.
+        self.quiet.set_enabled(false);
         let targets: Vec<_> = self
             .groups
             .write()

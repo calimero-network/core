@@ -384,3 +384,27 @@ async fn a_restarted_follower_does_not_start_elections_in_quiet_groups() {
         .await;
     c.shutdown().await;
 }
+
+/// The engine leading quiet groups shuts down while its process lives on (its ticker task
+/// outlives it): it must stop speaking for groups it no longer runs, so their followers stop
+/// hearing its alive notices and elect new leaders among themselves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shut_down_leaders_quiet_groups_elect_new_leaders() {
+    let c = cluster().await;
+    let before = c.leaders(&[1, 2, 3]);
+    c.until("every group goes quiet", Cluster::all_quiet).await;
+    let led_by_1: Vec<GroupId> = before
+        .iter()
+        .filter(|(_, (l, _))| *l == 1)
+        .map(|(g, _)| *g)
+        .collect();
+    c.engines[&1].shutdown().await;
+    c.until("the groups node 1 led elect leaders among nodes 2 and 3", |c| {
+        let now = c.leaders(&[2, 3]);
+        led_by_1
+            .iter()
+            .all(|g| now.get(g).is_some_and(|(l, t)| *l != 1 && *t > before[g].1))
+    })
+    .await;
+    c.shutdown().await;
+}
