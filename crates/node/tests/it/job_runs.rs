@@ -791,8 +791,10 @@ async fn a_run_that_breaks_its_limits_fails_with_the_reason_and_a_signed_report(
     }
 }
 
+/// A run that outlasts its wall clock is reported failed with `timeout`, signed, with what it
+/// used up to the kill (its leader charges that and ends the run `timeout`), and keeps no output.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_run_that_outlasts_its_wall_clock_is_a_lost_attempt_and_no_failure() {
+async fn a_run_that_outlasts_its_wall_clock_signs_what_it_used() {
     let rig = Rig::start().await;
     let (_a, job) = rig.job(JOB_A).await;
     let budget = RunBudget {
@@ -802,7 +804,11 @@ async fn a_run_that_outlasts_its_wall_clock_is_a_lost_attempt_and_no_failure() {
     };
     let a = rig.assignment(&job, "slow", 1, "spin", budget, &[]);
     let answer = rig.run(&job, &a, &[]).await;
-    assert_eq!(answer, json!({ "state": "lost" }));
+    failed(&answer, &job, &a, FailReason::Timeout);
+    let usage = report(&answer, &job, &a).usage;
+    assert!(usage.fuel > 0, "{answer}");
+    assert!(usage.cpu_micros > 0, "{answer}");
+    assert!(usage.gib_micros > 0, "{answer}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
