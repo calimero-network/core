@@ -12,11 +12,15 @@
 //! - CPU is the run's thread CPU time (`CLOCK_THREAD_CPUTIME_ID` around it, on
 //!   the one thread it runs on; [`THREAD_CPU`]), elsewhere its wall time. An
 //!   outbound request waits on a thread of its own, so its wait is not CPU.
-//! - Memory is byte-seconds: the run's linear memory times its wall time (memory
-//!   is held while a run waits). The node cannot read how far an instance grew
-//!   without the runtime saying (the runtime makes the instance and drops it), so
-//!   the bytes are the linear memory the module declares at instantiation
-//!   ([`declared_memory`]): a floor of the peak.
+//! - Memory is byte-seconds: the run's peak linear memory times its wall time
+//!   (memory is held while a run waits). The peak is the most the engine granted
+//!   the instance (`Usage::peak_memory`, from its resource limiter), the module's
+//!   initial memory and every growth after it, as compute runs bill it. Peak ×
+//!   wall is an upper bound of the byte-seconds held: a run that sits near its
+//!   peak only briefly is overcharged, since integrating the curve would need the
+//!   limiter to timestamp each growth. A run the engine never ran (a fault before
+//!   it started) has no peak and is billed the linear memory its module declares
+//!   ([`declared_memory`]).
 //! - State and blob bytes are gauges, sampled every [`SAMPLE_EVERY`] from the
 //!   replica's own state ([`crate::app::AppMachine::storage_stats`]); every
 //!   replica reports the same app, so a scraper takes one, never the sum.
@@ -177,7 +181,8 @@ struct AppUsage {
 #[derive(Default)]
 pub struct Usage {
     apps: Mutex<HashMap<String, AppUsage>>,
-    /// The declared linear memory per bundle hash ([`declared_memory`]).
+    /// The declared linear memory per bundle hash ([`declared_memory`]), for a run
+    /// with no peak.
     memories: Mutex<HashMap<String, u64>>,
 }
 
@@ -213,12 +218,16 @@ impl Usage {
         let _prev = lock(&self.memories).insert(bundle.to_owned(), bytes);
     }
 
-    /// Add a run's CPU and memory.
-    pub fn ran(&self, meter: &Meter, run: Run) {
-        let memory = lock(&self.memories)
-            .get(&meter.bundle)
-            .copied()
-            .unwrap_or(0);
+    /// Add a run's CPU and memory: `peak` (the most linear memory the engine granted
+    /// it) × its wall time, or the bundle's declared memory for a run the engine
+    /// never ran (`None`).
+    pub fn ran(&self, meter: &Meter, run: Run, peak: Option<u64>) {
+        let memory = peak.unwrap_or_else(|| {
+            lock(&self.memories)
+                .get(&meter.bundle)
+                .copied()
+                .unwrap_or(0)
+        });
         let mut apps = lock(&self.apps);
         let usage = Self::entry(&mut apps, &meter.app, &meter.billed);
         usage.cpu = usage.cpu.saturating_add(run.cpu);
@@ -323,7 +332,7 @@ impl Usage {
         family(
             "calimero_app_wasm_memory_byte_seconds_total",
             "counter",
-            "Linear memory bytes times wall seconds of this node's WASM runs for an app (the memory each module declares, a floor of its peak).",
+            "Peak linear memory bytes times wall seconds of this node's WASM runs for an app (an upper bound of the byte-seconds held).",
             rows.iter()
                 .filter(|(_, u)| u.memory > 0)
                 .map(|(app, u)| (labels(app, u), (u.memory as f64 / 1e9).to_string()))
@@ -479,6 +488,7 @@ mod tests {
                 cpu: Duration::from_millis(250),
                 wall: Duration::from_secs(2),
             },
+            None,
         );
         u.called(&m, Kind::Mutation);
         u.called(&m, Kind::Mutation);
@@ -488,7 +498,7 @@ mod tests {
             "calimero_app_calls_total{app=\"app1\",org=\"org1\",developer=\"org1\",kind=\"mutation\"} 2",
             "calimero_app_calls_total{app=\"app1\",org=\"org1\",developer=\"org1\",kind=\"view\"} 1",
             "calimero_app_wasm_cpu_seconds_total{app=\"app1\",org=\"org1\",developer=\"org1\"} 0.25",
-            // 2 pages × 2 s.
+            // No peak (a run the engine never ran): the declared 2 pages × 2 s.
             "calimero_app_wasm_memory_byte_seconds_total{app=\"app1\",org=\"org1\",developer=\"org1\"} 262144",
             "# TYPE calimero_app_state_bytes gauge",
         ] {
@@ -503,6 +513,27 @@ mod tests {
             !text.contains("calimero_app_state_bytes{"),
             "not sampled yet"
         );
+    }
+
+    #[test]
+    fn a_runs_memory_is_its_peak_not_its_modules_declared_memory() {
+        let u = Usage::default();
+        u.learn("b", &module(2));
+        let (grown, flat) = (meter("grown", "o"), meter("flat", "o"));
+        let run = Run {
+            cpu: Duration::from_millis(10),
+            wall: Duration::from_secs(1),
+        };
+        // Grew from the declared 2 pages to 40; one that never grew is billed its 2.
+        u.ran(&grown, run, Some(40 * 65_536));
+        u.ran(&flat, run, Some(2 * 65_536));
+        let text = rendered(&u);
+        for line in [
+            "calimero_app_wasm_memory_byte_seconds_total{app=\"grown\",org=\"o\",developer=\"o\"} 2621440",
+            "calimero_app_wasm_memory_byte_seconds_total{app=\"flat\",org=\"o\",developer=\"o\"} 131072",
+        ] {
+            assert!(text.lines().any(|l| l == line), "no `{line}` in\n{text}");
+        }
     }
 
     #[test]
