@@ -5,6 +5,7 @@ mod admission;
 mod bundles;
 mod exec;
 mod runs;
+mod scratch;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -30,7 +31,7 @@ use tracing::{info, warn};
 
 use crate::attest::{
     job_key_binding, job_scratch_binding, AttestationDoc, KmsKeys, Mode, Quoter, Release,
-    JOB_SCRATCH_DISK, JOB_SCRATCH_MEMORY,
+    JOB_SCRATCH_DISK, JOB_SCRATCH_MEMORY, JOB_SCRATCH_SEALED,
 };
 use crate::error::ApiError;
 use crate::job_wire::LOAD_SIGNATURE_HEADER;
@@ -68,9 +69,13 @@ pub struct JobConfig {
     pub slots: usize,
     /// The record of the mero-kms key of the data disk `data_dir` is on (`--kms-disk-evidence`,
     /// `merod kms disk-key --evidence-out`): the jobs quote binds it, and a leader sends no work
-    /// to a job node that keeps its runs' files on a disk no such key encrypts
+    /// to a job node that keeps its runs' files in the clear on a disk no such key encrypts
     /// ([The job node](https://calimero-network.github.io/core/protocol/compute-actions/#the-job-node)).
     pub disk: Option<calimero_tee_attestation::KmsEvidence>,
+    /// Whether, without `disk` and outside memory, the node seals its runs' files under a key it
+    /// holds only in memory (`scratch: "sealed"`). On in every node `merod` starts; a test turns
+    /// it off to stand for a job node that keeps them in the clear, which a leader refuses.
+    pub seal_scratch: bool,
 }
 
 impl JobConfig {
@@ -96,6 +101,9 @@ struct JobNode {
     scratch: PathBuf,
     /// Whether `scratch` is on tmpfs or ramfs: the runs' files are then in the TD's memory.
     scratch_in_memory: bool,
+    /// How the runs' files lie in `scratch`: sealed under a key in memory where neither a
+    /// mero-kms disk nor memory keeps them from the host.
+    slots: scratch::Scratch,
     dirs: AtomicU64,
     /// Makes this node's quotes, off the async workers and one at a time.
     quoter: Quoter,
@@ -278,6 +286,11 @@ pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
     }
     std::fs::create_dir_all(&scratch)?;
     let scratch_in_memory = calimero_kms_client::disk_key::is_on_ram_filesystem(&scratch);
+    let slots = if config.disk.is_none() && !scratch_in_memory && config.seal_scratch {
+        scratch::Scratch::sealed(scratch::ScratchKey::generate()?)
+    } else {
+        scratch::Scratch::default()
+    };
     let listener = TcpListener::bind(config.listen).await?;
     let addr = listener.local_addr()?;
     let transport = Arc::new(SealedTransport::generate(&SealedOptions {
@@ -298,6 +311,7 @@ pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
         runs: runs::Runs::default(),
         scratch,
         scratch_in_memory,
+        slots,
         dirs: AtomicU64::new(0),
         quoter,
         #[cfg(feature = "testing")]
@@ -423,6 +437,7 @@ impl JobNode {
                 }),
             ),
             None if self.scratch_in_memory => (Some(JOB_SCRATCH_MEMORY), None),
+            None if self.slots.is_sealed() => (Some(JOB_SCRATCH_SEALED), None),
             None => (None, None),
         }
     }

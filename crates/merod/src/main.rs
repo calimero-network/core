@@ -501,8 +501,8 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
     if args.job_slots == Some(0) {
         eyre::bail!("--job-slots must be at least 1");
     }
-    // A job node holds its runs' files as they are: like a replica's store, they are kept from
-    // the host on a data disk the TD encrypts with a key from mero-kms, or in memory.
+    // A job node holds its runs' files as they are where the host cannot read them: like a
+    // replica's store, on a data disk the TD encrypts with a key from mero-kms, or in memory.
     let disk = match &args.kms_disk_evidence {
         Some(path) => Some(
             calimero_kms_client::disk_key::read_evidence(path)
@@ -510,11 +510,9 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
         ),
         None => None,
     };
+    // Without that record and outside memory, the job node seals each of them under a key it
+    // holds only in memory (`JobConfig::seal_scratch`), so it starts on any image.
     std::fs::create_dir_all(&data_dir)?;
-    require_encrypted_disk(
-        !dev,
-        disk.is_some() || calimero_kms_client::disk_key::is_on_ram_filesystem(&data_dir),
-    )?;
     let config = calimero_node::JobConfig {
         node_id,
         listen: args.listen.unwrap_or_else(|| ([0, 0, 0, 0], 2528).into()),
@@ -528,6 +526,7 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
         cluster_identity: NodeArgs::parse_cluster_identity(identity)?,
         slots: args.job_slots.unwrap_or(calimero_node::RUNS_PER_JOB_NODE),
         disk,
+        seal_scratch: true,
     };
     let running = run_job(config).await?;
     tokio::signal::ctrl_c().await?;

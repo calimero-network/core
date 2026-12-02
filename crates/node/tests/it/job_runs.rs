@@ -1143,9 +1143,11 @@ fn disk_record() -> calimero_tee_attestation::KmsEvidence {
     .unwrap()
 }
 
-/// A job node holds a run's files as they are, so the leader sends work only to one that keeps
-/// them on a disk the TD encrypts with a key from mero-kms (its quote binds the record) or in
-/// memory: one on a plain disk is refused, counted, and given nothing.
+/// A job node holds a run's files where the host cannot read them, so the leader sends work only
+/// to one that keeps them on a disk the TD encrypts with a key from mero-kms (its quote binds the
+/// record), in memory, or sealed under a key in its memory: one that keeps them in the clear on a
+/// plain disk is refused, counted, and given nothing, and one whose image opens no mero-kms disk
+/// for it seals them and is given work.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_leader_sends_no_work_to_a_job_node_whose_files_are_on_a_plain_disk() {
     let rig = Rig::start().await;
@@ -1157,7 +1159,10 @@ async fn a_leader_sends_no_work_to_a_job_node_whose_files_are_on_a_plain_disk() 
     let plain_path = plain_dir.path().to_owned();
     let plain = rig
         .c
-        .start_job_node(JOB_A, |cfg| cfg.data_dir = plain_path.clone())
+        .start_job_node(JOB_A, |cfg| {
+            cfg.data_dir = plain_path.clone();
+            cfg.seal_scratch = false;
+        })
         .await;
     rig.c.register_job_node(JOB_A, &plain.url).await;
     let e = rig.leader().attest_job(JOB_A, &record).await.unwrap_err();
@@ -1190,6 +1195,20 @@ async fn a_leader_sends_no_work_to_a_job_node_whose_files_are_on_a_plain_disk() 
         peer.doc.kms.as_ref().and_then(|k| k.disk.clone()),
         Some(disk_record()),
         "the quote binds the disk's record"
+    );
+
+    // A job node as merod starts it, on a plain disk without the record: it seals its files.
+    let sealed_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let sealed_path = sealed_dir.path().to_owned();
+    let sealed = rig
+        .c
+        .start_job_node(JOB_C, |cfg| cfg.data_dir = sealed_path.clone())
+        .await;
+    rig.c.register_job_node(JOB_C, &sealed.url).await;
+    let peer = rig.leader().attest_job(JOB_C, &record).await.unwrap();
+    assert_eq!(
+        peer.doc.scratch.as_deref(),
+        Some(calimero_client::attest::JOB_SCRATCH_SEALED)
     );
 }
 
@@ -1428,9 +1447,14 @@ async fn an_input_must_be_the_file_it_is_named_by_and_an_oversized_assignment_is
 async fn an_input_that_changes_on_the_job_nodes_disk_loses_the_run_and_never_blames_the_leader() {
     let rig = Rig::start().await;
     let kept: Mutex<Option<JobConfig>> = Mutex::new(None);
+    // Not under /tmp, which may be tmpfs: the job node seals its files on a plain disk.
+    let plain_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let job = rig
         .c
-        .start_job_node(JOB_A, |cfg| *kept.lock().unwrap() = Some(cfg.clone()))
+        .start_job_node(JOB_A, |cfg| {
+            cfg.data_dir = plain_dir.path().to_owned();
+            *kept.lock().unwrap() = Some(cfg.clone());
+        })
         .await;
     rig.c.register_job_node(JOB_A, &job.url).await;
     let client = rig.attest(JOB_A, &job.url).await;
@@ -1454,6 +1478,11 @@ async fn an_input_that_changes_on_the_job_nodes_disk_loses_the_run_and_never_bla
         .find(|p| p.exists())
         .unwrap();
     let mut bytes = std::fs::read(&stored).unwrap();
+    let plain = &one.plain[..64.min(one.plain.len())];
+    assert!(
+        !bytes.windows(plain.len()).any(|w| w == plain),
+        "the job node's disk holds the input sealed, never as it is"
+    );
     let middle = bytes.len() / 2;
     bytes[middle] ^= 1;
     std::fs::write(&stored, bytes).unwrap();

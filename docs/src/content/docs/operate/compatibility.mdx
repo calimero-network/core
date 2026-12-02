@@ -86,6 +86,28 @@ does not start on an rc.40 data directory. A cluster on rc.40 is recreated on
 1.0.0-rc.41, not rolled (`.github/upgrade-from`, mdma's `CUTOVERS`). Clients
 change nothing.
 
+**1.0.0-rc.41: files are stored as their bytes.** An app's files have no key of
+their own ([#5688](https://github.com/calimero-network/core/pull/5688),
+[Files](/protocol/blobs/#files-of-component-apps)). It rides the cutover above
+and adds no epoch of its own:
+
+- **Data.** rc.41 reads no rc.40 data, so every file an rc.41 node holds was
+  written as its bytes: there is no file in the earlier sealed format to read or
+  migrate.
+- **Apps.** Nothing changes: a file id stays opaque, and `calimero:app/files`
+  is as it was.
+- **Clients.** `POST /apps/{app}/files/{id}/export` takes no `recipient` and
+  answers no wrapped data key (`[[cutover]]` entries for `recipient`,
+  `ephemeral` and `wrapped`). A client before rc.41 checks an export against the
+  hashes of sealed segments, which no rc.41 node can answer, so it cannot
+  export from one: clients move to their rc.41 release (calimero-client and
+  meroctl, mero-js, mero-py, mero-kotlin, mero-swift) with the cluster.
+- **Job nodes.** A job node runs on any image: on its mero-kms data disk where
+  the image opens one, else with its run files sealed under a key in its memory
+  ([The job node](/protocol/compute-actions/#the-job-node)). The peer route
+  `GET /job/runs/{app}/{run}/{attempt}/outputs/{i}/key` is gone, which no
+  rc.41 leader asks.
+
 **1.0.0-rc.40: the system group is sharded.** The control plane is a root group
 (the fleet, packages, accounts and their passkeys, the organization directory),
 one tenant group per organization (its members, teams, invites, apps and

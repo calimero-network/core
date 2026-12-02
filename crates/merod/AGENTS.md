@@ -19,9 +19,9 @@ turns a configuration into `calimero_node::Config` and calls `run`.
   cluster and holds no app, store, vote or key. `NodeArgs::job_node_conflicts` refuses
   the flags that would give it one (`--bootstrap`, `--public-url`, storage key and KMS flags,
   ops token, governance, registry, ...; a boolean given `false` asks for nothing); it keeps
-  `--node-id`, `--listen`, `--cluster`, `--dev`, the TEE flags and `--kms-disk-evidence` (outside `--dev` it
-  refuses to start without that record unless its data dir is on tmpfs: its runs' files are kept as they
-  are; test `a_tdx_job_node_without_its_encrypted_disk_does_not_start`), and requires
+  `--node-id`, `--listen`, `--cluster`, `--dev`, the TEE flags and `--kms-disk-evidence` (with it, its runs' files lie on
+  that disk as they are; without it and off tmpfs, `JobConfig::seal_scratch` seals each of their segments
+  under a key held in memory), and requires
   `--cluster-identity HEX` (`meroctl ops cluster`: the Ed25519 key derived from K_c whose
   signature the job node demands on every assignment and component), which become a
   `calimero_node::JobConfig` (no storage key exists in it; `--peers` and the peer-policy flags are refused). Its data dir holds only `scratch/`.

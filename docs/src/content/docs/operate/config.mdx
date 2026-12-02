@@ -135,9 +135,9 @@ hosts = ["api.example.com"]
 | `components/` | Compiled app components, each with a MAC under a key derived from K_c, so only this cluster's own compilations load. The node deletes the ones no app uses any more, and those an earlier wasmtime or engine config compiled, once an hour old; a deleted one that comes back is compiled again. |
 
 A job node (`job-node = true`) keeps only `scratch/`, the files of the runs it
-holds as they are, emptied at each start: on a data disk the TD encrypts with a
+holds, emptied at each start: as they are on a data disk the TD encrypts with a
 key from mero-kms (`kms-disk-evidence`), with a disk identity of its own, or on
-tmpfs.
+tmpfs; on any other disk, each segment sealed under a key it holds only in memory.
 
 A `store/` from before store format 2 is refused at start; the node starts on a
 new data directory (a rollout's new nodes always do).

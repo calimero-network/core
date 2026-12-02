@@ -326,6 +326,8 @@ Code: `files.rs` (re-exporting `calimero_sealed::file`), `files/wrap.rs`.
 - The job node opens it through `SealedTransport::derive`, which never returns the raw DH output (`calimero_sealed::derive_shared`).
 - `noise_seed` and `run_token` derive a run's seed and capability from `backup::file_key`.
 - `FileSealer` and `FileOpener` (AES-256-GCM STREAM) remain only for the recovery disk, which lies outside the TD (`node/recovery_disk.rs`, `seal_segment`).
+- Releases before 1.0.0-rc.41 sealed each file under a data key of its own and named it by its sealed segments (`calimero.file.segments.v1`). No reader of that format is kept: rc.41 reads no rc.40 data ([Compatibility](/operate/compatibility/)), so no node of this release holds such a file.
+- A job node keeps a run's files in its scratch as they are on its mero-kms data disk or in memory, else each segment sealed under a key it holds only in memory ([The job node](/protocol/compute-actions/#the-job-node)).
 
 #### Run-scoped files
 

@@ -534,7 +534,7 @@ pub(super) async fn put_segment(
     if !matches!(locked(&run.state).phase, Phase::Awaiting) {
         return Err(not_awaiting());
     }
-    if let Err(e) = exec::store_segment(&run.dir, i, k, &body).await {
+    if let Err(e) = exec::store_segment(&job.slots, &run.dir, i, k, &body).await {
         // A cancel removed the run's directory under this request.
         if e.kind() == std::io::ErrorKind::NotFound {
             return Err(not_awaiting());
@@ -555,9 +555,11 @@ pub(super) async fn put_segment(
         return Err(not_awaiting());
     };
     let part = exec::input_part(&run.dir, i);
-    let matches = tokio::task::spawn_blocking(move || exec::input_matches(&part, size, &sha256))
-        .await
-        .map_err(|e| ApiError::internal(&e.to_string()))?;
+    let slots = job.slots.clone();
+    let matches =
+        tokio::task::spawn_blocking(move || exec::input_matches(&slots, &part, size, &sha256))
+            .await
+            .map_err(|e| ApiError::internal(&e.to_string()))?;
     if !matches {
         // What the leader sent is not the file it declared: the report says so, signed.
         // Removes the run's input files, which may be large: off the async workers.
@@ -640,10 +642,6 @@ pub(super) async fn output_segment(
 }
 
 /// Segment `k` of output `i`.
-#[cfg_attr(
-    not(feature = "testing"),
-    allow(unused_variables, reason = "only the test hooks read the node")
-)]
 async fn serve_segment(job: &JobNode, run: &Run, i: usize, k: usize) -> Result<Response, ApiError> {
     #[cfg(feature = "testing")]
     if job.outputs_fail.load(Ordering::Relaxed) || output_cut(job) {
@@ -665,7 +663,7 @@ async fn serve_segment(job: &JobNode, run: &Run, i: usize, k: usize) -> Result<R
         return Err(ApiError::internal("outputs are failing slowly"));
     }
     let path = output_of(run, i, |o| o.path.clone())?;
-    let bytes = read_segment(&path, k).await?;
+    let bytes = read_segment(&job.slots, &path, k).await?;
     #[cfg(feature = "testing")]
     {
         let mut log = locked(&job.output_log);
@@ -693,12 +691,16 @@ fn output_cut(job: &JobNode) -> bool {
 }
 
 /// Segment `k` of the file at `path`: one segment in memory, never the whole file.
-async fn read_segment(path: &std::path::Path, k: usize) -> Result<Vec<u8>, ApiError> {
+async fn read_segment(
+    slots: &super::scratch::Scratch,
+    path: &std::path::Path,
+    k: usize,
+) -> Result<Vec<u8>, ApiError> {
     let unreadable =
         |e: std::io::Error| ApiError::internal(&format!("cannot read the output: {e}"));
     let mut file = tokio::fs::File::open(path).await.map_err(unreadable)?;
     let len = file.metadata().await.map_err(unreadable)?.len();
-    let start = (k as u64).saturating_mul(SEGMENT_BYTES as u64);
+    let start = slots.slot_start(k);
     if start >= len && !(len == 0 && k == 0) {
         return Err(ApiError::new(
             404,
@@ -706,12 +708,12 @@ async fn read_segment(path: &std::path::Path, k: usize) -> Result<Vec<u8>, ApiEr
             "the output has no such segment",
         ));
     }
-    let mut bytes = vec![0; (len - start).min(SEGMENT_BYTES as u64) as usize];
+    let mut bytes = vec![0; (len - start).min(slots.slot_bytes() as u64) as usize];
     file.seek(std::io::SeekFrom::Start(start))
         .await
         .map_err(unreadable)?;
     file.read_exact(&mut bytes).await.map_err(unreadable)?;
-    Ok(bytes)
+    slots.open(k, bytes).map_err(unreadable)
 }
 
 /// `GET /job/runs/{app}/{run}/{attempt}/log/{k}` and `.../log/key`, deprecated: a run keeps no log
