@@ -399,6 +399,10 @@ pub enum Feature {
     /// An earlier release ignores the field and would run the jobs unbudgeted. An app's entry, not
     /// a system one: the leader writes it from the logged version.
     PipelineUsageBudget,
+    /// `InstallPackage` of a release with a secret binding marked `managed`
+    /// (`calimero_bundle::BundleSecret::managed`): an earlier release would decode it without
+    /// the flag and send an instance's own value.
+    ManagedSecrets,
 }
 
 /// Every feature, oldest first.
@@ -488,6 +492,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::QuietGroups,
     Feature::TenantsOnReplicas,
     Feature::PipelineUsageBudget,
+    Feature::ManagedSecrets,
 ];
 
 impl Feature {
@@ -580,6 +585,7 @@ impl Feature {
             Self::QuietGroups => "quietGroups",
             Self::TenantsOnReplicas => "tenantsOnReplicas",
             Self::PipelineUsageBudget => "pipelineUsageBudget",
+            Self::ManagedSecrets => "managedSecrets",
         }
     }
 
@@ -702,7 +708,8 @@ impl Feature {
             | Self::FileGrants
             | Self::PublicFiles
             | Self::QuietGroups
-            | Self::TenantsOnReplicas => "1.0.0-rc.41",
+            | Self::TenantsOnReplicas
+            | Self::ManagedSecrets => "1.0.0-rc.41",
         }
     }
 }
@@ -1310,6 +1317,9 @@ impl SystemCmd {
                 }
                 if release.secrets.values().any(|s| s.stream.is_some()) {
                     f.push(Feature::SecretStreams);
+                }
+                if release.secrets.values().any(|s| s.managed) {
+                    f.push(Feature::ManagedSecrets);
                 }
                 if release.pipelines_only() {
                     f.push(Feature::PipelinesOnly);
@@ -1930,6 +1940,11 @@ mod tests {
                 "secrets": { "API_KEY": { "host": "api.example.com", "paths": ["/"],
                     "header": "x-api-key", "stream": { "text": "/t" } } },
             })),
+            Feature::ManagedSecrets => install(json!({
+                "outbound": ["https://api.example.com/"],
+                "secrets": { "API_KEY": { "host": "api.example.com", "paths": ["/"],
+                    "header": "x-api-key", "managed": true } },
+            })),
             Feature::HeldTeamGrants
             | Feature::InviteCreatorStanding
             | Feature::BackupKeyApprovers
@@ -2315,7 +2330,7 @@ mod tests {
                 // A release declaring public files declares `files.grants`.
                 Feature::PublicFiles => Feature::FileGrants,
                 Feature::SiteGrants => Feature::AccessGrants,
-                Feature::SecretStreams => Feature::DeclaredSecrets,
+                Feature::SecretStreams | Feature::ManagedSecrets => Feature::DeclaredSecrets,
                 _ => feature,
             };
             assert_eq!(
@@ -2690,8 +2705,9 @@ mod tests {
         // rc.41's wait past rc.40: an rc.40 node drops `DeleteOrg`'s time (a deleted
         // organization held against its owner's quota), and its group leaders would move a
         // placed tenant or session group back onto the system voters and cannot decode
-        // `DrainNode`, and it drops a release's `fileGrants`, so it cannot check the grants
-        // its runs make, nor serve the public files it asks for.
+        // `DrainNode`, it drops a release's `fileGrants`, so it cannot check the grants
+        // its runs make, nor serve the public files it asks for, and it would send an
+        // instance's own value of a secret its release marks managed.
         assert_eq!(
             rc41,
             [
@@ -2699,7 +2715,8 @@ mod tests {
                 Feature::PublicFiles,
                 Feature::HeldDeletedOrgs,
                 Feature::PlacedSystemGroups,
-                Feature::TenantsOnReplicas
+                Feature::TenantsOnReplicas,
+                Feature::ManagedSecrets
             ]
         );
         for &feature in &rc41 {

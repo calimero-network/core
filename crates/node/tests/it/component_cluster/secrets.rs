@@ -307,6 +307,116 @@ fn with_custom_section(wasm: &[u8], name: &str, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A release that marks a secret `managed` takes it from its deployment (else the operator)
+/// only: the instance's owner is refused setting a value of their own (`403 SECRET_MANAGED`,
+/// before any passkey is asked for), the listing says it is managed and comes from the
+/// deployment, and the deployment's value is the one that goes out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_managed_secret_is_the_deployments_even_for_the_instances_owner() {
+    const PREFIX: &str = "https://echo.outbound.test/v1/";
+    const HOST: &str = "echo.outbound.test";
+    const PACKAGE: &str = "com.calimero.managed-echo";
+    const DEPLOYMENTS: &str = "the-deployments-value";
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[24; 32]);
+    let settings = calimero_outbound::OutboundSettings {
+        enabled: true,
+        hosts: vec![HOST.to_owned()],
+        testing: Some(calimero_outbound::OutboundTestSettings {
+            echo: true,
+            ..calimero_outbound::OutboundTestSettings::default()
+        }),
+        ..calimero_outbound::OutboundSettings::default()
+    };
+    let service = calimero_outbound::OutboundService::from_settings(&settings).unwrap();
+    let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let secret = calimero_bundle::BundleSecret {
+        required: true,
+        managed: true,
+        ..calimero_bundle::BundleSecret::header(HOST, &["/v1/"], "authorization", Some("Bearer {}"))
+    };
+    let _ = alice
+        .packages()
+        .upload(
+            mpk_bound(
+                PACKAGE,
+                "0.1.0",
+                &kv_wasm(),
+                &publisher,
+                &[PREFIX],
+                Some([("ECHO_KEY".to_owned(), secret)].into()),
+                Value::Null,
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let _ = alice
+        .orgs()
+        .outbound_approval(
+            &home_org(&alice).await,
+            PACKAGE,
+            Some(typed(json!("manifest"))),
+            Some(false),
+            Some(&mut pk),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    let d = alice
+        .deployments()
+        .create("labs", typed(json!({ "account": alice_id })), Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = alice
+        .deployments()
+        .offer(&d, "echo", PACKAGE, "0.1.0", Some(&mut pk))
+        .await
+        .unwrap();
+    let _ = alice
+        .deployments()
+        .secret_set(&d, "ECHO_KEY", DEPLOYMENTS, Some(&mut pk))
+        .await
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(AppCreateRequest {
+            name: Some("managed".to_owned()),
+            deployment: Some(d.clone()),
+            package: Some(PACKAGE.to_owned()),
+            ..AppCreateRequest::default()
+        })
+        .await
+        .unwrap()
+        .app_id;
+
+    // Refused before any passkey: no passkey is given, so a step-up would answer 412.
+    let e = alice
+        .apps()
+        .secret_set(&app, "ECHO_KEY", "the-owners-own-value", None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("SECRET_MANAGED"), "{e}");
+    let listed = alice.apps().secrets(&app).await.map(wire).unwrap();
+    let row = &listed["secrets"]["ECHO_KEY"];
+    assert_eq!(row["managed"], json!(true), "{listed}");
+    assert_eq!(row["source"], json!("deployment"), "{listed}");
+    let mut round = 0;
+    assert_eq!(
+        echoed_secret(&alice, &app, &mut round).await,
+        json!([DEPLOYMENTS.len()])
+    );
+}
+
 /// A deployment's secrets reach only the code it offers, because only its developer decides
 /// which release its instances run. A customer whose instance came from a deployment installs
 /// a package of their own (their own signer) declaring the same secret name for a host of its

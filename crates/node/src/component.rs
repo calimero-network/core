@@ -2197,9 +2197,10 @@ pub struct InstanceSecret {
 pub type InstanceSecrets = BTreeMap<String, InstanceSecret>;
 
 /// The values of the secrets a run's release binds, ahead of the operator's: for each name
-/// the release declares, the instance's own value, else the one its deployment's managers
-/// set (`SystemState::deployment_secrets_of`). A name the release does not declare gets
-/// neither; the outbound gate attaches each only where its binding says.
+/// the release declares, the instance's own value (never a `managed` binding's), else the
+/// one its deployment's managers set (`SystemState::deployment_secrets_of`). A name the
+/// release does not declare gets neither; the outbound gate attaches each only where its
+/// binding says.
 #[must_use]
 pub fn run_secrets(
     own: &InstanceSecrets,
@@ -2207,7 +2208,10 @@ pub fn run_secrets(
     declared: &BTreeMap<String, calimero_bundle::BundleSecret>,
 ) -> calimero_outbound::OwnSecrets {
     let mut out = BTreeMap::new();
-    for (name, s) in own.iter().chain(deployment.into_iter().flatten()) {
+    let own = own
+        .iter()
+        .filter(|(name, _)| !declared.get(*name).is_some_and(|d| d.managed));
+    for (name, s) in own.chain(deployment.into_iter().flatten()) {
         if declared.contains_key(name) && !out.contains_key(name) {
             let _first = out.insert(name.clone(), zeroize::Zeroizing::new(s.value.0.clone()));
         }
@@ -2696,6 +2700,21 @@ mod tests {
         );
         assert_eq!(got(&own, None), [("A".into(), "own-a".into())]);
         assert!(got(&InstanceSecrets::new(), None).is_empty());
+        // A managed secret never sends the instance's own value: the deployment's, else none.
+        let mut managed = declared.clone();
+        managed.get_mut("A").unwrap().managed = true;
+        let got_managed = |own: &InstanceSecrets, d: Option<&InstanceSecrets>| {
+            run_secrets(own, d, &managed)
+                .0
+                .into_iter()
+                .map(|(k, v)| (k, v.to_string()))
+                .collect::<Vec<(String, String)>>()
+        };
+        assert_eq!(
+            got_managed(&own, Some(&deployment)),
+            [("A".into(), "dep-a".into()), ("B".into(), "dep-b".into())]
+        );
+        assert!(got_managed(&own, None).is_empty());
         // Its `Debug` names them, never a value.
         let printed = format!("{:?}", run_secrets(&own, Some(&deployment), &declared));
         assert!(

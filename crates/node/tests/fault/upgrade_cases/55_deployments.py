@@ -96,6 +96,54 @@ class DeploymentUsedSecrets(DeepCase):
         self.check(w, s)
 
 
+MANAGED = "com.calimero.upgrade.managed-secret"
+
+
+@case
+class DeploymentManagedSecret(DeepCase):
+    name = "deployment-managed-secret"
+    area = "Deployments"
+    since = "1.0.0-rc.41"
+    seeds = ("a deployment offering a release that marks its secret `managed`, the deployment's value of it, "
+             "and a customer's instance from the deployment; a managed binding waits for the cluster version "
+             "that brings it, so it is made after the roll")
+    verifies = ("the customer, the instance's owner, refused setting a value of their own (`SECRET_MANAGED`), "
+                "and its secret listed as managed and from the deployment; on the new release a new value of "
+                "the deployment, still listed so")
+
+    def populate(self, w):
+        mika, moss = people(w, "mika", "moss")
+        mpk = pack(mika, w, MANAGED, "1.0.0", _component(w, "managed-secret"), {
+            "outbound": [f"https://{HOST}/"],
+            "secrets": {"API_KEY": {"host": HOST, "paths": ["/"], "header": "authorization",
+                                    "format": "Bearer {}", "required": True, "managed": True}},
+        })
+        package, version = w.registry.publish(mpk)
+        until("the cluster version takes a managed secret",
+              lambda: mika.raw("post", "packages/install", {"package": package, "version": version}), timeout=120)
+        d = mika.raw("post", "deployments", {"name": "mika-labs", "owner": {"account": mika.id}})["id"]
+        mika.raw("post", f"deployments/{d}/apps", {"app": "keys", "package": MANAGED, "version": "1.0.0"})
+        set_ = mika.raw("put", f"deployments/{d}/secrets/API_KEY", {"value": "mika-key-1"})
+        org = new_org(moss, "Managed Org")
+        app = moss.raw("post", "apps", {"name": "keys-1", "deployment": d, "package": MANAGED, "org": org})["appId"]
+        return {"deployment": d, "app": app, "fingerprint": set_["fingerprint"]}
+
+    def check(self, w, s):
+        moss = person(w, "moss")
+        refused(("SECRET_MANAGED",),
+                lambda: moss.raw("put", f"apps/{s['app']}/secrets/API_KEY", {"value": "moss-own-key"}),
+                "the instance's owner sets a managed secret")
+        row = (moss.get(f"apps/{s['app']}/secrets").get("secrets") or {}).get("API_KEY") or {}
+        subset(row, {"managed": True, "source": "deployment"}, "the instance's managed secret")
+
+    def exercise(self, w, s):
+        mika = person(w, "mika")
+        set_ = mika.raw("put", f"deployments/{s['deployment']}/secrets/API_KEY", {"value": "mika-key-2"})
+        check(set_["fingerprint"] != s["fingerprint"], f"a new value has a new fingerprint: {set_}")
+        s["fingerprint"] = set_["fingerprint"]
+        self.check(w, s)
+
+
 OFFERED = "com.calimero.upgrade.kv-o"
 # The releases of the offered package the fixtures pack (kv-o-<v>.mpk): the deployment offers
 # 1.0.0, then 1.1.0 (on the old release), then 1.2.0 (on the new one); 1.3.0 is never offered.

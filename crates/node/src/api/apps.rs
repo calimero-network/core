@@ -2148,8 +2148,10 @@ async fn app_secrets(
                 fingerprint: None,
                 set_by: None,
                 set_at: None,
+                managed: d.managed,
             };
-            if let Some(o) = own.get(&name).filter(|o| o.is_object()) {
+            let own = own.get(&name).filter(|o| o.is_object() && !d.managed);
+            if let Some(o) = own {
                 "app".clone_into(&mut row.source);
                 row.fingerprint = o["fingerprint"].as_str().map(str::to_owned);
                 row.set_by = o["setBy"].as_str().map(str::to_owned);
@@ -2163,6 +2165,15 @@ async fn app_secrets(
     Ok(Json(json!(AppSecrets { secrets })))
 }
 
+/// `403 SECRET_MANAGED`: the release says only its deployment or the operator supplies it.
+fn secret_managed() -> ApiError {
+    ApiError::new(
+        403,
+        "SECRET_MANAGED",
+        "the release this app runs says its deployment or the operator supplies this secret",
+    )
+}
+
 /// Set the instance's own value of a secret its release declares, attached only where
 /// that secret's binding says and never shown again: the owner's (or whoever manages the
 /// organization's apps), with a step-up over `{ name, fingerprint }` (never the value).
@@ -2173,10 +2184,14 @@ async fn app_secret_set(
     Json(mut body): Json<SecretBody>,
 ) -> ApiResult {
     let (p, app, declared) = secrets_gate(&node, &headers, &app_id, true).await?;
-    if !declared.contains_key(&name) {
-        return Err(ApiError::not_found(
-            "the release this app runs declares no such secret",
-        ));
+    match declared.get(&name) {
+        None => {
+            return Err(ApiError::not_found(
+                "the release this app runs declares no such secret",
+            ))
+        }
+        Some(d) if d.managed => return Err(secret_managed()),
+        Some(_) => {}
     }
     let value = crate::component::SecretValue(body.value);
     if !value.fits() {
@@ -2970,7 +2985,7 @@ pub(super) struct AppSecrets {
 }
 
 /// A declared secret: where it goes, and whose value it takes (`app`: the instance's own,
-/// with its fingerprint; `deployment`; `cluster`: the operator's).
+/// with its fingerprint, never for a `managed` one; `deployment`; `cluster`: the operator's).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SecretView {
@@ -2992,6 +3007,8 @@ pub(super) struct SecretView {
     set_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     set_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    managed: bool,
 }
 
 /// `PUT /apps/{app}/pipeline-settings`: how many days a pipeline run's final outputs are held.
