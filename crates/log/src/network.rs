@@ -148,7 +148,7 @@ type Queued = (GroupId, AppendEntriesRequest<TypeConfig>, Waiter);
 /// [`HEARTBEAT_BATCH_WINDOW`] to travel with the others to that peer; any later one from the
 /// same group in the same burst, and any outside a burst, is a read-index confirm on a hot
 /// group's write path ([the write path](https://calimero-network.github.io/core/protocol/write-path/))
-/// and goes at once, never held for a batch ([`Batcher::heartbeat`]).
+/// and goes at once, never held for a batch (`Batcher::heartbeat`).
 ///
 /// The burst runs the whole interval, not a grace after the tick: a trigger only queues a
 /// group's heartbeat, and its core sends it on its own task, so with thousands of groups
