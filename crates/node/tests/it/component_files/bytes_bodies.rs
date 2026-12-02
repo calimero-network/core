@@ -161,6 +161,21 @@ async fn a_retried_call_replays_and_charges_the_body_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_concurrent_calls_with_the_same_body_charge_and_record_it_once() {
+    let f = start().await;
+    let bytes = stream(20_000, 21);
+    let (a, b) = tokio::join!(
+        f.body_call(1, "putBody", Some("ka"), bytes.clone()),
+        f.body_call(2, "putBody", Some("kb"), bytes),
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.result, b.result, "both answer the one content id");
+    f.until("one file, marked on three replicas", || f.marks() == 3)
+        .await;
+    f.until_charged(20_000).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_body_past_the_quota_is_refused_and_logs_nothing() {
     let f = start().await;
     f.set_file_quota(10_000).await;
