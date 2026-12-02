@@ -13,8 +13,8 @@ T = TypeVar("T", bound="FileExport")
 
 @_attrs_define
 class FileExport:
-    """What `POST /apps/{app}/files/{id}/export` answers: the file's size, plaintext SHA-256 and segments, and its data key
-    wrapped to the recipient (`ephemeral`, `wrapped`).
+    """What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments
+    (hex), in order, which the client checks each segment against.
 
         Attributes:
             app (str):
@@ -22,8 +22,6 @@ class FileExport:
             size (int):
             sha256 (str):
             segments (list[str]):
-            ephemeral (str):
-            wrapped (str):
     """
 
     app: str
@@ -31,8 +29,6 @@ class FileExport:
     size: int
     sha256: str
     segments: list[str]
-    ephemeral: str
-    wrapped: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -46,10 +42,6 @@ class FileExport:
 
         segments = self.segments
 
-        ephemeral = self.ephemeral
-
-        wrapped = self.wrapped
-
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -59,8 +51,6 @@ class FileExport:
                 "size": size,
                 "sha256": sha256,
                 "segments": segments,
-                "ephemeral": ephemeral,
-                "wrapped": wrapped,
             }
         )
 
@@ -79,18 +69,12 @@ class FileExport:
 
         segments = cast(list[str], d.pop("segments"))
 
-        ephemeral = d.pop("ephemeral")
-
-        wrapped = d.pop("wrapped")
-
         file_export = cls(
             app=app,
             id=id,
             size=size,
             sha256=sha256,
             segments=segments,
-            ephemeral=ephemeral,
-            wrapped=wrapped,
         )
 
         file_export.additional_properties = d

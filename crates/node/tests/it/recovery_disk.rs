@@ -324,8 +324,8 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
         .to_owned();
     let mine = home_org(&alice).await;
     let holder = BackupHolder::Org(mine.clone());
-    // A sealed file of the app: its segments go to the disk beside the app's
-    // file, and its data key comes back wrapped under the new cluster's key.
+    // A file of the app: its segments go to the disk beside the app's file,
+    // each sealed under a key of the app's.
     let plain: Vec<u8> = (0..5_000_u32).map(|i| (i % 251) as u8).collect();
     let uploaded = alice
         .upload_file(&kv, std::io::Cursor::new(plain.clone()), plain.len() as u64)
@@ -411,28 +411,12 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     let e = recover_holder(&device, &body, true).await.unwrap_err();
     assert!(e.to_string().contains("holds that"), "{e}");
 
-    // The file is back, its segment handed to every replica, and its data
-    // key opens under this cluster's file key.
-    let founder = new.nodes[0].as_ref().unwrap().node.clone();
-    let wrapped = founder
-        .hosted(&kv)
-        .unwrap()
-        .read_local(|m, _| {
-            m.state
-                .component
-                .blobs
-                .records
-                .values()
-                .find_map(|r| r.file.as_ref().map(|f| f.wrapped_key.0.clone()))
-        })
-        .expect("the restored app holds its file");
-    let file_key = calimero_node::backup::file_key(founder.cluster_key(), &kv);
-    assert!(calimero_node::files::unwrap_key(&file_key, &kv, &wrapped).is_ok());
-
     let cl = new.client(1);
     let _session = cl.sign_in(&mut pk).await.unwrap();
     let info = cl.apps().file_info(&kv, &file_id).await.map(wire).unwrap();
     assert_eq!(info["size"], json!(5_000));
+    // Its segment came back off the disk, opened under the old cluster's key.
+    assert!(cl.export_file(&kv, &file_id).await.unwrap() == plain);
     assert_eq!(
         cl.auth().me().await.map(wire).unwrap()["accountId"],
         account

@@ -113,10 +113,10 @@ client.publishPresence(appId, seq = 1, state = "typing".encodeToByteArray())
 client.presence(appId)
 ```
 
-## Sealed files
+## Files
 
-A component app's sealed files are encrypted on the node; only the app's owner and its
-organization's members may read them, and the node hands out only ciphertext:
+A component app's files leave the node only over the attested sealed channel, and only the
+app's owner and its organization's members may export them:
 
 ```kotlin
 val file = client.uploadFile(appId, bytes)                  // FileInfo(id, blobId, size, sha256, index)
@@ -125,8 +125,8 @@ val plain = client.exportFile(appId, file.id)               // in memory
 client.exportFileTo(appId, file.id, FileSink.of(output))    // streamed, one 64 KiB chunk at a time
 ```
 
-An export asks the node to wrap the file's data key to a key made for that call, checks every
-segment against the file's id before opening it, and the size and plaintext SHA-256 at the end
+An export asks the node for the file's segment hashes, checks the list against the file's id and
+every segment against its hash as it arrives, and the size and SHA-256 at the end
 (core's `Client::export_file_to`). A check that fails is an `ExportError` (`BAD_ANSWER`,
 `NOT_THE_FILE`, `TAMPERED`, `TOO_LARGE`); discard what the sink got then, since it may be a prefix.
 Cancel the coroutine to stop a download.

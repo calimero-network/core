@@ -1,32 +1,9 @@
-//! Wrapping a 32-byte secret: the AES-GCM helpers every wrap shares, and a file's data key
-//! wrapped to an X25519 key its requester holds.
+//! Wrapping a 32-byte secret: the AES-GCM helpers the node's job wraps share (a compute run's
+//! noise seed). A file's data is not wrapped: files are not encrypted on their own.
 
-use curve25519_dalek::montgomery::MontgomeryPoint;
 use eyre::{bail, eyre, Result as EyreResult};
 use ring::aead::{Aad, LessSafeKey, Nonce, AES_256_GCM, NONCE_LEN};
 use zeroize::Zeroizing;
-
-use crate::file::cipher;
-use crate::server::derive_shared;
-
-const EXPORT_WRAP_SALT: &[u8] = b"calimero.export-wrap.v1"; // HKDF salt of an export wrap
-
-/// What an export wrap is bound to: the app and the file.
-#[derive(Clone, Copy)]
-pub struct ExportWrap<'a> {
-    pub app_id: &'a str,
-    pub file_id: &'a str,
-}
-
-impl ExportWrap<'_> {
-    /// The HKDF info: both public keys and the length-prefixed ids.
-    fn info(&self, ephemeral_public: &[u8; 32], recipient: &[u8; 32]) -> EyreResult<Vec<u8>> {
-        let mut info = [ephemeral_public.as_slice(), recipient].concat();
-        push_prefixed(&mut info, self.app_id)?;
-        push_prefixed(&mut info, self.file_id)?;
-        Ok(info)
-    }
-}
 
 pub fn push_prefixed(info: &mut Vec<u8>, field: &str) -> EyreResult<()> {
     let len = u32::try_from(field.len()).map_err(|_| eyre!("an id is too long"))?;
@@ -70,144 +47,38 @@ pub fn open(key: &LessSafeKey, aad: &[u8], bytes: &[u8]) -> EyreResult<Zeroizing
     Ok(Zeroizing::new(key))
 }
 
-/// A fresh X25519 key pair for an export: the secret stays with the requester.
-#[must_use]
-pub fn export_keypair() -> (Zeroizing<[u8; 32]>, [u8; 32]) {
-    let secret = Zeroizing::new(calimero_identity::random());
-    let public = MontgomeryPoint::mul_base_clamped(*secret).0;
-    (secret, public)
-}
-
-/// A fresh ephemeral X25519 key and `nonce || AES-256-GCM(HKDF(X25519(ephemeral, recipient)), secret)`,
-/// bound to both public keys and to `wrap`; the first is the public half to send with the second.
-pub fn wrap_export(
-    recipient: &[u8; 32],
-    wrap: &ExportWrap,
-    secret: &[u8; 32],
-) -> EyreResult<([u8; 32], Vec<u8>)> {
-    let (ephemeral, ephemeral_public) = export_keypair();
-    let shared = Zeroizing::new(MontgomeryPoint(*recipient).mul_clamped(*ephemeral).0);
-    let key = derive_shared(
-        &shared,
-        EXPORT_WRAP_SALT,
-        &wrap.info(&ephemeral_public, recipient)?,
-    )?;
-    let sealed = seal(&cipher(&key), calimero_identity::random(), &[], secret)?;
-    Ok((ephemeral_public, sealed))
-}
-
-/// Open what [`wrap_export`] wrote to the key pair that `recipient_secret` belongs to.
-pub fn unwrap_export(
-    recipient_secret: &[u8; 32],
-    ephemeral: &[u8; 32],
-    wrap: &ExportWrap,
-    wrapped: &[u8],
-) -> EyreResult<Zeroizing<[u8; 32]>> {
-    let public = MontgomeryPoint::mul_base_clamped(*recipient_secret).0;
-    let shared = Zeroizing::new(MontgomeryPoint(*ephemeral).mul_clamped(*recipient_secret).0);
-    let key = derive_shared(&shared, EXPORT_WRAP_SALT, &wrap.info(ephemeral, &public)?)?;
-    open(&cipher(&key), &[], wrapped)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::LowOrder;
-
-    const DATA_KEY: [u8; 32] = [42; 32];
-    const WRAP: ExportWrap = ExportWrap {
-        app_id: "app",
-        file_id: "file",
-    };
-
-    fn opens(secret: &[u8; 32], ephemeral: &[u8; 32], wrap: &ExportWrap, wrapped: &[u8]) -> bool {
-        unwrap_export(secret, ephemeral, wrap, wrapped).is_ok()
-    }
+    use crate::file::cipher;
 
     #[test]
-    fn an_export_wrap_opens_with_the_recipients_key() {
-        let (secret, public) = export_keypair();
-        let (ephemeral, wrapped) = wrap_export(&public, &WRAP, &DATA_KEY).unwrap();
-        assert_eq!(
-            *unwrap_export(&secret, &ephemeral, &WRAP, &wrapped).unwrap(),
-            DATA_KEY
+    fn a_wrap_opens_under_its_key_and_aad_only() {
+        let secret = [7; 32];
+        let sealed = seal(&cipher(&[1; 32]), [2; NONCE_LEN], b"aad", &secret).unwrap();
+        assert_eq!(*open(&cipher(&[1; 32]), b"aad", &sealed).unwrap(), secret);
+        assert!(
+            open(&cipher(&[9; 32]), b"aad", &sealed).is_err(),
+            "another key"
+        );
+        assert!(
+            open(&cipher(&[1; 32]), b"other", &sealed).is_err(),
+            "another aad"
+        );
+        assert!(
+            open(&cipher(&[1; 32]), b"aad", &sealed[..5]).is_err(),
+            "truncated"
         );
     }
 
     #[test]
-    fn an_export_wrap_does_not_open_for_another_key_app_or_file() {
-        let (secret, public) = export_keypair();
-        let (ephemeral, wrapped) = wrap_export(&public, &WRAP, &DATA_KEY).unwrap();
-        assert!(opens(&secret, &ephemeral, &WRAP, &wrapped));
-        assert!(!opens(&export_keypair().0, &ephemeral, &WRAP, &wrapped));
-        let other_app = ExportWrap {
-            app_id: "other",
-            ..WRAP
-        };
-        assert!(!opens(&secret, &ephemeral, &other_app, &wrapped));
-        let other_file = ExportWrap {
-            file_id: "other",
-            ..WRAP
-        };
-        assert!(!opens(&secret, &ephemeral, &other_file, &wrapped));
-    }
-
-    #[test]
-    fn a_tampered_or_short_export_wrap_does_not_open() {
-        let (secret, public) = export_keypair();
-        let (ephemeral, mut wrapped) = wrap_export(&public, &WRAP, &DATA_KEY).unwrap();
-        assert!(!opens(&secret, &ephemeral, &WRAP, &wrapped[..5]));
-        assert!(!opens(
-            &secret,
-            &ephemeral,
-            &WRAP,
-            &wrapped[..NONCE_LEN + 5]
-        ));
-        *wrapped.last_mut().unwrap() ^= 1;
-        assert!(!opens(&secret, &ephemeral, &WRAP, &wrapped));
-        let (ephemeral, wrapped) = wrap_export(&public, &WRAP, &DATA_KEY).unwrap();
-        let mut moved = ephemeral;
-        moved[31] ^= 0x80; // X25519 ignores bit 255, so only the HKDF info can notice it
-        assert!(!opens(&secret, &moved, &WRAP, &wrapped));
-    }
-
-    #[test]
-    fn wrapping_twice_gives_different_bytes() {
-        let (_, public) = export_keypair();
-        assert_ne!(
-            wrap_export(&public, &WRAP, &DATA_KEY).unwrap(),
-            wrap_export(&public, &WRAP, &DATA_KEY).unwrap()
-        );
-    }
-
-    #[test]
-    fn ids_that_differ_only_in_where_they_split_get_different_keys() {
-        let (secret, public) = export_keypair();
-        let split = ExportWrap {
-            app_id: "a\0b",
-            file_id: "c",
-        };
-        let moved = ExportWrap {
-            app_id: "a",
-            file_id: "b\0c",
-        };
-        let (ephemeral, wrapped) = wrap_export(&public, &split, &DATA_KEY).unwrap();
-        assert!(!opens(&secret, &ephemeral, &moved, &wrapped));
-        assert!(opens(&secret, &ephemeral, &split, &wrapped));
-    }
-
-    #[test]
-    fn a_low_order_recipient_is_refused() {
-        let mut one = [0; 32];
-        one[0] = 1;
-        let order_8: [u8; 32] =
-            hex::decode("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800")
-                .unwrap()
-                .try_into()
-                .unwrap();
-        for point in [[0; 32], one, order_8] {
-            let err = wrap_export(&point, &WRAP, &DATA_KEY).unwrap_err();
-            assert!(err.downcast_ref::<LowOrder>().is_some(), "{err}");
-        }
+    fn ids_that_differ_only_in_where_they_split_get_different_prefixes() {
+        let mut a = Vec::new();
+        push_prefixed(&mut a, "ab").unwrap();
+        push_prefixed(&mut a, "c").unwrap();
+        let mut b = Vec::new();
+        push_prefixed(&mut b, "a").unwrap();
+        push_prefixed(&mut b, "bc").unwrap();
+        assert_ne!(a, b);
     }
 }

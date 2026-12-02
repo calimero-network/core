@@ -182,7 +182,7 @@ A node can write two kinds of backup, and a production cluster wants both:
   the cluster again (`merod run --bootstrap --restore-from DIR`). Copy it off
   the machine.
 - **`--recovery-dir DIR`**: every 5 minutes, on every node that holds an app
-  (leader or not), the app's state, its sealed files' segments and its code,
+  (leader or not), the app's state, its files' segments and its code,
   and each holder's slice of the system state, each sealed (HPKE) to the
   X25519 public key of whoever upgrades the app and signed by the node's
   attested receipt key. It opens with that key alone, so it survives the loss

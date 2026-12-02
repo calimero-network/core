@@ -12,7 +12,6 @@ import com.calimero.mero.api.facade.Routes
 import com.calimero.mero.api.infrastructure.RequestConfig
 import com.calimero.mero.api.infrastructure.Serializer
 import com.calimero.mero.api.models.AppCreateRequest
-import com.calimero.mero.api.models.ExportsExportRequest
 import com.calimero.mero.api.models.IntentsRequest
 import com.calimero.mero.api.models.RecoveryStartBody
 import com.calimero.mero.api.models.ViewsRequest
@@ -997,8 +996,7 @@ class CalimeroClient(
             override suspend fun export(
                 app: String,
                 id: String,
-                recipient: String,
-            ): JsonElement = raw(defaultApi.apps.exportsExportRequestConfig(app, id, ExportsExportRequest(recipient = recipient), null))
+            ): JsonElement = raw(defaultApi.apps.exportsExportRequestConfig(app, id, null))
 
             // The generated segment method buffers the whole body, so this stays on the streaming response.
             override suspend fun segment(
@@ -1009,13 +1007,12 @@ class CalimeroClient(
         }
 
     /**
-     * Write the plaintext of sealed file [id] (64 hex) of component app [app] to [sink], one segment
-     * at a time, checked against the file's id, size and plaintext hash (core's
-     * `Client::export_file_to`): the node answers only ciphertext and the file's data key wrapped to
-     * a key made here for this call. On failure, discard what [sink] received: it is authentic but
-     * may be a prefix of the file. A failed check is an [ExportError]; the node's refusal its
-     * [CalimeroError] (`NOT_FOUND` to anyone who may not handle the app's files). Cancel the
-     * coroutine to stop the download.
+     * Write the content of file [id] (64 hex) of component app [app] to [sink], one segment at a
+     * time, checked against the file's id, size and SHA-256 (core's `Client::export_file_to`): the
+     * node answers the segment list, then each segment's bytes, over the sealed channel. On
+     * failure, discard what [sink] received: it is authentic but may be a prefix of the file. A
+     * failed check is an [ExportError]; the node's refusal its [CalimeroError] (`NOT_FOUND` to
+     * anyone who may not handle the app's files). Cancel the coroutine to stop the download.
      */
     suspend fun exportFileTo(
         app: String,
@@ -1023,19 +1020,11 @@ class CalimeroClient(
         sink: FileSink,
     ): ExportedFile = exportFileTo(exportTransport, app, id, sink)
 
-    /** The plaintext of sealed file [id] of component app [app], in memory; use [exportFileTo] for a large one. */
+    /** The content of file [id] of component app [app], in memory; use [exportFileTo] for a large one. */
     suspend fun exportFile(
         app: String,
         id: String,
     ): ByteArray = exportFile(exportTransport, app, id)
-
-    /** [exportFileTo] with the export key pinned to [recipientSecret]: the published vectors only. */
-    internal suspend fun exportFileTo(
-        app: String,
-        id: String,
-        sink: FileSink,
-        recipientSecret: ByteArray,
-    ): ExportedFile = exportFileTo(exportTransport, app, id, sink, recipientSecret)
 
     /**
      * Upload a sealed file for component app [app]; answers its [FileInfo]. Up to [FILE_PART_BYTES]

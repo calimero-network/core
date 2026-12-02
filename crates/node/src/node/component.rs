@@ -512,25 +512,6 @@ impl Node {
         self.clock.advance(ms);
     }
 
-    /// The key `app`'s file data keys are wrapped under.
-    pub(crate) fn file_key_of(&self, app: &str) -> zeroize::Zeroizing<[u8; 32]> {
-        zeroize::Zeroizing::new(crate::backup::file_key(&self.cluster_key, app))
-    }
-
-    /// The key that opens the data key of `seal`, a file of `app`: the app's file key, or for a
-    /// file under a run key the key derived from it. None when that run key is gone.
-    pub(crate) fn wrap_key_of(
-        &self,
-        app: &str,
-        seal: &crate::component::blobs::FileSeal,
-    ) -> Option<zeroize::Zeroizing<[u8; 32]>> {
-        let Some(scope) = &seal.scope else {
-            return Some(self.file_key_of(app));
-        };
-        self.hosted(app)?
-            .read_local(|m, _| m.run_wrap_key(app, scope))
-    }
-
     /// The key `app`'s file data keys are wrapped under. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -581,6 +562,27 @@ impl Node {
     #[cfg(feature = "testing")]
     pub fn fail_next_barrier(&self) {
         self.probes.barrier_fault.store(true, Ordering::Relaxed);
+    }
+
+    /// Holds development (mock) job nodes to the rule a TDX one is held to: no work to one that
+    /// keeps its runs' files on a disk no mero-kms key encrypts. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn require_protected_job_scratch(&self) {
+        self.probes
+            .strict_job_scratch
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`Self::require_protected_job_scratch`] was asked for: never outside tests.
+    pub(crate) fn strict_job_scratch(&self) -> bool {
+        #[cfg(feature = "testing")]
+        {
+            self.probes.strict_job_scratch.load(Ordering::Relaxed)
+        }
+        #[cfg(not(feature = "testing"))]
+        {
+            false
+        }
     }
 
     /// Fails the next segment an upload session stores here. Tests only.
@@ -3569,9 +3571,9 @@ impl Node {
         })
     }
 
-    /// Whether a pipeline run starting now gets a run key: from the logged cluster version that
-    /// brings `Feature::RunScopedFiles` on.
-    pub(super) fn holds_run_keys(&self) -> bool {
+    /// Whether a pipeline run starting now gets a scope of its own: from the logged cluster
+    /// version that brings `Feature::RunScopedFiles` on.
+    pub(super) fn holds_run_scopes(&self) -> bool {
         self.sys(|s| {
             crate::system::cluster_version::check(
                 s.cluster_version.as_deref(),
@@ -4190,7 +4192,6 @@ mod tests {
             id: "ab".repeat(32),
             size,
             sha256: calimero_log::Bytes(vec![1; 32]),
-            wrapped_key: calimero_log::Bytes(vec![2; 60]),
             segments: vec!["cd".repeat(32)],
             scope: None,
         };
@@ -4228,7 +4229,6 @@ mod tests {
             id: format!("{i:064x}"),
             size: 10,
             sha256: calimero_log::Bytes(vec![1; 32]),
-            wrapped_key: calimero_log::Bytes(vec![2; 60]),
             segments: vec!["cd".repeat(32)],
             scope: None,
         };

@@ -314,10 +314,11 @@ node holds a private half.
 | `POST /ops/apps/{app}/restore { recovery: { file, key } }` | Restore one app from its recovery file, signed |
 | `POST /recover/holder { holder, slice, apps, code }` | An organization's apps on a cluster that does not hold them: the holder's own device sends the data keys, and the operator admits the import with its signature (`cluster / __recover_holder / { holder, slice, apps }`; `SystemCmd::ImportHolder`) |
 
-Sealed files come back with their apps: their segments are copied to the disk
-as stored, checked against their hash when read back (`409
-RECOVERY_SEGMENTS_MISSING` while one is missing), and each file's data key is
-wrapped again under the new cluster's file key. Every file a recovery uses
+App files come back with their apps: their segments are written to the disk
+per app (`seg-{app}.{hash}`), each sealed under a key derived from the app's
+file key, which the app's recovery file carries; a restore opens them with
+the old cluster's file key, checks each against its hash and stores it as it
+is (`409 RECOVERY_SEGMENTS_MISSING` while one is missing or altered). Every file a recovery uses
 must carry an attestation the node accepts under its peer policy (`400
 UNATTESTED_RECOVERY_FILE`). `meroctl ops recovery-keygen`, `ops backup-key`,
 `ops recover` and `ops restore --recovery-key-file` drive the operator's side

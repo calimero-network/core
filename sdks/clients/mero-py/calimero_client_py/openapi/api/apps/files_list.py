@@ -66,7 +66,7 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[Union[Error, FileList]]:
-    """List an app's sealed files
+    """List an app's files
 
      **Who:** signed in (a session or an API key).
 
@@ -97,7 +97,7 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> Optional[Union[Error, FileList]]:
-    """List an app's sealed files
+    """List an app's files
 
      **Who:** signed in (a session or an API key).
 
@@ -123,7 +123,7 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[Union[Error, FileList]]:
-    """List an app's sealed files
+    """List an app's files
 
      **Who:** signed in (a session or an API key).
 
@@ -152,7 +152,7 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> Optional[Union[Error, FileList]]:
-    """List an app's sealed files
+    """List an app's files
 
      **Who:** signed in (a session or an API key).
 

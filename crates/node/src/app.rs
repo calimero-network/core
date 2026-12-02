@@ -114,9 +114,9 @@ pub(crate) mod rows {
     /// A component's own secret values (`crate::component::InstanceSecrets`), one row:
     /// `s ‖ all`. Never in the app's storage: no run reads it, only the node's outbound gate.
     pub const CSECRET: u8 = b's';
-    /// The key a pipeline run's inputs and intermediate files are wrapped under
-    /// (`crate::component::run_keys`), keyed by key id. Never in a backup.
-    pub const CRUNKEY: u8 = b'r';
+    /// A pipeline run's scope, the runs that hold it (`crate::component::run_scope`), keyed by
+    /// the run id. Never in a backup or a recovery file.
+    pub const CRUNSCOPE: u8 = b'r';
 
     pub fn cjob(pipeline_run: &str, job_key: &str) -> String {
         format!("{pipeline_run}/{job_key}")
@@ -502,14 +502,7 @@ impl AppMachine {
                 .values()
                 .filter(|r| r.file.as_ref().is_some_and(|f| !f.log && !f.leaves()))
                 .count() as u64,
-            blob_bytes: blobs
-                .values()
-                .map(|r| {
-                    r.file
-                        .as_ref()
-                        .map_or(r.size, |_| crate::files::sealed_len(r.size))
-                })
-                .sum(),
+            blob_bytes: blobs.values().map(|r| r.size).sum(),
         }
     }
 

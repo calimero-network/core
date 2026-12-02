@@ -1814,7 +1814,6 @@ mod tests {
             id: "ab".repeat(32),
             size: 3,
             sha256: calimero_log::Bytes(vec![1; 32]),
-            wrapped_key: calimero_log::Bytes(vec![2; 8]),
             segments: vec!["cd".repeat(32)],
             scope: None,
         }];

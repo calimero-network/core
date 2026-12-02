@@ -937,6 +937,7 @@ mod tests {
             job_key: Some(key.clone()),
             cluster_identity: Some("ab".repeat(32)),
             interval: None,
+            scratch: None,
         };
         let mut r = receipt();
         let _prev = r.job_attestations.insert(key.clone(), doc.clone());
