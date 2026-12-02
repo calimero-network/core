@@ -774,14 +774,9 @@ pub struct Node {
     /// When a token's verification last attested each issuer
     /// ([`ISSUER_RETRY_SECS`]).
     issuer_tries: Mutex<HashMap<NodeId, u64>>,
-    /// Job nodes this node attested, with when ([`Node::attest_job`]).
-    job_peers: Mutex<HashMap<NodeId, (std::time::Instant, u64, JobPeer)>>,
-    /// Whether every replica was lately at this release: what [`Node::replicas_take_logs`] answers.
-    replicas_current: job::TtlFlag,
-    /// Bounds the transfers to job nodes under way at once.
-    job_ops: tokio::sync::Semaphore,
-    /// Bounds the control requests to job nodes, so no transfer starves them.
-    job_control: tokio::sync::Semaphore,
+    /// Job nodes: the attestations this node remembers, whether every replica was lately at
+    /// this release, and the places for transfers and control requests (`node/job.rs`).
+    jobs: job::JobNodes,
     /// What this node, as a leader, remembers of the compute runs it drives.
     compute: component::ComputeState,
     /// Wakes the compute driver: a call started or cancelled a run.
@@ -1460,10 +1455,7 @@ impl Node {
             connecting: Mutex::default(),
             issuers: Mutex::new(HashMap::new()),
             issuer_tries: Mutex::new(HashMap::new()),
-            job_peers: Mutex::new(HashMap::new()),
-            replicas_current: job::TtlFlag::default(),
-            job_ops: tokio::sync::Semaphore::new(job::MAX_INFLIGHT_JOB_OPS),
-            job_control: tokio::sync::Semaphore::new(job::MAX_INFLIGHT_JOB_CONTROL),
+            jobs: job::JobNodes::default(),
             compute: component::ComputeState::default(),
             runs_kick: Arc::new(tokio::sync::Notify::new()),
             sys_reads: ReadRounds::default(),

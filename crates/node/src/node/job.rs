@@ -1,8 +1,18 @@
 //! The leader's side of a job node: attesting it and asking what it is running.
+//!
+//! Spec: [The leader's side](https://calimero-network.github.io/core/protocol/compute-actions/#the-leaders-side),
+//! [Job channels](https://calimero-network.github.io/core/protocol/compute-actions/#job-channels)
+//!
+//! [`JobNodes`] owns this node's state for job nodes: the attestations it remembers, whether
+//! every replica was lately at this release, and the places for transfers and control
+//! requests. Each lock is private and each operation takes it for one step. Attesting a node,
+//! the directory, the replicas' releases and the requests themselves need the system state,
+//! the configuration and HTTP, so they stay [`Node`] methods ([`Node::job_attestation`],
+//! [`Node::replicas_take_logs`], [`Node::job_call`], [`Node::job_transfer`]), which call in here.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use calimero_log::NodeId;
@@ -35,7 +45,7 @@ const REPLICAS_CURRENT_TTL: Duration = Duration::from_secs(5);
 
 /// A flag and when it was set; it answers only while fresh, so an unknown value is no answer.
 #[derive(Default)]
-pub(super) struct TtlFlag(std::sync::Mutex<Option<(std::time::Instant, bool)>>);
+struct TtlFlag(std::sync::Mutex<Option<(std::time::Instant, bool)>>);
 
 impl TtlFlag {
     fn get(&self, ttl: Duration) -> Option<bool> {
@@ -59,7 +69,107 @@ impl TtlFlag {
 pub const MAX_INFLIGHT_JOB_OPS: usize = 8;
 
 /// How many control requests to job nodes one node has under way at once, apart from transfers.
-pub(super) const MAX_INFLIGHT_JOB_CONTROL: usize = 32;
+const MAX_INFLIGHT_JOB_CONTROL: usize = 32;
+
+/// This node's state for job nodes: what it remembers of them and the places for requests to them.
+pub(super) struct JobNodes {
+    /// Job nodes this node attested, with when and the directory epoch it was made for
+    /// ([`Node::attest_job`]).
+    attested: Mutex<HashMap<NodeId, (Instant, u64, JobPeer)>>,
+    /// Whether every replica was lately at this release: what [`Node::replicas_take_logs`] answers.
+    replicas_current: TtlFlag,
+    /// Bounds the transfers to job nodes under way at once.
+    ops: tokio::sync::Semaphore,
+    /// Bounds the control requests to job nodes, so no transfer starves them.
+    control: tokio::sync::Semaphore,
+}
+
+impl Default for JobNodes {
+    fn default() -> Self {
+        Self {
+            attested: Mutex::new(HashMap::new()),
+            replicas_current: TtlFlag::default(),
+            ops: tokio::sync::Semaphore::new(MAX_INFLIGHT_JOB_OPS),
+            control: tokio::sync::Semaphore::new(MAX_INFLIGHT_JOB_CONTROL),
+        }
+    }
+}
+
+impl JobNodes {
+    /// The attestation of job node `id` kept within [`JOB_ATTEST_TTL`], if it was made for
+    /// directory `epoch` and address `url`.
+    fn remembered(&self, id: NodeId, epoch: u64, url: &str) -> eyre::Result<Option<JobPeer>> {
+        Ok(self
+            .attested
+            .lock()
+            .map_err(|e| eyre::eyre!("{e}"))?
+            .get(&id)
+            .filter(|(at, kept, p)| at.elapsed() < JOB_ATTEST_TTL && *kept == epoch && p.url == url)
+            .map(|(_, _, p)| p.clone()))
+    }
+
+    /// Remember `peer`, attested now for directory `epoch`.
+    fn remember(&self, id: NodeId, epoch: u64, peer: JobPeer) -> eyre::Result<()> {
+        let _prev = self
+            .attested
+            .lock()
+            .map_err(|e| eyre::eyre!("{e}"))?
+            .insert(id, (Instant::now(), epoch, peer));
+        Ok(())
+    }
+
+    /// Drop what is remembered of job node `id`.
+    fn forget(&self, id: NodeId) {
+        if let Ok(mut peers) = self.attested.lock() {
+            let _gone = peers.remove(&id);
+        }
+    }
+
+    /// What [`Node::replicas_take_logs`] last found, while fresh.
+    fn replicas_current(&self) -> Option<bool> {
+        self.replicas_current.get(REPLICAS_CURRENT_TTL)
+    }
+
+    /// Note what [`Node::replicas_take_logs`] found.
+    fn set_replicas_current(&self, current: bool) {
+        self.replicas_current.set(current);
+    }
+
+    /// Wait for a place among the control requests under way.
+    async fn control_permit(
+        &self,
+    ) -> Result<tokio::sync::SemaphorePermit<'_>, tokio::sync::AcquireError> {
+        self.control.acquire().await
+    }
+
+    /// Wait for a place among the transfers under way.
+    async fn op_permit(
+        &self,
+    ) -> Result<tokio::sync::SemaphorePermit<'_>, tokio::sync::AcquireError> {
+        self.ops.acquire().await
+    }
+
+    /// Leaves only `leave` places for transfers. Tests only.
+    #[cfg(feature = "testing")]
+    pub(super) fn limit_ops(&self, leave: usize) {
+        let held = self.ops.available_permits().saturating_sub(leave);
+        let _forgotten = self.ops.forget_permits(held);
+    }
+
+    /// Leaves only `leave` places for control requests, taking back those in flight too. Tests only.
+    #[cfg(feature = "testing")]
+    pub(super) async fn limit_control(&self, leave: usize) {
+        let take = MAX_INFLIGHT_JOB_CONTROL.saturating_sub(leave);
+        let Ok(take) = u32::try_from(take) else {
+            return;
+        };
+        if take > 0 {
+            if let Ok(permits) = self.control.acquire_many(take).await {
+                permits.forget();
+            }
+        }
+    }
+}
 
 /// This node's own queue for control requests was full: nothing is known of the job node.
 #[derive(Debug, thiserror::Error)]
@@ -225,22 +335,11 @@ impl Node {
                 Some((url, s.node_epoch.get(&id).copied().unwrap_or(0)))
             })
             .ok_or(JobAttestError::NotRegistered(id))?;
-        let cached = self
-            .job_peers
-            .lock()
-            .map_err(|e| eyre::eyre!("{e}"))?
-            .get(&id)
-            .filter(|(at, kept, p)| at.elapsed() < JOB_ATTEST_TTL && *kept == epoch && p.url == url)
-            .map(|(_, _, p)| p.clone());
-        if let Some(p) = cached {
+        if let Some(p) = self.jobs.remembered(id, epoch, &url)? {
             return Ok(p);
         }
         let peer = self.fetch_job_attestation(id, &url).await?;
-        let _prev = self
-            .job_peers
-            .lock()
-            .map_err(|e| eyre::eyre!("{e}"))?
-            .insert(id, (Instant::now(), epoch, peer.clone()));
+        self.jobs.remember(id, epoch, peer.clone())?;
         Ok(peer)
     }
 
@@ -279,9 +378,7 @@ impl Node {
 
     /// Drops what is kept for job node `id`: every failure of a channel to it goes through here.
     pub(crate) fn forget_job(&self, id: NodeId) {
-        if let Ok(mut peers) = self.job_peers.lock() {
-            let _gone = peers.remove(&id);
-        }
+        self.jobs.forget(id);
     }
 
     async fn fetch_job_attestation(&self, id: NodeId, url: &str) -> eyre::Result<JobPeer> {
@@ -426,7 +523,7 @@ impl Node {
         body: Vec<u8>,
         max: usize,
     ) -> eyre::Result<JobAnswer> {
-        let waited = tokio::time::timeout(JOB_CONTROL_TIMEOUT, self.job_control.acquire()).await;
+        let waited = tokio::time::timeout(JOB_CONTROL_TIMEOUT, self.jobs.control_permit()).await;
         let Ok(slot) = waited else {
             return Err(BusyHere.into());
         };
@@ -468,7 +565,7 @@ impl Node {
     /// A place among the operations to job nodes under way; hold it while holding bytes that
     /// are meant for one.
     pub(crate) async fn job_slot(&self) -> eyre::Result<tokio::sync::SemaphorePermit<'_>> {
-        Ok(self.job_ops.acquire().await?)
+        Ok(self.jobs.op_permit().await?)
     }
 
     /// [`Self::job_transfer`] by a caller that holds a [`Self::job_slot`] already.
@@ -555,11 +652,11 @@ impl Node {
         {
             return false;
         }
-        if let Some(known) = self.replicas_current.get(REPLICAS_CURRENT_TTL) {
+        if let Some(known) = self.jobs.replicas_current() {
             return known;
         }
         let current = self.require_upgraded_nodes().await.is_ok();
-        self.replicas_current.set(current);
+        self.jobs.set_replicas_current(current);
         current
     }
 
