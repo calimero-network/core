@@ -3837,7 +3837,6 @@ impl SystemState {
                     }
                     None => r.done.push(app.to_owned()),
                 }
-                return;
             }
         }
     }
