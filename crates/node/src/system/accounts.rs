@@ -242,7 +242,7 @@ fn check_sign_up_invite(
         redemption.now,
         &redemption.signature,
     )?;
-    if state.used_proofs.contains(&redeemed) {
+    if state.used_proofs.contains_key(&redeemed) {
         return Err(REDEMPTION_USED);
     }
     Ok(())
@@ -649,11 +649,10 @@ fn redeem_sign_up_invite(
     invite: Option<SignUpRedemption>,
 ) -> Result<Option<OrgId>, Rejection> {
     if let Some(redemption) = &invite {
-        let _new = state.used_proofs.insert(crate::proof::invite_redeem_used(
-            &redemption.invite_key,
-            account_id,
-            redemption.now,
-        ));
+        let _new = state.used_proofs.insert(
+            crate::proof::invite_redeem_used(&redemption.invite_key, account_id, redemption.now),
+            None,
+        );
     }
     match (admission, invite) {
         // A new account is never a member yet: every use is spent, as before

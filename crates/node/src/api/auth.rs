@@ -1297,8 +1297,13 @@ fn account_sessions(
     now: u64,
 ) -> Vec<SessionView> {
     let mut latest: BTreeMap<String, RefreshRecord> = BTreeMap::new();
-    for r in s.refresh.values() {
-        if r.account != account || r.expires_at <= now || s.revoked_sessions.contains(&r.session) {
+    for (_, r) in s.refresh.find(
+        "account",
+        &[calimero_collections::KeyPart::Str(account.into())],
+        None,
+        None,
+    ) {
+        if r.expires_at <= now || s.revoked_sessions.contains(&r.session) {
             continue;
         }
         match latest.get_mut(&r.session) {

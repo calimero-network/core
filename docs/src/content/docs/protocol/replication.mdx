@@ -197,7 +197,7 @@ same index hold the same digest exactly when they hold the same rows.
   release before digests answers `404` and is not compared.
 
 The system groups (root, the tenant groups, the session groups) are covered
-alike: their state is rows too ([The system group's rows](/protocol/storage/#the-system-groups-rows)).
+alike: their state is rows too ([The system group's tables](/protocol/storage/#the-system-groups-tables)).
 
 ## Timing
 
@@ -227,8 +227,8 @@ bounds, active runs, the last write's time). Each applied
 batch commits its writes and the applied index together, so a restarted node
 resumes from where it stopped instead of replaying the log.
 
-The system groups' machine keeps its state as rows too, the small fields of it
-decoded in memory as well ([The system group's rows](/protocol/storage/#the-system-groups-rows)),
+The system groups' machine keeps its state as rows too (tables, maps and cells), its
+settings and the maps that grow with organizations and apps decoded in memory as well ([The system group's tables](/protocol/storage/#the-system-groups-tables)),
 so a restarted node resumes them the same way.
 
 The commit index is written without a sync: a crash can lose it or leave an

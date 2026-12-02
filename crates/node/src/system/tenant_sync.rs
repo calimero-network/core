@@ -110,34 +110,34 @@ impl ClusterRecords {
     fn of(s: &SystemState) -> Self {
         Self {
             quotas: s.quotas.clone(),
-            org_quotas: s.org_quotas.clone(),
+            org_quotas: s.org_quotas.clone().into_inner(),
             pools: s.pools.clone(),
             price_table: *s.price_table,
             removed_nodes: s.removed_nodes.clone(),
             governance: s.governance.clone(),
             operator_key: s.operator_key.clone(),
             operator_releases: s.operator_releases.clone(),
-            operator_outbound: s.operator_outbound.clone(),
-            release_deadlines: s.release_deadlines.clone(),
-            unbound_publishers: s.unbound_publishers.clone(),
-            deployers: s.deployers.clone(),
+            operator_outbound: s.operator_outbound.clone().into_inner(),
+            release_deadlines: s.release_deadlines.clone().into_inner(),
+            unbound_publishers: s.unbound_publishers.clone().into_inner(),
+            deployers: s.deployers.clone().into_inner(),
             cluster_owner: s.cluster_owner.clone(),
         }
     }
 
     fn put(self, s: &mut SystemState) {
         *s.quotas = self.quotas;
-        *s.org_quotas = self.org_quotas;
+        let _old = s.org_quotas.replace(self.org_quotas);
         *s.pools = self.pools;
         *s.price_table = self.price_table;
         *s.removed_nodes = self.removed_nodes;
         *s.governance = self.governance;
         *s.operator_key = self.operator_key;
         *s.operator_releases = self.operator_releases;
-        *s.operator_outbound = self.operator_outbound;
-        *s.release_deadlines = self.release_deadlines;
-        *s.unbound_publishers = self.unbound_publishers;
-        *s.deployers = self.deployers;
+        let _old = s.operator_outbound.replace(self.operator_outbound);
+        let _old = s.release_deadlines.replace(self.release_deadlines);
+        let _old = s.unbound_publishers.replace(self.unbound_publishers);
+        let _old = s.deployers.replace(self.deployers);
         *s.cluster_owner = self.cluster_owner;
     }
 }
@@ -317,13 +317,39 @@ fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mu
     }
 }
 
-fn put<K: Ord, V>(map: &mut BTreeMap<K, V>, key: K, record: Option<V>) {
-    match record {
-        Some(v) => {
-            let _prev = map.insert(key, v);
+fn put<K, V>(map: &mut impl Put<K, V>, key: K, record: Option<V>) {
+    map.put(key, record);
+}
+
+/// A map a record replaces an entry of: a plain one, or a field of the state kept a row per
+/// key.
+trait Put<K, V> {
+    /// Set `key` to `record`, or remove it on `None`.
+    fn put(&mut self, key: K, record: Option<V>);
+}
+
+impl<K: Ord, V> Put<K, V> for BTreeMap<K, V> {
+    fn put(&mut self, key: K, record: Option<V>) {
+        match record {
+            Some(v) => {
+                let _prev = self.insert(key, v);
+            }
+            None => {
+                let _gone = self.remove(&key);
+            }
         }
-        None => {
-            let _gone = map.remove(&key);
+    }
+}
+
+impl<K: Ord + Clone, V: Clone, L> Put<K, V> for crate::system::TrackedMap<K, V, L> {
+    fn put(&mut self, key: K, record: Option<V>) {
+        match record {
+            Some(v) => {
+                let _prev = self.insert(key, v);
+            }
+            None => {
+                let _gone = self.remove(&key);
+            }
         }
     }
 }
@@ -348,7 +374,7 @@ pub fn apply_sync(
         match record {
             RootRecord::Package { name, record } => put(&mut s.packages, name, record),
             RootRecord::Bundle { hash, record } => put(&mut s.bundles, hash, record),
-            RootRecord::Node { id, record } => put(&mut s.nodes, id, record),
+            RootRecord::Node { id, record } => put(&mut *s.nodes, id, record),
             RootRecord::Deployment { id, record } => put(&mut s.deployments, id, record),
             RootRecord::Publisher { signer, record } => put(&mut s.publishers, signer, record),
             RootRecord::PackageOrigin { package, record } => {

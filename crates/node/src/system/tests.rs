@@ -2648,18 +2648,12 @@ fn sign_in_proofs_are_forgotten_once_their_session_expires() {
     assert!(m.run(SystemCmd::ExpireProofs).is_err(), "written once");
     let (expiring, used) = sign_in(&mut m, "s1", 20);
     let (_, later) = sign_in(&mut m, "s2", 40);
-    assert_eq!(
-        m.state.proof_expiry.get(&20).unwrap(),
-        [used.clone()].into()
-    );
-    assert_eq!(
-        m.state.proof_expiry.get(&40).unwrap(),
-        [later.clone()].into()
-    );
+    assert_eq!(m.state.used_proofs.get(&used).unwrap(), Some(20));
+    assert_eq!(m.state.used_proofs.get(&later).unwrap(), Some(40));
 
     // Before its session expires, the proof is kept and a replay is refused by it.
     revoke(&mut m, "s1", 15);
-    assert!(m.state.used_proofs.contains(&used));
+    assert!(m.state.used_proofs.contains_key(&used));
     assert_eq!(
         m.run(expiring.clone()).unwrap_err(),
         "that consent was used already"
@@ -2668,10 +2662,9 @@ fn sign_in_proofs_are_forgotten_once_their_session_expires() {
     // Once it expired (an entry's `now`), it is forgotten; the one from before the
     // mark stays, and so does the one whose session has not expired.
     revoke(&mut m, "s1", 30);
-    assert!(!m.state.used_proofs.contains(&used));
-    assert!(m.state.used_proofs.contains(&before_mark));
-    assert!(m.state.used_proofs.contains(&later));
-    assert!(!m.state.proof_expiry.contains_key(&20));
+    assert!(!m.state.used_proofs.contains_key(&used));
+    assert!(m.state.used_proofs.contains_key(&before_mark));
+    assert!(m.state.used_proofs.contains_key(&later));
     assert_eq!(m.state.proofs_forgotten_through, 20);
 
     // Logged again, the forgotten proof is refused by its signed expiry.
@@ -2683,7 +2676,7 @@ fn sign_in_proofs_are_forgotten_once_their_session_expires() {
     assert_eq!(serde_json::to_value(&m.state).unwrap(), state);
     // A sign-in whose session is still to come applies as before.
     let (_, fresh) = sign_in(&mut m, "s3", 50);
-    assert!(m.state.used_proofs.contains(&fresh));
+    assert!(m.state.used_proofs.contains_key(&fresh));
 }
 
 /// State from before the mark reads and writes as it did: none of the new fields

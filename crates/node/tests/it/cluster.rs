@@ -237,7 +237,7 @@ async fn sessions_survive_a_restart_of_the_node_that_issued_them() {
 /// no entry applied: every apply of root and of the session groups is held from the
 /// moment it starts, yet it holds the accounts, passkeys, used proofs and sessions it
 /// held before, at the index it had applied, and no checkpoint row
-/// ([The system group's rows](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-rows)).
+/// ([The system group's tables](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_restarted_node_reads_its_system_state_from_its_rows_without_replaying() {
     use calimero_node::system::SystemState;
@@ -328,7 +328,7 @@ async fn a_restarted_node_reads_its_system_state_from_its_rows_without_replaying
 /// A system replica that was down while the others snapshotted and purged their logs
 /// catches up by installing a snapshot of root's rows, and then holds the same state, to
 /// the digest, as the replica it came from
-/// ([The system group's rows](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-rows)).
+/// ([The system group's tables](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_lagging_system_replica_installs_a_snapshot_of_roots_rows() {
     let mut c = Cluster::start(3).await;

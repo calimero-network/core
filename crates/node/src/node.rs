@@ -2494,7 +2494,7 @@ impl Node {
     /// Record each system-family group's state size for `/metrics`
     /// (`calimero_system_state_bytes`, `calimero_system_family_state_bytes`): the bytes of
     /// its latest snapshot here, which carries every row of its state
-    /// ([storage](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-rows)).
+    /// ([storage](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)).
     /// A group with no snapshot yet is left as it was. Reads one record and one file's
     /// metadata per group, off the async workers.
     pub(crate) async fn note_system_state_sizes(&self) {
@@ -4975,7 +4975,7 @@ impl Node {
         }
         // Groups placed but not formed yet (or not yet formed here) count by the voters root
         // recorded for them, so a group placed a moment ago weighs on the next one.
-        let founding = self.sys(|s| s.founding.clone());
+        let founding = self.sys(|s| s.founding.clone().into_inner());
         for (group, voters) in founding {
             if !counted.contains(&group) {
                 for v in voters {

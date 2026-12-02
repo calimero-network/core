@@ -474,7 +474,7 @@ fn authorize_invite_redemption(
         return Err(INVITE_GONE.into());
     }
     let used = crate::proof::verify_invite_redeem(invite_key, account, now, signature)?;
-    if state.used_proofs.contains(&used) {
+    if state.used_proofs.contains_key(&used) {
         return Err(REDEMPTION_USED);
     }
     Ok(Some(used))
@@ -658,7 +658,9 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             for (key, invite) in invites.into_iter().filter(|(_, i)| i.org == org) {
                 let _kept = state.invites.entry(key).or_insert(invite);
             }
-            state.used_proofs.extend(used_proofs);
+            state
+                .used_proofs
+                .extend(used_proofs.into_iter().map(|p| (p, None)));
             Ok(Value::Null)
         }
         SystemCmd::SeedTenant {
