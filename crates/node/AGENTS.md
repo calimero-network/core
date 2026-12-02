@@ -178,7 +178,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
   `node/segments.rs`, `node/disk.rs`, `backup.rs`, `node/restore.rs`, `recovery_disk.rs` and
   `node/recovery_disk.rs`, `node/digests.rs`.
-- **Job nodes**: `job_node.rs` and `job_node/`, `job_wire.rs`, `node/job.rs`.
+- **Job nodes**: `job_node.rs` and `job_node/`, `job_wire.rs`, `node/job.rs` (`JobNodes`: the
+  remembered attestations, the replicas-current flag and the transfer and control places).
 - **Accounting and logs**: `usage.rs`, `log_safe.rs`.
 
 ## Where to look

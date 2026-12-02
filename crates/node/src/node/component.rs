@@ -687,8 +687,7 @@ impl Node {
     /// Leaves only `leave` places for transfers to job nodes, node-wide. Tests only.
     #[cfg(feature = "testing")]
     pub fn limit_job_transfers(&self, leave: usize) {
-        let held = self.job_ops.available_permits().saturating_sub(leave);
-        let _forgotten = self.job_ops.forget_permits(held);
+        self.jobs.limit_ops(leave);
     }
 
     /// Leaves only `leave` places for control requests to job nodes, node-wide. Tests only.
@@ -698,15 +697,7 @@ impl Node {
     /// held come back a moment later, and a request meant to wait went through.
     #[cfg(feature = "testing")]
     pub async fn limit_job_control(&self, leave: usize) {
-        let take = super::job::MAX_INFLIGHT_JOB_CONTROL.saturating_sub(leave);
-        let Ok(take) = u32::try_from(take) else {
-            return;
-        };
-        if take > 0 {
-            if let Ok(permits) = self.job_control.acquire_many(take).await {
-                permits.forget();
-            }
-        }
+        self.jobs.limit_control(leave).await;
     }
 
     /// Makes every run final this node logs conflict while `on`. Tests only.
