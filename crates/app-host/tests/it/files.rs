@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use calimero_app_host::{
     BlobHost, BlobInfo, FileError, FileInfo, FileRead, FileWrite, Files, HostCore, HostDenied,
-    Invocation, InvocationKind, MemoryFiles, NewFile, ReadError, ReaderId, Status, StreamPart, TrapKind,
-    WriterId, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED, FILE_TOO_MANY_NEW,
-    FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_NEW_FILES, MAX_OPEN_FILES, MAX_PUBLISHED_BYTES,
-    MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, MAX_RUN_READ_BYTES,
-    MAX_STREAM_PARTS, NOT_A_RUN_OUTPUT, NO_SUCH_FILE, READ_TOO_LARGE, RUN_PUBLISHED_TOO_MUCH,
-    RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE, STREAM_NO_PARTS,
-    STREAM_TOO_MANY_PARTS, STREAM_TWICE,
+    Invocation, InvocationKind, MemoryFiles, NewFile, ReadError, ReaderId, Status, StreamPart,
+    TrapKind, WriterId, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED,
+    FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_NEW_FILES, MAX_OPEN_FILES,
+    MAX_PUBLISHED_BYTES, MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES,
+    MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, NOT_A_RUN_OUTPUT, NO_SUCH_FILE, READ_TOO_LARGE,
+    RUN_PUBLISHED_TOO_MUCH, RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE,
+    STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE,
 };
 
 use crate::common::{blob_ref_to, compute_inv, compute_run, denied, empty_host, finish, inv};
@@ -1058,7 +1058,9 @@ fn only_a_view_streams_and_only_once() {
     ] {
         denied(host(inv(kind), Arc::new(files.clone())).bytes_stream(&[part(&a, None)]));
     }
-    denied(host(inv(InvocationKind::Timer), Arc::new(files.clone())).bytes_stream(&[part(&a, None)]));
+    denied(
+        host(inv(InvocationKind::Timer), Arc::new(files.clone())).bytes_stream(&[part(&a, None)]),
+    );
     let mut h = view_host(&files);
     assert_eq!(h.bytes_stream(&[part(&a, None)]).unwrap(), Ok(()));
     assert_eq!(
