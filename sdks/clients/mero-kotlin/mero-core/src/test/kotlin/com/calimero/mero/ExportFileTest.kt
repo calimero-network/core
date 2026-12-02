@@ -189,6 +189,20 @@ class ExportFileTest {
     }
 
     @Test
+    fun `writes a file asked for by the old id it had before rc 41, which the node names as aliasOf`() {
+        val old = "09".repeat(32)
+        val out = Sink()
+        run(Node(small, { it["aliasOf"] = JsonPrimitive(old) }), out = out, id = old)
+        assertArrayEquals(small.content, out.joined())
+    }
+
+    @Test
+    fun `refuses an aliasOf that is not the id asked for`() {
+        val n = Node(small, { it["aliasOf"] = JsonPrimitive("08".repeat(32)) })
+        assertEquals("NOT_THE_FILE", codeOf { run(n, id = "09".repeat(32)) })
+    }
+
+    @Test
     fun `refuses a consistent answer for a file other than the one asked for`() {
         assertRefused("are not the file") { run(Node(empty), id = small.id) }
     }

@@ -24,6 +24,8 @@ struct ExportAnswer {
     let app: String
     let size: Int
     let named: Data
+    /// The old id asked for, when the node names a file sealed before 1.0.0-rc.41 by the id it has now.
+    let aliasOf: String?
     let segments: [Data]
     let sha256: String
 
@@ -38,6 +40,11 @@ struct ExportAnswer {
         self.app = app
         self.size = Int(size)
         named = try Self.hex(a["id"], "file id", 32)
+        if let old = a["aliasOf"], old != .null {
+            aliasOf = Hex.encode(try Self.hex(old, "old file id", 32))
+        } else {
+            aliasOf = nil
+        }
         self.segments = try segments.map { try Self.hex($0, "segment hash", 32) }
         sha256 = Hex.encode(try Self.hex(a["sha256"], "sha256", 32))
     }
@@ -180,7 +187,9 @@ extension CalimeroClient {
         }
         let answer = try ExportAnswer(parsed)
         let named = Hex.encode(answer.named)
-        guard !answer.segments.isEmpty, Hex.encode(SealedFile.fileId(answer.segments)) == named, named == id else {
+        guard !answer.segments.isEmpty, Hex.encode(SealedFile.fileId(answer.segments)) == named,
+              named == id || answer.aliasOf == id
+        else {
             throw ExportError(.notTheFile, "the node answered segments that are not the file \(id)")
         }
         var reader = SegmentReader(segments: answer.segments)

@@ -91,13 +91,17 @@ their own ([#5688](https://github.com/calimero-network/core/pull/5688),
 [Files](/protocol/blobs/#files-of-component-apps)). It rides the cutover above
 and adds no epoch of its own:
 
-- **Data.** rc.41 reads no rc.40 data, so every file an rc.41 node holds was
-  written as its bytes: there is no file in the earlier sealed format to read or
-  migrate.
+- **Data.** A cluster on rc.40 comes back on rc.41 from its recovery files, and
+  restoring one converts each file sealed the rc.40 way: its bytes are stored
+  under a new id, and its old id stays an alias of it, so an id an app or a
+  client kept still names the file
+  ([Files sealed before 1.0.0-rc.41](/protocol/blobs/#files-sealed-before-100-rc41)).
+  A file the recovery disk does not hold whole refuses the restore
+  (`409 RECOVERY_SEGMENTS_MISSING`).
 - **Apps.** Nothing changes: a file id stays opaque, and `calimero:app/files`
   is as it was.
-- **Clients.** `POST /apps/{app}/files/{id}/export` takes no `recipient` and
-  answers no wrapped data key (`[[cutover]]` entries for `recipient`,
+- **Clients.** `POST /apps/{app}/files/{id}/export` takes no `recipient`,
+  answers no wrapped data key, and answers `aliasOf` for a file asked by its old id (`[[cutover]]` entries for `recipient`,
   `ephemeral` and `wrapped`). A client before rc.41 checks an export against the
   hashes of sealed segments, which no rc.41 node can answer, so it cannot
   export from one: clients move to their rc.41 release (calimero-client and

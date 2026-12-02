@@ -139,6 +139,19 @@ final class ExportFileTests: XCTestCase {
         XCTAssertTrue(refused.hasPrefix("TAMPERED") && refused.contains("not the length"), refused)
     }
 
+    func testWritesAFileAskedForByTheOldIdItHadBeforeRc41() async throws {
+        let old = String(repeating: "09", count: 32)
+        node(small, change: { $0["aliasOf"] = .string(old) })
+        let (done, chunks) = try await run(small, id: old)
+        XCTAssertEqual(done, ExportedFile(size: small.size, sha256: small.sha256))
+        XCTAssertEqual(chunks.reduce(Data(), +), small.content)
+        MockURLProtocol.reset()
+
+        node(small, change: { $0["aliasOf"] = .string(String(repeating: "08", count: 32)) })
+        let refused = await refusal(small, id: old)
+        XCTAssertTrue(refused.hasPrefix("NOT_THE_FILE"), refused)
+    }
+
     func testRefusesSegmentsThatAreNotTheFile() async throws {
         let n = node(small, change: { $0["segments"] = [.string(String(repeating: "07", count: 32))] })
         let refused = await refusal(small)

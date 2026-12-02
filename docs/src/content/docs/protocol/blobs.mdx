@@ -351,6 +351,26 @@ The final outputs are restored, and a final output the owner deleted stays on th
 An input uploaded before its run starts is the app's own until the run's start moves it, so a recovery pass in between copies its segments, and a restore from that pass brings it back.
 At the start the leader names each input nothing refers to yet, and apply moves it only if that still holds (`BlobTable::rescope`): a file the app also refers to, or a final output another run holds, stays the app's.
 
+#### Files sealed before 1.0.0-rc.41
+
+Code: `files/legacy.rs`, `node/restore.rs` (`Conversion`), `component/blobs.rs` (`BlobTable::resolve`).
+
+A release before 1.0.0-rc.41 sealed each file under a data key of its own, wrapped under the app's file key, and named it by the hashes of its ciphertext segments (`calimero.file.segments.v1`).
+A cluster on 1.0.0-rc.40 is recreated on rc.41, not rolled ([Compatibility](/operate/compatibility/)), so such a file reaches rc.41 only through a recovery file: its record in the app's state, and its sealed segments on the recovery disk as `seg-<hash>`.
+
+Restoring an app from a recovery file (`POST /recover/holder`, `POST /ops/apps/{app}/restore { recovery }`) converts each such file before the app's group starts:
+
+1. `Node::load_recovery_segments` finds every record in the old form, unwraps its data key with the file key of the recovery file's holder and opens its sealed segments, checking each against its hash and the whole against the record's size and SHA-256.
+2. It stores the plaintext as today's segments, named by their hash, and the record under its new id (`file_id` of those hashes), with its references, holds, scope and content type.
+3. It writes `rows::CFALIAS`: the old id names the new one. Two old copies of the same bytes become one file, their references added up.
+
+The seeded state is what every replica receives, so the conversion is the same on each.
+A file whose segments are missing, altered or under another key refuses the whole restore (`409 RECOVERY_SEGMENTS_MISSING`, with how many), so no file is dropped silently.
+
+An old id keeps naming its file: `BlobTable::resolve` follows the alias wherever an id comes in, in a `BlobRef` an app stored (reference counts), a run's view and inputs, the owner's delete, file info and export.
+An export asked by an old id answers the file's new `id` and the old one as `aliasOf`, and every client accepts the segment list when it hashes to `id` and `id` or `aliasOf` is the id it asked for.
+Nothing new is written in the old form; the reader in `files/legacy.rs` exists only for this conversion.
+
 #### Exporting a file
 
 Code: `api/exports.rs`.

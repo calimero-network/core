@@ -11,6 +11,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -95,6 +96,8 @@ private class Answer(
     val app: String,
     val size: Long,
     val named: ByteArray,
+    /** The old id asked for, when the node names a file sealed before 1.0.0-rc.41 by the id it has now. */
+    val aliasOf: String?,
     val segments: List<ByteArray>,
     val sha256: String,
 )
@@ -126,6 +129,7 @@ private fun checked(answer: JsonElement): Answer {
         app = app,
         size = size,
         named = hexField(a["id"], "file id", 32),
+        aliasOf = a["aliasOf"]?.takeUnless { it is JsonNull }?.let { Hex.encode(hexField(it, "old file id", 32)) },
         segments = segments.map { hexField(it, "segment hash", 32) },
         sha256 = Hex.encode(hexField(a["sha256"], "sha256", 32)),
     )
@@ -185,7 +189,8 @@ internal suspend fun exportFileTo(
     coroutineContext.ensureActive()
     val answer = checked(transport.export(app, id))
     val segments = answer.segments
-    if (segments.isEmpty() || Hex.encode(fileId(segments)) != Hex.encode(answer.named) || Hex.encode(answer.named) != id) {
+    val requested = Hex.encode(answer.named) == id || answer.aliasOf == id
+    if (segments.isEmpty() || Hex.encode(fileId(segments)) != Hex.encode(answer.named) || !requested) {
         throw ExportError(ExportErrorCode.NOT_THE_FILE, "the node answered segments that are not the file $id")
     }
     val reader = SegmentReader(segments)
