@@ -409,6 +409,7 @@ A job that reaches its wall cap ends `Failed{timeout}`.
 Cached runs cost nothing.
 Apply judges the same sums from the record alone and refuses a decision that grants more than is left.
 The usage a job's report signs is trusted from an attested job node: the budget only checks it from above (never more than the grant) and does not meter a job node that reports less than it used.
+Wall time is charged from the timestamps the leader logs, so a leader whose clock steps back charges less wall time than passed; the grant bounds each attempt's charge, so a run still never holds more than its grant per attempt.
 The budget is per run: a ceiling per API key, account or organization is for the operator's tooling to keep, not for the node.
 The view shows `usage` (`maxUsage`, `worstCase`) and `usageSoFar`.
 A run that started before the cluster brought the feature keeps its `maxCost`, `cost` and `costSoFar` and the rules it started under.

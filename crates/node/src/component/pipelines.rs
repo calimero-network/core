@@ -1162,7 +1162,7 @@ impl AppMachine {
                         }
                         hit_any = !wave.hits.is_empty();
                         pipeline.reserve(&entry.step, runs);
-                        pipeline.hold(runs);
+                        pipeline.hold(&wave.fresh);
                         self.record_hits(tx, &mut pipeline, &entry.step, wave.hits, ts_ms);
                         (StepStatus::Running, None)
                     }
@@ -1188,7 +1188,7 @@ impl AppMachine {
                         }
                         hit_any = !wave.hits.is_empty();
                         pipeline.reserve(&entry.step, runs);
-                        pipeline.hold(runs);
+                        pipeline.hold(&wave.fresh);
                         self.record_hits(tx, &mut pipeline, &entry.step, wave.hits, ts_ms);
                         (StepStatus::Running, None)
                     }
@@ -1309,7 +1309,12 @@ impl AppMachine {
             .collect();
         self.start_runs_from(tx, pipeline, step, &fresh, ts_ms)?;
         let started = u32::try_from(kept).unwrap_or(u32::MAX);
-        Ok(Wave { started, hits })
+        let fresh = fresh.iter().map(|(_, r)| (*r).clone()).collect();
+        Ok(Wave {
+            started,
+            hits,
+            fresh,
+        })
     }
 
     /// Takes the cache hits of a wave into the step as finished runs.
@@ -1983,6 +1988,8 @@ enum Refusal {
 struct Wave {
     started: u32,
     hits: Vec<(u32, String, CacheEntry)>,
+    /// The runs the wave made records of: fewer than the decision's when a hit was gone.
+    fresh: Vec<StepRun>,
 }
 
 /// One index of a wave: a run to start or a cache hit.

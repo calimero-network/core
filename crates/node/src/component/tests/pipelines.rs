@@ -1606,6 +1606,39 @@ fn a_budgeted_step_lets_its_active_runs_finish_then_fails_with_the_budget() {
 }
 
 #[test]
+fn a_wave_cut_short_by_a_missing_cache_entry_holds_only_the_runs_it_started() {
+    let mut w = World::new();
+    make_entry(&mut w, "e", "k0", 1, 9);
+    let _b = begin_budgeted(&mut w, PIPE, 20, 100_000);
+    let fan = FanOut {
+        total: 3,
+        items: 3,
+        batch: 1,
+        allowed: 0,
+    };
+    // Index 1's entry is gone, so the wave ends there and the run at index 2 never starts.
+    let start = StepVerdict::Start {
+        runs: vec![step_run(PIPE, "a", 2)],
+        fan,
+        cached: vec![hit(0, "k0"), hit(1, "missing")],
+    };
+    let a = decide(&mut w, PIPE, "a", start);
+    assert!(a.status == Status::Ok, "{a:?}");
+    let p = pipeline(&w, PIPE);
+    assert_eq!(p.steps["a"].started, 1);
+    assert!(w.r.machine.run_record("p1.a.2").is_none());
+    assert_eq!(
+        p.usage_held,
+        Units::default(),
+        "nothing started, nothing held"
+    );
+    // All the budget is there for the rest of the fan-out.
+    let rest = more_with(&mut w, "a", vec![granted("a", 1, 20, 7)]);
+    assert!(rest.status == Status::Ok, "{rest:?}");
+    assert_eq!(pipeline(&w, PIPE).usage_held.fuel, 20);
+}
+
+#[test]
 fn a_run_answered_from_the_cache_holds_no_budget() {
     let mut w = World::new();
     make_entry(&mut w, "e", "k1", 1, 9);
