@@ -35,7 +35,7 @@
     },
     {
       "name": "Apps",
-      "description": "App instances: calls, views, events, upgrades, blobs and sealed files."
+      "description": "App instances: calls, views, events, upgrades, blobs and files."
     },
     {
       "name": "Organizations",
@@ -999,7 +999,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Upload a blob",
-        "description": "A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: sealed files go through `/files`.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
+        "description": "A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
         "security": [
           {
             "session": []
@@ -2347,7 +2347,7 @@
           "Apps"
         ],
         "x-calimero-group": "apps",
-        "summary": "Upload a sealed file",
+        "summary": "Upload a file",
         "description": "Up to 16 MiB in one request; the owner and the organization's members.\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
@@ -2467,7 +2467,7 @@
           "Apps"
         ],
         "x-calimero-group": "apps",
-        "summary": "List an app's sealed files",
+        "summary": "List an app's files",
         "description": "**Who:** signed in (a session or an API key).",
         "security": [
           {
@@ -3052,7 +3052,7 @@
           "Apps"
         ],
         "x-calimero-group": "apps",
-        "summary": "One sealed file",
+        "summary": "One file",
         "description": "Its plaintext size and SHA-256, never its key.\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
@@ -3142,8 +3142,8 @@
           "Apps"
         ],
         "x-calimero-group": "apps",
-        "summary": "Export a sealed file's key",
-        "description": "The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. `recipient` is an X25519 public key (64 hex characters); the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public key. The node never answers plaintext or a key in the clear.\n\n**Who:** signed in (a session or an API key).",
+        "summary": "A file's record, to export it",
+        "description": "The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
             "session": []
@@ -3180,25 +3180,6 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "recipient": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "recipient"
-                ],
-                "additionalProperties": false
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "OK",
@@ -3211,7 +3192,7 @@
             }
           },
           "400": {
-            "description": "`BAD_RECIPIENT`; `BAD_REQUEST`: the request is malformed",
+            "description": "`BAD_REQUEST`: the request is malformed",
             "content": {
               "application/json": {
                 "schema": {
@@ -3220,7 +3201,6 @@
               }
             },
             "x-calimero-codes": [
-              "BAD_RECIPIENT",
               "BAD_REQUEST"
             ]
           },
@@ -3317,8 +3297,8 @@
           "Apps"
         ],
         "x-calimero-group": "apps",
-        "summary": "One segment of a sealed file",
-        "description": "Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).\n\n**Who:** signed in (a session or an API key).",
+        "summary": "One segment of a file",
+        "description": "Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
             "session": []
@@ -3365,7 +3345,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK: the segment's ciphertext, `application/octet-stream`.",
+            "description": "OK: the segment's bytes, `application/octet-stream`.",
             "content": {
               "*/*": {
                 "schema": {
@@ -6122,7 +6102,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Export a pipeline run's outputs",
-        "description": "The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.\n\n**Who:** signed in (a session or an API key).",
+        "description": "The owner and the organization's members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file's segments as for a file export. However many files, one export of the account's 30 a minute.\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
             "session": []
@@ -6151,25 +6131,6 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "recipient": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "recipient"
-                ],
-                "additionalProperties": false
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "OK",
@@ -6182,7 +6143,7 @@
             }
           },
           "400": {
-            "description": "`BAD_RECIPIENT`; `BAD_REQUEST`: the request is malformed",
+            "description": "`BAD_REQUEST`: the request is malformed",
             "content": {
               "application/json": {
                 "schema": {
@@ -6191,7 +6152,6 @@
               }
             },
             "x-calimero-codes": [
-              "BAD_RECIPIENT",
               "BAD_REQUEST"
             ]
           },
@@ -18898,6 +18858,82 @@
         }
       }
     },
+    "/ops/groups": {
+      "get": {
+        "operationId": "ops_groups",
+        "tags": [
+          "Ops"
+        ],
+        "x-calimero-group": "ops",
+        "summary": "The control-plane groups on this node",
+        "description": "Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.\n\n**Who:** the ops token.",
+        "security": [
+          {
+            "opsToken": []
+          }
+        ],
+        "x-calimero-who": "the ops token",
+        "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsGroups"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
+          }
+        }
+      }
+    },
     "/ops/job-nodes/{id}/attestation": {
       "get": {
         "operationId": "ops_job_node_attestation",
@@ -31260,12 +31296,6 @@
             "items": {
               "type": "string"
             }
-          },
-          "ephemeral": {
-            "type": "string"
-          },
-          "wrapped": {
-            "type": "string"
           }
         },
         "required": [
@@ -31273,11 +31303,9 @@
           "id",
           "size",
           "sha256",
-          "segments",
-          "ephemeral",
-          "wrapped"
+          "segments"
         ],
-        "description": "What `POST /apps/{app}/files/{id}/export` answers: the file's size, plaintext SHA-256 and segments, and its data key wrapped to the recipient (`ephemeral`, `wrapped`)."
+        "description": "What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against."
       },
       "GovernanceSet": {
         "type": "object",
@@ -31612,6 +31640,123 @@
           "next"
         ],
         "description": "`GET /ops/orgs`: a page of organizations and the releases approved to hold their apps."
+      },
+      "OpsGroups": {
+        "type": "object",
+        "properties": {
+          "node": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "family": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "group": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "role": {
+                  "type": "string"
+                },
+                "leader": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "term": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "lastLog": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "applied": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "lag": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "voters": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  }
+                },
+                "learners": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  }
+                },
+                "stateBytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "stopped": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "family",
+                "key",
+                "group",
+                "role",
+                "leader",
+                "term",
+                "lastLog",
+                "applied",
+                "lag",
+                "voters",
+                "learners",
+                "stateBytes",
+                "stopped"
+              ]
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "node",
+          "groups",
+          "next"
+        ],
+        "description": "`GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id."
       },
       "OpsPools": {
         "type": "object",
@@ -33514,7 +33659,7 @@
           "sha256",
           "index"
         ],
-        "description": "A sealed file stored, and the index of the app's log entry that holds it."
+        "description": "A file stored, and the index of the app's log entry that holds it."
       },
       "FileView": {
         "type": "object",
@@ -33540,7 +33685,7 @@
           "size",
           "sha256"
         ],
-        "description": "A sealed file of an app: its ids, plaintext size and SHA-256 (hex), never its key."
+        "description": "A file of an app: its ids, size and SHA-256 (hex)."
       },
       "Logged": {
         "type": "object",
@@ -36990,6 +37135,9 @@
           },
           "interval": {
             "$ref": "#/components/schemas/IntervalProof"
+          },
+          "scratch": {
+            "type": "string"
           }
         },
         "required": [
@@ -37002,7 +37150,7 @@
           "node",
           "mock"
         ],
-        "description": "A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` only from a job node, never from this API."
+        "description": "A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API."
       },
       "IntervalProof": {
         "type": "object",
@@ -37861,7 +38009,7 @@
             ]
           }
         ],
-        "description": "Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its sealed files."
+        "description": "Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files."
       },
       "RestorePoint": {
         "type": "object",

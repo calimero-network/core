@@ -37,7 +37,7 @@ one another.
 | `log` | `group (u64 BE) ‖ index (u64 BE)` | A Raft entry, CBOR (its command as a byte string) |
 | `meta` | `group ‖ name` | `vote`, `committed`, `purged`, `applied` (last applied log id and membership), `generation`, `snapshot` (the current snapshot's metadata and file); and, under the node's own group (`u64::MAX`, `NODE_ROWS`), `format` (the [store format](#format-versions)) and `rollback` (`{ node, entry: { generation, mark }, epoch }`, [the rollback counter](/protocol/encryption/#rollback-protection)) |
 | `state` | `group ‖ generation (u32 BE) ‖ machine key` | The state machine's rows |
-| `blobs` | `name` | Bundles, uploaded releases and app blobs, by `hex(SHA-256)` |
+| `blobs` | `name` | Bundles, uploaded releases and app blobs, by `hex(SHA-256)`; app files' segments as they are, by `seg.` and the segment's hex SHA-256 |
 
 ## Sealing
 
@@ -86,7 +86,7 @@ something about the app:
 | `q ‖ class ‖ n` | no | The idempotency keys in the order they were recorded, per class (client keys, node keys) |
 | `h` | no | The `Head`: bundle, executor, initialized and init error, last applied index, event-ring bounds, and the component's host records (timers, id terms, compute component, active and finished runs and pipeline runs, the step cache's keys, `lastWriteMs`, the time of its last write, left out until the first) |
 | `e ‖ n (u64 BE)` | no | Event `n` of the event ring (the last 10 000), with its audience |
-| `b` + blob id | yes | The app's record of each blob and sealed file (size, mime, idle time, a file's seal and wrapped key) |
+| `b` + blob id | yes | The app's record of each blob and file (size, mime, idle time, a file's size, SHA-256 and segment hashes) |
 | `o ‖ seq`, `d ‖ n` | yes | The xcall outbox and its dead letters |
 | `a` + action id | yes | Pending actions |
 | `u` + run id | yes | Compute run records |
@@ -145,7 +145,7 @@ app is in an organization, so no account holds backups). In it, every
 | `holder.<index>.<writtenAt>.rbak` | an organization's slice of the system state (`system::HolderSlice`: the org, its people's accounts and passkeys, its apps, the bundles and releases they run) |
 | `system.<index>.<writtenAt>.rbak` | the operator's: the whole system state |
 | `code-<hash>.rbak` | one bundle or release `.mpk` an app runs, written once |
-| `seg-<hash>` | one segment of a sealed file an app lists, copied as stored (already ciphertext under the file's own key); deleted `SEGMENT_KEEP` (7 days) after no held app lists it |
+| `seg-<app>.<hash>` | one segment of a file the app lists, sealed in 64 KiB AES-256-GCM STREAM chunks under `HMAC-SHA256(file key, "calimero.recovery.segment.v1\|" ‖ hash)`, the app's file key being the one its `app-` file carries; deleted `SEGMENT_KEEP` (7 days) after the app no longer lists it |
 
 Index and time are zero-padded to 20 digits, so names sort oldest first; the
 newest `KEEP` (3) per subject stay, and a subject unchanged since its last file
@@ -167,8 +167,8 @@ An `.rbak` file (`calimero_client::recovery`, format 1) is:
    receipt key) and `attestation`;
 3. 64 bytes: the receipt key's Ed25519 signature over
    `calimero.recovery-backup.v1\0` followed by the header bytes;
-4. the body: the plaintext sealed under that data key as a sealed file is
-   (64 KiB AES-256-GCM STREAM chunks, [Sealing](#sealing)).
+4. the body: the plaintext sealed under that data key in 64 KiB AES-256-GCM
+   STREAM chunks.
 
 The `attestation` is the writing node's `purpose=receipts` quote over the nonce
 `SHA-256("calimero.recovery-backup.attest.v1\0" || u32 length || cluster ||
@@ -264,7 +264,7 @@ records).
 The app's keys are hidden rows of its group (`rows::CKV`), idempotency records too (`rows::CIDEM`),
 events a ring of `EVENT_RING` (`rows::EVENT`).
 The system group stays in memory (`Machine::IN_MEMORY`).
-Backups (`Node::backup`) copy the group's sealed snapshot file, without the [run keys](/protocol/blobs/#run-keys) an app's state holds (`calimero_log::filter_snapshot_file`; the system group's is copied as it is), with a sealed manifest beside it
+Backups (`Node::backup`) copy the group's sealed snapshot file, without the [run scopes](/protocol/blobs/#run-scoped-files) an app's state holds (`calimero_log::filter_snapshot_file`; the system group's is copied as it is), with a sealed manifest beside it
 (`backup::Manifest`: app, group, index, SHA-256, `backup::FORMAT`, the `merod` and release that
 wrote it, bound to the app and file name under `HMAC(K_c, "calimero.backup.manifest.v1")`);
 `backup::find` checks one, `backup::latest` opens one with K_c.
@@ -332,7 +332,7 @@ With `--recovery-dir`, every `node::recovery_disk::RECOVERY_EVERY` (5 min) each 
 every app it holds (leader or not; `Node::write_recovery`), the app's snapshot as portable rows
 (`calimero_log::read_snapshot_rows`: hidden rows by the key they hide), the code it runs, and per
 holder its `system::HolderSlice` (the operator's: the whole `SystemState`), each a `.rbak` file
-sealed to the holder's X25519 key (HPKE; a fresh data key per file, chunked as files are) and signed
+sealed to the holder's X25519 key (HPKE; a fresh data key per file, 64 KiB AES-256-GCM STREAM chunks) and signed
 by the receipt key, its `purpose=receipts` attestation in the header
 (`recovery_disk::attestation_nonce`).
 The holder is whoever upgrades the app (`SystemState::backup_holder`: the operator, else the app's
@@ -350,10 +350,11 @@ operator's signature over `cluster / __recover_holder / system::import_holder_ar
 `SystemCmd::ImportHolder` adds the org, accounts (and `credentials`), apps (each in a new group
 seeded by the receiving node), bundles, releases and the key, refused where any is here.
 `GET /ops/recovery-files` lists headers and signatures, never keys.
-Sealed files: each segment an app's files list is copied beside its files as stored (`seg-<hash>`,
-`write_recovery_segment`; unlisted ones go after `SEGMENT_KEEP`), loaded back and checked by hash
-before a restore (`Node::load_recovery_segments`, `409 RECOVERY_SEGMENTS_MISSING`), and each file's
-data key is wrapped again under the new cluster's file key (`node::recovery_disk::rewrap_row`, from
-`AppMeta::file_key`).
+App files: each segment an app's files list is written beside its files, sealed per app
+(`seg-<app>.<hash>`, `write_recovery_segment`, `seal_segment`: `FileSealer` under
+`backup::tag(file_key, "calimero.recovery.segment.v1|<hash>")`; unlisted ones go after
+`SEGMENT_KEEP`), and before a restore opened with the old cluster's file key (`AppMeta::file_key`,
+`open_segment`), checked by hash and stored as it is (`Node::load_recovery_segments`,
+`409 RECOVERY_SEGMENTS_MISSING`).
 Every recovery file used is attested under the peer policy (`Node::check_recovery_attestation`, `400
 UNATTESTED_RECOVERY_FILE`).

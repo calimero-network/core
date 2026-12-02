@@ -138,6 +138,7 @@ from .openapi.api.ops import ops_deployer_grant as _ops_deployer_grant
 from .openapi.api.ops import ops_deployer_revoke_delete as _ops_deployer_revoke_delete
 from .openapi.api.ops import ops_deployer_revoke_post as _ops_deployer_revoke_post
 from .openapi.api.ops import ops_deployments_granted as _ops_deployments_granted
+from .openapi.api.ops import ops_groups as _ops_groups
 from .openapi.api.ops import ops_job_node_attestation as _ops_job_node_attestation
 from .openapi.api.ops import ops_metrics as _ops_metrics
 from .openapi.api.ops import ops_org_upgrade as _ops_org_upgrade
@@ -344,8 +345,6 @@ from .openapi.models import DeploymentBody
 from .openapi.models import DeploymentSecretBody
 from .openapi.models import DeploymentTransferAcceptBody
 from .openapi.models import DeploymentTransferOfferBody
-from .openapi.models import ExportsExportBody
-from .openapi.models import ExportsExportRunBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
 from .openapi.models import LoginBeginBody
@@ -512,13 +511,13 @@ _APP_EGRESS = Operation(
 _EXPORTS_EXPORT = Operation(
     _exports_export,
     "exports_export",
-    body=ExportsExportBody,
+    body="none",
     answer="json",
 )
 _EXPORTS_EXPORT_RUN = Operation(
     _exports_export_run,
     "exports_export_run",
-    body=ExportsExportRunBody,
+    body="none",
     answer="json",
 )
 _EXPORTS_SEGMENT = Operation(
@@ -1064,7 +1063,7 @@ class Apps(Group):
     ):
         """Upload a blob (`POST /apps/{app}/blobs`, `blob_upload`).
 
-        A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: sealed files go through `/files`.
+        A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1226,10 +1225,10 @@ class Apps(Group):
         """
         return self._run(_APP_EGRESS, (app,), {}, None)
 
-    def exports_export(self, *, app, id, grant=UNSET, recipient):
-        """Export a sealed file's key (`POST /apps/{app}/files/{id}/export`, `exports_export`).
+    def exports_export(self, *, app, id, grant=UNSET):
+        """A file's record, to export it (`POST /apps/{app}/files/{id}/export`, `exports_export`).
 
-        The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. `recipient` is an X25519 public key (64 hex characters); the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public key. The node never answers plaintext or a key in the clear.
+        The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
 
         **Who:** signed in (a session or an API key).
 
@@ -1237,7 +1236,6 @@ class Apps(Group):
             app: path
             id: path
             grant: query
-            recipient: body `recipient`
 
         Returns: FileExport
         """
@@ -1248,20 +1246,19 @@ class Apps(Group):
                 id,
             ),
             {"grant": grant},
-            {"recipient": recipient},
+            None,
         )
 
-    def exports_export_run(self, *, app, run, recipient):
+    def exports_export_run(self, *, app, run):
         """Export a pipeline run's outputs (`POST /apps/{app}/pipeline-runs/{run}/export`, `exports_export_run`).
 
-        The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+        The owner and the organization's members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file's segments as for a file export. However many files, one export of the account's 30 a minute.
 
         **Who:** signed in (a session or an API key).
 
         Args:
             app: path
             run: path
-            recipient: body `recipient`
 
         Returns: PipelineRunExport
         """
@@ -1272,13 +1269,13 @@ class Apps(Group):
                 run,
             ),
             {},
-            {"recipient": recipient},
+            None,
         )
 
     def exports_segment(self, *, app, id, k, grant=UNSET):
-        """One segment of a sealed file (`GET /apps/{app}/files/{id}/segments/{k}`, `exports_segment`).
+        """One segment of a file (`GET /apps/{app}/files/{id}/segments/{k}`, `exports_segment`).
 
-        Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
+        Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
 
         **Who:** signed in (a session or an API key).
 
@@ -1302,7 +1299,7 @@ class Apps(Group):
         )
 
     def file_info(self, *, app, id):
-        """One sealed file (`GET /apps/{app}/files/{id}`, `file_info`).
+        """One file (`GET /apps/{app}/files/{id}`, `file_info`).
 
         Its plaintext size and SHA-256, never its key.
 
@@ -1325,7 +1322,7 @@ class Apps(Group):
         )
 
     def files_list(self, *, app):
-        """List an app's sealed files (`GET /apps/{app}/files`, `files_list`).
+        """List an app's files (`GET /apps/{app}/files`, `files_list`).
 
         **Who:** signed in (a session or an API key).
 
@@ -1337,7 +1334,7 @@ class Apps(Group):
         return self._run(_FILES_LIST, (app,), {}, None)
 
     def files_upload(self, *, app, body):
-        """Upload a sealed file (`POST /apps/{app}/files`, `files_upload`).
+        """Upload a file (`POST /apps/{app}/files`, `files_upload`).
 
         Up to 16 MiB in one request; the owner and the organization's members.
 
@@ -3868,6 +3865,12 @@ _OPS_DEPLOYMENTS_GRANTED = Operation(
     answer="json",
     operator=True,
 )
+_OPS_GROUPS = Operation(
+    _ops_groups,
+    "ops_groups",
+    body="none",
+    answer="json",
+)
 _OPS_JOB_NODE_ATTESTATION = Operation(
     _ops_job_node_attestation,
     "ops_job_node_attestation",
@@ -4222,6 +4225,21 @@ class Ops(Group):
         return self._run(
             _OPS_DEPLOYMENTS_GRANTED, (), {}, {}, operator_proof=operator_proof
         )
+
+    def groups(self, *, after=UNSET, limit=UNSET):
+        """The control-plane groups on this node (`GET /ops/groups`, `ops_groups`).
+
+        Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
+
+        **Who:** the ops token.
+
+        Args:
+            after: query
+            limit: query
+
+        Returns: OpsGroups
+        """
+        return self._run(_OPS_GROUPS, (), {"after": after, "limit": limit}, None)
 
     def job_node_attestation(self, *, id):
         """Whether the cluster accepts a job node (`GET /ops/job-nodes/{id}/attestation`, `ops_job_node_attestation`).

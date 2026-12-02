@@ -156,16 +156,15 @@ let blob = try await client.apps.blobUpload(app: app, body: png, contentType: "i
 let content = try await client.blobContent(app, blob.blobId)   // content.contentType == "image/png"
 ```
 
-## Sealed files
+## Files
 
-A component app's sealed file is stored under a key of its own that only the
-app's code and an export read; its owner and its organization's members upload
-and export it. `uploadFile(app, data)` sends it to `/apps/{app}/files` (a file
+A component app's file is read only by the app's compute runs and by an
+export; its owner and its organization's members upload and export it. `uploadFile(app, data)` sends it to `/apps/{app}/files` (a file
 past 16 MiB as an upload session of parts) and answers its `id`, the
-plaintext's `size` and `sha256`. `exportFile(app, id)` downloads it: the node
-answers only ciphertext and the file's data key wrapped to a key the client
-made for this export, and every segment, the size and the plaintext's SHA-256
-are checked before it is believed (`ExportError` when they are not).
+plaintext's `size` and `sha256`. `exportFile(app, id)` downloads it over the attested
+sealed channel: the node answers the file's segment hashes, then its segments,
+and the segment list, every segment, the size and the SHA-256 are checked
+before it is believed (`ExportError` when they are not).
 `exportFile(app, id, to:)` hands the plaintext to a closure in chunks of at
 most 64 KiB instead; when it throws, discard what the closure received.
 

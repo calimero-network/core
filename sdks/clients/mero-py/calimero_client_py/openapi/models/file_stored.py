@@ -11,7 +11,7 @@ T = TypeVar("T", bound="FileStored")
 
 @_attrs_define
 class FileStored:
-    """A sealed file stored, and the index of the app's log entry that holds it.
+    """A file stored, and the index of the app's log entry that holds it.
 
     Attributes:
         blob_id (str):

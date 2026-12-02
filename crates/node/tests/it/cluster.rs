@@ -5452,6 +5452,139 @@ async fn the_control_planes_share_of_a_node_is_on_its_metrics() {
     );
 }
 
+/// `GET /ops/groups` lists the control-plane groups a node hosts: root, the organization's
+/// tenant group (keyed by the organization) and the four session groups, each with this node's
+/// role, its leader and members (none yet while it hosts a group it has not joined); across
+/// the three nodes each group has exactly one leader,
+/// and its pages, read `limit` at a time, add up to the whole list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn each_node_lists_its_control_plane_groups_for_the_operator() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Grouped", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let mut ops_on = Vec::new();
+    for i in 0..3 {
+        let cl = c.client(i);
+        cl.use_api_key("ops-secret").await;
+        ops_on.push(cl);
+    }
+    // Every node hosts the new organization's tenant group once it formed, and has joined
+    // every group it hosts.
+    let listed = harness::poll::eventually(
+        harness::poll::EVENTUALLY,
+        "every node lists the tenant group with a leader",
+        || async {
+            let mut all = Vec::new();
+            for cl in &ops_on {
+                let page = cl.ops().groups(None, None).await.map(wire).unwrap();
+                all.push(page);
+            }
+            let led = all
+                .iter()
+                .flat_map(|p| p["groups"].as_array().unwrap().clone())
+                .filter(|g| g["family"] == json!("tenant") && g["key"] == json!(org))
+                .filter(|g| g["role"] == json!("leader"))
+                .count();
+            // A node hosts a group before it joins it (no members yet, `role: none`).
+            let joined = all
+                .iter()
+                .flat_map(|p| p["groups"].as_array().unwrap().clone())
+                .all(|g| !g["voters"].as_array().unwrap().is_empty());
+            if led == 1 && joined {
+                Ok(all)
+            } else {
+                Err(format!(
+                    "{led} leaders of the tenant group, all joined: {joined}"
+                ))
+            }
+        },
+    )
+    .await;
+    let mut leaders: BTreeMap<u64, usize> = BTreeMap::new();
+    for page in &listed {
+        assert_eq!(page["next"], Value::Null, "{page}");
+        let groups = page["groups"].as_array().unwrap();
+        let of = |family: &str| {
+            groups
+                .iter()
+                .filter(|g| g["family"] == json!(family))
+                .count()
+        };
+        assert_eq!(of("root"), 1, "{page}");
+        assert_eq!(of("session"), 4, "{page}");
+        assert!(
+            groups
+                .iter()
+                .any(|g| g["family"] == json!("tenant") && g["key"] == json!(org)),
+            "{page}"
+        );
+        let ids: Vec<u64> = groups
+            .iter()
+            .map(|g| g["group"].as_u64().unwrap())
+            .collect();
+        assert!(ids.windows(2).all(|w| w[0] < w[1]), "by group id: {ids:?}");
+        for g in groups {
+            assert!(!g["voters"].as_array().unwrap().is_empty(), "{g}");
+            assert!(g["applied"].as_u64().unwrap() <= g["lastLog"].as_u64().unwrap_or(0) + 1);
+            if g["role"] == json!("leader") {
+                *leaders.entry(g["group"].as_u64().unwrap()).or_default() += 1;
+            }
+        }
+    }
+    assert!(
+        leaders.values().all(|n| *n == 1),
+        "one leader per group: {leaders:?}"
+    );
+    assert_eq!(
+        leaders.len(),
+        6,
+        "root, the tenant and four session groups: {leaders:?}"
+    );
+
+    // Paged two at a time, node 0's list is the same groups in the same order.
+    let whole: Vec<u64> = listed[0]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["group"].as_u64().unwrap())
+        .collect();
+    let mut paged = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = ops_on[0]
+            .ops()
+            .groups(after.as_deref(), Some(2))
+            .await
+            .map(wire)
+            .unwrap();
+        paged.extend(
+            page["groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|g| g["group"].as_u64().unwrap()),
+        );
+        match page["next"].as_str() {
+            Some(n) => after = Some(n.to_owned()),
+            None => break,
+        }
+    }
+    assert_eq!(paged, whole);
+    let err = ops_on[0]
+        .ops()
+        .groups(Some("not-a-group"), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Some("BAD_REQUEST"), "{err}");
+    // An account is not the operator.
+    assert!(alice.ops().groups(None, None).await.is_err());
+}
+
 /// The value of the `metric{labels}` series in a Prometheus text, if present.
 /// `labels` is the inside of the braces, in the order the node writes them.
 fn sample(text: &str, metric: &str, labels: &str) -> Option<f64> {
@@ -5657,6 +5790,104 @@ async fn app_usage_is_counted_on_the_node_that_ran_the_wasm() {
         sample(&texts[0], "calimero_app_blob_bytes", &in_org),
         None,
         "no blobs, no series"
+    );
+}
+
+/// A run's memory is billed at its peak, not at the memory its module declares: a view
+/// that holds `PAGES` pages of heap adds at least `PAGES` pages × its run time to
+/// `calimero_app_wasm_memory_byte_seconds_total`, more than the declared memory could over
+/// the whole request; the same view holding nothing (the control) adds less than half of
+/// `PAGES` pages over its request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_runs_memory_is_billed_at_its_peak_not_its_declared_memory() {
+    // Under the 1,024 pages a run may hold, with room for what the module starts with.
+    const PAGES: u32 = 900;
+    const PAGE: f64 = 65_536.0;
+    let c = Cluster::start_with(1, |cfg| {
+        cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let wasm = kv_wasm();
+    let declared = calimero_node::usage::declared_memory(&wasm) as f64;
+    assert!(
+        declared > 0.0 && declared < f64::from(PAGES) * PAGE / 8.0,
+        "{declared}"
+    );
+    let (app, _) = deploy(&alice, "kv", wasm, json!({})).await;
+    let org = org_of(&alice, &app).await;
+    let labels = format!("app=\"{app}\",org=\"{org}\",developer=\"{org}\"");
+    let r = c.nodes[0].as_ref().unwrap();
+    let url = format!("http://{}/metrics", r.metrics_addr.unwrap());
+    let http = reqwest::Client::new();
+
+    // The memory (byte-seconds) and CPU (seconds) one `hold(pages)` view adds, and how
+    // long the request took: the run's wall time is between the two.
+    let hold = async |pages: u32| -> (f64, f64, f64) {
+        let read = async || {
+            let text = http.get(&url).send().await.unwrap().text().await.unwrap();
+            let memory = sample(
+                &text,
+                "calimero_app_wasm_memory_byte_seconds_total",
+                &labels,
+            );
+            let cpu = sample(&text, "calimero_app_wasm_cpu_seconds_total", &labels);
+            (memory.unwrap_or(0.0), cpu.unwrap_or(0.0))
+        };
+        let (memory, cpu) = read().await;
+        let started = std::time::Instant::now();
+        let answer = r
+            .node
+            .view(&calimero_node::node::ViewRequest {
+                app_id: app.clone(),
+                method: "hold".to_owned(),
+                args: json!({ "pages": pages }),
+                caller: calimero_node::types::Caller::Account {
+                    account: alice_id.clone(),
+                },
+                strong: true,
+                min_index: 0,
+                via: None,
+                action: None,
+            })
+            .await
+            .unwrap();
+        let elapsed = started.elapsed().as_secs_f64();
+        assert_eq!(
+            answer.result,
+            // A u64 answers as a string.
+            json!((u64::from(pages) * 65_536).to_string()),
+            "{:?} {}",
+            answer.status,
+            answer.error
+        );
+        let (memory_after, cpu_after) = read().await;
+        (memory_after - memory, cpu_after - cpu, elapsed)
+    };
+
+    let (memory, cpu, elapsed) = hold(PAGES).await;
+    assert!(cpu > 0.0, "{cpu}");
+    // Peak × wall, and the wall is at least the CPU time.
+    assert!(
+        memory >= f64::from(PAGES) * PAGE * cpu,
+        "{memory} byte-seconds for {PAGES} pages over {cpu} s of CPU"
+    );
+    // The declared memory, over even the whole request, bills less.
+    assert!(
+        memory > declared * elapsed,
+        "{memory} byte-seconds, declared {declared} bytes over {elapsed} s"
+    );
+
+    // The control: the same view holding nothing is billed far under `PAGES` pages.
+    let (memory, _cpu, elapsed) = hold(0).await;
+    assert!(memory > 0.0, "{memory}");
+    assert!(
+        memory < f64::from(PAGES) * PAGE / 2.0 * elapsed,
+        "{memory} byte-seconds over {elapsed} s for a run holding nothing"
     );
 }
 

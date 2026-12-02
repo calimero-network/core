@@ -1,142 +1,78 @@
 import { describe, expect, it } from 'vitest';
 
-import { fromHex, fromHexUnsized, hex } from '../crypto/internal.js';
-import { SEALED_FILE_VECTORS as V } from './fixtures/sealed-file-vectors.js';
-import { x25519KeyPair } from './noise.js';
-import { SEGMENT_BYTES, SegmentReader, fileId, unwrapExport } from './file.js';
+import { concat, hex } from '../crypto/internal.js';
+import { SEGMENT_BYTES, SegmentReader, fileId } from './file.js';
 
 const sha = async (data: Uint8Array) => new Uint8Array(await crypto.subtle.digest('SHA-256', data));
-const bytes = (value: string) => fromHexUnsized(value, 'vector');
-const [three, full] = V.vectors;
+const filled = (len: number, byte: number) => new Uint8Array(len).fill(byte);
 
-async function read(vector: (typeof V.vectors)[number], segment: Uint8Array, list?: Uint8Array[]) {
-  const reader = await SegmentReader.create(bytes(vector.dataKey), list ?? [await sha(segment)]);
-  const out: Uint8Array[] = [];
-  await reader.push(segment, (chunk) => void out.push(chunk));
-  return { reader, out };
-}
-
-describe('constants and ids match the Rust reference', () => {
-  it('has its segment size', () => expect(SEGMENT_BYTES).toBe(V.segmentBytes));
-
-  it('derives file ids over one to three segments, order included', async () => {
-    for (const { segments, id } of V.fileIds) {
-      expect(hex(await fileId(segments.map((s) => fromHex(s, 'hash', 32))))).toBe(id);
-    }
+describe('fileId', () => {
+  it('matches the Rust known answer: SHA-256(domain || u32 BE count || hashes)', async () => {
+    // core's crates/sealed/src/file.rs `the_id_matches_its_known_answer`, over [[1; 32], [2; 32]]
+    expect(hex(await fileId([filled(32, 1), filled(32, 2)]))).toBe(
+      '8605aa3dd12dc35441095cde7cb283a339f1899894de0b0698454e0d3bdb4920',
+    );
   });
 
-  it('derives the id of every vector from its segment list', async () => {
-    for (const v of V.vectors) expect(hex(await fileId(v.segments.map((s) => fromHex(s, 'h', 32))))).toBe(v.id);
-  });
-});
-
-describe('unwrapExport', () => {
-  const recipient = (v: (typeof V.vectors)[number]) => x25519KeyPair(bytes(v.recipientSecret));
-  const open = async (v: (typeof V.vectors)[number], wrap: { appId: string; fileId: string }) =>
-    unwrapExport(await recipient(v), bytes(v.ephemeral), wrap, bytes(v.wrapped));
-
-  it('opens the Rust wrap to the data key', async () => {
-    for (const v of V.vectors) {
-      expect(hex(await open(v, { appId: v.app, fileId: v.id }))).toBe(v.dataKey);
-      expect(hex((await recipient(v)).publicKey)).toBe(v.recipientPublic);
-    }
+  it('changes with any change of the list', async () => {
+    const [a, b, c] = [filled(32, 1), filled(32, 2), filled(32, 3)];
+    const id = hex(await fileId([a, b, c]));
+    expect(hex(await fileId([a, b]))).not.toBe(id);
+    expect(hex(await fileId([b, a, c]))).not.toBe(id);
+    expect(hex(await fileId([a, b, c, c]))).not.toBe(id);
   });
 
-  it('does not open for another app, another file id or another key', async () => {
-    await expect(open(three, { appId: 'other', fileId: three.id })).rejects.toThrow('does not open');
-    await expect(open(three, { appId: three.app, fileId: full.id })).rejects.toThrow('does not open');
-    const stranger = await x25519KeyPair();
-    await expect(
-      unwrapExport(stranger, bytes(three.ephemeral), { appId: three.app, fileId: three.id }, bytes(three.wrapped)),
-    ).rejects.toThrow();
-  });
-
-  it('does not open when ids differ only in where they split', async () => {
-    await expect(open(three, { appId: `${three.app}\0${three.id}`, fileId: '' })).rejects.toThrow('does not open');
-  });
-
-  it('refuses a truncated, tampered or low-order wrap', async () => {
-    const wrap = { appId: three.app, fileId: three.id };
-    const k = await recipient(three);
-    const wrapped = bytes(three.wrapped);
-    await expect(unwrapExport(k, bytes(three.ephemeral), wrap, wrapped.slice(0, 5))).rejects.toThrow('truncated');
-    const flipped = wrapped.slice();
-    flipped[flipped.length - 1] ^= 1;
-    await expect(unwrapExport(k, bytes(three.ephemeral), wrap, flipped)).rejects.toThrow('does not open');
-    await expect(unwrapExport(k, new Uint8Array(32), wrap, wrapped)).rejects.toThrow();
-  });
+  it('has the 16 MiB segment size', () => expect(SEGMENT_BYTES).toBe(16 * 1024 * 1024));
 });
 
 describe('SegmentReader', () => {
-  it('opens each Rust vector to its plaintext, size and hash', async () => {
-    for (const v of V.vectors) {
-      const { reader, out } = await read(v, bytes(v.segment0));
-      const last = await reader.finishExpecting(v.size, v.plaintextSha256);
-      const plain = Uint8Array.from({ length: v.plaintextLen }, (_, i) => i % 251);
-      const joined = new Uint8Array([...out.flatMap((c) => [...c]), ...last]);
-      expect(joined, v.name).toEqual(plain);
-    }
+  it('passes segments that check out and proves the whole', async () => {
+    const one = filled(SEGMENT_BYTES, 7);
+    const two = filled(5, 8);
+    const reader = new SegmentReader([await sha(one), await sha(two)]);
+    expect(await reader.push(one)).toBe(one);
+    expect(await reader.push(two)).toBe(two);
+    reader.finishExpecting(SEGMENT_BYTES + 5, hex(await sha(concat(one, two))));
   });
 
-  it('holds the last chunk back even when it is full', async () => {
-    const { out } = await read(full, bytes(full.segment0));
-    expect(out).toEqual([]);
+  it('takes the one empty segment of an empty file', async () => {
+    const empty = new Uint8Array();
+    const reader = new SegmentReader([await sha(empty)]);
+    await reader.push(empty);
+    reader.finishExpecting(0, hex(await sha(empty)));
   });
 
-  it('refuses a segment that is not the one listed, before opening any of it', async () => {
-    const segment = bytes(three.segment0);
-    const reader = await SegmentReader.create(bytes(three.dataKey), [await sha(segment)]);
-    const tampered = segment.slice();
-    tampered[tampered.length - 1] ^= 1;
-    const out: Uint8Array[] = [];
-    await expect(reader.push(tampered, (c) => void out.push(c))).rejects.toThrow('is not the one the file lists');
-    expect(out).toEqual([]);
+  it('refuses a segment whose bytes are not its hash', async () => {
+    const reader = new SegmentReader([await sha(filled(5, 1))]);
+    await expect(reader.push(filled(5, 2))).rejects.toThrow('is not the one the file lists');
   });
 
-  it('refuses a short non-last segment and a segment past the list', async () => {
-    const segment = bytes(three.segment0);
-    const list = [await sha(segment), await sha(segment)];
-    const reader = await SegmentReader.create(bytes(three.dataKey), list);
-    await expect(reader.push(segment, () => {})).rejects.toThrow('not a whole segment');
-    const single = await SegmentReader.create(bytes(three.dataKey), [list[0]]);
-    await single.push(segment, () => {});
-    await expect(single.push(segment, () => {})).rejects.toThrow('no segment 1');
+  it('refuses a short segment before the last, even one that matches its hash', async () => {
+    const short = filled(10, 1);
+    const reader = new SegmentReader([await sha(short), await sha(short)]);
+    await expect(reader.push(short)).rejects.toThrow('not the length');
   });
 
-  it('refuses a missing segment', async () => {
-    const reader = await SegmentReader.create(bytes(three.dataKey), [new Uint8Array(32), new Uint8Array(32)]);
-    await expect(reader.finishExpecting(0, '')).rejects.toThrow('missing segments');
+  it('refuses an empty last segment after others', async () => {
+    const full = filled(SEGMENT_BYTES, 1);
+    const empty = new Uint8Array();
+    const reader = new SegmentReader([await sha(full), await sha(empty)]);
+    await reader.push(full);
+    await expect(reader.push(empty)).rejects.toThrow('not the length');
   });
 
-  it('refuses a wrong size or plaintext hash', async () => {
-    const attempt = async (size: number, sha256: string) => {
-      const { reader } = await read(three, bytes(three.segment0));
-      return reader.finishExpecting(size, sha256);
-    };
-    await attempt(three.size, three.plaintextSha256);
-    await expect(attempt(three.size + 1, three.plaintextSha256)).rejects.toThrow('not the one that was sealed');
-    await expect(attempt(three.size, '00'.repeat(32))).rejects.toThrow('not the one that was sealed');
-  });
+  it('refuses a segment past the list, a missing one, and a wrong size or hash', async () => {
+    const data = filled(5, 1);
+    const reader = new SegmentReader([await sha(data)]);
+    await reader.push(data);
+    await expect(reader.push(data)).rejects.toThrow('has no segment 1');
+    expect(() => reader.finishExpecting(6, hex(new Uint8Array(32)))).toThrow('size and hash');
 
-  it('refuses a file cut after a chunk (the last chunk was not sealed as last)', async () => {
-    const sealed = 65536 + 16;
-    for (const keep of [2 * sealed, sealed]) {
-      const cut = bytes(three.segment0).slice(0, keep);
-      const { reader } = await read(three, cut);
-      await expect(reader.finishExpecting(0, '')).rejects.toThrow('does not open');
-    }
-  });
+    const twice = new SegmentReader([await sha(data), await sha(data)]);
+    expect(() => twice.finishExpecting(0, hex(new Uint8Array(32)))).toThrow('missing segments');
 
-  it('refuses a stream shorter than one tag', async () => {
-    const { reader } = await read(three, new Uint8Array(0));
-    await expect(reader.finishExpecting(0, '')).rejects.toThrow('truncated');
-  });
-
-  it('refuses a dropped middle chunk', async () => {
-    const sealed = 65536 + 16;
-    const s = bytes(three.segment0);
-    const dropped = new Uint8Array([...s.slice(0, sealed), ...s.slice(2 * sealed)]);
-    const { reader } = await read(three, dropped);
-    await expect(reader.finishExpecting(0, '')).rejects.toThrow('does not open');
+    const wrongHash = new SegmentReader([await sha(data)]);
+    await wrongHash.push(data);
+    expect(() => wrongHash.finishExpecting(5, '00'.repeat(32))).toThrow('size and hash');
   });
 });

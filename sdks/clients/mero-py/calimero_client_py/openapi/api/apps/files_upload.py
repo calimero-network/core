@@ -92,7 +92,7 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: File,
 ) -> Response[Union[Error, FileStored]]:
-    """Upload a sealed file
+    """Upload a file
 
      Up to 16 MiB in one request; the owner and the organization's members.
 
@@ -128,7 +128,7 @@ def sync(
     client: AuthenticatedClient,
     body: File,
 ) -> Optional[Union[Error, FileStored]]:
-    """Upload a sealed file
+    """Upload a file
 
      Up to 16 MiB in one request; the owner and the organization's members.
 
@@ -159,7 +159,7 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: File,
 ) -> Response[Union[Error, FileStored]]:
-    """Upload a sealed file
+    """Upload a file
 
      Up to 16 MiB in one request; the owner and the organization's members.
 
@@ -193,7 +193,7 @@ async def asyncio(
     client: AuthenticatedClient,
     body: File,
 ) -> Optional[Union[Error, FileStored]]:
-    """Upload a sealed file
+    """Upload a file
 
      Up to 16 MiB in one request; the owner and the organization's members.
 

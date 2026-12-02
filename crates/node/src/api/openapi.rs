@@ -913,8 +913,8 @@ fn components() -> Vec<Component> {
         .of::<super::upgrades::EgressView>(),
         component(
             "FileExport",
-            "What `POST /apps/{app}/files/{id}/export` answers: the file's size, plaintext SHA-256 and segments, and its data key wrapped to the recipient (`ephemeral`, `wrapped`).",
-            "{ app: string, id: string, size: uint, sha256: string, segments: string[], ephemeral: string, wrapped: string }",
+            "What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against.",
+            "{ app: string, id: string, size: uint, sha256: string, segments: string[] }",
         )
         .of::<super::exports::FileExport>(),
         component(
@@ -977,6 +977,12 @@ fn components() -> Vec<Component> {
             "{ fresh: bool, governance: #Governance, orgs: { org: string, approvedReleases: string[] | null }[], next: string | null }",
         )
         .of::<super::ops::OpsOrgs>(),
+        component(
+            "OpsGroups",
+            "`GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id.",
+            "{ node: uint, groups: { family: string, key: string, group: uint, role: string, leader: uint | null, term: uint, lastLog: uint | null, applied: uint, lag: uint, voters: uint[], learners: uint[], stateBytes: uint | null, stopped: bool }[], next: string | null }",
+        )
+        .of::<super::ops::OpsGroups>(),
         component(
             "OpsPools",
             "`GET /ops/pools`: the pools, and the runs each takes at once.",
@@ -1267,13 +1273,13 @@ fn components() -> Vec<Component> {
         .of::<super::files::FileList>(),
         component(
             "FileStored",
-            "A sealed file stored, and the index of the app's log entry that holds it.",
+            "A file stored, and the index of the app's log entry that holds it.",
             "{ blobId: string, id: string, size: uint, sha256: string, index: uint }",
         )
         .of::<super::files::FileStored>(),
         component(
             "FileView",
-            "A sealed file of an app: its ids, plaintext size and SHA-256 (hex), never its key.",
+            "A file of an app: its ids, size and SHA-256 (hex).",
             "{ blobId: string, id: string, size: uint, sha256: string }",
         )
         .of::<super::files::FileView>(),
@@ -1979,8 +1985,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "AttestationDoc",
-            "A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` only from a job node, never from this API.",
-            "{ quote: string, transportKey: string, appHash: string, nonce: string, release: #Release, cluster: string, node: uint, mock: bool, receiptKey?: string, governance?: #Governance, kms?: #KmsKeys, jobKey?: string, clusterIdentity?: string, interval?: #IntervalProof }",
+            "A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API.",
+            "{ quote: string, transportKey: string, appHash: string, nonce: string, release: #Release, cluster: string, node: uint, mock: bool, receiptKey?: string, governance?: #Governance, kms?: #KmsKeys, jobKey?: string, clusterIdentity?: string, interval?: #IntervalProof, scratch?: string }",
         )
         .of::<calimero_client::attest::AttestationDoc>(),
         component(
@@ -2069,7 +2075,7 @@ fn components() -> Vec<Component> {
         .of::<crate::egress::UnitMember>(),
         component(
             "UpdateReason",
-            "Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its sealed files.",
+            "Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files.",
             r#"{ code: "signerChanged", member: string | null, from: string, to: string } | { code: "egressAdded", destinations: string[] } | { code: "stateVersionChanged", member: string | null, from: uint | null, to: uint | null } | { code: "memberAdded", member: string, package: string, egress: string[] } | { code: "memberRemoved", member: string, package: string, egress: string[] } | { code: "delegatedMethodsAdded", member: string | null, package: string, methods: string[] } | { code: "secretBindingChanged", member: string | null, name: string, before: string | null, after: string } | { code: "pinsLineage", member: string | null, package: string } | { code: "unclassified", member: string | null, package: string, version: string }"#,
         )
         .of::<calimero_bundle::update::Reason>(),
@@ -2869,7 +2875,7 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(404, "NOT_FOUND"), (403, "FORBIDDEN"), (404, "NOT_ATTACHED"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/apps/{app}/blobs", "blob_upload", AppAccess, "Upload a blob")
-            .about("A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: sealed files go through `/files`.")
+            .about("A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.")
             .query::<super::BlobUploadQuery>("{ sealed?: bool }")
             .raw("*/*", "the blob; its `Content-Type` is the type it is stored and served with")
             .ok("#BlobStored")
@@ -2893,12 +2899,12 @@ fn operations() -> Vec<Op> {
             .about("The grants made so far for a published blob; the owner or an organization admin.")
             .ok("#Logged")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
-        post("/apps/{app}/files", "files_upload", SignedIn, "Upload a sealed file")
+        post("/apps/{app}/files", "files_upload", SignedIn, "Upload a file")
             .about("Up to 16 MiB in one request; the owner and the organization's members.")
             .raw("application/octet-stream", "the file")
             .ok("#FileStored")
             .errors(&[(403, "FORBIDDEN"), (413, "TOO_LARGE"), (429, "KEY_UPLOAD_LIMIT"), (429, "QUOTA_EXCEEDED")]),
-        get("/apps/{app}/files", "files_list", SignedIn, "List an app's sealed files")
+        get("/apps/{app}/files", "files_list", SignedIn, "List an app's files")
             .ok("#FileList"),
         post("/apps/{app}/files/uploads", "upload_begin", SignedIn, "Begin a file upload")
             .about("A session for a file of `size` bytes, sent in parts of `partBytes`.")
@@ -2918,20 +2924,19 @@ fn operations() -> Vec<Op> {
             .about("Charges and commits the file; a retry answers the same file. `409 UPLOAD_INCOMPLETE` names the part still missing.")
             .ok("#FileStored")
             .errors(&[(409, "UPLOAD_INCOMPLETE")]),
-        get("/apps/{app}/files/{id}", "file_info", SignedIn, "One sealed file")
+        get("/apps/{app}/files/{id}", "file_info", SignedIn, "One file")
             .about("Its plaintext size and SHA-256, never its key.")
             .ok("#FileView")
             .errors(&[(404, "NOT_FOUND")]),
-        post("/apps/{app}/files/{id}/export", "exports::export", SignedIn, "Export a sealed file's key")
-            .about("The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. `recipient` is an X25519 public key (64 hex characters); the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public key. The node never answers plaintext or a key in the clear.")
+        post("/apps/{app}/files/{id}/export", "exports::export", SignedIn, "A file's record, to export it")
+            .about("The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.")
             .query::<super::exports::ExportGrant>("{ grant?: string }")
-            .json::<super::exports::ExportBody>("{ recipient: string }")
             .ok("#FileExport")
-            .errors(&[(400, "BAD_RECIPIENT"), (400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (429, "TOO_MANY_EXPORTS")]),
-        get("/apps/{app}/files/{id}/segments/{k}", "exports::segment", SignedIn, "One segment of a sealed file")
-            .about("Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).")
+            .errors(&[(400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (429, "TOO_MANY_EXPORTS")]),
+        get("/apps/{app}/files/{id}/segments/{k}", "exports::segment", SignedIn, "One segment of a file")
+            .about("Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).")
             .query::<super::exports::ExportGrant>("{ grant?: string }")
-            .any_bytes("the segment's ciphertext, `application/octet-stream`")
+            .any_bytes("the segment's bytes, `application/octet-stream`")
             .errors(&[(400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_SEGMENT")]),
         post("/pipelines/validate", "pipelines::validate", SignedIn, "Validate a pipeline")
             .about("Every problem of `source`; with `package` and `version` (both, a release the caller sees) also against that release's methods, modules and the cluster's pools. Writes nothing.")
@@ -2985,10 +2990,9 @@ fn operations() -> Vec<Op> {
             .ok("#SignedPipelineReceipt")
             .errors(&[(400, "BAD_VERSION"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RUN_NOT_ENDED")]),
         post("/apps/{app}/pipeline-runs/{run}/export", "exports::export_run", SignedIn, "Export a pipeline run's outputs")
-            .about("The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.")
-            .json::<super::exports::ExportBody>("{ recipient: string }")
+            .about("The owner and the organization's members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file's segments as for a file export. However many files, one export of the account's 30 a minute.")
             .ok("#PipelineRunExport")
-            .errors(&[(400, "BAD_RECIPIENT"), (400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RUN_NOT_ENDED"), (429, "TOO_MANY_EXPORTS")]),
+            .errors(&[(400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RUN_NOT_ENDED"), (429, "TOO_MANY_EXPORTS")]),
         post("/apps/{app}/pipeline-runs/{run}/cancel", "pipelines::cancel", SignedIn, "Cancel a pipeline run")
             .about("The owner and the organization's members. Its pending steps end cancelled and its running steps' runs stop.")
             .ok("#PipelineCancelled")
@@ -3275,6 +3279,10 @@ fn operations() -> Vec<Op> {
         get("/ops/orgs", "ops_orgs", Ops, "Each organization's approved releases")
             .query::<super::PageQuery>(PAGE)
             .ok("#OpsOrgs"),
+        get("/ops/groups", "ops_groups", Ops, "The control-plane groups on this node")
+            .about("Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.")
+            .query::<super::PageQuery>(PAGE)
+            .ok("#OpsGroups"),
         get("/ops/served-origins", "origins::ops_served", Ops, "Custom domains to serve")
             .about("Every served origin a package's manager registered, by the package's label, never its name; `addedAt` is RFC 3339.")
             .ok("#ServedOrigins"),
@@ -3600,7 +3608,7 @@ const TAGS: &[(&str, &str)] = &[
     ),
     (
         "Apps",
-        "App instances: calls, views, events, upgrades, blobs and sealed files.",
+        "App instances: calls, views, events, upgrades, blobs and files.",
     ),
     (
         "Organizations",

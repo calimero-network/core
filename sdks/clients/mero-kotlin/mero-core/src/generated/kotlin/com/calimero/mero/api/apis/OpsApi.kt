@@ -43,6 +43,7 @@ import com.calimero.mero.api.models.InviteKey
 import com.calimero.mero.api.models.NodeRemoved
 import com.calimero.mero.api.models.OpsApps
 import com.calimero.mero.api.models.OpsClusterOwnerRequest
+import com.calimero.mero.api.models.OpsGroups
 import com.calimero.mero.api.models.OpsOrgs
 import com.calimero.mero.api.models.OpsOutboundRequest
 import com.calimero.mero.api.models.OpsPackageInstallRequest
@@ -780,6 +781,90 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/ops/deployments/granted",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /ops/groups
+     * The control-plane groups on this node
+     * Root, every tenant group (&#x60;key&#x60;: its organization) and every session group (&#x60;key&#x60;: its shard) this node hosts, by group id: this node&#39;s &#x60;role&#x60; in each (&#x60;leader&#x60;, &#x60;voter&#x60;, &#x60;learner&#x60;, &#x60;none&#x60;), the leader, members, &#x60;lastLog&#x60;, &#x60;applied&#x60;, &#x60;lag&#x60; (entries logged here and not yet applied) and &#x60;stateBytes&#x60; (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads&#39; &#x60;applied&#x60; give a group&#39;s entries per second; &#x60;after&#x60; is a group id.  **Who:** the ops token.
+     * @param after  (optional)
+     * @param limit  (optional)
+     * @return OpsGroups
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsGroups(after: kotlin.String? = null, limit: kotlin.Long? = null) : OpsGroups = withContext(Dispatchers.IO) {
+        val localVarResponse = opsGroupsWithHttpInfo(after = after, limit = limit)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as OpsGroups
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/groups
+     * The control-plane groups on this node
+     * Root, every tenant group (&#x60;key&#x60;: its organization) and every session group (&#x60;key&#x60;: its shard) this node hosts, by group id: this node&#39;s &#x60;role&#x60; in each (&#x60;leader&#x60;, &#x60;voter&#x60;, &#x60;learner&#x60;, &#x60;none&#x60;), the leader, members, &#x60;lastLog&#x60;, &#x60;applied&#x60;, &#x60;lag&#x60; (entries logged here and not yet applied) and &#x60;stateBytes&#x60; (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads&#39; &#x60;applied&#x60; give a group&#39;s entries per second; &#x60;after&#x60; is a group id.  **Who:** the ops token.
+     * @param after  (optional)
+     * @param limit  (optional)
+     * @return ApiResponse<OpsGroups?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsGroupsWithHttpInfo(after: kotlin.String?, limit: kotlin.Long?) : ApiResponse<OpsGroups?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsGroupsRequestConfig(after = after, limit = limit)
+
+        return@withContext request<Unit, OpsGroups>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsGroups
+     *
+     * @param after  (optional)
+     * @param limit  (optional)
+     * @return RequestConfig
+     */
+    fun opsGroupsRequestConfig(after: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (after != null) {
+                    put("after", listOf(after.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/groups",
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

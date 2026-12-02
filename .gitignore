@@ -39,3 +39,6 @@ __pycache__/
 /.build/
 /.swiftpm/
 /Package.resolved
+
+# Backups `sed -i -E` leaves on macOS (BSD sed takes -E as the backup suffix).
+*-E

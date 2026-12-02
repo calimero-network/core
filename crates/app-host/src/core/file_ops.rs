@@ -180,7 +180,13 @@ impl HostCore {
         match sink.finish() {
             Ok(file) => {
                 let id = file.id.clone();
-                self.files.created.push(file);
+                // A file is named by its content: one this run made already, or (outside a
+                // compute run, whose outputs are each reported) one the app holds, is that file.
+                let known = self.files.created.iter().any(|f| f.id == id)
+                    || (!compute && self.provider.info(&id).is_some());
+                if !known {
+                    self.files.created.push(file);
+                }
                 Ok(Ok(id))
             }
             Err(FileError::Failed(reason)) => {

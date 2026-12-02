@@ -323,11 +323,11 @@ pub enum Feature {
     /// output until the run's record is dropped. An app's entry, not a system one: the leader
     /// writes both from the logged version.
     FileRetention,
-    /// `runKey` on a `pipelineStart` and `scope` on the files a run makes: a pipeline run's
-    /// inputs and intermediate files are wrapped under a key of the run that no backup carries
-    /// ([Run keys](https://calimero-network.github.io/core/protocol/blobs/#run-keys)). An earlier
-    /// release ignores both and would read such a file with the app's file key, which opens
-    /// nothing. An app's entry, not a system one: the leader writes both from the logged version.
+    /// `runScope` on a `pipelineStart` and `scope` on the files a run makes: a pipeline run's
+    /// inputs and intermediate files go with the run, and no backup or recovery file carries them
+    /// ([Run-scoped files](https://calimero-network.github.io/core/protocol/blobs/#run-scoped-files)).
+    /// An earlier release ignores both and would back them up as the app's own files. An app's
+    /// entry, not a system one: the leader writes both from the logged version.
     RunScopedFiles,
     /// `CreateRefresh { then }` and `SetOutboundApproval { at_sign_in }`: one sign-in
     /// assertion also approves outbound prefixes. An earlier release rebuilds the sign-in's

@@ -306,8 +306,6 @@ from .egress_view_egress import EgressViewEgress
 from .egress_view_members import EgressViewMembers
 from .egress_view_off_by import EgressViewOffBy
 from .error import Error
-from .exports_export_body import ExportsExportBody
-from .exports_export_run_body import ExportsExportRunBody
 from .feature_not_active import FeatureNotActive
 from .file_export import FileExport
 from .file_list import FileList
@@ -386,6 +384,8 @@ from .operator_proof import OperatorProof
 from .operator_signature_required import OperatorSignatureRequired
 from .ops_apps import OpsApps
 from .ops_cluster_owner_body import OpsClusterOwnerBody
+from .ops_groups import OpsGroups
+from .ops_groups_groups_item import OpsGroupsGroupsItem
 from .ops_orgs import OpsOrgs
 from .ops_orgs_orgs_item import OpsOrgsOrgsItem
 from .ops_outbound_body import OpsOutboundBody
@@ -1080,8 +1080,6 @@ __all__ = (
     "EgressViewMembers",
     "EgressViewOffBy",
     "Error",
-    "ExportsExportBody",
-    "ExportsExportRunBody",
     "FeatureNotActive",
     "FileExport",
     "FileList",
@@ -1158,6 +1156,8 @@ __all__ = (
     "OperatorSignatureRequired",
     "OpsApps",
     "OpsClusterOwnerBody",
+    "OpsGroups",
+    "OpsGroupsGroupsItem",
     "OpsOrgs",
     "OpsOrgsOrgsItem",
     "OpsOutboundBody",

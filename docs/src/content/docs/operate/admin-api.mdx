@@ -222,11 +222,11 @@ the release fetches and verifies it again.
 | `GET /apps/{app}/presence/stream` | app access | Server-sent events: `snapshot`, then `presence` diffs | `instance presence stream` |
 | `POST /apps/{app}/blobs` | app access | Upload a blob | `blob upload` |
 | `GET /apps/{app}/blobs` | app access | List blobs (plain blobs only) | `blob list` |
-| `POST /apps/{app}/files` | owner, org member | Upload a sealed file of up to 16 MiB: `{ id, blobId, size, sha256, index }` | `file upload` |
+| `POST /apps/{app}/files` | owner, org member | Upload a file of up to 16 MiB: `{ id, blobId, size, sha256, index }`; bytes the app already holds answer that file | `file upload` |
 | `GET /apps/{app}/files`, `GET /apps/{app}/files/{id}` | owner, org member | List a component's files; one file's size and plaintext SHA-256 | - |
-| `POST /apps/{app}/files/{id}/export` | owner, org member; with `?grant=`, the caller an [export grant](/protocol/blobs/#export-grants) names (300 a minute per app) | `{ recipient }` (64 hex, an X25519 public key; `400 BAD_RECIPIENT` for a bad or low-order one): the file's `{ app, id, size, sha256, segments, ephemeral, wrapped }`, its data key wrapped to `recipient`; `404` for a file the app does not hold, `429 TOO_MANY_EXPORTS` past 30 a minute per account | `file download` |
-| `POST /apps/{app}/pipeline-runs/{run}/export` | owner, org member | `{ recipient }`: `{ files }`, every file the ended run's steps made, each as a file export answers it; `409 RUN_NOT_ENDED`; one export of the 30 a minute | `cloud compute pipeline download`, `receipt --verify` |
-| `GET /apps/{app}/files/{id}/segments/{k}` | owner, org member | Segment `k` of the file's ciphertext, raw; `404 NO_SUCH_SEGMENT` past the last | `file download` |
+| `POST /apps/{app}/files/{id}/export` | owner, org member; with `?grant=`, the caller an [export grant](/protocol/blobs/#export-grants) names (300 a minute per app) | No body: the file's `{ app, id, size, sha256, segments }`, the hashes the client checks the segments against; `404` for a file the app does not hold, `429 TOO_MANY_EXPORTS` past 30 a minute per account | `file download` |
+| `POST /apps/{app}/pipeline-runs/{run}/export` | owner, org member | No body: `{ files, missing? }`, the record of every file the ended run's steps made, each as a file export answers it, and the ids of those the app no longer holds; `409 RUN_NOT_ENDED`; one export of the 30 a minute | `cloud compute pipeline download`, `receipt --verify` |
+| `GET /apps/{app}/files/{id}/segments/{k}` | owner, org member | Segment `k` of the file, its bytes as they are (the sealed channel protects them); `404 NO_SUCH_SEGMENT` past the last | `file download` |
 | `POST /apps/{app}/files/uploads` | owner, org member | Begin an upload session for `{ size }`: `{ uploadId, partBytes, parts, expiresAt }` | `file upload` |
 | `PUT /apps/{app}/files/uploads/{upload}/parts/{k}` | session's account | One part, raw bytes: `{ next }` | `file upload` |
 | `GET /apps/{app}/files/uploads/{upload}`, `DELETE ...` | session's account | Where the session is (`next`); abort it | `file upload` |
@@ -347,6 +347,7 @@ there.
 | `GET /ops/placement` | `{ fresh, apps: [{ app, group, replicas }], nodes: [{ id, zone, role, release, apps }], clusterVersion }`: where every app's replicas are, ids and counts only, read after a read index (`fresh`: this node caught up with the system leader); `release` is the node's attested release, `null` when unknown; `clusterVersion` is the logged [cluster version](/protocol/upgrades/#the-cluster-version), `null` until the first | `ops placement` |
 | `GET /ops/apps[?after=ID&limit=N]` | `{ fresh, governance, apps: [{ app, group, scope, bundle, package, publisher: { signer, org }, upgradesHeldBy, releasesApprovedBy, lastUpgrade, approvedReleases, replicas: [{ node, release, approved }], lastWriteAt }], next }`: what each app runs and which releases may hold it; `lastWriteAt` is when the app last committed a write (Unix seconds, the timestamp the leader stamped into the entry, so every node names the same one; `null` before its first write or when no replica answered within 2 s); `package` only for a release the operator installed, the upgrade's actor by kind only ([What runs where](/protocol/operator/#what-runs-where)) | |
 | `GET /ops/orgs[?after=ID&limit=N]` | `{ fresh, governance, orgs: [{ org, approvedReleases }], next }` | |
+| `GET /ops/groups[?after=GROUP&limit=N]` | `{ node, groups: [{ family, key, group, role, leader, term, lastLog, applied, lag, voters, learners, stateBytes, stopped }], next }`: the control-plane groups this node hosts, by group id: root, every tenant group (`key`: its organization) and every session group (`key`: its shard); `role` is this node's part (`leader`, `voter`, `learner`, `none`), `lag` the entries logged here and not yet applied, `stateBytes` the state as last checkpointed here (`null` before the first). As this node sees them now, with no read index; two reads' `applied` give a group's entries per second. See [Control-plane groups](#control-plane-groups) | |
 | `GET /ops/served-origins` | `{ fresh, origins: [{ origin, host, label, addedAt }] }`: every custom domain a package's manager registered as a served origin, by the package's `label` (`app_host::label`), never its name; what certificates and routes are made for | |
 | `POST /ops/nodes` | `{ id, addr, zone?, role?, pool?, operatorProof? }`: register a node (`role: job` a job node, in compute `pool`; a role is fixed until the node is removed), signed with the operator key (`428 OPERATOR_SIGNATURE_REQUIRED` first, over `cluster / __register_node / { id, addr, zone }`); the nodes in the first leader's `--peers` are registered at genesis; the system leader adds it as a learner, and promotes caught-up learners while fewer than 3 voters are left (straight to 3, never 2) | `ops add-node` |
 | `GET /ops/nodes/{id}/receipt-key` | `{ node, key, release, attestedAt }`: the receipt key this node attested for node `id`, to check an account proof or a session it signed | |
@@ -436,6 +437,17 @@ Code: `GET /ops/placement`, `meroctl ops placement`, for mdma's rebalancer.
 Each app's id, group and replicas, each node's id, zone, attested release (`Node::release_of_node`,
 at most `PLACEMENT_RELEASE_WAIT`) and app count, after `sys_fresh` (`fresh` in the answer).
 Ids and counts only.
+
+### Control-plane groups
+
+Code: `GET /ops/groups` (`api/ops.rs`, `Node::control_groups`), read-only, for an operator or
+mdma to find a hot or lagging group and where it sits.
+
+Each control-plane group this node hosts, paged by group id, with `calimero_log::Status` (leader,
+term, indexes, members) and the state size the group last checkpointed here
+(`metrics::family_state_bytes_of`). It reads this node's state now, never a read index: a replica
+that lags is what it shows. The series on `/metrics` sum the same groups by family
+([Observability](/operate/observability/)); this lists them one by one.
 
 ### Version and approval reports
 
