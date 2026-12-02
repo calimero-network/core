@@ -21,6 +21,7 @@ pub struct MemoryFiles(
     Arc<AtomicBool>,
     Arc<AtomicBool>,
     Arc<Mutex<BTreeMap<String, String>>>,
+    Arc<Mutex<Option<String>>>,
 );
 
 impl MemoryFiles {
@@ -39,6 +40,13 @@ impl MemoryFiles {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id.clone(), uploader.to_owned());
+        id
+    }
+
+    /// Stores `bytes` as the byte body of the call: `body` answers its id.
+    pub fn insert_body(&self, bytes: &[u8]) -> String {
+        let id = self.insert(bytes);
+        *self.6.lock().unwrap_or_else(PoisonError::into_inner) = Some(id.clone());
         id
     }
 
@@ -163,6 +171,13 @@ impl Files for MemoryFiles {
             .unwrap_or_else(PoisonError::into_inner)
             .get(id)
             .cloned()
+    }
+
+    fn body(&self) -> Option<String> {
+        self.6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {

@@ -599,7 +599,7 @@ fn context_comes_from_the_invocation_and_directory() {
 fn abi_reads_method_attributes() {
     let abi = Abi::from_json(&json!({
         "abiVersion": 1,
-        "world": "calimero:app@0.5.10",
+        "world": "calimero:app@0.5.11",
         "methods": {
             "init": { "kind": "init", "params": [], "returns": null },
             "book": { "kind": "call", "params": [["roomId", "string"]], "returns": "string" },
@@ -648,6 +648,29 @@ fn only_a_view_is_subscribable() {
         }))
         .unwrap_err();
         assert!(err.to_string().contains("only for views"), "{kind}: {err}");
+    }
+}
+
+/// `acceptsBody` marks a call that takes the request's byte body; it is refused on any other kind.
+#[test]
+fn only_a_call_accepts_a_body() {
+    let abi = Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "upload": { "kind": "call", "acceptsBody": true },
+            "plain": { "kind": "call" }
+        }
+    }))
+    .unwrap();
+    assert!(abi.methods["upload"].accepts_body);
+    assert!(!abi.methods["plain"].accepts_body);
+    for kind in ["view", "init", "action"] {
+        let err = Abi::from_json(&json!({
+            "abiVersion": 1,
+            "methods": { "x": { "kind": kind, "acceptsBody": true } }
+        }))
+        .unwrap_err();
+        assert!(err.to_string().contains("only for call"), "{kind}: {err}");
     }
 }
 

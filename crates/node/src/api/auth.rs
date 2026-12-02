@@ -2396,6 +2396,7 @@ mod tests {
             action_only: false,
             compute_result: false,
             subscribable: false,
+            accepts_body: false,
             watch_interval: None,
         }
     }
