@@ -366,8 +366,9 @@ pub(super) struct NodeFiles {
     /// Logged runs wait a little for the node-wide budget; views do not.
     waits: bool,
     /// The bundle the run runs, which decides whether it may mint export grants
-    /// ([`Node::grants_exports`], asked only when the run asks for one); none for a run that
-    /// mints none (a compute run, a background read).
+    /// ([`Node::grants_exports`]) or ask for a public file ([`Node::declares_public`]), asked
+    /// only when the run asks; none for a run that does neither (a compute run, a background
+    /// read).
     bundle: Option<String>,
 }
 
@@ -516,6 +517,20 @@ impl Files for NodeFiles {
         Some(FileInfo {
             size: record.size,
             sha256: seal.sha256.0.clone(),
+            content_type: record.mime.clone(),
+        })
+    }
+
+    fn declares_public(&self) -> bool {
+        let Some(node) = self.node.upgrade() else {
+            return false;
+        };
+        (self.bundle.as_deref()).is_some_and(|b| node.declares_public(&self.app_id, b))
+    }
+
+    fn public_enabled(&self) -> bool {
+        self.node.upgrade().is_some_and(|node| {
+            node.sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::PublicFiles))
         })
     }
 
@@ -688,6 +703,7 @@ impl FileWrite for SealedWriter {
             size: done.size,
             sha256: done.sha256.to_vec(),
             segments: std::mem::take(&mut self.segments),
+            content_type: None,
         })
     }
 }
@@ -1601,6 +1617,7 @@ mod tests {
         let done = writer.finish().unwrap();
         segments.push(done.last.bytes);
         let mark = FileMark {
+            content_type: None,
             id: hex::encode(done.id),
             size: done.size,
             sha256: calimero_log::Bytes(done.sha256.to_vec()),
@@ -1613,6 +1630,8 @@ mod tests {
     fn read_all(segments: Vec<Vec<u8>>, mark: &FileMark) -> Result<Vec<u8>, ReadError> {
         let permit = || Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
         let seal = FileSeal {
+            content_type: None,
+            public: None,
             sha256: mark.sha256.clone(),
             segments: mark.segments.clone(),
             output: false,

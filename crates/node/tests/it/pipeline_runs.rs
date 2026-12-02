@@ -1094,13 +1094,13 @@ async fn a_pipeline_keys_uploads_are_bounded() {
     let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
     let key = rig.key_client(body).await.unwrap();
     let over = 2u64 << 30;
-    let e = key.apps().upload_begin(&rig.app, over).await;
+    let e = key.apps().upload_begin(&rig.app, over, None).await;
     assert_eq!(
         refused(e),
         (429, "KEY_UPLOAD_LIMIT".to_owned()),
         "past the key's bytes"
     );
-    let begun = rig.alice.apps().upload_begin(&rig.app, over).await;
+    let begun = rig.alice.apps().upload_begin(&rig.app, over, None).await;
     assert_ne!(
         begun
             .map(|_| ())
@@ -1163,7 +1163,7 @@ async fn concurrent_begins_of_one_key_stay_within_its_cap() {
     let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
     let key = rig.key_client(body).await.unwrap();
     let size = 400u64 << 20;
-    let begins = (0..4).map(|_| key.apps().upload_begin(&rig.app, size));
+    let begins = (0..4).map(|_| key.apps().upload_begin(&rig.app, size, None));
     let results = futures_util::future::join_all(begins).await;
     let admitted = results.iter().filter(|r| r.is_ok()).count();
     assert!(

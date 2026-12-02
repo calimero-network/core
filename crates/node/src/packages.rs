@@ -658,7 +658,9 @@ impl Node {
                     .as_ref()
                     .map(|f| f.connect.clone())
                     .unwrap_or_default(),
-                file_grants: manifest.files.map(|f| f.grants),
+                file_grants: (manifest.files.as_ref())
+                    .map(|f| f.grants.clone())
+                    .unwrap_or_default(),
                 components: if only_compute {
                     Components::ComputeOnly
                 } else {

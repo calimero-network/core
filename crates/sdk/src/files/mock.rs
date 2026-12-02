@@ -33,6 +33,10 @@ pub fn create() -> Result<Writer, String> {
     Ok(Writer(Vec::new()))
 }
 
+pub fn create_typed(_content_type: &str) -> Result<Writer, String> {
+    create()
+}
+
 pub fn open(id: &str) -> Result<Reader, String> {
     let bytes = FILES.with(|f| f.borrow().get(id).cloned());
     bytes
@@ -45,6 +49,7 @@ pub fn info(id: &str) -> Option<FileInfo> {
         f.borrow().get(id).map(|bytes| FileInfo {
             size: bytes.len() as u64,
             sha256: Sha256::digest(bytes).to_vec(),
+            content_type: String::new(),
         })
     })
 }

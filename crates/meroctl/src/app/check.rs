@@ -503,7 +503,11 @@ fn say(r: &Reason) -> String {
             ),
         },
         Reason::GrantsFileExports { member, package } => format!(
-            "{} declares files.grants = export: its runs may let others than the owner and the organization's members export a file of {package}",
+            "{} declares files.grants export: its runs may let others than the owner and the organization's members export a file of {package}",
+            who(member.as_ref())
+        ),
+        Reason::GrantsPublicFiles { member, package } => format!(
+            "{} declares files.grants public: its runs may ask that a file of {package} be readable by anyone, which a person approves",
             who(member.as_ref())
         ),
         Reason::PinsLineage { member, package } => format!(

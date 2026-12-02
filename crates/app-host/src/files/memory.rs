@@ -1,5 +1,5 @@
-//! An in-memory file store for tests: ids are the hex SHA-256 of the plaintext and the
-//! ciphertext is the plaintext.
+//! An in-memory file store for tests: ids are the hex SHA-256 of the bytes, and a file is one
+//! segment.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +19,8 @@ pub struct MemoryFiles(
     Arc<Mutex<BTreeSet<String>>>,
     Arc<Mutex<BTreeMap<String, String>>>,
     Arc<AtomicBool>,
+    Arc<AtomicBool>,
+    Arc<Mutex<BTreeMap<String, String>>>,
 );
 
 impl MemoryFiles {
@@ -55,6 +57,12 @@ impl MemoryFiles {
         self.3.store(true, Ordering::Relaxed);
     }
 
+    /// Plays a release that declares `files.grants` `public` on a cluster that serves public
+    /// files: `runs.request-public` and `runs.make-private` then record instead of refusing.
+    pub fn declare_public(&self) {
+        self.4.store(true, Ordering::Relaxed);
+    }
+
     #[must_use]
     pub fn get(&self, id: &str) -> Option<Vec<u8>> {
         self.lock().get(id).cloned()
@@ -63,9 +71,14 @@ impl MemoryFiles {
     /// What the node does with an applied entry: keeps the new files.
     pub fn apply(&self, new_files: &[NewFile]) {
         let mut files = self.lock();
+        let mut types = self.5.lock().unwrap_or_else(PoisonError::into_inner);
         for file in new_files {
             let joined = file.segments.iter().flat_map(|s| s.bytes.clone()).collect();
-            let _ = files.insert(file.id.clone(), joined);
+            if files.insert(file.id.clone(), joined).is_none() {
+                if let Some(content_type) = &file.content_type {
+                    let _ = types.insert(file.id.clone(), content_type.clone());
+                }
+            }
         }
     }
 
@@ -106,6 +119,7 @@ impl FileWrite for Writer {
                 bytes: self.0,
             }],
             sha256,
+            content_type: None,
         })
     }
 }
@@ -120,14 +134,27 @@ impl Files for MemoryFiles {
 
     fn info(&self, id: &str) -> Option<FileInfo> {
         let bytes = self.get(id)?;
+        let content_type = (self.5.lock().unwrap_or_else(PoisonError::into_inner))
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
         Some(FileInfo {
             size: bytes.len() as u64,
             sha256: Sha256::digest(&bytes).to_vec(),
+            content_type,
         })
     }
 
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
         Ok(Box::new(Writer(Vec::new())))
+    }
+
+    fn declares_public(&self) -> bool {
+        self.4.load(Ordering::Relaxed)
+    }
+
+    fn public_enabled(&self) -> bool {
+        self.4.load(Ordering::Relaxed)
     }
 
     fn uploader(&self, id: &str) -> Option<String> {

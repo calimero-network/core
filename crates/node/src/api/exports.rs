@@ -45,7 +45,7 @@ pub struct ExportLimits(Mutex<HashMap<String, (f64, Instant)>>);
 impl ExportLimits {
     /// Takes a token from `key`'s bucket of `per_minute`; false when it is empty or the node
     /// tracks too many buckets.
-    fn take(&self, key: &str, per_minute: f64) -> bool {
+    pub(super) fn take(&self, key: &str, per_minute: f64) -> bool {
         let now = Instant::now();
         let mut buckets = self
             .0
