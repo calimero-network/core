@@ -1,5 +1,5 @@
 ---
-title: Sealed files and pipelines
+title: Files and pipelines
 description: Take private files from members, keep them by BlobRef, process them in compute runs, and ship a pipeline in your release that fans a step out over many files - write the YAML, validate and estimate it, start runs from meroctl or a client, and read their receipts.
 sidebar:
   order: 6.5
@@ -30,16 +30,16 @@ The Rust code builds for both components, and the pipeline passes
 
 ## Files or blobs
 
-| | Plain blob | Sealed file |
+| | Plain blob | File |
 | --- | --- | --- |
 | Uploaded with | `POST /apps/{app}/blobs` (`meroctl blob upload`) | `POST /apps/{app}/files`, or an upload session for a large one (`meroctl file upload`) |
 | Who may upload | a signed-in account the app's access admits | the app's owner and its organization's members |
 | Size | 47 MiB | 2 GiB per file, uploaded in 16 MiB parts |
 | App code reads the bytes | no (`BlobRef::info` only) | only inside a compute run (`files::open`) |
-| Leaves the cluster | `GET .../blobs/{id}` with a session or a grant | only through an export, sealed to the requester's key, or as a published compute output |
+| Leaves the cluster | `GET .../blobs/{id}` with a session or a grant | only through an export, over the requester's attested sealed channel, or as a published compute output |
 
 For blobs, and `grant` links, see [Files and blobs](/build/guides/blobs/).
-The rest of this page is about sealed files.
+The rest of this page is about files.
 
 ## Keep a member's file
 
@@ -126,7 +126,7 @@ impl DocIndex {
 }
 ```
 
-- `files::info(&file)` is `Some(FileInfo { size, sha256 })` for a sealed file
+- `files::info(&file)` is `Some(FileInfo { size, sha256 })` for a file
   the app holds, else `None`. It works in every kind of run but a migration.
 - `files::uploader(&file)` is the account the node recorded from the
   authenticated upload: `None` for a file a call or a run made, and not

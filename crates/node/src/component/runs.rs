@@ -49,7 +49,7 @@ const OUTPUTS_MISMATCH: &str = "outputs differ from the report";
 const LOG_MISMATCH: &str = "the log differs from the report";
 const USAGE_MISMATCH: &str = "usage differs from the report";
 const OUTPUT_TAKEN: &str = "output is already a file";
-const BAD_OUTPUT_SCOPE: &str = "output is wrapped under another key than its step's";
+const BAD_OUTPUT_SCOPE: &str = "output goes with another scope than its step's";
 const BAD_OUTPUT_ID: &str = "output id is not a blob id";
 const LEADER_OUTPUTS: &str = "a leader outcome has no outputs";
 const NOT_CANCELLED: &str = "cancel was not requested";
@@ -743,7 +743,9 @@ impl AppMachine {
             else {
                 return Err(BAD_OUTPUT_ID);
             };
-            if blobs.contains_key(&id) || !seen.insert(id) {
+            // A file the app holds is this output (a file is named by its bytes); any other
+            // record of the id, or an output named twice, refuses the final.
+            if blobs.get(&id).is_some_and(|r| r.file.is_none()) || !seen.insert(id) {
                 return Err(OUTPUT_TAKEN);
             }
             if output.scope != self.output_scope(record) {

@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A sealed file stored, and the index of the app's log entry that holds it.
+ * A file stored, and the index of the app's log entry that holds it.
  *
  * @param blobId 
  * @param id 

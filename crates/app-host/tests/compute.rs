@@ -630,7 +630,6 @@ impl FileWrite for SinkWriter {
             id: format!("sink-{}", self.0),
             size: self.0,
             sha256: Vec::new(),
-            wrapped_key: Vec::new(),
             segments: Vec::new(),
         })
     }

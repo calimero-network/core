@@ -86,7 +86,7 @@ directory too.
 | Group | What it holds |
 | --- | --- |
 | `client.auth` | The signed-in account: `me`, sessions, passkeys, API keys, aliases, recovery codes, usage, activity, the account's own approvals. |
-| `client.apps` | App instances: `create`, `get`, `list`, `call`, `view`, `upgrade`, `access`, `move`, `transfer`, blobs, sealed files and uploads, presence, runs. |
+| `client.apps` | App instances: `create`, `get`, `list`, `call`, `view`, `upgrade`, `access`, `move`, `transfer`, blobs, files and uploads, presence, runs. |
 | `client.orgs` | Organizations: members and roles, invites, teams, app teams, capabilities, recovery, approvals, upgrade runs. |
 | `client.packages` | Bundles (`bundle_put`), signed packages (`upload`, `install`), and the web origins a package's frontends sign in from. |
 | `client.deployments` | Deployments and deployers, and the cluster's sign-up policy and invites. |
@@ -303,8 +303,8 @@ client.orgs.recovery_finish(org=org)            # approved with that account's p
 | A bundle | `client.packages.bundle_put(body=wasm).hash_` |
 | A signed package | `client.packages.upload(body=mpk)`, or from the registry: `client.packages.install(package=..., version=...)` |
 | A blob | `client.apps.blob_upload(app=..., body=data, content_type="image/png")` |
-| A sealed file, up to 16 MiB | `client.apps.files_upload(app=..., body=data)` |
-| A larger sealed file | In parts, below |
+| A file, up to 16 MiB | `client.apps.files_upload(app=..., body=data)` |
+| A larger file | In parts, below |
 
 ```python
 begun = client.apps.upload_begin(app=app, size=len(data))

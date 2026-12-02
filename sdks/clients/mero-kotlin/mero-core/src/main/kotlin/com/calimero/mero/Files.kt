@@ -3,9 +3,7 @@ package com.calimero.mero
 import com.calimero.mero.crypto.Hex
 import com.calimero.mero.tee.SEGMENT_BYTES
 import com.calimero.mero.tee.SegmentReader
-import com.calimero.mero.tee.X25519KeyPair
 import com.calimero.mero.tee.fileId
-import com.calimero.mero.tee.unwrapExport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -22,9 +20,9 @@ import java.io.OutputStream
 import kotlin.coroutines.coroutineContext
 
 /*
- * Downloading a sealed file, as core's `Client::export_file_to` does (mero-js `client/files.ts`):
- * the node answers only ciphertext and the file's data key wrapped to a key made here for this
- * call, and nothing it says is believed until it checks out.
+ * Downloading a file, as core's `Client::export_file_to` does (mero-js `client/files.ts`): over the
+ * sealed channel the node answers the file's segment list, then each segment's bytes, and nothing it
+ * says is believed until it checks out against the requested id.
  */
 
 /** Why an export was refused locally (mero-js `ExportErrorCode`). A node's own refusal stays its [CalimeroError]. */
@@ -35,20 +33,20 @@ enum class ExportErrorCode {
     /** The node answered segments that are not the file asked for. */
     NOT_THE_FILE,
 
-    /** A segment, chunk, the wrapped key, the size or the plaintext hash does not check out. */
+    /** A segment, the size or the content's hash does not check out. */
     TAMPERED,
 
     /** A segment is longer than a whole segment. */
     TOO_LARGE,
 }
 
-/** An export that failed a check here, never one the node refused; messages carry no plaintext or keys. */
+/** An export that failed a check here, never one the node refused; messages carry no file content. */
 class ExportError(
     val code: ExportErrorCode,
     message: String,
 ) : Exception(message)
 
-/** Where an export writes the plaintext, in order. */
+/** Where an export writes the file's bytes, in order. */
 fun interface FileSink {
     suspend fun write(chunk: ByteArray)
 
@@ -71,7 +69,7 @@ data class FileInfo(
     val index: Long = 0,
 )
 
-/** What an export wrote, as proven against the file's mark: its [size] and plaintext SHA-256 ([sha256], hex). */
+/** What an export wrote, as proven against the file's mark: its [size] and SHA-256 ([sha256], hex). */
 data class ExportedFile(
     val size: Long,
     val sha256: String,
@@ -83,7 +81,6 @@ internal interface ExportTransport {
     suspend fun export(
         app: String,
         id: String,
-        recipient: String,
     ): JsonElement
 
     /** `GET apps/{app}/files/{id}/segments/{k}`: a successful response whose body is read here. */
@@ -100,8 +97,6 @@ private class Answer(
     val named: ByteArray,
     val segments: List<ByteArray>,
     val sha256: String,
-    val ephemeral: ByteArray,
-    val wrapped: ByteArray,
 )
 
 private fun bad(what: String): Nothing = throw ExportError(ExportErrorCode.BAD_ANSWER, "the node answered a bad $what")
@@ -133,8 +128,6 @@ private fun checked(answer: JsonElement): Answer {
         named = hexField(a["id"], "file id", 32),
         segments = segments.map { hexField(it, "segment hash", 32) },
         sha256 = Hex.encode(hexField(a["sha256"], "sha256", 32)),
-        ephemeral = hexField(a["ephemeral"], "ephemeral key", 32),
-        wrapped = hexField(a["wrapped"], "wrapped key"),
     )
 }
 
@@ -177,46 +170,41 @@ private suspend fun readCancellable(response: Response): ByteArray =
     }
 
 /**
- * Write the plaintext of sealed file [id] (64 hex) of app [app] to [sink], one segment at a time
- * (mero-js `exportFileTo`). Each segment is checked against its hash before it is opened, and the
- * segment list, size and plaintext hash against the file's id and mark at the end. On failure,
- * discard what [sink] received: it is authentic but may be a prefix of the file. A failed check is
- * an [ExportError]; a refusal by the node is its [CalimeroError]. [recipientSecret] pins the export
- * key, for the published vectors only.
+ * Write the content of file [id] (64 hex) of app [app] to [sink], one segment at a time (mero-js
+ * `exportFileTo`). The segment list is checked to hash to [id] first, each segment against its hash
+ * and length before any of it reaches [sink], and the size and SHA-256 of the whole against the
+ * file's record at the end. On failure, discard what [sink] received: it is authentic but may be a
+ * prefix of the file. A failed check is an [ExportError]; a refusal by the node is its [CalimeroError].
  */
 internal suspend fun exportFileTo(
     transport: ExportTransport,
     app: String,
     id: String,
     sink: FileSink,
-    recipientSecret: ByteArray? = null,
 ): ExportedFile {
     coroutineContext.ensureActive()
-    val recipient = X25519KeyPair.of(recipientSecret)
-    val answer = checked(transport.export(app, id, Hex.encode(recipient.publicKey)))
+    val answer = checked(transport.export(app, id))
     val segments = answer.segments
     if (segments.isEmpty() || Hex.encode(fileId(segments)) != Hex.encode(answer.named) || Hex.encode(answer.named) != id) {
         throw ExportError(ExportErrorCode.NOT_THE_FILE, "the node answered segments that are not the file $id")
     }
-    val dataKey = unwrapExport(recipient, answer.ephemeral, answer.app, id, answer.wrapped)
-    val reader = SegmentReader(dataKey, segments)
+    val reader = SegmentReader(segments)
     for (k in segments.indices) {
         coroutineContext.ensureActive()
-        reader.push(readCancellable(transport.segment(app, id, k))) { sink.write(it) }
+        val segment = reader.push(readCancellable(transport.segment(app, id, k)))
+        if (segment.isNotEmpty()) sink.write(segment)
     }
-    val last = reader.finishExpecting(answer.size, answer.sha256)
-    if (last.isNotEmpty()) sink.write(last)
+    reader.finishExpecting(answer.size, answer.sha256)
     return ExportedFile(answer.size, answer.sha256)
 }
 
-/** The plaintext of sealed file [id] of app [app], in memory. Prefer [exportFileTo] for a large file. */
+/** The content of file [id] of app [app], in memory. Prefer [exportFileTo] for a large file. */
 internal suspend fun exportFile(
     transport: ExportTransport,
     app: String,
     id: String,
-    recipientSecret: ByteArray? = null,
 ): ByteArray {
     val out = ByteArrayOutputStream()
-    exportFileTo(transport, app, id, { out.write(it) }, recipientSecret)
+    exportFileTo(transport, app, id, { out.write(it) })
     return out.toByteArray()
 }

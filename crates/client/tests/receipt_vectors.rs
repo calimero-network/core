@@ -98,6 +98,7 @@ fn receipt_doc(binding: [u8; 32]) -> AttestationDoc {
         job_key: None,
         cluster_identity: None,
         interval: None,
+        scratch: None,
     }
 }
 
@@ -383,6 +384,7 @@ fn job_doc(job: [u8; 32], identity: [u8; 32], node: u64) -> AttestationDoc {
         job_key: Some(hx(job)),
         cluster_identity: Some(hx(identity)),
         interval: None,
+        scratch: None,
     }
 }
 

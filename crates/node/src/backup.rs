@@ -576,7 +576,7 @@ pub fn open_manifest(
 }
 
 /// The snapshot id an app's backup carries for the live snapshot `id`: the backup is that
-/// snapshot written again without the run keys (`write`), which frames bind to the id.
+/// snapshot written again without the run scopes (`write`), which frames bind to the id.
 #[must_use]
 pub fn stored_id(app: &str, id: &str) -> String {
     if app == SYSTEM {
@@ -587,7 +587,8 @@ pub fn stored_id(app: &str, id: &str) -> String {
 }
 
 /// Copy the snapshot file `snapshot` of `manifest.app` into `dir` as a backup, without the run
-/// keys an app's state holds ([`crate::component::run_keys`]), with its manifest beside it.
+/// scopes an app's state holds ([`crate::component::run_scope`]), so a restored run-scoped file
+/// reads as lost, with its manifest beside it.
 /// Answers whether it wrote one (`false`: that backup is there already).
 pub fn write(
     dir: &Path,
@@ -622,7 +623,7 @@ pub fn write(
             snapshot,
             &manifest.snapshot_id,
             &tmp,
-            |row| matches!(row, PortableRow::Hidden { tag, .. } if *tag == crate::app::rows::CRUNKEY),
+            |row| matches!(row, PortableRow::Hidden { tag, .. } if *tag == crate::app::rows::CRUNSCOPE),
         )?;
     }
     std::fs::File::open(&tmp)?.sync_all()?;
@@ -732,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_of_an_app_keeps_every_row_but_its_run_keys() {
+    fn a_backup_of_an_app_keeps_every_row_but_its_run_scopes() {
         use crate::app::rows;
         let key = [7; 32];
         let name = file_name(9, 3, "9-1-abc");
@@ -743,7 +744,11 @@ mod tests {
             hidden(rows::CPIPE, b"run-1", b"{\"pipeline\":1}"),
         ];
         let mut all = kept.clone();
-        all.push(hidden(rows::CRUNKEY, b"run-1", b"THE-RUN-KEY"));
+        all.push(hidden(
+            rows::CRUNSCOPE,
+            b"run-1",
+            b"{\"holders\":[\"run-1\"]}",
+        ));
         let dir = backed_up_rows(&key, "app", &name, &all);
         let found = find(dir.path(), &key, "app", None).unwrap();
         let mut seen = Vec::new();
@@ -759,7 +764,10 @@ mod tests {
                 calimero_log::PortableRow::Plain { .. } => None,
             })
             .collect();
-        assert!(!tags.contains(&rows::CRUNKEY), "a run key is in the backup");
+        assert!(
+            !tags.contains(&rows::CRUNSCOPE),
+            "a run scope is in the backup"
+        );
         assert_eq!(seen.len(), kept.len(), "{seen:?}");
         assert!(tags.contains(&rows::CBLOB) && tags.contains(&rows::CPIPE));
     }

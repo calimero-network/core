@@ -331,14 +331,14 @@ job nodes run it. A **compute-only** package ships it alone.
 (`/ops/pools`); a run goes to the smallest pool its memory fits, or to the pool
 its pipeline step names.
 
-**Pipeline** — A DAG of compute steps over sealed files, declared in a
+**Pipeline** — A DAG of compute steps over files, declared in a
 release (`pipelines/*.yaml`) and compiled at install; a **pipeline run** fans
 steps out over items, caches step results, and ends with a signed receipt. See
 [Pipeline runs](/protocol/compute-actions/#pipeline-runs).
 
 **Result method** — The `#[app::compute_result]` method the node runs as a logged call, with the system as caller, when a compute run ends. It is the run's only way into the app's state.
 
-**File (component)** — Sealed, content-addressed bytes of a component app, with a record in its hidden rows (size, hash, wrapped key), stored in segments on its replicas and read only inside its compute runs. See [Blobs](/protocol/blobs/#files-of-component-apps).
+**File (component)** — Content-addressed bytes of a component app, with a record in its hidden rows (size, hash, segment hashes), stored as they are in 16 MiB segments on its replicas' encrypted disks and read only inside its compute runs. See [Blobs](/protocol/blobs/#files-of-component-apps).
 
 **Migration** — Reshaping an app's state during an upgrade. Not in this
 version: an upgrade is code only and a named `migrate` is refused

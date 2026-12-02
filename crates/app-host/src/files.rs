@@ -9,13 +9,13 @@ pub use memory::MemoryFiles;
 
 /// Open files (readers and writers) one run may hold at once.
 pub const MAX_OPEN_FILES: usize = 16;
-/// Plaintext bytes of one file: a compute run may write that much, a logged run is held to its own cap.
+/// Bytes of one file: a compute run may write that much, a logged run is held to its own cap.
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-/// Plaintext bytes one run may write across all its files; the node holds a logged run's new
-/// ciphertext in memory until its entry is proposed.
+/// Bytes one run may write across all its files; the node holds a logged run's new files in
+/// memory until its entry is proposed.
 pub const MAX_RUN_FILE_BYTES: u64 = 64 * 1024 * 1024;
-/// Plaintext bytes a compute run may write across all its files; a job node keeps them sealed
-/// on disk, not in memory.
+/// Bytes a compute run may write across all its files; a job node keeps them on disk, not in
+/// memory.
 pub const MAX_COMPUTE_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Bytes one `read` returns at most; a larger `max` is clamped.
 pub const MAX_READ_CHUNK: u32 = 1024 * 1024;
@@ -74,7 +74,6 @@ pub struct NewFile {
     pub id: String,
     pub size: u64,
     pub sha256: Vec<u8>,
-    pub wrapped_key: Vec<u8>,
     pub segments: Vec<NewSegment>,
 }
 
@@ -130,7 +129,7 @@ pub trait Files: Send + Sync {
     fn open(&self, id: &str) -> Result<Box<dyn FileRead>, FileError>;
     fn info(&self, id: &str) -> Option<FileInfo>;
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError>;
-    /// The account that uploaded the sealed file `id`; none for a file a run made or an unknown id.
+    /// The account that uploaded the file `id`; none for a file a run made or an unknown id.
     fn uploader(&self, _id: &str) -> Option<String> {
         None
     }
@@ -139,7 +138,7 @@ pub trait Files: Send + Sync {
     fn publish(&self, _id: &str) -> Result<PublishedFile, FileError> {
         Err(FileError::Failed(NOT_A_RUN_OUTPUT.to_owned()))
     }
-    /// A grant for `holder` (`account:<id>` or `key:<id>`) to export the sealed file `id`, which
+    /// A grant for `holder` (`account:<id>` or `key:<id>`) to export the file `id`, which
     /// the provider holds, for `ttl_secs`; a soft error when the release grants no exports.
     fn grant_export(&self, _id: &str, _holder: &str, _ttl_secs: u32) -> Result<String, String> {
         Err(GRANTS_NOT_DECLARED.to_owned())

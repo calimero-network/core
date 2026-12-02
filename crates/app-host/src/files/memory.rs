@@ -101,7 +101,6 @@ impl FileWrite for Writer {
         Ok(NewFile {
             id: hex::encode(&sha256),
             size: self.0.len() as u64,
-            wrapped_key: Vec::new(),
             segments: vec![NewSegment {
                 hash: Sha256::digest(&self.0).into(),
                 bytes: self.0,

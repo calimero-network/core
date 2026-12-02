@@ -1,58 +1,85 @@
 import { describe, expect, it } from 'vitest';
 
-import { fromHex, fromHexUnsized, hex } from '../crypto/internal.js';
-import { SEALED_FILE_VECTORS as V } from '../sealed/fixtures/sealed-file-vectors.js';
-import { fileId } from '../sealed/file.js';
+import { concat, hex } from '../crypto/internal.js';
+import { SEGMENT_BYTES, fileId } from '../sealed/file.js';
 import type { Transport } from '../runtime/transport.js';
 import type { AppsRoutes } from '../generated/methods.js';
 import { ExportError, exportFile, exportFileTo } from './files.js';
-import { SEGMENT_BYTES } from '../sealed/file.js';
 
-const bytes = (value: string) => fromHexUnsized(value, 'vector');
 const sha = async (data: Uint8Array) => new Uint8Array(await crypto.subtle.digest('SHA-256', data));
-const [three, full, empty] = V.vectors;
-type Vector = (typeof V.vectors)[number];
-const plain = (len: number) => Uint8Array.from({ length: len }, (_, i) => i % 251);
+function plain(len: number): Uint8Array {
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i += 1) out[i] = i % 251;
+  return out;
+}
 
-/** A node holding one vector: its export answer (changeable) and its segment. */
+/** A file as a node holds it: its content cut into 16 MiB segments, its id and its export answer. */
+interface File {
+  app: string;
+  id: string;
+  content: Uint8Array;
+  segments: Uint8Array[];
+  answer: Record<string, unknown>;
+}
+
+async function file(len: number, app = 'app-1'): Promise<File> {
+  const content = plain(len);
+  const segments: Uint8Array[] = [];
+  for (let at = 0; at < len || segments.length === 0; at += SEGMENT_BYTES) {
+    segments.push(content.subarray(at, Math.min(len, at + SEGMENT_BYTES)));
+  }
+  const hashes = await Promise.all(segments.map(sha));
+  const id = hex(await fileId(hashes));
+  return {
+    app,
+    id,
+    content,
+    segments,
+    answer: { app, id, size: len, sha256: hex(await sha(content)), segments: hashes.map(hex) },
+  };
+}
+
+const small = await file(70_000);
+const empty = await file(0);
+const big = await file(SEGMENT_BYTES + 5);
+
+/** A node holding `f`: its export answer (changeable) and its segments (each replaceable). */
 function node(
-  v: Vector,
+  f: File,
   change: (answer: Record<string, unknown>) => void = () => {},
-  segment = bytes(v.segment0),
-  respond: () => Response = () => new Response(segment),
+  segment: (k: number) => Uint8Array = (k) => f.segments[k],
+  respond?: () => Response,
 ) {
   const calls: string[] = [];
   const signals: unknown[] = [];
-  let body: unknown;
-  const answer: Record<string, unknown> = {
-    app: v.app,
-    id: v.id,
-    size: v.size,
-    sha256: v.plaintextSha256,
-    segments: v.segments,
-    ephemeral: v.ephemeral,
-    wrapped: v.wrapped,
-  };
+  const args: Record<string, unknown>[] = [];
+  const answer = structuredClone(f.answer);
   change(answer);
   const transport = {
-    exportsExport: async (args: Record<string, unknown>, options?: { signal?: unknown }) => {
-      calls.push(`POST apps/${String(args.app)}/files/${String(args.id)}/export`);
+    exportsExport: async (a: Record<string, unknown>, options?: { signal?: unknown }) => {
+      calls.push(`POST apps/${String(a.app)}/files/${String(a.id)}/export`);
       signals.push(options?.signal);
-      body = { recipient: args.recipient };
+      args.push(a);
       return answer;
     },
     request: async (method: string, path: string, options?: { signal?: unknown }) => {
       calls.push(`${method} ${path}`);
       signals.push(options?.signal);
-      return respond();
+      if (respond) return respond();
+      return new Response(segment(Number(path.split('/').pop())));
     },
   } as unknown as Pick<Transport, 'request'> & Pick<AppsRoutes, 'exportsExport'>;
-  return { transport, calls, signals, body: () => body };
+  return { transport, calls, signals, args };
 }
 
 function sink() {
   const chunks: Uint8Array[] = [];
-  return { chunks, write: (chunk: Uint8Array) => void chunks.push(chunk), total: () => chunks.reduce((n, c) => n + c.length, 0) };
+  return {
+    chunks,
+    write: (chunk: Uint8Array) => void chunks.push(chunk),
+    total: () => chunks.reduce((n, c) => n + c.length, 0),
+    bytes: () => concat(...chunks),
+  };
 }
 
 const codeOf = (promise: Promise<unknown>) =>
@@ -61,114 +88,113 @@ const codeOf = (promise: Promise<unknown>) =>
     (e: unknown) => (e instanceof ExportError ? e.code : `not an ExportError: ${String(e)}`),
   );
 
-const run = (n: ReturnType<typeof node>, v: Vector, out = sink()) =>
-  exportFileTo(n.transport, v.app, v.id, out, undefined, bytes(v.recipientSecret));
+const run = (n: ReturnType<typeof node>, f: File, out = sink(), signal?: AbortSignal) =>
+  exportFileTo(n.transport, f.app, f.id, out, signal);
 
 describe('exportFileTo', () => {
-  it('decrypts the Rust vectors to exactly their plaintext', async () => {
-    for (const v of V.vectors) {
-      const n = node(v);
-      const out = sink();
-      const done = await run(n, v, out);
-      expect(done).toEqual({ size: v.size, sha256: v.plaintextSha256 });
-      expect(new Uint8Array(out.chunks.flatMap((c) => [...c])), v.name).toEqual(plain(v.plaintextLen));
-      expect(hex(await sha(new Uint8Array(out.chunks.flatMap((c) => [...c]))))).toBe(v.plaintextSha256);
-      expect(n.calls).toEqual([
-        `POST apps/${v.app}/files/${v.id}/export`,
-        `GET apps/${v.app}/files/${v.id}/segments/0`,
-      ]);
-      expect(n.body()).toEqual({ recipient: v.recipientPublic });
-    }
+  it('writes a one-segment file and proves it', async () => {
+    const n = node(small);
+    const out = sink();
+    expect(await run(n, small, out)).toEqual({ size: small.content.length, sha256: small.answer.sha256 });
+    expect(out.bytes()).toEqual(small.content);
+    expect(n.calls).toEqual([
+      `POST apps/app-1/files/${small.id}/export`,
+      `GET apps/app-1/files/${small.id}/segments/0`,
+    ]);
+    expect(n.args).toEqual([{ app: 'app-1', id: small.id }]);
   });
 
-  it('hands the sink chunks of at most 64 KiB, in order', async () => {
+  it('writes a file of several segments, one segment at a time', async () => {
     const out = sink();
-    await run(node(three), three, out);
-    expect(out.chunks.map((c) => c.length)).toEqual([65536, 65536, 5]);
+    await run(node(big), big, out);
+    expect(out.chunks.map((c) => c.length)).toEqual([SEGMENT_BYTES, 5]);
+    expect(hex(await sha(out.bytes()))).toBe(big.answer.sha256);
   });
 
   it('writes nothing for an empty file', async () => {
     const out = sink();
-    await run(node(empty), empty, out);
+    expect(await run(node(empty), empty, out)).toEqual({ size: 0, sha256: empty.answer.sha256 });
     expect(out.chunks).toEqual([]);
   });
 
-  it('works with a fresh export key, which cannot open a wrap made for another', async () => {
-    await expect(exportFileTo(node(three).transport, three.app, three.id, sink())).rejects.toThrow('does not open');
-  });
-
-  it('fails a tampered segment before any of its bytes reach the sink', async () => {
-    const tampered = bytes(three.segment0);
+  it('refuses a segment with wrong bytes before any of them reach the sink', async () => {
+    const tampered = small.segments[0].slice();
     tampered[3] ^= 1;
     const out = sink();
-    await expect(run(node(three, () => {}, tampered), three, out)).rejects.toThrow('is not the one the file lists');
+    const n = node(small, () => {}, () => tampered);
+    expect(await codeOf(run(n, small, out))).toBe('TAMPERED');
     expect(out.chunks).toEqual([]);
   });
 
-  it('fails a segment list that does not hash to the id', async () => {
-    const n = node(three, (a) => (a.segments = [hex(new Uint8Array(32).fill(7))]));
-    await expect(run(n, three)).rejects.toThrow('are not the file');
+  it('refuses a short segment before the last', async () => {
+    const cut = big.segments[0].subarray(0, 10);
+    const out = sink();
+    expect(await codeOf(run(node(big, () => {}, (k) => (k === 0 ? cut : big.segments[k])), big, out))).toBe('TAMPERED');
+    expect(out.chunks).toEqual([]);
+  });
+
+  it('refuses a segment list that does not hash to the id, before fetching a segment', async () => {
+    const n = node(small, (a) => (a.segments = [hex(new Uint8Array(32).fill(7))]));
+    expect(await codeOf(run(n, small))).toBe('NOT_THE_FILE');
     expect(n.calls).toHaveLength(1);
   });
 
-  it('fails an answer that names another file than the one asked for', async () => {
-    const n = node(three);
-    await expect(
-      exportFileTo(n.transport, three.app, full.id, sink(), undefined, bytes(three.recipientSecret)),
-    ).rejects.toThrow('are not the file');
+  it('refuses a consistent answer for a file other than the one asked for', async () => {
+    const n = node(empty);
+    await expect(exportFileTo(n.transport, small.app, small.id, sink())).rejects.toThrow('are not the file');
   });
 
-  it('fails an empty segment list even when it hashes to the requested id', async () => {
+  it('refuses an empty segment list even when it hashes to the requested id', async () => {
     const id = hex(await fileId([]));
-    const n = node(three, (a) => {
+    const n = node(small, (a) => {
       a.segments = [];
       a.id = id;
     });
-    await expect(exportFileTo(n.transport, three.app, id, sink(), undefined, bytes(three.recipientSecret))).rejects.toThrow(
-      'are not the file',
-    );
+    await expect(exportFileTo(n.transport, small.app, id, sink())).rejects.toThrow('are not the file');
   });
 
-  it('fails a consistent answer for a file other than the one asked for', async () => {
-    const other = new Uint8Array(32).fill(9);
-    const id = hex(await fileId([other]));
-    const n = node(three, (a) => {
-      a.segments = [hex(other)];
-      a.id = id;
-    });
-    await expect(run(n, three)).rejects.toThrow('are not the file');
+  it('refuses a wrong total SHA-256', async () => {
+    const n = node(small, (a) => (a.sha256 = '00'.repeat(32)));
+    expect(await codeOf(run(n, small))).toBe('TAMPERED');
   });
 
-  it('fails a wrong final size, withholding the last chunk', async () => {
-    const out = sink();
-    await expect(run(node(three, (a) => (a.size = three.size + 1)), three, out)).rejects.toThrow('not the one that was sealed');
-    expect(out.total()).toBe(2 * 65536);
+  it('refuses a wrong total size', async () => {
+    const n = node(small, (a) => (a.size = small.content.length + 1));
+    await expect(run(n, small)).rejects.toThrow('size and hash');
   });
 
-  it('fails a wrong final SHA-256', async () => {
-    const n = node(three, (a) => (a.sha256 = '00'.repeat(32)));
-    await expect(run(n, three)).rejects.toThrow('not the one that was sealed');
+  it('turns a malformed answer into BAD_ANSWER, never a TypeError', async () => {
+    const bad: Array<(a: Record<string, unknown>) => void> = [
+      (a) => (a.segments = 'nope'),
+      (a) => (a.segments = [7]),
+      (a) => (a.segments = ['zz']),
+      (a) => (a.app = 5),
+      (a) => (a.id = undefined),
+      (a) => (a.size = '3'),
+      (a) => (a.size = 1.5),
+      (a) => (a.size = -1),
+      (a) => (a.size = 2 ** 60),
+      (a) => (a.sha256 = null),
+      (a) => (a.sha256 = 'ab'),
+    ];
+    for (const change of bad) expect(await codeOf(run(node(small, change), small))).toBe('BAD_ANSWER');
+    const n = node(small);
+    n.transport.exportsExport = (async () => null) as never;
+    expect(await codeOf(run(n, small))).toBe('BAD_ANSWER');
   });
 
-  it('fails a wrap made for another app', async () => {
-    const n = node(three, (a) => (a.app = 'another-app'));
-    await expect(run(n, three)).rejects.toThrow('does not open');
-    expect(n.calls).toHaveLength(1);
-  });
-
-  it('fails a malformed answer', async () => {
-    await expect(run(node(three, (a) => (a.ephemeral = 'zz')), three)).rejects.toThrow('ephemeral key');
-    await expect(run(node(three, (a) => (a.sha256 = 'ab')), three)).rejects.toThrow('sha256');
-    await expect(run(node(three, (a) => (a.size = -1)), three)).rejects.toThrow('bad size');
-    await expect(run(node(three, (a) => (a.size = 2 ** 60)), three)).rejects.toThrow('bad size');
+  it("leaves the node's own refusal as the transport's error", async () => {
+    const n = node(small);
+    n.transport.exportsExport = (async () => {
+      throw new RangeError('refused');
+    }) as never;
+    expect(await codeOf(run(n, small))).toContain('not an ExportError');
   });
 });
 
 describe('exportFile', () => {
   it('returns the bytes', async () => {
-    // exportFile makes its own export key, so only the failure path can run without the vector's secret
-    await expect(exportFile(node(three).transport, three.app, three.id)).rejects.toThrow('does not open');
-    expect(fromHex(three.id, 'id', 32)).toHaveLength(32);
+    expect(await exportFile(node(small).transport, small.app, small.id)).toEqual(small.content);
   });
 });
 
@@ -193,8 +219,8 @@ describe('bounded segment reads', () => {
   it('refuses a declared length past a whole segment without reading the body', async () => {
     const s = stream(1024, 0, { 'content-length': String(SEGMENT_BYTES + 1) });
     const out = sink();
-    const n = node(three, () => {}, undefined, s.response);
-    expect(await codeOf(run(n, three, out))).toBe('TOO_LARGE');
+    const n = node(small, () => {}, undefined, s.response);
+    expect(await codeOf(run(n, small, out))).toBe('TOO_LARGE');
     expect(s.seen.pulls).toBeLessThanOrEqual(1);
     expect(s.seen.cancelled).toBe(true);
     expect(out.chunks).toEqual([]);
@@ -202,8 +228,8 @@ describe('bounded segment reads', () => {
 
   it('stops reading a stream that runs past a whole segment, the last segment included', async () => {
     const s = stream(1 << 20, 0);
-    const n = node(three, () => {}, undefined, s.response);
-    expect(await codeOf(run(n, three))).toBe('TOO_LARGE');
+    const n = node(small, () => {}, undefined, s.response);
+    expect(await codeOf(run(n, small))).toBe('TOO_LARGE');
     expect(s.seen.pulls).toBeLessThan(40);
     expect(s.seen.cancelled).toBe(true);
   });
@@ -212,17 +238,17 @@ describe('bounded segment reads', () => {
 describe('abort', () => {
   it('passes the signal to both requests', async () => {
     const controller = new AbortController();
-    const n = node(three);
-    await exportFileTo(n.transport, three.app, three.id, sink(), controller.signal, bytes(three.recipientSecret));
+    const n = node(small);
+    await exportFileTo(n.transport, small.app, small.id, sink(), controller.signal);
     expect(n.signals).toEqual([controller.signal, controller.signal]);
   });
 
   it('stops a download that never ends', async () => {
     const s = stream(1024, 0, {}, 5);
-    const n = node(three, () => {}, undefined, s.response);
+    const n = node(small, () => {}, undefined, s.response);
     const controller = new AbortController();
     const done = codeOf(
-      exportFileTo(n.transport, three.app, three.id, sink(), controller.signal, bytes(three.recipientSecret)),
+      exportFileTo(n.transport, small.app, small.id, sink(), controller.signal),
     );
     setTimeout(() => controller.abort(), 20);
     expect(await done).toBe('ABORTED');
@@ -231,60 +257,21 @@ describe('abort', () => {
 
   it('reports a transport that rejects on abort as ABORTED', async () => {
     const controller = new AbortController();
-    const n = node(three);
+    const n = node(small);
     n.transport.request = (async () => {
       controller.abort();
       throw new DOMException('aborted', 'AbortError');
     }) as never;
-    const done = exportFileTo(n.transport, three.app, three.id, sink(), controller.signal, bytes(three.recipientSecret));
+    const done = exportFileTo(n.transport, small.app, small.id, sink(), controller.signal);
     expect(await codeOf(done)).toBe('ABORTED');
   });
 
   it('does not start when already aborted', async () => {
     const controller = new AbortController();
     controller.abort();
-    const n = node(three);
-    const done = exportFileTo(n.transport, three.app, three.id, sink(), controller.signal, bytes(three.recipientSecret));
+    const n = node(small);
+    const done = exportFileTo(n.transport, small.app, small.id, sink(), controller.signal);
     expect(await codeOf(done)).toBe('ABORTED');
     expect(n.calls.filter((c) => c.startsWith('GET'))).toEqual([]);
-  });
-});
-
-describe('error codes', () => {
-  it('names the check that failed', async () => {
-    const tampered = bytes(three.segment0);
-    tampered[3] ^= 1;
-    expect(await codeOf(run(node(three, () => {}, tampered), three))).toBe('TAMPERED');
-    expect(await codeOf(run(node(three, (a) => (a.size = 1)), three))).toBe('TAMPERED');
-    expect(await codeOf(run(node(three, (a) => (a.app = 'x')), three))).toBe('TAMPERED');
-    expect(await codeOf(run(node(three, (a) => (a.segments = [hex(new Uint8Array(32))])), three))).toBe('NOT_THE_FILE');
-  });
-
-  it('turns a malformed answer into BAD_ANSWER, never a TypeError', async () => {
-    const bad: Array<(a: Record<string, unknown>) => void> = [
-      (a) => (a.segments = 'nope'),
-      (a) => (a.segments = [7]),
-      (a) => (a.segments = ['zz']),
-      (a) => (a.app = 5),
-      (a) => (a.id = undefined),
-      (a) => (a.size = '3'),
-      (a) => (a.size = 1.5),
-      (a) => (a.sha256 = null),
-      (a) => (a.ephemeral = 'ab'),
-      (a) => (a.wrapped = 'abc'),
-      (a) => (a.wrapped = undefined),
-    ];
-    for (const change of bad) expect(await codeOf(run(node(three, change), three))).toBe('BAD_ANSWER');
-    const n = node(three);
-    n.transport.exportsExport = (async () => null) as never;
-    expect(await codeOf(run(n, three))).toBe('BAD_ANSWER');
-  });
-
-  it('leaves the node\'s own refusal as the transport\'s error', async () => {
-    const n = node(three);
-    n.transport.exportsExport = (async () => {
-      throw new RangeError('refused');
-    }) as never;
-    expect(await codeOf(run(n, three))).toContain('not an ExportError');
   });
 });

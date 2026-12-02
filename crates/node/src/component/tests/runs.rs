@@ -171,6 +171,7 @@ pub(super) fn job_doc(signer: &SigningKey, node: u64) -> crate::attest::Attestat
         job_key: Some(hex::encode(signer.verifying_key().to_bytes())),
         cluster_identity: Some("cc".repeat(32)),
         interval: None,
+        scratch: None,
     }
 }
 
@@ -482,8 +483,8 @@ fn a_valid_job_final_marks_the_outputs_records_the_usage_and_applies_the_result(
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
     let seal = record.file.as_ref().expect("an output is a sealed file");
     assert_eq!(
-        (record.size, record.refs, &seal.sha256, &seal.wrapped_key),
-        (out(1).size, 0, &out(1).sha256, &out(1).wrapped_key)
+        (record.size, record.refs, &seal.sha256),
+        (out(1).size, 0, &out(1).sha256)
     );
     assert_eq!(w.wrote("result"), Some(b"r1".to_vec()));
     let rec = w.record("r1");
@@ -1010,7 +1011,7 @@ fn a_leader_outcome_has_no_outputs_and_a_lost_or_timed_out_run_no_usage() {
 }
 
 #[test]
-fn an_output_that_is_already_a_file_or_listed_twice_is_refused() {
+fn an_output_the_app_holds_is_that_file_and_one_listed_twice_is_refused() {
     let k = job_key(1);
     let mut w = World::new();
     w.start("r1");
@@ -1025,7 +1026,11 @@ fn an_output_that_is_already_a_file_or_listed_twice_is_refused() {
     });
     let _a = w.push(&ComponentCmd::Call(held));
     let entry = w.done("r1", &k);
-    assert_eq!(why(&w.finish(entry)), "output is already a file");
+    // A file is named by its bytes: the output is the file a call made, now also an output.
+    let a = w.finish(entry);
+    assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
+    let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
+    assert!(record.file.as_ref().is_some_and(|f| f.output));
 
     let mut w = World::new();
     w.start("r1");
