@@ -379,6 +379,11 @@ pub enum Feature {
     /// decode `DrainNode`
     /// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
     PlacedSystemGroups,
+    /// An exchanged refresh token keeps only what reuse detection reads, and a session only its
+    /// latest `MAX_ROTATED_PER_SESSION`, indexed so a prune reads only what expired
+    /// (`SystemState::note_rotated`): a rule apply reads from the logged version, which an
+    /// earlier release would apply otherwise. No entry names it.
+    IndexedSessions,
 }
 
 /// Every feature, oldest first.
@@ -464,6 +469,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::FileExportControl,
     Feature::HeldDeletedOrgs,
     Feature::PlacedSystemGroups,
+    Feature::IndexedSessions,
 ];
 
 impl Feature {
@@ -552,6 +558,7 @@ impl Feature {
             Self::FileExportControl => "fileExportControl",
             Self::HeldDeletedOrgs => "heldDeletedOrgs",
             Self::PlacedSystemGroups => "placedSystemGroups",
+            Self::IndexedSessions => "indexedSessions",
         }
     }
 
@@ -559,8 +566,8 @@ impl Feature {
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
     /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles`
-    /// and `FileExportControl` shape an app's entry, which the node writes by the logged version: no
-    /// system entry names them.
+    /// and `FileExportControl` shape an app's entry (and `IndexedSessions` is a rule apply reads),
+    /// which the node writes by the logged version: no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
         !matches!(
@@ -579,6 +586,7 @@ impl Feature {
                 | Self::FileRetention
                 | Self::RunScopedFiles
                 | Self::FileExportControl
+                | Self::IndexedSessions
         )
     }
 
@@ -664,6 +672,7 @@ impl Feature {
             | Self::PipelinesOnly => "1.0.0-rc.40",
             Self::HeldDeletedOrgs
             | Self::PlacedSystemGroups
+            | Self::IndexedSessions
             | Self::FileGrants
             | Self::PublicFiles
             | Self::FileExportControl => "1.0.0-rc.41",
@@ -1902,7 +1911,8 @@ mod tests {
             | Feature::FinalOutputsOnly
             | Feature::FileRetention
             | Feature::RunScopedFiles
-            | Feature::FileExportControl => unreachable!("no system entry names {feature:?}"),
+            | Feature::FileExportControl
+            | Feature::IndexedSessions => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "args": { "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big" }

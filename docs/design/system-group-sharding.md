@@ -560,7 +560,16 @@ with the cutover off, so all behaviour-preserving until the final flip):
   present the token at once (regression:
   `sign_up::a_single_use_org_invite_admits_one_of_many_sign_ups_at_once`: 7
   accounts from a single-use invite before). The directory entry is dropped
-  (`UnbindInvite`) once the tenant no longer holds the invite (used up or revoked). The peer-forward
+  (`UnbindInvite`) once the tenant no longer holds the invite (used up or revoked)
+  and every member the tenant admitted to the org has an account on root
+  (`Node::unbind_if_spent`): a sign-up whose use is spent but whose `CreateAccount`
+  has not committed still needs the entry, so the last of them to make its
+  account unbinds it (regression:
+  `sign_up::an_org_invite_redeemer_still_waiting_gets_its_account_after_the_last_use`).
+  A sign-up that never finishes leaves a member without an account, which keeps
+  the org's invites spent meanwhile bound; such an entry admits no one: root
+  admits only a member the tenant registered, and the tenant refuses a
+  redemption of an invite it no longer holds. The peer-forward
   handler routes a forwarded command to its shard; the component host functions
   (`org-role`, `in-team`, `orgs-of`) read the org from its shard.
 - **Access gates read the org from its shard.** `Node::sys_with_org` hands a gate
