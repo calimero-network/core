@@ -397,12 +397,19 @@ The budget is enforced inside each job.
 What is left of it is the budget, less what the jobs that ended used, less what the jobs still running were granted.
 A job starts with `fuel = min(its cap, fuel left)` and `wall = min(its cap, wall left)`, so parallel jobs can never jointly exceed the budget.
 Its granted caps are held while it runs and, when it ends, it gives back what it did not use.
-A job charges what its report says it used, cut to what it was granted; a job with no report to count (lost, or out of time) charges what it was granted.
+A job charges every attempt it made, each cut to that attempt's grant.
+An attempt's wall time is the time the logged entries put between its start and its end: the first attempt starts at the grant, so it counts the wait for a job node, which errs on the safe side.
+A report has no wall figure, and the CPU time it does carry is not what a waiting job holds.
+Its fuel is what the last attempt's report says it used, and the granted fuel for an attempt that ended in a retry or left no report (lost, out of time, or stopped by the leader's cancel).
+A retry holds one more grant while it runs: when the budget has none to hold, the retry is refused and the job ends `lost`.
+When the run ends, what its jobs still hold is freed, and a job that ends after that still counts what it used.
 A job that would get no fuel or less than a second of wall time is not started.
 While running jobs hold part of the budget a step waits for them to end; when nothing is left and nothing is held, the step is failed with `BUDGET_EXHAUSTED`: the jobs already going finish, no more start, dependents are `upstreamFailed` and the run ends `failed`.
 A job that reaches its wall cap ends `Failed{timeout}`.
 Cached runs cost nothing.
 Apply judges the same sums from the record alone and refuses a decision that grants more than is left.
+The usage a job's report signs is trusted from an attested job node: the budget only checks it from above (never more than the grant) and does not meter a job node that reports less than it used.
+The budget is per run: a ceiling per API key, account or organization is for the operator's tooling to keep, not for the node.
 The view shows `usage` (`maxUsage`, `worstCase`) and `usageSoFar`.
 A run that started before the cluster brought the feature keeps its `maxCost`, `cost` and `costSoFar` and the rules it started under.
 
@@ -943,7 +950,7 @@ The only caches are of immutable data: `Node::pipeline_by_hash` and `caps_of_com
 #### Usage budget
 
 `PipelineRun::usage` is a `UsageCap { maxUsage, worstCase }` (each a `Units { fuel, wallMs }`), written by the start route once `Feature::PipelineUsageBudget` is logged; the leader refuses a start entry that names one before.
-`PipelineRun::usage_so_far` sums what ended jobs charged (`charged_usage`, added in `settle_step_run`) and `usage_held` what running jobs were granted (added when apply starts a wave, released in `settle_step_run`).
+`PipelineRun::usage_so_far` sums what ended jobs charged (`charged_usage`, added in `settle_step_run`) and `usage_held` what running jobs hold: a grant when apply starts a wave, one more for each retry (`hold_retry`, refused with `BUDGET_EXHAUSTED` when the budget has none), all released in `settle_step_run` and zeroed when the run ends (`settle_pipeline`).
 `plan` cuts each wave with `Budget::afford`, then `Budget::spend` cuts each run's caps to what is left, and `Failed{BUDGET_EXHAUSTED}` is added for the step only when nothing is left and nothing is held.
 Apply refuses a `Start` or `More` whose granted caps pass what is left and takes `Failed{BUDGET_EXHAUSTED}` on a running step as `StepState::capped`.
 A run that started with a `CostCap` (`PipelineRun::cost`) keeps the rules it started under.

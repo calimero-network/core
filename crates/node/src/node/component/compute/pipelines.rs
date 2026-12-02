@@ -22,7 +22,8 @@ use crate::component::run_scope::RunScopeGrant;
 use crate::component::{
     cache_key, run_id, CachedRun, ComponentCmd, CostCap, FanOut, PipelineCancelEntry, PipelineRun,
     PipelineStartEntry, PipelineState, RunCaps, StepDecisionEntry, StepRun, StepStatus,
-    StepVerdict, Units, BUDGET_EXHAUSTED, COST_CAP, MAX_CACHED_PER_DECISION, MAX_STEP_RUNS,
+    StepVerdict, Units, BUDGET_EXHAUSTED, BUDGET_NOT_ACTIVE, COST_CAP, MAX_CACHED_PER_DECISION,
+    MAX_STEP_RUNS,
 };
 use crate::error::ApiError;
 use crate::node::component::entry_bytes;
@@ -1293,7 +1294,8 @@ impl Node {
                     && req.args["usage"].is_object()
                     && !self.meters_usage();
                 if budget_too_early {
-                    return Proposal::Reply(Vec::new());
+                    let refusal = crate::component::host_answer(0, false, BUDGET_NOT_ACTIVE);
+                    return Proposal::Reply(crate::app::applied_bytes(0, &refusal));
                 }
                 let cmd = match req.method.as_str() {
                     "__pipeline_start" => {

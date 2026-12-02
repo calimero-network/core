@@ -1547,6 +1547,10 @@ fn a_cancelled_run_frees_what_its_jobs_hold_once_they_end() {
     let p = pipeline(&w, PIPE);
     assert_eq!(p.state, PipelineState::Cancelled);
     assert_eq!(p.usage_held, Units::default());
+    assert_eq!(
+        p.usage_so_far.fuel, 10,
+        "a stopped job left no report: its grant"
+    );
 }
 
 #[test]

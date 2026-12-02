@@ -54,6 +54,7 @@ pub const TOO_MANY_FAILURES: &str = "TOO_MANY_FAILURES";
 pub const NO_ROOM: &str = "NO_ROOM";
 pub const COST_CAP: &str = "COST_CAP";
 pub const BUDGET_EXHAUSTED: &str = "BUDGET_EXHAUSTED";
+pub const BUDGET_NOT_ACTIVE: &str = "a usage budget needs the cluster version that carries it";
 pub(super) const KNOWN: &str = "the pipeline run exists";
 pub const KEY_TAKEN: &str = "the idempotency key started another pipeline run";
 pub(super) const BAD_START: &str = "the pipeline run is not well formed";
@@ -399,6 +400,20 @@ impl Units {
         }
     }
 
+    #[must_use]
+    pub fn times(self, n: u32) -> Self {
+        Self {
+            fuel: self.fuel.saturating_mul(u64::from(n)),
+            wall_ms: self.wall_ms.saturating_mul(u64::from(n)),
+        }
+    }
+
+    /// Whether `self` has at least as much of both as `need`.
+    #[must_use]
+    pub fn covers(self, need: Self) -> bool {
+        self.fuel >= need.fuel && self.wall_ms >= need.wall_ms
+    }
+
     fn is_zero(&self) -> bool {
         *self == Self::default()
     }
@@ -602,8 +617,7 @@ impl PipelineRun {
             .fold(Units::default(), |sum, r| sum.plus(Units::of(r.caps)));
         runs.iter()
             .any(|r| r.caps.fuel == 0 || r.caps.wall_secs == 0)
-            || granted.fuel > left.fuel
-            || granted.wall_ms > left.wall_ms
+            || !left.covers(granted)
     }
 
     /// Takes the caps of `runs`, once started, out of what the budget has left.
@@ -751,25 +765,52 @@ fn name_fits(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_NAME_BYTES && !name.contains(['.', '/'])
 }
 
-/// What a job that ended charges against its run's budget: what it used, cut to what it was
-/// granted. A job with no report to count (lost, or out of time) is charged what it was granted.
+/// How many grants a job holds: one for its first attempt and one more for each retry.
+fn grants_held(record: &RunRecord) -> u32 {
+    u32::try_from(record.attempts.len())
+        .unwrap_or(u32::MAX)
+        .max(1)
+}
+
+/// What a job that ended charges against its run's budget, attempt by attempt, each cut to its
+/// grant. An attempt's wall time is the time the logged entries put between its start and its
+/// end (the first starts at the grant, so it counts the wait for a job node): `ReportUsage` has
+/// no wall figure, and the CPU time it does have is not what a waiting job holds. An attempt
+/// that ended in a retry is charged its granted fuel, as is the last when it left no report
+/// (lost, out of time, or stopped by the leader's cancel); otherwise the last is charged the fuel it reported.
 fn charged_usage(record: &RunRecord) -> Units {
     let granted = Units::of(record.caps);
     let Some(done) = &record.final_ else {
-        return granted;
+        return granted.times(grants_held(record));
     };
-    if matches!(
+    let unreported = matches!(
         done.outcome,
-        FinalOutcome::Failed {
-            reason: FailedReason::Lost | FailedReason::Timeout
-        }
-    ) {
-        return granted;
+        FinalOutcome::Cancelled
+            | FinalOutcome::Failed {
+                reason: FailedReason::Lost | FailedReason::Timeout
+            }
+    );
+    let last = record.attempts.len().saturating_sub(1);
+    let mut charged = Units::default();
+    for (i, attempt) in record.attempts.iter().enumerate() {
+        let from = if i == 0 {
+            record.start_ts_ms.min(attempt.ts_ms)
+        } else {
+            attempt.ts_ms
+        };
+        let until = record
+            .attempts
+            .get(i + 1)
+            .map_or(done.ts_ms, |next| next.ts_ms);
+        let fuel = if i < last || unreported {
+            granted.fuel
+        } else {
+            done.usage.fuel.min(granted.fuel)
+        };
+        let wall_ms = until.saturating_sub(from).min(granted.wall_ms);
+        charged = charged.plus(Units { fuel, wall_ms });
     }
-    Units {
-        fuel: done.usage.fuel.min(granted.fuel),
-        wall_ms: done.usage.cpu_micros.div_ceil(1000).min(granted.wall_ms),
-    }
+    charged
 }
 
 /// The reason a run that did not finish done gives its step.
@@ -1504,6 +1545,31 @@ impl AppMachine {
         self.state.component.blobs.count_final(tx, &id, delta)
     }
 
+    /// A job of a budgeted pipeline run starts another attempt: it holds one more grant, or the
+    /// attempt is refused when the budget has no more to hold. Any other run holds nothing.
+    pub(super) fn hold_retry(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        record: &RunRecord,
+    ) -> Result<(), &'static str> {
+        let Some(link) = &record.pipeline else {
+            return Ok(());
+        };
+        let Some(mut pipeline) = get_row::<PipelineRun>(tx, rows::CPIPE, &link.run) else {
+            return Ok(());
+        };
+        let Some(left) = pipeline.usage_left() else {
+            return Ok(());
+        };
+        let grant = Units::of(record.caps);
+        if !left.covers(grant) {
+            return Err(BUDGET_EXHAUSTED);
+        }
+        pipeline.usage_held = pipeline.usage_held.plus(grant);
+        put_row(tx, rows::CPIPE, &pipeline.id, &pipeline);
+        Ok(())
+    }
+
     /// A compute run that belongs to a step has ended: keep its outputs and result by its index,
     /// count its items as failed if it did not finish done, and settle the step once every run it
     /// will have is final. `record` is the run as it now stands.
@@ -1560,7 +1626,8 @@ impl AppMachine {
         });
         pipeline.cost_so_far = pipeline.cost_so_far.saturating_add(spent);
         if pipeline.usage.is_some() {
-            pipeline.release(Units::of(record.caps), charged_usage(record));
+            let held = Units::of(record.caps).times(grants_held(record));
+            pipeline.release(held, charged_usage(record));
         }
         let Some(step) = pipeline.steps.get_mut(&link.step) else {
             self.hold_files(tx, made.iter().map(|o| &o.id));
@@ -1711,6 +1778,7 @@ impl AppMachine {
             PipelineState::Failed
         };
         pipeline.end_ts_ms = Some(ts_ms);
+        pipeline.usage_held = Units::default();
         if pipeline
             .retention
             .as_ref()
