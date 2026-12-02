@@ -1651,8 +1651,10 @@ impl Node {
     ) -> Result<(), WriteError> {
         let meter = self.meter(app_id, &prepared.hash);
         let mut persisted = Stored::default();
-        let mut timed_out = None;
-        let p = g
+        // What each run that timed out used, a rebuild's included: a rebuild burns fuel again
+        // and does not give back what the run before it burned.
+        let mut timed_out = Vec::new();
+        let proposed = g
             .propose_led_staged(|stage, leadership| {
                 let (m, applied) = match stage {
                     Stage::Read(m, applied) => (m, applied),
@@ -1707,7 +1709,9 @@ impl Node {
                         let outcome = ran.outcome;
                         if outcome.is_retryable() {
                             debug!(app = %app_id, timer, slot, "tick hit its wall clock or the node was unavailable; proposed again");
-                            timed_out = outcome.timed_out().then_some(outcome.usage);
+                            if outcome.timed_out() {
+                                timed_out.push(outcome.usage);
+                            }
                             return Staged::Done(Proposal::Reply(Vec::new()));
                         }
                         let cmd = ComponentCmd::Tick(Box::new(TickEntry {
@@ -1732,7 +1736,6 @@ impl Node {
                         });
                     }
                 };
-                timed_out = None;
                 // An upgrade applied since the round read the ABI: the next poll
                 // reads the new one.
                 if m.tick_applied(timer, slot)
@@ -1756,13 +1759,15 @@ impl Node {
                     secrets: m.instance_secrets(),
                 }, previous_ms))
             })
-            .await
-            .inspect_err(|e| self.discard_failed(app_id, std::mem::take(&mut persisted), e))?;
+            .await;
         // A tick that was retryable (wall clock or node unavailable) was not logged and runs
-        // again; what one that timed out used is logged on its own.
-        if let Some(usage) = timed_out {
+        // again; what each run that timed out used is logged on its own, whatever the proposal
+        // came to.
+        for usage in timed_out {
             self.log_unlogged_run(g, app_id, usage).await;
         }
+        let p = proposed
+            .inspect_err(|e| self.discard_failed(app_id, std::mem::take(&mut persisted), e))?;
         if p.appended {
             self.usage.called(&meter, RunKind::FollowUp);
             let applied: Applied = serde_json::from_slice(&p.output)
@@ -1874,8 +1879,11 @@ impl Node {
         let mut ran_for = None;
         let mut proposed_at = None;
         let mut moved_runs = false;
-        // What a run that timed out used: not logged as the call, logged on its own after it.
-        let mut timed_out = None;
+        // What each run that timed out used: not logged as the call, logged on its own after
+        // it. A rebuild (a reply built ahead of the log, or on a state older than the read
+        // index) runs the call again and burns fuel again, and does not give back what the run
+        // before it burned, so every run is kept.
+        let mut timed_out = Vec::new();
         // Built before the calls ahead of it commit, once every replica refuses such a call on
         // a state it did not run on (`CallEntry::base_digest`).
         let pipelined = self.pipelines_calls();
@@ -1983,7 +1991,9 @@ impl Node {
                     // A retryable run (wall clock or node unavailable) is not logged and does not spend the
                     // key.
                     if outcome.is_retryable() {
-                        timed_out = outcome.timed_out().then_some(outcome.usage);
+                        if outcome.timed_out() {
+                            timed_out.push(outcome.usage);
+                        }
                         let a = Applied::unlogged(applied, outcome);
                         return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
                             a.index, &a,
@@ -2036,7 +2046,6 @@ impl Node {
             moved_runs = false;
             ran_for = None;
             proposed_at = None;
-            timed_out = None;
             // A retry of a call that committed is its recorded answer, whatever
             // the bundle runs now: the replay comes before the ABI check.
             if let Some(key) = &req.idempotency_key {
@@ -2116,7 +2125,7 @@ impl Node {
                 secrets: m.instance_secrets(),
             })
         };
-        let p = if pipelined {
+        let proposed = if pipelined {
             g.propose_pipelined(&mut build).await
         } else {
             g.propose_led_staged(|stage, leadership| {
@@ -2130,11 +2139,12 @@ impl Node {
                 )
             })
             .await
-        }
-        .inspect_err(|e| self.discard_failed(&req.app_id, std::mem::take(&mut persisted), e))?;
-        if let Some(usage) = timed_out {
+        };
+        for usage in timed_out {
             self.log_unlogged_run(g, &req.app_id, usage).await;
         }
+        let p = proposed
+            .inspect_err(|e| self.discard_failed(&req.app_id, std::mem::take(&mut persisted), e))?;
         if let Some(e) = refused {
             return Err(LocalError::Refused(e));
         }

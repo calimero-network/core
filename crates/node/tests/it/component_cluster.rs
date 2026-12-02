@@ -2596,6 +2596,86 @@ async fn actions_and_timed_out_calls_are_metered() {
     assert_eq!(refused.code(), Some("QUOTA_EXCEEDED"), "{refused}");
 }
 
+/// A call that times out on a state an entry committed past while it ran is built again on
+/// the newer state, and runs, and times out, again: both runs burned fuel, so both are in the
+/// usage book (`componentUnloggedRun` each). An earlier build kept only the last run's usage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_timed_out_call_built_again_is_metered_for_every_run() {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.budget = Some(calimero_app_host::Budget {
+            fuel: u64::MAX,
+            ..calimero_app_host::Budget::call()
+        });
+    })
+    .await;
+    metered_runs_everywhere(&c).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let _r = alice
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "a", "value": "1" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let leader = c.app_leader(&app).unwrap();
+    let g = hosted_on(&c, leader, &app).await;
+    let (runs0, _) =
+        usage_totals(&usage_on_every_node(&c, &mut pk, &app, c.applied_on(leader, &app)).await[0]);
+    let before = g.applied();
+    // While `spin` runs to its wall clock (`CALL_WALL_CLOCK`), an entry from outside the
+    // proposal lock commits: the timed-out reply was built below the read index, so the
+    // call is built, and runs, again.
+    let stamp = g.read_local(|m, _| m.state.component.head.last_ts_ms);
+    let sweep =
+        calimero_node::component::encode_entry(&calimero_node::component::ComponentCmd::Sweep {
+            ts_ms: stamp,
+        });
+    let (spun, written) = tokio::join!(call_once(&alice, &app, "spin", "spin-again"), async {
+        tokio::time::sleep(calimero_app_host::CALL_WALL_CLOCK / 3).await;
+        g.write(sweep).await
+    });
+    let e = spun.unwrap_err();
+    assert_eq!(e.code(), Some("TIMEOUT"), "{e}");
+    let (swept_at, _out) = written.unwrap();
+    assert!(
+        swept_at > before,
+        "the entry committed past the first build"
+    );
+    let target = before + 3;
+    let answers = usage_on_every_node(&c, &mut pk, &app, target).await;
+    assert!(
+        answers.iter().all(|a| *a == answers[0]),
+        "replicas differ: {answers:#?}"
+    );
+    let (runs1, _) = usage_totals(&answers[0]);
+    assert_eq!(
+        runs1,
+        runs0 + 2,
+        "both timed-out runs are in the book, the first one's too"
+    );
+    assert_eq!(
+        g.applied(),
+        target,
+        "the entry from outside and one usage entry per run, nothing else"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn oversized_entry_is_host_denied() {
     let c = Cluster::start(3).await;
