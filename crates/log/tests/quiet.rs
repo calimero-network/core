@@ -399,12 +399,15 @@ async fn a_shut_down_leaders_quiet_groups_elect_new_leaders() {
         .map(|(g, _)| *g)
         .collect();
     c.engines[&1].shutdown().await;
-    c.until("the groups node 1 led elect leaders among nodes 2 and 3", |c| {
-        let now = c.leaders(&[2, 3]);
-        led_by_1
-            .iter()
-            .all(|g| now.get(g).is_some_and(|(l, t)| *l != 1 && *t > before[g].1))
-    })
+    c.until(
+        "the groups node 1 led elect leaders among nodes 2 and 3",
+        |c| {
+            let now = c.leaders(&[2, 3]);
+            led_by_1
+                .iter()
+                .all(|g| now.get(g).is_some_and(|(l, t)| *l != 1 && *t > before[g].1))
+        },
+    )
     .await;
     c.shutdown().await;
 }
