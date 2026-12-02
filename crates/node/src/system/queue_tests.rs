@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use calimero_log::Machine;
 use calimero_pipeline::PriceTable;
 use serde_json::json;
 
@@ -156,7 +155,7 @@ fn release(app: &str, run: &str) -> SystemCmd {
 
 fn granted(m: &SystemMachine) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for (app, runs) in &m.state.compute {
+    for (app, runs) in &*m.state.compute {
         for (run, slot) in runs {
             if slot.granted {
                 out.push((app.clone(), run.clone()));
@@ -191,7 +190,7 @@ fn defaults_are_four_runs_and_ten_times_the_fuel_ceiling_and_read_from_old_state
         "sessionKeys": [], "orgs": {}, "invites": {}
     }))
     .unwrap();
-    assert!(old_state.compute.is_empty() && old_state.next_run_seq == 0);
+    assert!(old_state.compute.is_empty() && *old_state.next_run_seq == 0);
 }
 
 #[test]
@@ -308,7 +307,7 @@ fn a_run_is_refused_with_a_code_for_an_unknown_app_a_foreign_payer_or_too_much_f
     assert_eq!(refusal(foreign), ("NOT_PAYER".into(), true));
     let heavy = m.run(acquire("a1", "r", calimero_app_host::MAX_COMPUTE_FUEL + 1));
     assert_eq!(refusal(heavy), ("FUEL_OVER_RUN_MAX".into(), false));
-    assert!(m.state.compute.is_empty() && m.state.next_run_seq == 0);
+    assert!(m.state.compute.is_empty() && *m.state.next_run_seq == 0);
 }
 
 #[test]
@@ -332,10 +331,10 @@ fn acquiring_twice_answers_the_state_and_changes_nothing() {
     let mut m = machine();
     m.run(acquire("a1", "r1", 5)).unwrap();
     let before = m.state.compute.clone();
-    let seq = m.state.next_run_seq;
+    let seq = *m.state.next_run_seq;
     let again = m.run(acquire("a1", "r1", 99)).unwrap();
     assert_eq!(again["state"], json!("queued"));
-    assert_eq!((&m.state.compute, m.state.next_run_seq), (&before, seq));
+    assert_eq!((&*m.state.compute, *m.state.next_run_seq), (&before, seq));
     job_node(&mut m, 5);
     let granted_now = m.run(acquire("a1", "r1", 99)).unwrap();
     assert_eq!(granted_now["state"], json!("granted"));
@@ -489,8 +488,8 @@ fn the_queue_survives_a_snapshot() {
     m.run(acquire("a1", "r1", 1)).unwrap();
     m.run(acquire("b1", "r2", 2)).unwrap();
     let mut restored = SystemMachine::default();
-    restored.restore(&m.snapshot().unwrap()).unwrap();
-    assert_eq!(restored.state.compute, m.state.compute);
+    restored.install(&m.snapshot_rows());
+    assert_eq!(restored.state.compute, *m.state.compute);
     assert_eq!(restored.state.next_run_seq, 2);
 }
 
@@ -571,7 +570,7 @@ fn a_run_whose_fuel_alone_exceeds_the_quota_is_refused_not_queued() {
         refusal(m.run(acquire("a1", "r", 11))),
         ("FUEL_OVER_QUOTA".into(), false)
     );
-    assert!(m.state.compute.is_empty() && m.state.next_run_seq == 0);
+    assert!(m.state.compute.is_empty() && *m.state.next_run_seq == 0);
     m.run(acquire("a1", "r", 10)).unwrap();
 }
 
@@ -1053,13 +1052,18 @@ fn a_zero_price_rate_is_refused_and_leaves_the_table_alone() {
 #[test]
 fn a_stored_price_table_survives_a_snapshot_and_an_old_snapshot_reads_none() {
     let mut m = machine();
-    let without = m.snapshot().unwrap();
-    assert!(!without.windows(10).any(|w| w == b"priceTable"));
+    let without = m.snapshot_rows();
+    let row = |rows: &[(Vec<u8>, Vec<u8>)]| {
+        rows.iter()
+            .find(|(k, _)| k == &crate::system::rows::field_key("price_table"))
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(row(&without), Some(vec![0xf6]), "none: CBOR null");
     set_prices(&mut m, price_table(1)).unwrap();
     let mut restored = SystemMachine::default();
-    restored.restore(&m.snapshot().unwrap()).unwrap();
+    restored.install(&m.snapshot_rows());
     assert_eq!(restored.state.price_table, Some(price_table(1)));
-    restored.restore(&without).unwrap();
+    restored.install(&without);
     assert!(restored.state.price_table.is_none());
 }
 

@@ -143,7 +143,7 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
         SystemCmd::RemoveNode { id, .. } => remove_node(state, id),
         SystemCmd::DrainNode { id, .. } => drain_node(state, id),
         SystemCmd::SetQuotas { quotas, .. } => {
-            state.quotas = quotas;
+            *state.quotas = quotas;
             state.grant_runs();
             Ok(Value::Null)
         }
@@ -168,28 +168,28 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             if state.session_proofs_from.is_some() {
                 return Err(SESSION_PROOFS_REQUIRED);
             }
-            state.session_proofs_from = Some(index);
+            *state.session_proofs_from = Some(index);
             Ok(Value::Null)
         }
         SystemCmd::AttributeByRelease => {
-            if state.attributes_by_release {
+            if *state.attributes_by_release {
                 return Err(ATTRIBUTED_BY_RELEASE);
             }
-            state.attributes_by_release = true;
+            *state.attributes_by_release = true;
             Ok(Value::Null)
         }
         SystemCmd::RequireCurrentRules => {
             if state.current_rules_from.is_some() {
                 return Err(CURRENT_RULES_REQUIRED);
             }
-            state.current_rules_from = Some(index);
+            *state.current_rules_from = Some(index);
             Ok(Value::Null)
         }
         SystemCmd::ExpireProofs => {
-            if state.expires_proofs {
+            if *state.expires_proofs {
                 return Err(PROOFS_EXPIRE);
             }
-            state.expires_proofs = true;
+            *state.expires_proofs = true;
             Ok(Value::Null)
         }
         SystemCmd::SetClusterVersion { version, nodes } => {
@@ -235,7 +235,7 @@ fn set_price_table(state: &mut SystemState, table: PriceTable) -> Result<Value, 
     if table.version != state.price_table.map_or(0, |current| current.version) + 1 {
         return Err(PRICE_VERSION.into());
     }
-    state.price_table = Some(table);
+    *state.price_table = Some(table);
     Ok(Value::Null)
 }
 
@@ -309,7 +309,7 @@ fn set_pools(
     if in_use.is_some() {
         return Err(POOL_IN_USE.into());
     }
-    state.pools = pools;
+    *state.pools = pools;
     state.grant_runs();
     Ok(Value::Null)
 }
@@ -344,16 +344,16 @@ fn genesis(
     if let Some(key) = &operator_key {
         hex32(&key.key).ok_or(BAD_OPERATOR_KEY)?;
     }
-    state.operator_key = operator_key;
+    *state.operator_key = operator_key;
     if governance.releases == Authority::Operator {
-        state.operator_releases = release.into_iter().collect();
+        *state.operator_releases = release.into_iter().collect();
     }
-    state.governance = Some(governance.clone());
+    *state.governance = Some(governance.clone());
     for node in nodes {
         let _prev = state.nodes.insert(node.id, node);
     }
     if session_proofs {
-        state.session_proofs_from = Some(index);
+        *state.session_proofs_from = Some(index);
     }
     Ok(json!({ "governance": governance }))
 }

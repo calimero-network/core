@@ -2064,6 +2064,46 @@ impl Node {
         state
     }
 
+    /// Every system group's state this node holds (feature `testing`): root, then each
+    /// tenant group (`tenant:<org>`) and session group (`session:<shard>`), named, as
+    /// `benches/scale_load.rs` sizes them.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn system_family_states(&self) -> Vec<(String, SystemState)> {
+        let mut out = vec![("root".to_owned(), self.sys(Clone::clone))];
+        let tenants: Vec<(crate::types::OrgId, Arc<Group<SystemMachine>>)> = self
+            .tenants
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(o, g)| (o.clone(), Arc::clone(g)))
+            .collect();
+        for (org, g) in tenants {
+            out.push((
+                format!("tenant:{org}"),
+                g.read_local(|m, _| m.state.clone()),
+            ));
+        }
+        for (k, g) in self.hosted_sessions_by_shard() {
+            out.push((format!("session:{k}"), g.read_local(|m, _| m.state.clone())));
+        }
+        out
+    }
+
+    /// Every system group this node hosts: root, its tenant groups and its session groups.
+    pub(crate) fn system_family(&self) -> Vec<Arc<Group<SystemMachine>>> {
+        let mut out = vec![Arc::clone(&self.system)];
+        out.extend(
+            self.tenants
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .values()
+                .cloned(),
+        );
+        out.extend(self.hosted_sessions());
+        out
+    }
+
     /// Every session group this node hosts.
     pub(crate) fn hosted_sessions(&self) -> Vec<Arc<Group<SystemMachine>>> {
         self.sessions
@@ -2115,6 +2155,50 @@ impl Node {
                 (k, v)
             })
             .collect()
+    }
+
+    /// Record each system-family group's state size for `/metrics`
+    /// (`calimero_system_state_bytes`, `calimero_system_family_state_bytes`): the bytes of
+    /// its latest snapshot here, which carries every row of its state
+    /// ([storage](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-rows)).
+    /// A group with no snapshot yet is left as it was. Reads one record and one file's
+    /// metadata per group, off the async workers.
+    pub(crate) async fn note_system_state_sizes(&self) {
+        let mut groups: Vec<(&'static str, String, calimero_log::GroupId)> =
+            vec![("root", String::new(), self.system.id())];
+        groups.extend(
+            self.tenants
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|(org, g)| ("tenant", org.to_string(), g.id())),
+        );
+        groups.extend(
+            self.sessions
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|(k, g)| ("session", k.to_string(), g.id())),
+        );
+        let engine = Arc::clone(&self.engine);
+        let _noted = tokio::task::spawn_blocking(move || {
+            for (family, group, id) in groups {
+                let size = engine
+                    .snapshot_file(id)
+                    .ok()
+                    .flatten()
+                    .and_then(|(_, _, path)| std::fs::metadata(path).ok())
+                    .map(|m| m.len());
+                if let Some(bytes) = size {
+                    crate::metrics::system_state_bytes(
+                        family,
+                        group,
+                        usize::try_from(bytes).unwrap_or(usize::MAX),
+                    );
+                }
+            }
+        })
+        .await;
     }
 
     /// What `/metrics` reports of the tenant and session groups this node hosts: per family,
@@ -2448,7 +2532,7 @@ impl Node {
             let (base, through, records) = g.read_local(|m, _| {
                 self.system.read_local(|root, index| {
                     (
-                        m.state.root_through,
+                        *m.state.root_through,
                         index,
                         tenant_sync::account_diff(&m.state, &root.state, named),
                     )
@@ -2482,10 +2566,10 @@ impl Node {
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn refresh_record(&self, hash: &str) -> Option<crate::types::RefreshRecord> {
-        self.sys(|s| s.refresh.get(hash).cloned()).or_else(|| {
+        self.sys(|s| s.refresh.get(hash)).or_else(|| {
             self.hosted_sessions()
                 .iter()
-                .find_map(|g| g.read_local(|m, _| m.state.refresh.get(hash).cloned()))
+                .find_map(|g| g.read_local(|m, _| m.state.refresh.get(hash)))
         })
     }
 
@@ -2666,7 +2750,7 @@ impl Node {
                 ) {
                     let applied_by =
                         deadline.min(tokio::time::Instant::now() + self.config.read_wait);
-                    while g.read_local(|m, _| m.state.root_through) < through
+                    while g.read_local(|m, _| *m.state.root_through) < through
                         && tokio::time::Instant::now() < applied_by
                     {
                         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -3745,7 +3829,7 @@ impl Node {
             // below it a node of the release before would skip the mark, and
             // `sys_write` would refuse it each pass.
             if self.sys(|s| {
-                !s.attributes_by_release
+                !*s.attributes_by_release
                     && (s.governance.is_some() || !s.accounts.is_empty())
                     && cv::check(s.cluster_version.as_deref(), &[Feature::AttributeByRelease])
                         .is_ok()
@@ -3767,7 +3851,7 @@ impl Node {
             // Likewise sign-in proofs expire with their sessions from here on
             // (`ExpireProofs`), once the logged cluster version brings it.
             if self.sys(|s| {
-                !s.expires_proofs
+                !*s.expires_proofs
                     && (s.governance.is_some() || !s.accounts.is_empty())
                     && cv::check(s.cluster_version.as_deref(), &[Feature::ExpireProofs]).is_ok()
             }) {
@@ -4012,11 +4096,8 @@ impl Node {
         if !seeded && g.status().is_leader {
             if let Some((record, members)) = self.sys(|s| {
                 s.orgs.get(&org).map(|o| {
-                    let members: Vec<crate::types::Account> = o
-                        .members
-                        .keys()
-                        .filter_map(|a| s.accounts.get(a).cloned())
-                        .collect();
+                    let members: Vec<crate::types::Account> =
+                        o.members.keys().filter_map(|a| s.accounts.get(a)).collect();
                     (o.clone(), members)
                 })
             }) {
@@ -4081,7 +4162,7 @@ impl Node {
                 self.system.read_local(|root, index| {
                     let epoch = root.registries_epoch();
                     (
-                        m.state.root_through,
+                        *m.state.root_through,
                         index,
                         epoch,
                         tenant_sync::root_diff(
@@ -4577,7 +4658,7 @@ impl Node {
             return;
         };
         let deadline = tokio::time::Instant::now() + self.config.read_wait;
-        while g.read_local(|m, _| m.state.root_through) < through
+        while g.read_local(|m, _| *m.state.root_through) < through
             && tokio::time::Instant::now() < deadline
         {
             tokio::time::sleep(Duration::from_millis(20)).await;

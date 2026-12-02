@@ -1,13 +1,14 @@
 //! Property: a system log applies to the same state on every replica, whether a
 //! replica applied it from the start or installed a snapshot part way and applied
-//! the rest (a lagging node, a learner, a restart from a checkpoint).
+//! the rest (a lagging node, a learner, a restart).
 //!
 //! Random sequences of system entries (organizations, teams, memberships, nodes, API
 //! keys, sessions, the rule marks, replays of earlier entries), each with its proof
-//! or without it, go through [`Machine::apply`] as the log hands them over: once on
-//! one machine, and once on a second that is snapshotted and restored into a fresh
-//! machine at a random point. Each entry must answer the same bytes on both, and the
-//! two must end with the same snapshot.
+//! or without it, go through [`Machine::apply`] as the log hands them over, in
+//! committed batches, each machine keeping its state in its own group's rows: once on
+//! one machine, and once on a second whose rows are copied to a new group at a random
+//! point, as an install does, where a fresh machine goes on. Each entry must answer the
+//! same bytes on both, and the two must end with the same rows.
 
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_log::{Engine, GroupState, Machine, StateTx};
@@ -454,24 +455,65 @@ impl calimero_log::Transport for Nowhere {
     }
 }
 
-/// Apply `entries` to `m` from log index `from` on, as the log does: each
-/// answer, and a failure if any entry stopped the group.
+/// How many entries one applied batch holds here: a later entry of a batch reads what an
+/// earlier one wrote from the machine's pending rows, never from the store.
+const BATCH: usize = 7;
+
+/// A group of its own in `engine`'s store, for one machine.
+fn fresh_group(engine: &Engine) -> GroupState {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(10);
+    engine.group_state(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A machine that keeps its state in `group`'s rows, as a node's does.
+fn machine_on(group: &GroupState) -> SystemMachine {
+    let mut m = SystemMachine::every_shard(CLUSTER);
+    m.attach(group.clone());
+    m
+}
+
+/// Apply `entries` to `m` from log index `from` on, as the log does: in batches of
+/// [`BATCH`], each committed to `group` with the machine told so. Each answer, and a
+/// failure if any entry stopped the group.
 fn apply(
     m: &mut SystemMachine,
     group: &GroupState,
     from: usize,
     entries: &[Vec<u8>],
 ) -> Vec<Vec<u8>> {
-    entries
-        .iter()
-        .enumerate()
-        .map(|(i, entry)| {
-            let mut tx = StateTx::new(group);
-            let out = m.apply((from + i + 1) as u64, entry, &mut tx);
-            assert!(!tx.failed(), "entry {} stopped the group", from + i + 1);
-            out
+    let mut out = Vec::new();
+    for (b, batch) in entries.chunks(BATCH).enumerate() {
+        let mut tx = StateTx::new(group);
+        for (i, entry) in batch.iter().enumerate() {
+            let index = from + b * BATCH + i + 1;
+            out.push(m.apply(index as u64, entry, &mut tx));
+            assert!(!tx.failed(), "entry {index} stopped the group");
+        }
+        tx.commit().expect("the batch commits");
+        m.committed();
+    }
+    out
+}
+
+/// Every row `group` holds, in key order.
+fn rows(group: &GroupState) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut out = Vec::new();
+    group
+        .scan(&[], |k, v| {
+            out.push((k.to_vec(), v.to_vec()));
+            Ok(true)
         })
-        .collect()
+        .expect("the rows read");
+    out
+}
+
+/// `from`'s rows written to `to`: what a snapshot install leaves.
+fn install(from: &GroupState, to: &GroupState) {
+    let mut tx = StateTx::new(to);
+    for (k, v) in rows(from) {
+        tx.put(k, v);
+    }
+    tx.commit().expect("the copy commits");
 }
 
 /// Whether an answer is `ok` (the entry applied) rather than a refusal.
@@ -480,26 +522,29 @@ fn verdict(out: &[u8]) -> bool {
 }
 
 /// Apply `entries` on a machine straight through and on one restored from a
-/// snapshot taken after `cut` entries: the same answers, the same end state.
+/// snapshot taken after `cut` entries (its rows copied to a new group and a new
+/// machine opened on them): the same answers, the same end rows.
 fn replicas_agree(
-    group: &GroupState,
+    engine: &Engine,
     entries: &[Vec<u8>],
     cut: usize,
 ) -> Result<usize, TestCaseError> {
-    let mut straight = SystemMachine::every_shard(CLUSTER);
-    let answers = apply(&mut straight, group, 0, entries);
+    let straight_rows = fresh_group(engine);
+    let mut straight = machine_on(&straight_rows);
+    let answers = apply(&mut straight, &straight_rows, 0, entries);
 
-    let mut before = SystemMachine::every_shard(CLUSTER);
-    let mut restored_answers = apply(&mut before, group, 0, &entries[..cut]);
-    let snapshot = before.snapshot().expect("the system state serializes");
-    let mut restored = SystemMachine::every_shard(CLUSTER);
-    restored.restore(&snapshot).expect("a snapshot restores");
+    let before_rows = fresh_group(engine);
+    let mut before = machine_on(&before_rows);
+    let mut restored_answers = apply(&mut before, &before_rows, 0, &entries[..cut]);
+    let restored_rows = fresh_group(engine);
+    install(&before_rows, &restored_rows);
+    let mut restored = machine_on(&restored_rows);
     prop_assert_eq!(
-        restored.snapshot().expect("the system state serializes"),
-        snapshot,
-        "restoring a snapshot changed it"
+        rows(&restored_rows),
+        rows(&before_rows),
+        "installing a snapshot changed it"
     );
-    restored_answers.extend(apply(&mut restored, group, cut, &entries[cut..]));
+    restored_answers.extend(apply(&mut restored, &restored_rows, cut, &entries[cut..]));
 
     for (i, (a, b)) in answers.iter().zip(&restored_answers).enumerate() {
         prop_assert_eq!(
@@ -510,10 +555,14 @@ fn replicas_agree(
             cut
         );
     }
-    // Deterministic CBOR: the same state, the same bytes.
-    let a = straight.snapshot().expect("serializes");
-    let b = restored.snapshot().expect("serializes");
-    prop_assert_eq!(a, b, "the states differ after a snapshot at {}", cut);
+    // Deterministic CBOR: the same state, the same rows.
+    prop_assert!(
+        rows(&straight_rows) == rows(&restored_rows),
+        "the states differ after a snapshot at {}",
+        cut
+    );
+    // What the machines hold in memory is what their rows say.
+    prop_assert_eq!(straight.snapshot_rows(), restored.snapshot_rows());
     Ok(answers.iter().filter(|o| verdict(o)).count())
 }
 
@@ -528,7 +577,6 @@ fn a_replica_restored_from_a_snapshot_applies_the_log_as_one_that_never_was() {
         calimero_log::Config::default(),
     )
     .unwrap();
-    let group = engine.group_state(1);
     let mut runner = TestRunner::new(Config {
         cases: CASES,
         // A failure is reported with its shrunk sequence; nothing is written
@@ -547,7 +595,7 @@ fn a_replica_restored_from_a_snapshot_applies_the_log_as_one_that_never_was() {
                 log.add(op);
             }
             let cut = cut.index(log.entries.len() + 1);
-            applied.set(applied.get() + replicas_agree(&group, &log.entries, cut)?);
+            applied.set(applied.get() + replicas_agree(&engine, &log.entries, cut)?);
             total.set(total.get() + log.entries.len());
             Ok(())
         },
@@ -580,7 +628,6 @@ fn every_kind_of_generated_entry_applies_when_proven() {
         calimero_log::Config::default(),
     )
     .unwrap();
-    let group = engine.group_state(1);
     let own = Proof::Own;
     let ops = [
         Op::CreateOrg { actor: 0, org: 0 },
@@ -645,7 +692,8 @@ fn every_kind_of_generated_entry_applies_when_proven() {
     for op in &ops {
         log.add(op);
     }
-    let mut m = SystemMachine::every_shard(CLUSTER);
+    let group = fresh_group(&engine);
+    let mut m = machine_on(&group);
     for (i, out) in apply(&mut m, &group, 0, &log.entries).iter().enumerate() {
         assert!(
             verdict(out),
@@ -656,5 +704,5 @@ fn every_kind_of_generated_entry_applies_when_proven() {
     }
     // Each one again: refused (a used proof, an existing name), and the same on a restored replica.
     log.add(&Op::Replay { back: 0 });
-    let _applied = replicas_agree(&group, &log.entries, 8).unwrap();
+    let _applied = replicas_agree(&engine, &log.entries, 8).unwrap();
 }

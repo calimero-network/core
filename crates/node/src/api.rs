@@ -819,7 +819,7 @@ impl Principal {
                 !s.revoked_sessions.contains(&c.session)
                     && c.passkey
                         .as_ref()
-                        .is_none_or(|k| s.credentials.get(k) == Some(&c.account))
+                        .is_none_or(|k| s.credentials.get(k).as_ref() == Some(&c.account))
                     && self.origin_admits(s, Some(app_id))
                     && self
                         .issuer_release
@@ -1183,7 +1183,7 @@ async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal
     }
     // A session opened with a passkey the account no longer has is over.
     if let Some(passkey) = &claims.passkey {
-        let still = node.sys(|s| s.credentials.get(passkey) == Some(&claims.account));
+        let still = node.sys(|s| s.credentials.get(passkey).as_ref() == Some(&claims.account));
         if !still {
             return Err(ApiError::unauthenticated(
                 "the passkey this session used was removed",
@@ -2613,6 +2613,7 @@ fn operator(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
 /// `GET /metrics` on `--metrics-listen`: the same text, in plain HTTP.
 pub async fn plain_metrics(State(node): State<Arc<Node>>) -> Response {
     let disk = crate::metrics::disk_sample(&node.config.data_dir).await;
+    node.note_system_state_sizes().await;
     metrics_response(&node, disk)
 }
 

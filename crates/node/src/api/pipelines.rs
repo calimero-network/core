@@ -114,7 +114,7 @@ async fn cost_cap(
         ApiError::bad_request(BAD_MAX_COST, "maxCost is a whole number of micro-units")
     })?;
     let _caught_up = node.sys_fresh().await;
-    let Some(table) = node.sys(|s| s.price_table) else {
+    let Some(table) = node.sys(|s| *s.price_table) else {
         return Err(ApiError::new(
             409,
             NO_PRICE_TABLE,
@@ -412,7 +412,7 @@ pub(super) async fn estimate_run(
         pools: BTreeMap::new(),
     };
     let _caught_up = node.sys_fresh().await;
-    let table = node.sys(|s| s.price_table);
+    let table = node.sys(|s| *s.price_table);
     let e = estimate(&pipeline, &env, &counts, table.as_ref());
     let steps: BTreeMap<String, StepEstimate> = e
         .steps

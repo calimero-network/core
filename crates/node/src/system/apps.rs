@@ -709,9 +709,9 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             let held = payer.map(|p| {
                 let p = *p;
                 (
-                    std::mem::replace(&mut state.app_file_bytes, p.app_file_bytes),
-                    std::mem::replace(&mut state.payer_file_bytes, p.payer_file_bytes),
-                    std::mem::replace(&mut state.compute, p.compute),
+                    std::mem::replace(&mut *state.app_file_bytes, p.app_file_bytes),
+                    std::mem::replace(&mut *state.payer_file_bytes, p.payer_file_bytes),
+                    std::mem::replace(&mut *state.compute, p.compute),
                 )
             });
             let rows = MoveRows {
@@ -734,9 +734,9 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
                 }
             }
             if let Some((files, payers, compute)) = held {
-                state.app_file_bytes = files;
-                state.payer_file_bytes = payers;
-                state.compute = compute;
+                *state.app_file_bytes = files;
+                *state.payer_file_bytes = payers;
+                *state.compute = compute;
             }
             moved
         }
@@ -884,8 +884,8 @@ fn create_app(
     check_new_package_installer(state, org, &app)?;
     state.check_grants(&app.org, org, app.access.grants())?;
     check_team_writes(org, &app)?;
-    state.next_group = state.next_group.max(1) + 1;
-    app.group = state.next_group;
+    *state.next_group = state.next_group.max(1) + 1;
+    app.group = *state.next_group;
     app.restore = None;
     app.lineage = state.lineage_of(app.release.as_ref(), &app.bundle, app.created_at);
     let out = json!({ "appId": app.app_id, "group": app.group, "replicas": app.replicas });
@@ -1432,7 +1432,7 @@ fn set_alias(
     if alias.is_empty() || alias.chars().count() > MAX_LABEL_CHARS {
         return Err(BAD_ALIAS);
     }
-    let record = state.accounts.get_mut(&account).ok_or(UNKNOWN_ACCOUNT)?;
+    let mut record = state.accounts.get_mut(&account).ok_or(UNKNOWN_ACCOUNT)?;
     match app {
         Some(app) => {
             if record.aliases.len() >= MAX_ALIASES && !record.aliases.contains_key(&alias) {
@@ -1618,7 +1618,7 @@ fn restore_app(
         .as_ref()
         .and_then(|l| state.lineage_shipping(l, &bundle, compute_bundle.as_deref()));
     let group = state.next_group.max(1) + 1;
-    state.next_group = group;
+    *state.next_group = group;
     let app = state.apps.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
     if let (Some(l), Some(r)) = (app.lineage.as_mut(), restored) {
         l.raise_floor(&r);

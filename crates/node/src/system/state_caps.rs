@@ -190,7 +190,7 @@ mod tests {
     /// enough to reach.
     fn machine(version: &str) -> SystemMachine {
         let mut m = SystemMachine::every_shard("c");
-        m.state.cluster_version = Some(version.to_owned());
+        *m.state.cluster_version = Some(version.to_owned());
         for org in ["org", "org2"] {
             let o = new_org(org.into(), org.into(), "alice".into(), None, false);
             let _prev = m.state.orgs.insert(org.into(), o);
