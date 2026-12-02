@@ -1,6 +1,6 @@
 //! What this node owes the meter for the compute runs it drove: the signed usage of each attempt
-//! whose report it verified, charged once the run's replicated record shows that an entry this
-//! node built left that attempt behind.
+//! whose report it verified and that held up, charged once the run's replicated record shows that
+//! an entry this node built left that attempt behind.
 //!
 //! The record decides, never a proposal's answer: an entry whose answer was lost (a retry, a
 //! conflict, a leader change) is charged when its node sees it applied, as a follower too. Which
@@ -9,14 +9,19 @@
 //! its assignment digest (the leader hashes the assignment it built, fresh keys in it).
 //!
 //! - An attempt the next attempt left behind is charged its signed usage by the node that
-//!   committed the next one; with no signed report it is counted as unaccounted instead.
+//!   committed the next one; with no such report it is counted as unaccounted instead.
 //! - The final's attempt is charged by the node that built the final: the final's own usage
 //!   when it carries the job's report, else the signed usage this node holds for that attempt
 //!   (a timeout, a cancel, the quota, a final too large), else counted as unaccounted.
 //!
-//! Signed usage is capped to the run's caps before it is kept ([`AppMachine::capped_usage`]).
+//! A report that does not hold up (it names a log, cancels unasked, passes the caps, or its
+//! outputs do not match or fit) is its job node's failure, not the payer's cost: the caller never
+//! notes it, so its attempt is counted as unaccounted like a silent one.
 //!
-//! [`AppMachine::capped_usage`]: crate::app::AppMachine::capped_usage
+//! Not covered, so neither charged nor counted: a ledger whose run record is gone when it is
+//! settled (pruned past the finished runs kept, or the app no longer hosted here), which is
+//! dropped; and an attempt whose committed digest was pushed out past [`MAX_KEPT`] digests this
+//! node proposed for the same attempt number.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,13 +29,14 @@ use crate::component::RunRecord;
 use crate::job_wire::ReportUsage;
 
 /// Assignment digests remembered per attempt, and terms with a final per run: more than a run
-/// ever has, a bound against a leader that never stops retrying.
+/// ever has, a bound against a leader that never stops retrying. Past it the oldest is dropped,
+/// and an entry of it that did commit is neither charged nor counted as unaccounted.
 const MAX_KEPT: usize = 16;
 
 /// What this node knows of one run that the meter may owe for.
 #[derive(Debug, Default)]
 pub(super) struct Ledger {
-    /// The capped signed usage of each attempt whose report this node verified.
+    /// The signed usage of each attempt whose report this node verified and that held up.
     signed: BTreeMap<u32, ReportUsage>,
     /// The assignment digests this node proposed for each attempt number.
     assigned: BTreeMap<u32, Vec<String>>,
@@ -62,7 +68,7 @@ impl Charge {
 }
 
 impl Ledger {
-    /// The job node of `attempt` signed that it used `usage` (already capped).
+    /// The job node of `attempt` signed that it used `usage`, in a report that held up.
     pub(super) fn signed(&mut self, attempt: u32, usage: ReportUsage) {
         let _prev = self.signed.insert(attempt, usage);
     }
@@ -254,11 +260,11 @@ mod tests {
 
     #[test]
     fn a_leaders_end_is_charged_the_signed_usage_it_held_for_the_attempt() {
+        // A `lost` final's attempt holds no signed usage: no report of it held up.
         for reason in [
             FailedReason::Timeout,
             FailedReason::Quota,
             FailedReason::TooLarge,
-            FailedReason::Lost,
         ] {
             let mut ledger = sole_leader(Some(9));
             let rec = ended(record(1), failed(reason), 0, 7);
@@ -297,21 +303,22 @@ mod tests {
 
     #[test]
     fn every_attempt_left_behind_is_charged_by_the_node_that_built_the_next() {
-        // Attempt 1 reported but did not hold up, attempt 2 went silent, attempt 3 is done.
+        // Attempt 1 reported but did not hold up (not noted: unaccounted, like silence),
+        // attempt 2's report held up but the state refused its final for good, attempt 3 is done.
         let mut ledger = Ledger::default();
         ledger.assigned(1, DIGEST[1]);
-        ledger.signed(1, usage(3));
         ledger.assigned(2, DIGEST[2]);
+        ledger.signed(2, usage(3));
         ledger.assigned(3, DIGEST[3]);
         ledger.signed(3, usage(8));
         ledger.final_built(7);
         assert_eq!(
             settle(&mut ledger, &record(2)),
-            (charged(3, false, 0), false)
+            (charged(0, false, 1), false)
         );
         assert_eq!(
             settle(&mut ledger, &record(3)),
-            (charged(0, false, 1), false)
+            (charged(3, false, 0), false)
         );
         let rec = ended(record(3), FinalOutcome::Done, 8, 7);
         assert_eq!(settle(&mut ledger, &rec), (charged(8, true, 0), true));

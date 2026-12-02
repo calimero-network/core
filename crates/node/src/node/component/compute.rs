@@ -104,6 +104,9 @@ pub(super) struct Watch {
     polled: Option<Instant>,
     /// A valid report of an attempt (its number first), kept until the run ends.
     held: Option<(u32, Report, String)>,
+    /// The attempt whose job node reported it ran until its wall cap: the run ends `timeout`
+    /// whatever comes of it after (a lost answer, a job node gone quiet), never another attempt.
+    wall_capped: Option<u32>,
     /// A final is built or its outputs are staged and only the leader's own writes are pending.
     leader_wait: bool,
     /// The healthy and wall time at which this leader first saw the cancel.
@@ -142,6 +145,7 @@ impl Watch {
             ticked: None,
             polled: None,
             held: None,
+            wall_capped: None,
             leader_wait: false,
             cancel_seen: None,
             sent: false,
@@ -379,6 +383,9 @@ impl ComputeState {
         let mut charge = ledger::Charge::default();
         let done = match (ledgers.get_mut(key), rec) {
             (Some(ledger), Some(rec)) => ledger.settle(rec, &mut charge),
+            // Not covered: a record pruned past the finished runs kept, or of an app no longer
+            // hosted here, drops what the ledger held unsettled, neither charged nor counted as
+            // unaccounted (the meter is the run's bundle's, and only the record names it).
             _ => true,
         };
         if done {
@@ -1288,10 +1295,15 @@ impl Drive<'_> {
         self.lost(attempt, watch).await;
     }
 
-    /// The attempt is lost: another job node takes the next one, or the run ends `lost`. Charged
-    /// only when its job node signed what it used (a signed report that did not hold up, noted
-    /// in the ledger by `finish`); else it counts as unaccounted.
+    /// The attempt is lost: another job node takes the next one, or the run ends `lost`. It
+    /// counts as unaccounted once an entry this node builds leaves it behind, unless a report
+    /// of it that held up was noted (one refused by the state for good). An attempt that ran
+    /// until its wall cap is never lost: the run ends `timeout`, as its report said.
     async fn lost(&self, attempt: &Attempt, watch: &mut Watch) {
+        if watch.wall_capped == Some(attempt.attempt) {
+            self.end_timeout(watch).await;
+            return;
+        }
         self.node.forget_job(attempt.node);
         if self.rec.cancel_requested {
             self.end_cancelled(watch).await;
@@ -1369,10 +1381,14 @@ impl Drive<'_> {
         }
     }
 
-    /// The job node of `attempt` signed `report` (checked against the attempt): its usage, up to
-    /// the run's caps, is owed once an entry this node builds leaves the attempt behind.
+    /// The job node of `attempt` signed `report` (checked against the attempt) and it holds up:
+    /// its usage is owed once an entry this node builds leaves the attempt behind. Usage over
+    /// the run's caps does not hold up and is not noted: the attempt counts as unaccounted.
     fn note_signed(&self, attempt: u32, report: &Report) {
-        let usage = AppMachine::capped_usage(&self.rec.caps, &report.usage);
+        if AppMachine::check_usage(&self.rec.caps, &report.usage).is_err() {
+            return;
+        }
+        let usage = report.usage;
         self.node
             .compute
             .ledger(&self.app.app_id, &self.rec.run, |l| {
@@ -1460,9 +1476,19 @@ impl Drive<'_> {
             self.node.release_slot(app_id, run).await;
         }
         if let Some(attempt) = self.rec.attempts.last() {
-            // A job that ended after a leader's final (a timeout, a cancel) still signs its usage.
+            // A job that ended after a leader's timeout or cancel still signs its usage, owed by
+            // the payer. Not after a `lost` final: that attempt failed on its job node's side.
+            let leaders_stop = matches!(
+                plan.outcome,
+                FinalOutcome::Cancelled
+                    | FinalOutcome::Failed {
+                        reason: FailedReason::Timeout
+                    }
+            );
             if let job_io::Deleted::Ended(report, _) = self.delete_job_run(attempt).await {
-                self.note_signed(attempt.attempt, &report);
+                if leaders_stop {
+                    self.note_signed(attempt.attempt, &report);
+                }
             }
         }
     }

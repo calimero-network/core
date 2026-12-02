@@ -92,14 +92,10 @@ impl Drive<'_> {
     ) -> bool {
         watch.leader_wait = false;
         let started = Instant::now();
-        // What the attempt's job node signed it used is owed however the run ends, even when
-        // the report does not hold up: up to the caps, as no more can have run.
-        let signed = self.report_is_signed(attempt, &report, &signature);
-        if signed {
-            self.note_signed(attempt.attempt, &report);
-        }
-        // A report that names a log does not hold up: the leader asks for none.
-        let acceptable = signed
+        // A report that names a log does not hold up: the leader asks for none. One that does
+        // not hold up is the job node's failure, not the payer's cost: its usage is not charged,
+        // and the attempt counts as unaccounted once an entry this node builds leaves it behind.
+        let acceptable = self.report_is_signed(attempt, &report, &signature)
             && report.log.is_none()
             && AppMachine::check_usage(&self.rec.caps, &report.usage).is_ok()
             && (report.reason != Some(FailReason::Cancelled) || self.rec.cancel_requested);
@@ -109,16 +105,23 @@ impl Drive<'_> {
             return false;
         }
         // The attempt ran until its wall cap: the run ends `timeout`, never retried (another
-        // attempt with the same caps would most likely hit them again). Its signed usage, noted
-        // above, is charged once the final this node builds leaves the attempt behind.
+        // attempt with the same caps would most likely hit them again), also when this final's
+        // answer is lost and the job node goes quiet after ([`Watch::wall_capped`]). Its signed
+        // usage is charged once the final this node builds leaves the attempt behind.
         if report.status == ReportStatus::Failed && report.reason == Some(FailReason::Timeout) {
+            watch.wall_capped = Some(attempt.attempt);
+            self.note_signed(attempt.attempt, &report);
             self.end_timeout(watch).await;
             return false;
         }
         watch.held = Some((attempt.attempt, report.clone(), signature.clone()));
         let plan = if report.status == ReportStatus::Done {
+            // Charged only once the outputs are known to hold up too, or to pass the payer's quota.
             match self.stage(attempt, &report, watch).await {
-                Staging::Ready(outputs) => FinalPlan::reported(report, signature, outputs),
+                Staging::Ready(outputs) => {
+                    self.note_signed(attempt.attempt, &report);
+                    FinalPlan::reported(report, signature, outputs)
+                }
                 Staging::Retry => {
                     watch.credit(started.elapsed());
                     return true;
@@ -128,13 +131,18 @@ impl Drive<'_> {
                     watch.saw();
                     return false;
                 }
+                // The job node's failure: not charged, like a report that does not hold up.
                 Staging::Lost => {
                     self.lost(attempt, watch).await;
                     return false;
                 }
-                Staging::Quota => FinalPlan::failed(self.rec, FailedReason::Quota),
+                Staging::Quota => {
+                    self.note_signed(attempt.attempt, &report);
+                    FinalPlan::failed(self.rec, FailedReason::Quota)
+                }
             }
         } else {
+            self.note_signed(attempt.attempt, &report);
             FinalPlan::reported(report, signature, Vec::new())
         };
         if self.end(&plan, watch).await {

@@ -43,8 +43,8 @@ pub(super) enum Verdict {
 
 /// Maps an outcome to what is reported, by what happened and never by its text. An input that
 /// does not open during a run is the node's: the attempt is lost. A wall clock that ran out is
-/// reported as failed with `Timeout`, so the usage it signs is charged; its leader still retries
-/// it like a lost attempt.
+/// reported as failed with `Timeout`, so the usage it signs is charged; its leader ends the run
+/// `timeout`, with no other attempt.
 pub(super) fn classify(status: &Status) -> Verdict {
     if matches!(
         status,

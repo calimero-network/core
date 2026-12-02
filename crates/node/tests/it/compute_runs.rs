@@ -2984,10 +2984,10 @@ async fn a_lost_job_nodes_attempt_is_counted_unaccounted_and_the_next_is_billed(
     rig.billed_exactly(Billed::of(signed, 1, 1)).await;
 }
 
-/// A report that does not hold up loses its attempt, but its job node's signature still stands
-/// for what it used: every attempt is billed.
+/// A report that does not hold up loses its attempt and is its job node's failure, not the
+/// payer's cost: no attempt is billed, each counts as unaccounted, and no compute call is counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn reports_that_do_not_hold_up_are_billed_what_their_job_node_signed() {
+async fn reports_that_do_not_hold_up_are_not_billed_and_count_as_unaccounted() {
     let rig = Rig::start(&[JOB_A]).await;
     rig.jobs[0].running.name_logs();
     let run = rig.begin("startRun", json!({ "method": "chatter" })).await;
@@ -2999,8 +2999,9 @@ async fn reports_that_do_not_hold_up_are_billed_what_their_job_node_signed() {
     );
     let (signed, reports) = rig.signed(&run);
     assert_eq!(reports, 3, "one report per attempt");
-    assert_ne!(signed.fuel, 0);
-    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+    assert_ne!(signed.fuel, 0, "the job nodes did sign usage");
+    rig.billed_exactly(Billed::of(ReportUsage::default(), 0, 3))
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -3076,4 +3077,47 @@ async fn an_attempt_that_hits_its_wall_cap_ends_the_run_and_is_billed_what_its_j
     assert_ne!(signed.fuel, 0);
     assert_ne!(signed.cpu_micros, 0);
     rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}
+
+/// The final ending a wall-capped attempt `timeout` loses its answer and the job node then goes
+/// quiet: the leader proposes `timeout` again, never another attempt on another job node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_wall_capped_attempt_whose_final_was_lost_is_not_retried_when_its_job_node_goes_quiet() {
+    let mut rig = Rig::start(&[JOB_A, JOB_B]).await;
+    rig.limits(ComputeLimits {
+        lost_after: Duration::from_secs(3),
+        ..test_limits()
+    });
+    for n in rig.c.nodes.iter().flatten() {
+        n.node.conflict_finals(true);
+    }
+    let run = rig.begin("startRun", json!({ "method": "spin" })).await;
+    let leader = rig.leader();
+    crate::harness::poll::eventually(
+        Duration::from_secs(120),
+        "the timeout final conflicted",
+        || async {
+            match leader.conflicts.load(std::sync::atomic::Ordering::Relaxed) {
+                0 => Err(()),
+                _ => Ok(()),
+            }
+        },
+    )
+    .await;
+    let first = rig.record(&run).attempts[0].node;
+    let at = rig.jobs.iter().position(|j| j.id == first).unwrap();
+    rig.jobs.remove(at).running.stop().await;
+    // Well past the lost clock, and within the deadline grace that would end it `timeout` anyway.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(
+        rig.record(&run).attempts.len(),
+        1,
+        "no attempt after a wall cap"
+    );
+    for n in rig.c.nodes.iter().flatten() {
+        n.node.conflict_finals(false);
+    }
+    let rec = until_ended(&rig, &run, 60).await;
+    assert_eq!(rec.final_.unwrap().outcome, failed(FailedReason::Timeout));
+    assert_eq!(rec.attempts.len(), 1, "a wall cap is not retried");
 }
