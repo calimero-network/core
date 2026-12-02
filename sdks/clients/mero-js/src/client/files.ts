@@ -1,18 +1,17 @@
 /**
- * Downloading a sealed file, as core's `Client::export_file_to` does: the node
- * answers only ciphertext and the file's data key wrapped to a key made here
- * for this call, and nothing it says is believed until it checks out.
+ * Downloading a file, as core's `Client::export_file_to` does: over the sealed
+ * channel the node answers the file's segment list, then each segment's bytes,
+ * and nothing it says is believed until it checks out against the requested id.
  */
 
 import { concat, fromHex, fromHexUnsized, hex } from '../crypto/internal.js';
-import { ExportError, SEGMENT_BYTES, SegmentReader, fileId, unwrapExport } from '../sealed/file.js';
-import { x25519KeyPair } from '../sealed/noise.js';
+import { ExportError, SEGMENT_BYTES, SegmentReader, fileId } from '../sealed/file.js';
 import { routePath, type Transport } from '../runtime/transport.js';
 import type { AppsRoutes } from '../generated/methods.js';
 
 export { ExportError, type ExportErrorCode } from '../sealed/file.js';
 
-/** Where an export writes the plaintext, in order. A `WritableStreamDefaultWriter` fits. */
+/** Where an export writes the file's bytes, in order. A `WritableStreamDefaultWriter` fits. */
 export interface FileSink {
   write(chunk: Uint8Array): Promise<void> | void;
 }
@@ -20,7 +19,7 @@ export interface FileSink {
 /** What an export wrote, as proven against the file's mark. */
 export interface ExportedFile {
   size: number;
-  /** SHA-256 of the plaintext, hex. */
+  /** SHA-256 of the content, hex. */
   sha256: string;
 }
 
@@ -50,8 +49,6 @@ function checked(answer: unknown) {
     named: hexField(a.id, 'file id', 32),
     segments: a.segments.map((h) => hexField(h, 'segment hash', 32)),
     sha256: hex(hexField(a.sha256, 'sha256', 32)),
-    ephemeral: hexField(a.ephemeral, 'ephemeral key', 32),
-    wrapped: hexField(a.wrapped, 'wrapped key'),
   };
 }
 
@@ -89,13 +86,13 @@ async function readSegment(response: Response, signal?: AbortSignal): Promise<Ui
 }
 
 /**
- * Write the plaintext of sealed file `id` (64 hex) of app `app` to `sink`, one
- * segment at a time. Each segment is checked against its hash before it is
- * opened, and the segment list, size and plaintext hash against the file's id
- * and mark at the end. On rejection, discard what `sink` received: it is
- * authentic but may be a prefix of the file. A failed check is an
- * {@link ExportError}; a refusal by the node is the transport's own error.
- * `recipientSecret` pins the export key, for the published vectors only.
+ * Write the content of file `id` (64 hex) of app `app` to `sink`, one segment
+ * at a time. The segment list is checked to hash to `id` first, each segment
+ * against its hash and length before any of it reaches `sink`, and the size and
+ * SHA-256 of the whole against the file's record at the end. On rejection,
+ * discard what `sink` received: it is authentic but may be a prefix of the
+ * file. A failed check is an {@link ExportError}; a refusal by the node is the
+ * transport's own error.
  */
 export async function exportFileTo(
   transport: ExportTransport,
@@ -103,10 +100,9 @@ export async function exportFileTo(
   id: string,
   sink: FileSink,
   signal?: AbortSignal,
-  recipientSecret?: Uint8Array,
 ): Promise<ExportedFile> {
   try {
-    return await exportChecked(transport, app, id, sink, signal, recipientSecret);
+    return await exportChecked(transport, app, id, sink, signal);
   } catch (error) {
     if (signal?.aborted && !(error instanceof ExportError)) throw aborted();
     throw error;
@@ -119,30 +115,27 @@ async function exportChecked(
   id: string,
   sink: FileSink,
   signal?: AbortSignal,
-  recipientSecret?: Uint8Array,
 ): Promise<ExportedFile> {
-  const recipient = await x25519KeyPair(recipientSecret);
-  const answer = checked(await transport.exportsExport({ app, id, recipient: hex(recipient.publicKey) }, { signal }));
+  const answer = checked(await transport.exportsExport({ app, id }, { signal }));
   const { segments, named } = answer;
   if (segments.length === 0 || hex(await fileId(segments)) !== hex(named) || hex(named) !== id) {
     throw new ExportError('NOT_THE_FILE', `the node answered segments that are not the file ${id}`);
   }
-  const dataKey = await unwrapExport(recipient, answer.ephemeral, { appId: answer.app, fileId: id }, answer.wrapped);
-  const reader = await SegmentReader.create(dataKey, segments);
+  const reader = new SegmentReader(segments);
   for (let k = 0; k < segments.length; k += 1) {
     if (signal?.aborted) throw aborted();
     // The generated segment method buffers the whole body, so this stays on the streaming request.
     const response = await transport.request('GET', routePath('apps/{app}/files/{id}/segments/{k}', { app, id, k }), {
       signal,
     });
-    await reader.push(await readSegment(response, signal), (chunk) => sink.write(chunk));
+    const segment = await reader.push(await readSegment(response, signal));
+    if (segment.length > 0) await sink.write(segment);
   }
-  const last = await reader.finishExpecting(answer.size, answer.sha256);
-  if (last.length > 0) await sink.write(last);
+  reader.finishExpecting(answer.size, answer.sha256);
   return { size: answer.size, sha256: answer.sha256 };
 }
 
-/** The plaintext of sealed file `id` of app `app`, in memory. Prefer {@link exportFileTo} for a large file. */
+/** The content of file `id` of app `app`, in memory. Prefer {@link exportFileTo} for a large file. */
 export async function exportFile(
   transport: ExportTransport,
   app: string,

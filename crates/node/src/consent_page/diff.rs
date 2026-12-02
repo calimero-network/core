@@ -12,6 +12,8 @@
 //! - **frontend connect**: the origins the served page may connect to
 //!   (`frontend.connect`, added to its `connect-src`), so data the page holds
 //!   may go there;
+//! - **file grants** (`files.grants`): whether the target's runs may let a caller export a
+//!   sealed file, which the current release's may not;
 //! - **interfaces** the bundle uses and exports;
 //! - **methods** (their kind, whether each needs a passkey confirmation, is
 //!   public, accepts the system, other apps or only the app's actions, and its
@@ -65,6 +67,15 @@ pub fn capability_sheet(from: &Side<'_>, to: &Side<'_>) -> Value {
         ),
         "secrets": secrets(from.manifest, to.manifest),
         "uses": uses(from.manifest, to.manifest),
+        "fileGrants": {
+            "from": from.manifest.files.as_ref().map(|f| &f.grants),
+            "to": to.manifest.files.as_ref().map(|f| &f.grants),
+            "added": (to.manifest.files.as_ref()).is_some_and(|t| {
+                t.grants.iter().any(|g| {
+                    !(from.manifest.files.as_ref()).is_some_and(|f| f.grants.contains(g))
+                })
+            }),
+        },
         "frontend": frontend(from.manifest, to.manifest),
         "interfaces": {
             "uses": set_diff(interfaces(from.manifest, false), interfaces(to.manifest, false)),
@@ -123,6 +134,9 @@ pub fn capability_card(s: &Side<'_>) -> Value {
         .collect::<Vec<_>>());
     card["secrets"] = json!(secrets);
     card["uses"] = json!(s.manifest.uses.clone().unwrap_or_default());
+    if let Some(files) = &s.manifest.files {
+        card["fileGrants"] = json!(files.grants);
+    }
     card["abi"] = json!(s.abi);
     card
 }
@@ -579,7 +593,7 @@ mod tests {
                 "sweep": { "kind": "timer", "every": "1h", "allowSystem": true },
             },
             "events": { "Changed": { "id": "string" }, "Wiped": null },
-            "world": "calimero:app@0.5.7",
+            "world": "calimero:app@0.5.9",
         });
         let sheet = capability_sheet(
             &side("1.0.0", &from, Some(&a)),

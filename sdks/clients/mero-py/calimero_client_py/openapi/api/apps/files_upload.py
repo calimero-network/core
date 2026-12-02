@@ -44,6 +44,11 @@ def _parse_response(
 
         return response_200
 
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
+
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
 
@@ -92,9 +97,12 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: File,
 ) -> Response[Union[Error, FileStored]]:
-    """Upload a sealed file
+    """Upload a file
 
-     Up to 16 MiB in one request; the owner and the organization's members.
+     Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than
+    `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the
+    file's; bytes the app holds already keep theirs. A client names a file's type when it begins an
+    upload session (`contentType`).
 
     **Who:** signed in (a session or an API key).
 
@@ -128,9 +136,12 @@ def sync(
     client: AuthenticatedClient,
     body: File,
 ) -> Optional[Union[Error, FileStored]]:
-    """Upload a sealed file
+    """Upload a file
 
-     Up to 16 MiB in one request; the owner and the organization's members.
+     Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than
+    `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the
+    file's; bytes the app holds already keep theirs. A client names a file's type when it begins an
+    upload session (`contentType`).
 
     **Who:** signed in (a session or an API key).
 
@@ -159,9 +170,12 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: File,
 ) -> Response[Union[Error, FileStored]]:
-    """Upload a sealed file
+    """Upload a file
 
-     Up to 16 MiB in one request; the owner and the organization's members.
+     Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than
+    `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the
+    file's; bytes the app holds already keep theirs. A client names a file's type when it begins an
+    upload session (`contentType`).
 
     **Who:** signed in (a session or an API key).
 
@@ -193,9 +207,12 @@ async def asyncio(
     client: AuthenticatedClient,
     body: File,
 ) -> Optional[Union[Error, FileStored]]:
-    """Upload a sealed file
+    """Upload a file
 
-     Up to 16 MiB in one request; the owner and the organization's members.
+     Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than
+    `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the
+    file's; bytes the app holds already keep theirs. A client names a file's type when it begins an
+    upload session (`contentType`).
 
     **Who:** signed in (a session or an API key).
 

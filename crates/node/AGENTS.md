@@ -82,6 +82,11 @@ that implements it. A module's own detail is in its `//!` doc. Read
   read-index round (`Node::app_read_round`, `ReadRounds::round`), never one begun before they arrived.
 - **Access is judged fresh.** A credentialed or gated request reads the system state at a read
   index (`Node::sys_fresh`), so a removal committed on another node holds at once.
+- **Idle groups go quiet.** From the cluster version that brings `QuietGroups`
+  (`Node::reconcile` calls `Engine::set_quiet`), an idle group whose followers caught up stops
+  heartbeating until it is written to (calimero-log's `quiet`); `internal/raft` takes a node's
+  `Alive` notice on its sender alone, and `internal/raft/batch` carries `Quiet` and `Wake`
+  notices judged as a heartbeat of their group. `calimero_raft_quiet_groups` counts them.
 - **One request per leader.** A follower asks a leader about every group it leads in one
   `internal/read-index` (`Node::leader_index`, `node/read_index.rs`), and a leader shares one
   confirmation among the peers asking (`led_read_index`); each index is still from a round begun
@@ -153,7 +158,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **App groups**: `app.rs` (`AppMachine`), `component.rs` (entries and apply),
   `component/` (`action`, `blobs`, `runs`, `pipelines`, `proofs`, `step_cache`, `search`,
   `xcall`), `idempotency.rs`.
-- **Running components**: `node/component.rs` (engine, calls, views, actions, xcalls),
+- **Running components**: `node/component.rs` (calls, views, actions, xcalls), `node/engines.rs`
+  (`Engines`: the app and compute wasmtime engines and the components prepared on them),
   `action_streams.rs` (an action's live answer, in memory),
   `node/component/{files,uploads,compute}.rs`, `node/component/compute/` (driving compute
   and pipeline runs), `compile.rs`.
@@ -173,6 +179,10 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `node/runtime.rs`, `report.rs`, `egress.rs`.
 - **Upgrades**: `node/cluster_version.rs`, `node/auto_updates.rs`, `node/restore_points.rs`,
   `api/upgrades.rs`, `api/update_policies.rs`, `api/undo.rs`.
+- **Peers**: `node/peers.rs`: `Peers` owns the channels to peers and their attested releases,
+  the callers identified, the session issuers attested and the attestations under way; the
+  `Node` methods beside it reach peers (`peer_post`, `peer_raw`, `peer_stream`), identify callers
+  (`identify_peer`) and attest session issuers (`session_issuer`, `warm_issuers`).
 - **Keys and attestation**: `kms.rs` (K_r), `cluster_key.rs` (K_c), `signing_key.rs` (receipt
   key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs`.
 - **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
@@ -199,7 +209,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 | The consent page | [consent page](../../docs/src/content/docs/protocol/consent-page.mdx) | `consent_page.rs` |
 | Component runs, actions, outbound | [execution](../../docs/src/content/docs/protocol/execution.mdx) | `node/component.rs`, `component/action.rs`, `action_streams.rs` |
 | Xcalls and delegation | [xcall](../../docs/src/content/docs/protocol/xcall.mdx) | `component/xcall.rs` |
-| Blobs and sealed files | [blobs](../../docs/src/content/docs/protocol/blobs.mdx) | `component/blobs.rs`, `node/component/files.rs` |
+| Blobs and files | [blobs](../../docs/src/content/docs/protocol/blobs.mdx) | `component/blobs.rs`, `node/component/files.rs` |
 | Compute, job nodes, pipelines | [compute actions](../../docs/src/content/docs/protocol/compute-actions.mdx) | `component/runs.rs`, `job_node.rs` |
 | Quotes, receipts, peer trust | [TEE attestation](../../docs/src/content/docs/protocol/tee-attestation.mdx) | `attest.rs`, `signing_key.rs` |
 | K_r and K_c | [encryption](../../docs/src/content/docs/protocol/encryption.mdx) | `kms.rs`, `cluster_key.rs` |

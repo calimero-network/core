@@ -342,6 +342,7 @@ impl calimero_app_host::Files for HugeFiles {
         Some(FileInfo {
             size: (1 << 30) + 1,
             sha256: vec![0; 32],
+            content_type: String::new(),
         })
     }
     fn create(

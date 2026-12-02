@@ -449,6 +449,77 @@ impl GuestPolicy {
     }
 }
 
+/// A way an instance's files may leave the cluster beyond its owner and organization
+/// (`files.grants`), as the manifest declares. Absent: only the instance's owner and its
+/// organization's members export a file. An older node ignores the field; a node that keeps it
+/// installs such a release only from the cluster version that brings it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileGrants {
+    /// The app's runs may grant one caller the export of one file for a few minutes
+    /// (`runs.grant-export`): the caller then exports it as the owner would.
+    Export,
+    /// The app's runs may ask that a file be readable by anyone (`runs.request-public`); a
+    /// person (the instance's owner or an admin of its organization) approves each request.
+    Public,
+}
+
+impl FileGrants {
+    /// The manifest's word for it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Export => "export",
+            Self::Public => "public",
+        }
+    }
+}
+
+/// What the release declares about its instances' files (`files`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BundleFiles {
+    /// The ways a file may leave beyond its owner and organization ([`FileGrants`]): a list of
+    /// distinct values, at least one; the single word `"export"` reads as `["export"]`.
+    #[serde(deserialize_with = "file_grants")]
+    pub grants: Vec<FileGrants>,
+}
+
+impl BundleFiles {
+    /// Whether the release declares `grant`.
+    #[must_use]
+    pub fn declares(&self, grant: FileGrants) -> bool {
+        self.grants.contains(&grant)
+    }
+}
+
+/// Reads `files.grants`: one word or a list of distinct words, at least one, in a canonical
+/// (sorted) order. Also the reader of a release record's grants on a node.
+///
+/// # Errors
+/// An unknown word, an empty list or a word named twice.
+pub fn file_grants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<FileGrants>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(FileGrants),
+        Many(Vec<FileGrants>),
+    }
+    let mut grants = match OneOrMany::deserialize(d)? {
+        OneOrMany::One(one) => vec![one],
+        OneOrMany::Many(many) => many,
+    };
+    let named = grants.len();
+    grants.sort();
+    grants.dedup();
+    if grants.is_empty() || grants.len() != named {
+        return Err(serde::de::Error::custom(
+            "files.grants names each of export and public at most once, and at least one",
+        ));
+    }
+    Ok(grants)
+}
+
 /// Where an instance goes (`instanceOrg`): the organization it is created in. Absent means
 /// [`Self::Either`]; an older node ignores the field (the signature is over the raw manifest).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -602,6 +673,12 @@ pub struct BundleManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<Lineage>,
 
+    /// What it declares about its instances' sealed files ([`BundleFiles`]); absent: nothing
+    /// beyond the defaults. Signed with the rest; an unknown value fails to parse. An older node
+    /// ignores the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<BundleFiles>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<BundleSignature>,
 }
@@ -684,6 +761,7 @@ impl BundleManifest {
             instance_org: _,
             guests: _,
             lineage: _,
+            files: _,
             signature: _,
         } = self;
 
@@ -1405,6 +1483,42 @@ mod tests {
         assert!(verify_manifest_signature(&signed).is_ok());
         signed["lineage"] = serde_json::json!("free");
         assert!(verify_manifest_signature(&signed).is_err());
+    }
+
+    /// `files.grants` takes `export` and `public`, as a list or the single word `export`: a
+    /// release cannot declare a way out this node does not know, nor anything else under
+    /// `files`.
+    #[test]
+    fn file_grants_are_export_and_public_only() {
+        let parse = |block: &str| serde_json::from_str::<BundleManifest>(&manifest_json(block));
+        let grants = |block: &str| parse(block).unwrap().files.unwrap().grants;
+        assert_eq!(parse("").unwrap().files, None);
+        assert_eq!(
+            grants(r#""files": { "grants": "export" },"#),
+            [FileGrants::Export]
+        );
+        assert_eq!(
+            grants(r#""files": { "grants": ["public"] },"#),
+            [FileGrants::Public]
+        );
+        assert_eq!(
+            grants(r#""files": { "grants": ["public", "export"] },"#),
+            [FileGrants::Export, FileGrants::Public]
+        );
+        let both = parse(r#""files": { "grants": ["public", "export"] },"#)
+            .unwrap()
+            .files
+            .unwrap();
+        assert!(both.declares(FileGrants::Public) && both.declares(FileGrants::Export));
+        for bad in [
+            r#""files": { "grants": "plain" },"#,
+            r#""files": { "grants": ["plain"] },"#,
+            r#""files": { "grants": [] },"#,
+            r#""files": { "grants": ["public", "public"] },"#,
+            r#""files": { "grants": "export", "more": 1 },"#,
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

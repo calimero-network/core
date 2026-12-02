@@ -93,6 +93,7 @@ mod passkeys;
 mod pipeline_events;
 pub(crate) mod pipeline_receipt;
 pub(crate) mod pipelines;
+pub(crate) mod public_files;
 mod public_links;
 mod recovery;
 mod restore;
@@ -1759,6 +1760,7 @@ async fn attestation(
         job_key: None,
         cluster_identity: orchestrator.then(|| hex::encode(node.cluster_identity())),
         interval,
+        scratch: None,
     };
     Ok(Json(serde_json::to_value(doc).unwrap_or_default()))
 }
@@ -2758,6 +2760,11 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "# HELP calimero_leader_index_requests_total Read-index requests this node sent to other groups' leaders (internal/read-index, or one group's route), and the groups they asked for: more groups than requests is rounds sent together. Unanswered groups got no index (no leader, unreachable) and their rounds tried again.\n# TYPE calimero_leader_index_requests_total counter\ncalimero_leader_index_requests_total {}\n# TYPE calimero_leader_index_groups_total counter\ncalimero_leader_index_groups_total {}\n# TYPE calimero_leader_index_unanswered_total counter\ncalimero_leader_index_unanswered_total {}",
         li.requests, li.groups, li.unanswered
     );
+    let (quiet_led, quiet_followed) = node.engine.quiet_counts();
+    let _r = writeln!(
+        out,
+        "# HELP calimero_raft_quiet_groups Raft groups quiet here (idle, sending no heartbeats until written to), as their leader and as a follower: how much of the idle cost of many groups this node is spared.\n# TYPE calimero_raft_quiet_groups gauge\ncalimero_raft_quiet_groups{{role=\"leader\"}} {quiet_led}\ncalimero_raft_quiet_groups{{role=\"follower\"}} {quiet_followed}"
+    );
     let _r = writeln!(
         out,
         "# HELP calimero_group_applied An app group's applied index here.\n# TYPE calimero_group_applied gauge"
@@ -2787,6 +2794,12 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     let here: std::collections::HashSet<&str> = hosted.iter().map(|(a, _)| a.as_str()).collect();
     node.usage.retain(|app| here.contains(app));
     node.usage.render(&mut out);
+    // Egress: an app's series stay while the cluster knows it, hosted here or not.
+    node.sys(|s| {
+        node.usage
+            .retain_egress(|key| crate::usage::egress::known(s, key));
+    });
+    node.usage.render_egress(&mut out);
     crate::metrics::render_node(&mut out, node.config.node_id, disk);
     crate::metrics::render_process(&mut out);
     crate::metrics::render(&mut out);
@@ -3228,6 +3241,12 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(internal::routes())
         .merge(watches::routes())
         .merge(ops::routes())
+        // Each app route's answer bytes, for the app (`usage::egress`); inside
+        // the sealed envelope, so a sealed answer counts its plaintext once.
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&node),
+            crate::usage::egress::meter,
+        ))
         // Counted, timed and sized per route template (`metrics::track`);
         // inside the sealed envelope, so it sees what each handler answered.
         .route_layer(axum::middleware::from_fn(crate::metrics::track))

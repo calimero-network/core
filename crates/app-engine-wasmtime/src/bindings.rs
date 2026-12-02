@@ -409,8 +409,19 @@ impl files::Host for StoreData {
         Ok(info.map(|info| types::BlobInfo {
             size: info.size,
             sha256: info.sha256,
-            mime: String::new(),
+            mime: info.content_type,
         }))
+    }
+
+    fn create_typed(
+        &mut self,
+        content_type: String,
+    ) -> Result<std::result::Result<Resource<files::Writer>, String>> {
+        let writer = self
+            .host
+            .files_create_typed(&content_type)
+            .map_err(denied)?;
+        Ok(writer.map(|id| Resource::new_own(id.0)))
     }
 }
 
@@ -479,6 +490,24 @@ impl runs::Host for StoreData {
 
     fn publish(&mut self, id: String) -> Result<std::result::Result<String, String>> {
         self.host.compute_publish(&id).map_err(denied)
+    }
+
+    fn grant_export(
+        &mut self,
+        id: String,
+        ttl_seconds: u32,
+    ) -> Result<std::result::Result<String, String>> {
+        self.host
+            .files_grant_export(&id, ttl_seconds)
+            .map_err(denied)
+    }
+
+    fn request_public(&mut self, id: String) -> Result<std::result::Result<(), String>> {
+        self.host.files_request_public(&id).map_err(denied)
+    }
+
+    fn make_private(&mut self, id: String) -> Result<std::result::Result<(), String>> {
+        self.host.files_make_private(&id).map_err(denied)
     }
 }
 
@@ -664,6 +693,15 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         charged!(i, "cancel", |d, run: String| runs::Host::cancel(d, run));
         charged!(i, "uploader", |d, id: String| runs::Host::uploader(d, id));
         charged!(i, "publish", |d, id: String| runs::Host::publish(d, id));
+        charged!(i, "grant-export", |d, id: String, ttl: u32| {
+            runs::Host::grant_export(d, id, ttl)
+        });
+        charged!(i, "request-public", |d, id: String| {
+            runs::Host::request_public(d, id)
+        });
+        charged!(i, "make-private", |d, id: String| runs::Host::make_private(
+            d, id
+        ));
     }
     {
         let mut i = calimero(linker, "xcall")?;

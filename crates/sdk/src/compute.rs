@@ -72,6 +72,18 @@ mod backend {
     pub fn uploader(_id: &str) -> Option<String> {
         core::arch::wasm32::unreachable()
     }
+
+    pub fn grant_export(_id: &str, _ttl_secs: u32) -> Result<String, String> {
+        core::arch::wasm32::unreachable()
+    }
+
+    pub fn request_public(_id: &str) -> Result<(), String> {
+        core::arch::wasm32::unreachable()
+    }
+
+    pub fn make_private(_id: &str) -> Result<(), String> {
+        core::arch::wasm32::unreachable()
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", not(calimero_compute)))]
@@ -103,6 +115,18 @@ mod backend {
     pub fn uploader(id: &str) -> Option<String> {
         runs::uploader(id)
     }
+
+    pub fn grant_export(id: &str, ttl_secs: u32) -> Result<String, String> {
+        runs::grant_export(id, ttl_secs)
+    }
+
+    pub fn request_public(id: &str) -> Result<(), String> {
+        runs::request_public(id)
+    }
+
+    pub fn make_private(id: &str) -> Result<(), String> {
+        runs::make_private(id)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -131,6 +155,18 @@ mod backend {
 
     pub fn uploader(_id: &str) -> Option<String> {
         None
+    }
+
+    pub fn grant_export(_id: &str, _ttl_secs: u32) -> Result<String, String> {
+        Err("export grants need a node".to_owned())
+    }
+
+    pub fn request_public(_id: &str) -> Result<(), String> {
+        Err("public files need a node".to_owned())
+    }
+
+    pub fn make_private(_id: &str) -> Result<(), String> {
+        Err("public files need a node".to_owned())
     }
 }
 
@@ -175,6 +211,18 @@ pub fn cancel(run: &RunId) -> Result<()> {
 /// or a run made, and for an id the app does not hold. Not callable in a compute run.
 pub(crate) fn uploader(id: &BlobRef) -> Option<String> {
     backend::uploader(&id.id())
+}
+
+pub(crate) fn grant_export(id: &BlobRef, ttl_secs: u32) -> std::result::Result<String, String> {
+    backend::grant_export(&id.id(), ttl_secs)
+}
+
+pub(crate) fn request_public(id: &BlobRef) -> std::result::Result<(), String> {
+    backend::request_public(&id.id())
+}
+
+pub(crate) fn make_private(id: &BlobRef) -> std::result::Result<(), String> {
+    backend::make_private(&id.id())
 }
 
 /// Turns the output of one of this app's done compute runs into a plain blob, which downloads

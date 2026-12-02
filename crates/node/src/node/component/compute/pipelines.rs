@@ -18,7 +18,7 @@ use tracing::{debug, warn};
 
 use super::{locked, Driving};
 use crate::app::{AppMachine, Status};
-use crate::component::run_keys::RunKeyGrant;
+use crate::component::run_scope::RunScopeGrant;
 use crate::component::{
     cache_key, run_id, CachedRun, ComponentCmd, CostCap, FanOut, PipelineCancelEntry, PipelineRun,
     PipelineStartEntry, PipelineState, RunCaps, StepDecisionEntry, StepRun, StepStatus,
@@ -1186,45 +1186,30 @@ impl Node {
         Ok(a)
     }
 
-    /// A fresh key for the run `entry` starts, and each of its inputs the app alone holds
-    /// (unreferenced, under the app's file key) wrapped under it. An input whose data key does
-    /// not open stays as it is.
-    fn run_key_grant(
-        &self,
-        m: &crate::app::AppMachine,
-        app_id: &str,
-        entry: &PipelineStartEntry,
-    ) -> Option<RunKeyGrant> {
-        let key: zeroize::Zeroizing<[u8; 32]> =
-            zeroize::Zeroizing::new(calimero_identity::random());
-        let file_key = self.file_key_of(app_id);
-        let wrapping = crate::files::run_file_key(&key, app_id, &entry.id);
+    /// The scope of the run `entry` starts: each of its inputs the app alone holds (nothing
+    /// refers to it, and it is the app's own) moves into it.
+    fn run_scope_grant(m: &crate::app::AppMachine, entry: &PipelineStartEntry) -> RunScopeGrant {
         let blobs = m.blob_view();
         let files: BTreeSet<&String> = entry.inputs.values().flatten().collect();
         let inputs = files
             .into_iter()
-            .filter_map(|id| {
-                let record = blobs.get(&crate::component::parse_hex32(id)?)?;
-                let seal = record.file.as_ref()?;
-                if record.refs != 0
-                    || seal.scope.is_some()
-                    || seal.log
-                    || seal.output
-                    || seal.held
-                    || seal.final_refs != 0
-                {
-                    return None;
-                }
-                let data_key =
-                    crate::files::unwrap_key(&file_key, app_id, &seal.wrapped_key.0).ok()?;
-                let wrapped = crate::files::wrap_key(&wrapping, app_id, &data_key).ok()?;
-                Some((id.clone(), calimero_log::Bytes(wrapped)))
+            .filter(|id| {
+                let Some(record) = crate::component::parse_hex32(id).and_then(|i| blobs.get(&i))
+                else {
+                    return false;
+                };
+                record.file.as_ref().is_some_and(|seal| {
+                    record.refs == 0
+                        && seal.scope.is_none()
+                        && !seal.log
+                        && !seal.output
+                        && !seal.held
+                        && seal.final_refs == 0
+                })
             })
+            .cloned()
             .collect();
-        Some(RunKeyGrant {
-            key: crate::component::run_keys::SecretKey::new(key.to_vec()),
-            inputs,
-        })
+        RunScopeGrant { inputs }
     }
 
     /// Logs the cancel of a pipeline run on the app's leader.
@@ -1256,7 +1241,7 @@ impl Node {
         req: &crate::node::CallRequest,
     ) -> Result<crate::app::Applied, WriteError> {
         let retains = self.retains_files();
-        let keyed = retains && self.holds_run_keys();
+        let scoped = retains && self.holds_run_scopes();
         let p = g
             .propose_led(|m, _, _| {
                 let ts_ms = self.stamp(m);
@@ -1265,15 +1250,15 @@ impl Node {
                         serde_json::from_value::<PipelineStartEntry>(req.args.clone()).map(|e| {
                             let final_steps =
                                 e.final_steps.clone().filter(|_| self.holds_run_files());
-                            let run_key = (keyed && e.retention.is_some() && final_steps.is_some())
-                                .then(|| self.run_key_grant(m, &req.app_id, &e))
-                                .flatten();
+                            let run_scope =
+                                (scoped && e.retention.is_some() && final_steps.is_some())
+                                    .then(|| Self::run_scope_grant(m, &e));
                             let retention = e.retention.filter(|_| retains);
                             ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
                                 ts_ms,
                                 final_steps,
                                 retention,
-                                run_key,
+                                run_scope,
                                 ..e
                             }))
                         })

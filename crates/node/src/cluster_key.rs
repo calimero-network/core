@@ -315,6 +315,7 @@ async fn waiting_attestation(
         job_key: None,
         cluster_identity: None,
         interval: None,
+        scratch: None,
     }))
 }
 

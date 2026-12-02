@@ -262,6 +262,63 @@ async fn ops_orgs(
     })))
 }
 
+/// `GET /ops/groups`: the control-plane groups this node hosts (root, every tenant group, every
+/// session group), each with this node's role in it, its leader, members, indexes and state
+/// size, so an operator sees which group is hot or behind and where it sits. Ids and counts
+/// only, as this node sees them now (no read index: a lagging replica is what it shows).
+/// Paged by group id ([`Node::control_groups`]).
+async fn ops_groups(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Query(q): Query<PageQuery>,
+) -> ApiResult<Json<OpsGroups>> {
+    operator(&node, &headers)?;
+    let limit = q.limit()?;
+    let after = match q.after.as_deref() {
+        None => None,
+        Some(a) => Some(
+            a.parse::<u64>()
+                .map_err(|_| ApiError::bad_request("BAD_REQUEST", "`after` is a group id"))?,
+        ),
+    };
+    let me = node.config.node_id;
+    let (page, next) = node.control_groups(after, limit);
+    let groups = page
+        .into_iter()
+        .map(|(family, key, st)| {
+            let role = if st.is_leader {
+                "leader"
+            } else if st.voters.contains(&me) {
+                "voter"
+            } else if st.learners.contains(&me) {
+                "learner"
+            } else {
+                "none"
+            };
+            ControlGroup {
+                state_bytes: crate::metrics::family_state_bytes_of(family, &key),
+                family: family.to_owned(),
+                key,
+                group: st.group,
+                role: role.to_owned(),
+                leader: st.leader,
+                term: st.term,
+                last_log: st.last_log,
+                applied: st.applied,
+                lag: st.last_log.unwrap_or(0).saturating_sub(st.applied),
+                voters: st.voters,
+                learners: st.learners,
+                stopped: st.stopped.is_some(),
+            }
+        })
+        .collect();
+    Ok(Json(OpsGroups {
+        node: me,
+        groups,
+        next: next.map(|g| g.to_string()),
+    }))
+}
+
 #[derive(Deserialize)]
 pub(super) struct NodeBody {
     id: u64,
@@ -946,6 +1003,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/ops/placement", get(ops_placement))
         .route("/ops/apps", get(ops_apps))
         .route("/ops/orgs", get(ops_orgs))
+        .route("/ops/groups", get(ops_groups))
         .route("/ops/nodes", post(ops_register_node))
         .route("/ops/nodes/{id}", delete(ops_remove_node))
         .route(
@@ -1063,6 +1121,41 @@ pub(super) struct OpsOrgs {
     governance: crate::system::Governance,
     orgs: Vec<OrgApprovals>,
     next: Option<String>,
+}
+
+/// What `GET /ops/groups` answers: a page of the control-plane groups node `node` hosts.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OpsGroups {
+    node: u64,
+    groups: Vec<ControlGroup>,
+    /// The `after` of the next page; `None` on the last.
+    next: Option<String>,
+}
+
+/// One control-plane group as this node sees it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ControlGroup {
+    /// `root`, `tenant` or `session`.
+    family: String,
+    /// The organization of a tenant group, the shard of a session group, empty for root.
+    key: String,
+    group: u64,
+    /// This node's part in it: `leader`, `voter`, `learner` or `none` (leaving it).
+    role: String,
+    leader: Option<u64>,
+    term: u64,
+    last_log: Option<u64>,
+    applied: u64,
+    /// Entries in this node's log it has not applied yet.
+    lag: u64,
+    voters: Vec<u64>,
+    learners: Vec<u64>,
+    /// Its state as last checkpointed or restored here (`None`: neither yet).
+    state_bytes: Option<u64>,
+    /// Its Raft core here stopped (it restarts from the disk).
+    stopped: bool,
 }
 
 /// An organization and the releases approved to hold its apps (`null`: unrestricted).

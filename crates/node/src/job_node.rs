@@ -5,6 +5,7 @@ mod admission;
 mod bundles;
 mod exec;
 mod runs;
+mod scratch;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -28,7 +29,10 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::attest::{job_key_binding, AttestationDoc, Mode, Quoter, Release};
+use crate::attest::{
+    job_key_binding, job_scratch_binding, AttestationDoc, KmsKeys, Mode, Quoter, Release,
+    JOB_SCRATCH_DISK, JOB_SCRATCH_MEMORY, JOB_SCRATCH_SEALED,
+};
 use crate::error::ApiError;
 use crate::job_wire::LOAD_SIGNATURE_HEADER;
 use crate::node::attested_release;
@@ -63,6 +67,15 @@ pub struct JobConfig {
     pub cluster_identity: [u8; 32],
     /// How many compute runs this node takes at once.
     pub slots: usize,
+    /// The record of the mero-kms key of the data disk `data_dir` is on (`--kms-disk-evidence`,
+    /// `merod kms disk-key --evidence-out`): the jobs quote binds it, and a leader sends no work
+    /// to a job node that keeps its runs' files in the clear on a disk no such key encrypts
+    /// ([The job node](https://calimero-network.github.io/core/protocol/compute-actions/#the-job-node)).
+    pub disk: Option<calimero_tee_attestation::KmsEvidence>,
+    /// Whether, without `disk` and outside memory, the node seals its runs' files under a key it
+    /// holds only in memory (`scratch: "sealed"`). On in every node `merod` starts; a test turns
+    /// it off to stand for a job node that keeps them in the clear, which a leader refuses.
+    pub seal_scratch: bool,
 }
 
 impl JobConfig {
@@ -86,6 +99,11 @@ struct JobNode {
     bundles: bundles::Bundles,
     runs: runs::Runs,
     scratch: PathBuf,
+    /// Whether `scratch` is on tmpfs or ramfs: the runs' files are then in the TD's memory.
+    scratch_in_memory: bool,
+    /// How the runs' files lie in `scratch`: sealed under a key in memory where neither a
+    /// mero-kms disk nor memory keeps them from the host.
+    slots: scratch::Scratch,
     dirs: AtomicU64,
     /// Makes this node's quotes, off the async workers and one at a time.
     quoter: Quoter,
@@ -122,6 +140,9 @@ struct JobNode {
     /// The load signature each load request carried, `None` for none (feature `testing`).
     #[cfg(feature = "testing")]
     load_signatures: Mutex<Vec<Option<String>>>,
+    /// The usage of each run's report this node signed, by run and attempt (feature `testing`).
+    #[cfg(feature = "testing")]
+    signed_usage: Mutex<std::collections::BTreeMap<(String, u32), crate::job_wire::ReportUsage>>,
 }
 
 impl JobNode {
@@ -229,6 +250,17 @@ impl RunningJob {
         locked(&self.job.output_log).1
     }
 
+    /// The usage this node signed in the report of each attempt of `run` it ran. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn signed_usage(&self, run: &str) -> Vec<(u32, crate::job_wire::ReportUsage)> {
+        locked(&self.job.signed_usage)
+            .iter()
+            .filter(|((r, _), _)| r == run)
+            .map(|((_, attempt), usage)| (*attempt, *usage))
+            .collect()
+    }
+
     /// The hashes of the components this node holds. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -267,6 +299,12 @@ pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
         std::fs::remove_dir_all(&scratch)?;
     }
     std::fs::create_dir_all(&scratch)?;
+    let scratch_in_memory = calimero_kms_client::disk_key::is_on_ram_filesystem(&scratch);
+    let slots = if config.disk.is_none() && !scratch_in_memory && config.seal_scratch {
+        scratch::Scratch::sealed(scratch::ScratchKey::generate()?)
+    } else {
+        scratch::Scratch::default()
+    };
     let listener = TcpListener::bind(config.listen).await?;
     let addr = listener.local_addr()?;
     let transport = Arc::new(SealedTransport::generate(&SealedOptions {
@@ -286,6 +324,8 @@ pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
         bundles: bundles::Bundles::new(),
         runs: runs::Runs::default(),
         scratch,
+        scratch_in_memory,
+        slots,
         dirs: AtomicU64::new(0),
         quoter,
         #[cfg(feature = "testing")]
@@ -310,6 +350,8 @@ pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
         output_log: Mutex::default(),
         #[cfg(feature = "testing")]
         load_signatures: Mutex::default(),
+        #[cfg(feature = "testing")]
+        signed_usage: Mutex::default(),
     });
     let router = Router::new()
         .route("/health", get(health))
@@ -331,10 +373,6 @@ pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
         .route(
             "/job/runs/{app}/{run}/{attempt}/outputs/{i}/{k}",
             get(runs::output_segment),
-        )
-        .route(
-            "/job/runs/{app}/{run}/{attempt}/outputs/{i}/key",
-            get(runs::output_key),
         )
         // Deprecated: a run keeps no log, so both answer `404 NO_LOG` (`api-deprecations.toml`).
         .route(
@@ -401,6 +439,26 @@ async fn health(State(job): State<Arc<JobNode>>) -> Json<Value> {
     }))
 }
 
+impl JobNode {
+    /// Where this node keeps its runs' files, as its jobs quote binds it: on the data disk whose
+    /// mero-kms key it was started with the record of, in memory, or (a development node) on a
+    /// disk nothing says is encrypted.
+    fn scratch_kind(&self) -> (Option<&'static str>, Option<KmsKeys>) {
+        match &self.config.disk {
+            Some(evidence) => (
+                Some(JOB_SCRATCH_DISK),
+                Some(KmsKeys {
+                    storage: None,
+                    disk: Some(evidence.clone()),
+                }),
+            ),
+            None if self.scratch_in_memory => (Some(JOB_SCRATCH_MEMORY), None),
+            None if self.slots.is_sealed() => (Some(JOB_SCRATCH_SEALED), None),
+            None => (None, None),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct AttestQuery {
     nonce: String,
@@ -426,14 +484,19 @@ async fn attestation(
     let mut report = [0; 64];
     report[..32].copy_from_slice(&nonce);
     let release = job.config.attested_release();
-    report[32..].copy_from_slice(&job_key_binding(
+    let binding = job_key_binding(
         &transport_key,
         &job_key,
         &release.version,
         &job.config.cluster,
         job.config.node_id,
         Some(&job.config.cluster_identity),
-    ));
+    );
+    let (scratch, kms) = job.scratch_kind();
+    report[32..].copy_from_slice(&match scratch {
+        Some(kind) => job_scratch_binding(&binding, kind, kms.as_ref()),
+        None => binding,
+    });
     let quote = job.quoter.quote(report).await?;
     let doc = AttestationDoc {
         quote: STANDARD.encode(quote),
@@ -446,10 +509,11 @@ async fn attestation(
         mock: job.config.attestation == Mode::Mock,
         receipt_key: None,
         governance: None,
-        kms: None,
+        kms,
         job_key: Some(hex::encode(job_key)),
         cluster_identity: Some(hex::encode(job.config.cluster_identity)),
         interval: None,
+        scratch: scratch.map(str::to_owned),
     };
     Ok(Json(to_value(doc).unwrap_or_default()))
 }

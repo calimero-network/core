@@ -31,14 +31,38 @@ import kotlinx.serialization.Contextual
 /**
  * 
  *
- * @param recipient 
+ * @param id 
+ * @param propertySize 
+ * @param requestedMs 
+ * @param contentType 
+ * @param uploader 
+ * @param approvedBy 
+ * @param approvedMs 
  */
 @Serializable
 
-data class ExportsExportRequest (
+data class PublicFilesFilesInner (
 
-    @SerialName(value = "recipient")
-    val recipient: kotlin.String
+    @SerialName(value = "id")
+    val id: kotlin.String,
+
+    @SerialName(value = "size")
+    val propertySize: kotlin.Long,
+
+    @SerialName(value = "requestedMs")
+    val requestedMs: kotlin.Long,
+
+    @SerialName(value = "contentType")
+    val contentType: kotlin.String? = null,
+
+    @SerialName(value = "uploader")
+    val uploader: kotlin.String? = null,
+
+    @SerialName(value = "approvedBy")
+    val approvedBy: kotlin.String? = null,
+
+    @SerialName(value = "approvedMs")
+    val approvedMs: kotlin.Long? = null
 
 ) {
 

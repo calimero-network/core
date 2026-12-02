@@ -1094,13 +1094,13 @@ async fn a_pipeline_keys_uploads_are_bounded() {
     let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
     let key = rig.key_client(body).await.unwrap();
     let over = 2u64 << 30;
-    let e = key.apps().upload_begin(&rig.app, over).await;
+    let e = key.apps().upload_begin(&rig.app, over, None).await;
     assert_eq!(
         refused(e),
         (429, "KEY_UPLOAD_LIMIT".to_owned()),
         "past the key's bytes"
     );
-    let begun = rig.alice.apps().upload_begin(&rig.app, over).await;
+    let begun = rig.alice.apps().upload_begin(&rig.app, over, None).await;
     assert_ne!(
         begun
             .map(|_| ())
@@ -1163,7 +1163,7 @@ async fn concurrent_begins_of_one_key_stay_within_its_cap() {
     let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
     let key = rig.key_client(body).await.unwrap();
     let size = 400u64 << 20;
-    let begins = (0..4).map(|_| key.apps().upload_begin(&rig.app, size));
+    let begins = (0..4).map(|_| key.apps().upload_begin(&rig.app, size, None));
     let results = futures_util::future::join_all(begins).await;
     let admitted = results.iter().filter(|r| r.is_ok()).count();
     assert!(
@@ -1578,7 +1578,7 @@ async fn only_a_runs_final_outputs_are_listed_and_exported() {
             assert_eq!(e.code(), Some("NOT_FOUND"), "{who} exports {held}: {e}");
             let e = client
                 .apps()
-                .exports_segment(&rig.app, held, "0")
+                .exports_segment(&rig.app, held, "0", None)
                 .await
                 .unwrap_err();
             assert_eq!(e.code(), Some("NOT_FOUND"), "{who} reads a segment: {e}");
@@ -2050,7 +2050,7 @@ async fn a_pipeline_whose_definition_is_gone_fails() {
         secret_params: Default::default(),
         final_steps: None,
         retention: None,
-        run_key: None,
+        run_scope: None,
         ts_ms: 0,
     };
     let req = CallRequest::host(
@@ -4173,9 +4173,8 @@ async fn a_stranger_cannot_read_a_receipt() {
 
 /// `POST .../pipeline-runs/{run}/export` as `client`: the status and the answer.
 async fn export_run(client: &Client, app: &str, run: &str) -> (u16, Value) {
-    let recipient = hex::encode(calimero_sealed::wrap::export_keypair().1);
     let path = format!("apps/{app}/pipeline-runs/{run}/export");
-    let req = Request::new(Method::POST, path).json(json!({ "recipient": recipient }));
+    let req = Request::new(Method::POST, path);
     let resp = client.transport().send(req).await.unwrap();
     let status = resp.status().as_u16();
     (status, resp.json().await.unwrap_or(Value::Null))
@@ -4183,9 +4182,8 @@ async fn export_run(client: &Client, app: &str, run: &str) -> (u16, Value) {
 
 /// How many single-file exports of `id` the node answers before it refuses one.
 async fn single_exports_left(client: &Client, app: &str, id: &str) -> usize {
-    let recipient = hex::encode(calimero_sealed::wrap::export_keypair().1);
     for n in 0..60 {
-        if let Err(e) = client.apps().exports_export(app, id, &recipient).await {
+        if let Err(e) = client.apps().exports_export(app, id, None).await {
             assert_eq!(e.code(), Some("TOO_MANY_EXPORTS"), "{e}");
             return n;
         }
@@ -4680,7 +4678,9 @@ async fn subscribers_are_bounded() {
     drop(open.pop());
     tokio::time::sleep(Duration::from_secs(1)).await;
     let _again = rig.alice.pipeline_run_events(&rig.app, &run).await.unwrap();
-    let _c = rig.alice.cancel_pipeline_run(&rig.app, &run).await.unwrap();
+    // Cleanup only: `spin` ends at its 2 s wall cap with no retry, so on a loaded runner the
+    // run may already have ended (404) by now.
+    let _c = rig.alice.cancel_pipeline_run(&rig.app, &run).await;
 }
 
 /// A run's event stream ends when its app is deleted and gives its subscriber slot back, instead of
@@ -4993,14 +4993,14 @@ async fn a_stranger_cannot_estimate_on_a_public_app() {
     assert_eq!(mine["steps"]["each"]["runs"], "5");
 }
 
-/// The blob records of `app`'s newest backup in `dir`, by file id, and whether it holds a run key.
+/// The blob records of `app`'s newest backup in `dir`, by file id, and whether it holds a run scope.
 fn backed_up_blobs(
     node: &Node,
     dir: &std::path::Path,
     app: &str,
 ) -> (std::collections::BTreeMap<String, BlobRecord>, bool) {
     let found = calimero_node::backup::find(dir, node.cluster_key(), app, None).unwrap();
-    let (mut blobs, mut keyed) = (std::collections::BTreeMap::new(), false);
+    let (mut blobs, mut scoped) = (std::collections::BTreeMap::new(), false);
     calimero_log::read_snapshot_rows(
         node.cluster_key(),
         found.group,
@@ -5008,7 +5008,7 @@ fn backed_up_blobs(
         &found.path,
         |row| {
             if let calimero_log::PortableRow::Hidden { tag, key, value } = row {
-                keyed |= tag == calimero_node::testing::RUN_KEY_ROWS;
+                scoped |= tag == calimero_node::testing::RUN_SCOPE_ROWS;
                 if tag == calimero_node::testing::BLOB_ROWS && key.len() == 32 {
                     let record: BlobRecord = calimero_node::stored::read(&value).unwrap();
                     let _prev = blobs.insert(hex::encode(&key), record);
@@ -5018,11 +5018,11 @@ fn backed_up_blobs(
         },
     )
     .unwrap();
-    (blobs, keyed)
+    (blobs, scoped)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_backup_opens_a_runs_final_outputs_but_not_its_inputs_or_intermediates() {
+async fn a_backup_holds_a_runs_final_outputs_and_no_scope_its_inputs_and_intermediates_go_with() {
     let rig = Rig::start(&[JOB_A]).await;
     let file = rig.upload(&vec![5u8; 4096]).await;
     let run = rig
@@ -5033,19 +5033,14 @@ async fn a_backup_opens_a_runs_final_outputs_but_not_its_inputs_or_intermediates
     let leader = rig.leader();
     let hosted = leader.hosted(&rig.app).unwrap();
     assert!(
-        hosted.read_local(|m, _| m.run_key(&run)).is_some(),
-        "the key lives on the cluster while the run's files are held"
+        hosted.read_local(|m, _| m.run_scope(&run)).is_some(),
+        "the scope lives on the cluster while the run's files are held"
     );
     let _written = leader.backup().await.unwrap();
     let dir = leader.config.backup_dir.clone().unwrap();
-    let (blobs, keyed) = backed_up_blobs(leader, &dir, &rig.app);
-    assert!(!keyed, "a run key is in the backup");
+    let (blobs, scoped) = backed_up_blobs(leader, &dir, &rig.app);
+    assert!(!scoped, "a run scope is in the backup");
 
-    let file_key = leader.app_file_key(&rig.app);
-    let opens = |id: &str| {
-        let seal = blobs[id].file.as_ref().expect("a sealed file");
-        calimero_node::files::unwrap_key(&file_key, &rig.app, &seal.wrapped_key.0).is_ok()
-    };
     let scope = |id: &str| blobs[id].file.as_ref().unwrap().scope.clone();
     let finals = output_ids(&done, "b");
     let intermediate: Vec<&String> = blobs
@@ -5060,13 +5055,10 @@ async fn a_backup_opens_a_runs_final_outputs_but_not_its_inputs_or_intermediates
     assert_eq!(scope(&file).as_deref(), Some(run.as_str()));
     assert_eq!(scope(intermediate[0]).as_deref(), Some(run.as_str()));
     assert_eq!(scope(&finals[0]), None);
-    assert!(!opens(&file), "the cluster's file key opens the input");
-    assert!(!opens(intermediate[0]), "it opens the intermediate");
-    assert!(opens(&finals[0]), "it does not open the final output");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_final_output_is_still_exported_after_the_runs_key_is_destroyed() {
+async fn a_final_output_is_still_exported_after_the_runs_scope_is_dropped() {
     let rig = Rig::start(&[JOB_A]).await;
     let file = rig.upload(&vec![5u8; 4096]).await;
     let run = rig
@@ -5079,13 +5071,13 @@ async fn a_final_output_is_still_exported_after_the_runs_key_is_destroyed() {
     let step = i64::try_from(SWEEP_EVERY_MS).unwrap() + 1000;
     rig.c
         .advance_all(i64::try_from(INPUT_RETRY_WINDOW_MS).unwrap() + 1000);
-    crate::harness::poll::eventually(WAIT, "the run's key was destroyed", || async {
+    crate::harness::poll::eventually(WAIT, "the run's scope was dropped", || async {
         rig.c.advance_all(step);
         let held = rig
             .leader()
             .hosted(&rig.app)
             .unwrap()
-            .read_local(|m, _| m.run_key(&run));
+            .read_local(|m, _| m.run_scope(&run));
         if held.is_none() {
             Ok(())
         } else {

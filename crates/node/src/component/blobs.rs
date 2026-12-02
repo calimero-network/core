@@ -45,8 +45,8 @@ pub const MAX_BLOB_MIME_BYTES: usize = 127;
 pub const MAX_GRANT_BYTES: usize = 128;
 /// Blobs one `BlobsCollected` entry names at most.
 pub const COLLECT_BATCH: usize = 64;
-/// What a file under a run key that is gone answers, from a read, an export or a run's input.
-pub const LOST_IN_RESTORE: &str = "the file is lost: the key it was wrapped under is gone";
+/// What a file whose run scope is gone answers, from a read or a run's input.
+pub const LOST_IN_RESTORE: &str = "the file is lost: it went with its pipeline run";
 
 /// Key of the app's epoch floor in `rows::CBLOB`; a blob id is 32 bytes, so it never collides.
 pub(crate) const FLOOR_KEY: &[u8] = b"floor";
@@ -93,18 +93,19 @@ impl BlobRecord {
         mark.segment_hashes()?;
         let record = Self {
             size: mark.size,
-            mime: String::new(),
+            mime: mark.content_type.clone().unwrap_or_default(),
             refs: 0,
             idle_since_ms: ts_ms,
             file: Some(FileSeal {
                 sha256: mark.sha256.clone(),
-                wrapped_key: mark.wrapped_key.clone(),
                 segments: mark.segments.clone(),
                 output: false,
                 log: false,
                 held: false,
                 final_refs: 0,
                 uploader: None,
+                public: None,
+                content_type: mark.content_type.clone(),
                 scope: mark.scope.clone(),
             }),
             charged: false,
@@ -115,15 +116,13 @@ impl BlobRecord {
     }
 }
 
-/// What the record of a sealed file adds to a blob's: the plaintext hash and the data key.
+/// What the record of a sealed file adds to a blob's: its content's hash and its segments.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileSeal {
-    /// SHA-256 of the plaintext.
+    /// SHA-256 of the content.
     pub sha256: Bytes,
-    /// The data key, wrapped under the app's file key.
-    pub wrapped_key: Bytes,
-    /// Hex SHA-256 of each segment of the ciphertext, in order.
+    /// Hex SHA-256 of each segment, in order.
     pub segments: Vec<String>,
     /// Set when the file is an output of a done compute run: the only kind of file that
     /// can be published.
@@ -146,9 +145,41 @@ pub struct FileSeal {
     /// file a call or a run made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uploader: Option<String>,
-    /// The run key the data key is wrapped under instead of the app's file key.
+    /// The pipeline run the file goes with: no backup, restore point or recovery file carries
+    /// its bytes, so once the nodes delete them it is gone everywhere
+    /// ([Run-scoped files](https://calimero-network.github.io/core/protocol/blobs/#run-scoped-files)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// Set once a run asked that the file be readable by anyone; approved once a person did
+    /// ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public: Option<PublicState>,
+    /// The content type the file was first made or uploaded with (also the record's `mime`);
+    /// none for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+}
+
+/// A file's public read: asked for by a run, approved by a person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicState {
+    /// When a run asked (its entry's time).
+    pub requested_ms: u64,
+    /// `account:<id>` of the person who approved it; none while the request is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_by: Option<String>,
+    /// When they approved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_ms: Option<u64>,
+}
+
+impl PublicState {
+    /// Whether a person approved it: only then does anyone read the file.
+    #[must_use]
+    pub fn approved(&self) -> bool {
+        self.approved_by.is_some()
+    }
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -193,8 +224,9 @@ pub struct BlobTable {
     /// Above the epoch of every grantable blob forgotten so far: a record made again starts
     /// here, so a grant of a forgotten blob never holds for its successor.
     floor: u32,
-    /// The segments the sealed files list, by hash, to the file: rebuilt from the records on load.
-    segments: HashMap<String, [u8; 32]>,
+    /// The segments the files list, by hash, to how many times they are listed (a file is named
+    /// by its content, so files may share a segment): rebuilt from the records on load.
+    segments: HashMap<String, usize>,
     /// Counts the changes a view can see through `blobs_info` (a blob made or forgotten, or
     /// its size, type or hash changed; not its reference count): live views that read a
     /// blob's metadata run again when it moves.
@@ -202,7 +234,7 @@ pub struct BlobTable {
 }
 
 impl BlobTable {
-    /// Whether `id` is a sealed file under a run key.
+    /// Whether `id` is a file that goes with a pipeline run.
     #[must_use]
     pub fn is_scoped(&self, id: &[u8; 32]) -> bool {
         self.records
@@ -225,9 +257,9 @@ impl BlobTable {
             .is_some_and(|(since, _)| since.saturating_add(BLOB_IDLE_MS) <= now_ms)
     }
 
-    fn index_segments(&mut self, id: &[u8; 32], record: &BlobRecord) {
+    fn index_segments(&mut self, record: &BlobRecord) {
         for hash in record.file.iter().flat_map(|f| &f.segments) {
-            let _prev = self.segments.insert(hash.clone(), *id);
+            *self.segments.entry(hash.clone()).or_default() += 1;
         }
     }
 
@@ -236,8 +268,11 @@ impl BlobTable {
             return;
         };
         for hash in &file.segments {
-            if self.segments.get(hash) == Some(id) {
-                let _gone = self.segments.remove(hash);
+            if let Some(n) = self.segments.get_mut(hash) {
+                *n -= 1;
+                if *n == 0 {
+                    let _gone = self.segments.remove(hash);
+                }
             }
         }
     }
@@ -263,14 +298,13 @@ impl BlobTable {
             .filter(|(_, r)| r.refs == 0)
             .map(|(id, r)| (r.idle_since_ms, *id))
             .collect();
-        self.segments = (records.iter())
-            .flat_map(|(id, r)| {
-                r.file
-                    .iter()
-                    .flat_map(|f| &f.segments)
-                    .map(|h| (h.clone(), *id))
-            })
-            .collect();
+        self.segments = HashMap::new();
+        for hash in records
+            .values()
+            .flat_map(|r| r.file.iter().flat_map(|f| &f.segments))
+        {
+            *self.segments.entry(hash.clone()).or_default() += 1;
+        }
         self.records = Arc::new(records);
         self.floor = floor;
         Ok(())
@@ -319,6 +353,76 @@ impl BlobTable {
         }
         self.put(tx, id, record);
         Some(metered && !held_charge)
+    }
+
+    /// A run asked that file `id` be public (`public`), or made it private again: a request
+    /// is recorded once (a request for a file already approved or pending changes nothing),
+    /// making it private drops a request and an approval. Whether the app holds the file.
+    pub fn set_public_request(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        id: &[u8; 32],
+        public: bool,
+        ts_ms: u64,
+    ) -> bool {
+        let Some(mut record) = self.records.get(id).filter(|r| r.file.is_some()).cloned() else {
+            return false;
+        };
+        let Some(seal) = record.file.as_mut() else {
+            return false;
+        };
+        let changed = match (public, &seal.public) {
+            (true, None) => {
+                seal.public = Some(PublicState {
+                    requested_ms: ts_ms,
+                    approved_by: None,
+                    approved_ms: None,
+                });
+                true
+            }
+            (false, Some(_)) => {
+                seal.public = None;
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            self.put(tx, *id, record);
+        }
+        true
+    }
+
+    /// A person approved the pending request to make file `id` public. Whether there was one.
+    pub fn approve_public(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        id: &[u8; 32],
+        by: String,
+        ts_ms: u64,
+    ) -> bool {
+        let Some(mut record) = self.records.get(id).cloned() else {
+            return false;
+        };
+        let Some(state) = record.file.as_mut().and_then(|f| f.public.as_mut()) else {
+            return false;
+        };
+        if state.approved() {
+            return false;
+        }
+        state.approved_by = Some(by);
+        state.approved_ms = Some(ts_ms);
+        self.put(tx, *id, record);
+        true
+    }
+
+    /// Whether file `id` is approved for anyone to read.
+    #[must_use]
+    pub fn is_public(&self, id: &[u8; 32]) -> bool {
+        self.records
+            .get(id)
+            .and_then(|r| r.file.as_ref())
+            .and_then(|f| f.public.as_ref())
+            .is_some_and(PublicState::approved)
     }
 
     /// Record a file an entry finished, unreferenced: held [`BLOB_IDLE_MS`] from `ts_ms` unless
@@ -381,7 +485,7 @@ impl BlobTable {
         self.add_sealed(tx, mark, ts_ms, false, |seal| seal.log = true);
     }
 
-    /// `keep_scope`: the mark's run key is taken, which only a path that judged it may do.
+    /// `keep_scope`: the mark's run scope is taken, which only a path that judged it may do.
     fn add_sealed(
         &mut self,
         tx: &mut StateTx<'_>,
@@ -396,9 +500,32 @@ impl BlobTable {
         if let (false, Some(file)) = (keep_scope, record.file.as_mut()) {
             file.scope = None;
         }
-        if self.records.contains_key(&id) {
-            // A plain blob keeps its record; a sealed file keeps its seal, which a re-applied
-            // entry must not reset (`held`, `final_refs`).
+        if let Some(prev) = self.records.get(&id) {
+            // A file is named by its content: a file the app holds is this one. Its references
+            // and its first uploader stay; an output or log mark adds to it, and an unreferenced
+            // file is held again from this mark, so whoever made it has the idle time to keep it.
+            let Some(mut kept) = prev.file.is_some().then(|| prev.clone()) else {
+                return;
+            };
+            if let Some(seal) = kept.file.as_mut() {
+                let first = seal.uploader.take();
+                tag(seal);
+                seal.uploader = first.or(seal.uploader.take());
+                // The same bytes marked outside a run's scope (an upload, a final output) are
+                // the app's own from now on: a file stays run-scoped only while every mark is.
+                if record.file.as_ref().is_none_or(|f| f.scope.is_none()) {
+                    seal.scope = None;
+                }
+            }
+            if kept.refs == 0 && kept.idle_since_ms < ts_ms {
+                let _was = self.idle.remove(&(kept.idle_since_ms, id));
+                kept.idle_since_ms = ts_ms;
+                let _new = self.idle.insert((ts_ms, id));
+            }
+            let prev = &self.records[&id];
+            if kept != *prev {
+                self.put(tx, id, kept);
+            }
             return;
         }
         if let Some(seal) = record.file.as_mut() {
@@ -527,16 +654,10 @@ impl BlobTable {
             .collect()
     }
 
-    /// Move the sealed file `id` under run key `scope`, with its data key wrapped under it as
-    /// `wrapped`; only an upload nothing refers to that still has the app's file key: a file the
-    /// app also uses, or any run's output, keeps it. Whether it moved.
-    pub fn rescope(
-        &mut self,
-        tx: &mut StateTx<'_>,
-        id: &[u8; 32],
-        scope: &str,
-        wrapped: &Bytes,
-    ) -> bool {
+    /// Make the sealed file `id` go with run `scope`: only an upload nothing refers to that is
+    /// still the app's own; a file the app also uses, or any run's output, stays the app's.
+    /// Whether it moved.
+    pub fn rescope(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32], scope: &str) -> bool {
         let Some(mut record) = self.records.get(id).cloned() else {
             return false;
         };
@@ -550,7 +671,6 @@ impl BlobTable {
                     && f.final_refs == 0 =>
             {
                 f.scope = Some(scope.to_owned());
-                f.wrapped_key = wrapped.clone();
             }
             _ => return false,
         }
@@ -572,7 +692,7 @@ impl BlobTable {
             self.visible_changes = self.visible_changes.wrapping_add(1);
         }
         self.unindex_segments(&id);
-        self.index_segments(&id, &record);
+        self.index_segments(&record);
         let _prev = Arc::make_mut(&mut self.records).insert(id, record);
     }
 }
@@ -756,8 +876,9 @@ mod tests {
             refs: 1,
             idle_since_ms: 0,
             file: file.then(|| FileSeal {
+                content_type: None,
+                public: None,
                 sha256: Bytes(vec![9; 32]),
-                wrapped_key: Bytes(vec![8; 60]),
                 segments: vec![hex::encode([7; 32])],
                 output: false,
                 log: false,

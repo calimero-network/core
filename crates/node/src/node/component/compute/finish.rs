@@ -12,7 +12,7 @@ use tracing::warn;
 use super::{stored_of, Blob, Drive, FinalPlan, Stored, Watch};
 use crate::app::AppMachine;
 use crate::component::{Attempt, FailedReason, FileMark, FinalOutcome, RunRecord, RunState};
-use crate::files::{file_id, sealed_len, wrap_key, SegmentReader, SEGMENT_BYTES};
+use crate::files::{file_id, SegmentReader, SEGMENT_BYTES};
 use crate::job_wire::{hash_bytes, FailReason, OutputRef, Report, ReportStatus};
 use crate::node::job::busy_here;
 use crate::node::{JobPeer, QUOTA_EXCEEDED, REJECTED};
@@ -92,8 +92,11 @@ impl Drive<'_> {
     ) -> bool {
         watch.leader_wait = false;
         let started = Instant::now();
-        // A report that names a log does not hold up (`report_is_valid`): the leader asks for none.
-        let acceptable = self.report_is_valid(attempt, &report, &signature)
+        // A report that names a log does not hold up: the leader asks for none. One that does
+        // not hold up is the job node's failure, not the payer's cost: its usage is not charged,
+        // and the attempt counts as unaccounted once an entry this node builds leaves it behind.
+        let acceptable = self.report_is_signed(attempt, &report, &signature)
+            && report.log.is_none()
             && AppMachine::check_usage(&self.rec.caps, &report.usage).is_ok()
             && (report.reason != Some(FailReason::Cancelled) || self.rec.cancel_requested);
         if !acceptable {
@@ -101,10 +104,24 @@ impl Drive<'_> {
             self.lost(attempt, watch).await;
             return false;
         }
+        // The attempt ran until its wall cap: the run ends `timeout`, never retried (another
+        // attempt with the same caps would most likely hit them again), also when this final's
+        // answer is lost and the job node goes quiet after ([`Watch::wall_capped`]). Its signed
+        // usage is charged once the final this node builds leaves the attempt behind.
+        if report.status == ReportStatus::Failed && report.reason == Some(FailReason::Timeout) {
+            watch.wall_capped = Some(attempt.attempt);
+            self.note_signed(attempt.attempt, &report);
+            self.end_timeout(watch).await;
+            return false;
+        }
         watch.held = Some((attempt.attempt, report.clone(), signature.clone()));
         let plan = if report.status == ReportStatus::Done {
+            // Charged only once the outputs are known to hold up too, or to pass the payer's quota.
             match self.stage(attempt, &report, watch).await {
-                Staging::Ready(outputs) => FinalPlan::reported(report, signature, outputs),
+                Staging::Ready(outputs) => {
+                    self.note_signed(attempt.attempt, &report);
+                    FinalPlan::reported(report, signature, outputs)
+                }
                 Staging::Retry => {
                     watch.credit(started.elapsed());
                     return true;
@@ -114,13 +131,18 @@ impl Drive<'_> {
                     watch.saw();
                     return false;
                 }
+                // The job node's failure: not charged, like a report that does not hold up.
                 Staging::Lost => {
                     self.lost(attempt, watch).await;
                     return false;
                 }
-                Staging::Quota => FinalPlan::failed(self.rec, FailedReason::Quota),
+                Staging::Quota => {
+                    self.note_signed(attempt.attempt, &report);
+                    FinalPlan::failed(self.rec, FailedReason::Quota)
+                }
             }
         } else {
+            self.note_signed(attempt.attempt, &report);
             FinalPlan::reported(report, signature, Vec::new())
         };
         if self.end(&plan, watch).await {
@@ -140,7 +162,19 @@ impl Drive<'_> {
             return Staging::Lost;
         }
         let (node, app_id) = (self.node, &self.app.app_id);
-        let total: u64 = sizes.iter().sum();
+        // An output the app holds already is that file (a file is named by its bytes), charged
+        // when it was first made: only the new ones are charged.
+        let total: u64 = self.g.read_local(|m, _| {
+            let records = &m.state.component.blobs.records;
+            (report.outputs.iter())
+                .filter(|o| {
+                    !crate::component::parse_hex32(&o.id)
+                        .and_then(|id| records.get(&id))
+                        .is_some_and(|r| r.file.is_some())
+                })
+                .map(|o| o.size)
+                .sum()
+        });
         if total > 0 {
             match i64::try_from(total) {
                 Ok(delta) => {
@@ -194,7 +228,8 @@ impl Drive<'_> {
     }
 
     /// `out` of the attempt, fetched segment by segment: each checked against the signed list and
-    /// stored on the replicas, then the whole opened to prove size and hash; a cut fetch resumes.
+    /// stored on the replicas, then the whole checked against its size and hash; a cut fetch
+    /// resumes.
     async fn store_file(
         &self,
         peer: &JobPeer,
@@ -210,7 +245,7 @@ impl Drive<'_> {
             out.segments.iter().map(|s| hash_bytes(s).ok()).collect();
         let Some(hashes) = hashes.filter(|h| {
             hex::encode(file_id(h)) == out.id
-                && h.len() as u64 == sealed_len(out.size).div_ceil(SEGMENT_BYTES as u64)
+                && h.len() as u64 == out.size.div_ceil(SEGMENT_BYTES as u64).max(1)
         }) else {
             return Err(Staging::Lost);
         };
@@ -221,14 +256,13 @@ impl Drive<'_> {
                 Staging::Retry
             }
         };
-        let key = self.fetch_key(peer, attempt, i).await.map_err(cut)?;
-        let mut reader = SegmentReader::new(&key, hashes.clone());
+        let mut reader = SegmentReader::new(hashes.clone());
         let mut next = watch.fetched.get(&i).copied().unwrap_or(0);
         for k in 0..next {
             let held = self.node.local_segment(&out.segments[k]);
-            if held.is_none_or(|bytes| reader.push(&bytes).is_err()) {
+            if held.is_none_or(|bytes| reader.check(&bytes).is_err()) {
                 // A stored segment went missing: start this output over.
-                reader = SegmentReader::new(&key, hashes);
+                reader = SegmentReader::new(hashes);
                 next = 0;
                 break;
             }
@@ -236,7 +270,7 @@ impl Drive<'_> {
         for k in next..out.segments.len() {
             let bytes = self.fetch_segment(peer, attempt, i, k).await.map_err(cut)?;
             watch.saw();
-            if reader.push(&bytes).is_err() {
+            if reader.check(&bytes).is_err() {
                 return Err(Staging::Lost);
             }
             let blob = Blob {
@@ -253,25 +287,16 @@ impl Drive<'_> {
         if reader.finish_expecting(out.size, &plain_hash).is_err() {
             return Err(Staging::Lost);
         }
+        // A step the pipeline's `outputs` do not name goes with its run.
         let scope = self.g.read_local(|m, _| m.output_scope(self.rec));
-        let wrapping = match &scope {
-            Some(id) => self
-                .g
-                .read_local(|m, _| m.run_wrap_key(&self.app.app_id, id))
-                .ok_or(Staging::Lost)?,
-            None => zeroize::Zeroizing::new(crate::backup::file_key(
-                &self.node.cluster_key,
-                &self.app.app_id,
-            )),
-        };
-        let wrapped = wrap_key(&wrapping, &self.app.app_id, &key).map_err(|_| Staging::Lost)?;
         Ok(FileMark {
             id: out.id.clone(),
             size: out.size,
             sha256: Bytes(plain_hash.to_vec()),
-            wrapped_key: Bytes(wrapped),
             segments: out.segments.clone(),
             scope,
+            // A job node's report names no content type: an output carries none.
+            content_type: None,
         })
     }
 }

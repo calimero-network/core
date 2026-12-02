@@ -10,7 +10,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from upgrade_deep import DeepCase, check, eq, fixture, kv_wasm, new_org, person, refused, scratch, until
+from upgrade_deep import DeepCase, check, eq, fixture, kv_wasm, new_org, not_covered, person, refused, scratch, until
 from upgrade_path import case
 
 
@@ -241,3 +241,21 @@ class BlobUsage(DeepCase):
         self.check(w, s)
         wren.raw("delete", f"apps/{s['app']}/blobs/{s['held'].pop('new')['id']}")
         self.check(w, s)
+
+
+# What no case in this file seeds yet, and why (the matrix lists it as not covered).
+
+not_covered("Blobs and files", "An export grant (`runs.grant-export`) of a release declaring `files.grants = export`, "
+            "used with `?grant=` on a file's export",
+            "a grant is never stored and lasts at most ten minutes, so no grant crosses a roll; what does is the "
+            "release's `PackageVersion::file_grants`, installed only from cluster version 1.0.0-rc.41 "
+            "(`Feature::FileGrants`), and the upgrade path packs no release that declares it yet. "
+            "`tests/it/file_grants.rs`, `system::cluster_version`'s per-feature entries and "
+            "`calimero_bundle::update`'s `moving_into_a_release_that_grants_exports_is_red` cover it on one build")
+
+not_covered("Blobs and files", "A public file: a run's `runs.request-public` of a release declaring `files.grants` `public`, "
+            "the owner's passkey approval (`POST /apps/{app}/files/{id}/public`) and anyone's read of it",
+            "the request and approval are stored on the file's record, but only from cluster version 1.0.0-rc.41 "
+            "(`Feature::PublicFiles`), so the release the upgrade path starts on cannot seed one, and it packs no "
+            "release that declares it yet. `tests/it/public_files.rs`, `component::blobs`' record round trips and "
+            "`system::cluster_version`'s per-feature entries cover it on one build")

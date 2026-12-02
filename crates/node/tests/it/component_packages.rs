@@ -8,6 +8,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use crate::common;
+use crate::harness::poll::{settles, EVENTUALLY};
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -444,12 +445,26 @@ async fn the_running_releases_compute_hash_follows_an_upgrade() {
     let running = || async { node.app(&app).await.unwrap().compute_bundle };
     // What the app's group runs, which a run pins: set with the bundle by the same entry.
     let in_group = || {
-        node.hosted(&app)
-            .unwrap()
-            .read_local(|m, _| m.state.component.head.compute_bundle.clone())
+        std::future::ready(
+            node.hosted(&app)
+                .unwrap()
+                .read_local(|m, _| m.state.component.head.compute_bundle.clone()),
+        )
     };
-    assert_eq!(running().await, Some(sha256_hex(&job)));
-    assert_eq!(in_group(), Some(sha256_hex(&job)));
+    settles(
+        EVENTUALLY,
+        "the record's compute",
+        Some(sha256_hex(&job)),
+        running,
+    )
+    .await;
+    settles(
+        EVENTUALLY,
+        "the group's compute",
+        Some(sha256_hex(&job)),
+        in_group,
+    )
+    .await;
     for (version, expect) in [("1.0.1", Some(sha256_hex(&job2))), ("1.0.2", None)] {
         let up = owner
             .apps()
@@ -459,8 +474,8 @@ async fn the_running_releases_compute_hash_follows_an_upgrade() {
             .unwrap();
         assert_eq!(up["status"], "ok", "{up}");
         assert_eq!(up["compute"], json!(expect.is_some()), "{up}");
-        assert_eq!(running().await, expect, "{version}");
-        assert_eq!(in_group(), expect, "{version}");
+        settles(EVENTUALLY, version, expect.clone(), running).await;
+        settles(EVENTUALLY, version, expect, in_group).await;
     }
 }
 
@@ -487,7 +502,7 @@ async fn an_app_created_or_upgraded_by_bundle_hash_takes_that_releases_compute_c
     assert_eq!(created["compute"], json!(true), "{created}");
     let app = created["appId"].as_str().unwrap().to_owned();
     let running = || async { node.app(&app).await.unwrap().compute_bundle };
-    assert_eq!(running().await, Some(sha256_hex(&job)));
+    settles(EVENTUALLY, "created", Some(sha256_hex(&job)), running).await;
 
     let up = owner
         .apps()
@@ -500,7 +515,13 @@ async fn an_app_created_or_upgraded_by_bundle_hash_takes_that_releases_compute_c
         .map(wire)
         .unwrap();
     assert_eq!(up["compute"], json!(true), "{up}");
-    assert_eq!(running().await, Some(sha256_hex(&job2)));
+    settles(
+        EVENTUALLY,
+        "upgraded to 1.0.1",
+        Some(sha256_hex(&job2)),
+        running,
+    )
+    .await;
 
     let up = owner
         .apps()
@@ -513,7 +534,7 @@ async fn an_app_created_or_upgraded_by_bundle_hash_takes_that_releases_compute_c
         .map(wire)
         .unwrap();
     assert_eq!(up["compute"], json!(false), "{up}");
-    assert_eq!(running().await, None);
+    settles(EVENTUALLY, "upgraded to 1.0.2", None, running).await;
     let plain = owner
         .apps()
         .create(typed(by_hash(&main3)))

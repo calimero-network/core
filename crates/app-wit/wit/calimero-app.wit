@@ -1,4 +1,4 @@
-package calimero:app@0.5.7;
+package calimero:app@0.5.9;
 
 interface types {
   type account-id = string;
@@ -135,7 +135,10 @@ interface files {
   }
   create: func() -> result<writer, string>;
   open: func(id: blob-id) -> result<reader, string>;
-  info: func(id: blob-id) -> option<blob-info>;       // mime is "" for files; size and sha256 are of the plaintext
+  info: func(id: blob-id) -> option<blob-info>;       // mime is the file's content type ("" before 0.5.9's create-typed); size and sha256 are of its bytes
+  // 0.5.9: create with a content type (printable ASCII, at most 127 bytes), which the file keeps:
+  // a file is named by its bytes, so the first record of them keeps its type.
+  create-typed: func(content-type: string) -> result<writer, string>;
 }
 
 // Starting and cancelling compute runs, and publishing a done run's output: logged writes only (call, timer, init, xcall delivery).
@@ -145,7 +148,19 @@ interface runs {
   start: func(method: string, args: list<u8>, inputs: list<blob-id>) -> result<action-id, string>; // an active run with the same method, args and inputs answers its id
   cancel: func(run: action-id) -> result<_, string>;   // an active run only; recorded with the run's outcome, applied with its entry
   uploader: func(id: blob-id) -> option<string>;       // the account that uploaded the sealed file, fixed at its upload; none for a file a call or a run made, and for an unknown id
-  publish: func(id: blob-id) -> result<blob-id, string>; // a done run's output as a plain blob, the only way a file's bytes leave the cluster: its id is the SHA-256 of the plaintext; an id that is no output of this app's done runs answers NOT_A_RUN_OUTPUT
+  publish: func(id: blob-id) -> result<blob-id, string>; // a done run's output as a plain blob, readable by whoever holds a blobs.grant of it: its id is the SHA-256 of the plaintext; an id that is no output of this app's done runs answers NOT_A_RUN_OUTPUT
+  // 0.5.8: a grant for the run's caller (a person or an API key) to export one of the app's
+  // files for ttl-seconds (1 to 600), as the owner would, over the caller's sealed channel. Only a
+  // release whose manifest declares files.grants export, and only for a caller who is a person or
+  // an API key; never in an action or a compute run.
+  grant-export: func(id: blob-id, ttl-seconds: u32) -> result<string, string>;
+  // 0.5.9: asks that one of the app's files be readable by anyone. The file stays private until
+  // the instance's owner or an admin of its organization approves it with a passkey. Logged
+  // writes only, and only a release whose manifest declares files.grants public.
+  request-public: func(id: blob-id) -> result<_, string>;
+  // 0.5.9: makes one of the app's files private again, and drops a pending request; needs no
+  // approval. Logged writes only.
+  make-private: func(id: blob-id) -> result<_, string>;
 }
 
 // What a compute component sees of its run; the app world does not import it.

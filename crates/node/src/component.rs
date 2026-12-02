@@ -21,7 +21,9 @@
 //! app sees ([Storage](https://calimero-network.github.io/core/protocol/execution/#storage)).
 //!
 //! Usage: every logged `init`, call and tick carries what its run cost
-//! ([`RunUsage`]), measured by the leader. A replica adds the entry's figures to the
+//! ([`RunUsage`]), measured by the leader, and so does each action attempt's end
+//! (`componentActionEnd`) and the entry that records a call or tick that timed out
+//! (`componentUnloggedRun`). A replica adds the entry's figures to the
 //! app's usage book ([`ComponentHead::usage`], a [`UsageBook`], per UTC day of the entry's timestamp)
 //! as it applies the entry and never measures anything itself, so every replica holds
 //! the same totals, wall-clock time included.
@@ -30,7 +32,7 @@ pub mod action;
 pub mod blobs;
 mod pipelines;
 mod proofs;
-pub mod run_keys;
+pub mod run_scope;
 mod runs;
 pub mod search;
 mod step_cache;
@@ -117,6 +119,9 @@ pub struct Outcome {
     /// enters the log; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub published: Vec<PublishedMark>,
+    /// The files the run asked to make public or made private, in order; empty unless `Ok`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub public: Vec<PublicMark>,
     /// The compute runs the run started; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compute_starts: Vec<ComputeStart>,
@@ -130,6 +135,11 @@ pub struct Outcome {
     /// ([Outbox](https://calimero-network.github.io/core/protocol/xcall/#outbox)).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_queue: bool,
+    /// The most linear memory the engine granted the run, in bytes, for this node's memory
+    /// meter ([`crate::usage`]); `None` for a run the engine never ran (a fault before it
+    /// started). Never in the entry: only the node that ran it bills it.
+    #[serde(skip)]
+    pub peak_memory: Option<u64>,
 }
 
 /// One outbound request of a logged run and its response, as the entry records it:
@@ -181,7 +191,7 @@ impl From<host::HttpExchange> for HttpRecord {
     }
 }
 
-/// What a run finished of a file, as the log carries it (ciphertext lives outside the log, by
+/// What a run finished of a file, as the log carries it (its bytes live outside the log, by
 /// `id`); applying it records the file as a blob of the app.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -190,15 +200,28 @@ pub struct FileMark {
     pub id: String,
     /// Plaintext bytes.
     pub size: u64,
-    /// SHA-256 of the plaintext.
+    /// SHA-256 of the content.
     pub sha256: Bytes,
-    /// The data key, wrapped under the app's file key.
-    pub wrapped_key: Bytes,
-    /// Hex SHA-256 of each segment of the ciphertext, in order; at least one.
+    /// Hex SHA-256 of each segment, in order; at least one.
     pub segments: Vec<String>,
-    /// The run key the data key is wrapped under instead of the app's file key.
+    /// The pipeline run the file goes with; only a path that judged it may take it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// The content type it was made or uploaded with; absent for none. A file the app holds
+    /// already keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+}
+
+/// A file a logged run asked to make public (`public`), or made private again: applied in
+/// order after the entry's new files
+/// ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicMark {
+    /// Hex file id.
+    pub id: String,
+    pub public: bool,
 }
 
 impl FileMark {
@@ -225,10 +248,10 @@ impl FileMark {
     /// A well-formed mark of one segment `[n; 32]`, with its real id.
     pub(crate) fn fixture(n: u8, size: u64) -> Self {
         Self {
+            content_type: None,
             id: hex::encode(Self::fixture_id(n)),
             size,
             sha256: Bytes(vec![n + 1; 32]),
-            wrapped_key: Bytes(vec![2; 60]),
             segments: vec![hex::encode([n; 32])],
             scope: None,
         }
@@ -252,7 +275,10 @@ pub struct PublishedMark {
 /// `wall_ms` and `writes` are the run's whatever its status (`writes` is the host
 /// core's count of `put`s and `delete`s); `bytes_written` (keys and values of the
 /// diff) and `events` are what the entry commits, so nothing unless it is `Ok`.
-/// A run that timed out is not logged, so it is not counted (charging it is [#4736](https://github.com/calimero-network/core/issues/4736)).
+/// A call or tick that timed out is not logged as a call; from
+/// [`Feature::MeteredRuns`](crate::system::cluster_version::Feature::MeteredRuns) its leader
+/// logs what it used after it (`ComponentCmd::UnloggedRun`), as an action attempt's end
+/// carries its own (`ComponentCmd::ActionEnd::usage`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunUsage {
@@ -268,7 +294,8 @@ pub struct RunUsage {
 }
 
 /// One UTC day of an app's usage: the sum of the [`RunUsage`] of the entries
-/// stamped that day, and how many runs (`init`, calls, ticks) they were.
+/// stamped that day, and how many runs (`init`, calls, ticks, action attempts, and calls and
+/// ticks that timed out) they were.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DayUsage {
@@ -366,6 +393,7 @@ impl Outcome {
         let http = out.http.into_iter().map(HttpRecord::from).collect();
         let files = out.new_files;
         let published = out.published;
+        let public = out.public_changes;
         let (starts, cancels) = (out.compute_starts, out.compute_cancels);
         let mut outcome = match out.status {
             host::Status::Ok => Self::ok(out.result, out.diff, out.events, out.xcalls, out.actions),
@@ -383,6 +411,12 @@ impl Outcome {
         if outcome.status == Status::Ok {
             outcome.files = files.into_iter().map(FileMark::from).collect();
             outcome.published = published.into_iter().map(PublishedMark::from).collect();
+            outcome.public = (public.into_iter())
+                .map(|c| PublicMark {
+                    id: c.id,
+                    public: c.public,
+                })
+                .collect();
             outcome.compute_starts = starts.into_iter().map(ComputeStart::from).collect();
             outcome.compute_cancels = cancels;
         }
@@ -397,6 +431,9 @@ impl Outcome {
                 .sum(),
             events: u32::try_from(outcome.events.len()).unwrap_or(u32::MAX),
         };
+        // 0: the engine never instantiated the module (not prepared, or its initial memory
+        // refused), which bills the declared memory as a run it never started.
+        outcome.peak_memory = (measured.peak_memory > 0).then_some(measured.peak_memory);
         outcome
     }
 
@@ -411,6 +448,7 @@ impl Outcome {
                 events: 0,
                 ..self.usage
             },
+            peak_memory: self.peak_memory,
             ..Self::trap(host::TrapKind::HostDenied, detail)
         }
     }
@@ -493,10 +531,19 @@ impl Outcome {
             http: Vec::new(),
             files: Vec::new(),
             published: Vec::new(),
+            public: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             keep_queue: false,
+            peak_memory: None,
         }
+    }
+
+    /// Whether the run hit its wall-clock deadline: the app's own doing, so what it used is
+    /// charged (`ComponentCmd::UnloggedRun`), unlike a run the node could not serve.
+    #[must_use]
+    pub fn timed_out(&self) -> bool {
+        self.status == Status::Trap && self.error["kind"] == trap_name(host::TrapKind::Timeout)
     }
 
     /// Whether the run hit its wall-clock deadline or the node could not serve it (no
@@ -526,9 +573,9 @@ impl From<host::NewFile> for FileMark {
             id: file.id,
             size: file.size,
             sha256: Bytes(file.sha256),
-            wrapped_key: Bytes(file.wrapped_key),
             segments: file.segments.iter().map(|s| hex::encode(s.hash)).collect(),
             scope: None,
+            content_type: file.content_type,
         }
     }
 }
@@ -735,6 +782,18 @@ pub enum ComponentCmd {
         #[serde(default)]
         uploader: Option<String>,
     },
+    /// A person (the instance's owner or an admin of its organization) approved, with a
+    /// passkey, a run's request to make file `id` public (`by` set), or made it private (`by`
+    /// none): the node's own command, built by the API after judging who may
+    /// ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
+    #[serde(rename = "componentFilePublic")]
+    FilePublic {
+        id: String,
+        /// `account:<id>` of the approver; none to make it private.
+        #[serde(default)]
+        by: Option<String>,
+        ts_ms: u64,
+    },
     /// Applies as nothing: committed through the leader to settle which earlier entries stand.
     /// The app's owner set its own value of a secret its release declares (`PUT
     /// /apps/{app}/secrets/{name}`): the node's own command, built by the API after judging
@@ -760,7 +819,25 @@ pub enum ComponentCmd {
         #[serde(default)]
         retry: bool,
         ts_ms: u64,
+        /// The attempt that ended (`ActionRecord::attempts` when it started): an end of an
+        /// attempt the action is past (another leader logged it first) applies as nothing.
+        /// Absent in an entry an earlier release logged, which applied whichever came.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<u32>,
+        /// What the attempt cost, measured by the leader that ran it: applied, it goes into
+        /// the usage book as one run. Absent where the attempt never ran (its method is
+        /// gone), where the node could not serve it (`Unavailable`), and in an entry an
+        /// earlier release logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<RunUsage>,
     },
+    /// A call or tick the leader ran that hit its wall-clock deadline: not logged as a call, so nothing of it applies, but what it used goes into the usage book
+    /// as one run, so the developer's daily fuel cap counts it
+    /// ([#4736](https://github.com/calimero-network/core/issues/4736)). Logged after the run,
+    /// by the leader that ran it, from
+    /// [`Feature::MeteredRuns`](crate::system::cluster_version::Feature::MeteredRuns).
+    #[serde(rename = "componentUnloggedRun")]
+    UnloggedRun { ts_ms: u64, usage: RunUsage },
     /// The leader finished with the outbox's head message: delivered, or
     /// dead-lettered with `dead`'s reason
     /// ([Retries and dead letters](https://calimero-network.github.io/core/protocol/xcall/#retries-and-dead-letters)).
@@ -1058,7 +1135,8 @@ pub struct ComponentHead {
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub result_days: u32,
     /// The app's usage book: the summed [`RunUsage`] of its applied `init`,
-    /// calls and ticks, per UTC day of their entry timestamps ([`utc_day`]).
+    /// calls, ticks, action attempts and calls and ticks that timed out, per UTC day of their
+    /// entry timestamps ([`utc_day`]).
     /// Outside the app's keyspace; a snapshot carries it with the rest of the
     /// head.
     #[serde(default, skip_serializing_if = "UsageBook::is_empty")]
@@ -1355,8 +1433,8 @@ impl AppMachine {
         if outcome.status == Status::Ok && !self.publishes_only_outputs(&outcome.published) {
             return host_answer(index, false, host::NOT_A_RUN_OUTPUT);
         }
-        if outcome.status == Status::Ok && self.refers_to_keyed(&outcome.diff) {
-            return host_answer(index, false, run_keys::REFERS_TO_KEYED);
+        if outcome.status == Status::Ok && self.refers_to_scoped(&outcome.diff) {
+            return host_answer(index, false, run_scope::REFERS_TO_SCOPED);
         }
         let mut touched = Vec::new();
         let c = &mut self.state.component;
@@ -1370,6 +1448,11 @@ impl AppMachine {
             for mark in &outcome.published {
                 if let Some(id) = parse_hex32(&mark.id) {
                     c.blobs.add_published(tx, id, mark.size, ts_ms);
+                }
+            }
+            for mark in &outcome.public {
+                if let Some(id) = parse_hex32(&mark.id) {
+                    c.blobs.set_public_request(tx, &id, mark.public, ts_ms);
                 }
             }
             if !outcome.diff.is_empty() {
@@ -1631,9 +1714,11 @@ impl AppMachine {
             Ok(
                 ComponentCmd::Blob { ts_ms, .. }
                 | ComponentCmd::File { ts_ms, .. }
+                | ComponentCmd::FilePublic { ts_ms, .. }
                 | ComponentCmd::Sweep { ts_ms }
                 | ComponentCmd::XcallDone { ts_ms, .. }
-                | ComponentCmd::ActionEnd { ts_ms, .. },
+                | ComponentCmd::ActionEnd { ts_ms, .. }
+                | ComponentCmd::UnloggedRun { ts_ms, .. },
             ) => Some(*ts_ms),
             Ok(
                 ComponentCmd::Upgrade { .. }
@@ -1795,7 +1880,10 @@ impl AppMachine {
             }) => {
                 let c = &mut self.state.component;
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                let raw = parse_hex32(&mark.id).filter(|id| !c.blobs.records.contains_key(id));
+                // A file the app holds already is this one (a file is named by its bytes); any
+                // other record of the id refuses it.
+                let raw = parse_hex32(&mark.id)
+                    .filter(|id| c.blobs.records.get(id).is_none_or(|r| r.file.is_some()));
                 let a = if raw.is_some() {
                     c.blobs.add_uploaded(tx, &mark, ts_ms, uploader);
                     c.head.note_write(ts_ms);
@@ -1808,6 +1896,21 @@ impl AppMachine {
                 };
                 self.remember_command(tx, ts_ms, key.as_deref(), &a);
                 a
+            }
+            Ok(ComponentCmd::FilePublic { id, by, ts_ms }) => {
+                let c = &mut self.state.component;
+                c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
+                match (parse_hex32(&id), by) {
+                    (Some(raw), Some(by)) => {
+                        let approved = c.blobs.approve_public(tx, &raw, by, ts_ms);
+                        host_answer(index, approved, "no public request for that file")
+                    }
+                    (Some(raw), None) => {
+                        let held = c.blobs.set_public_request(tx, &raw, false, ts_ms);
+                        host_answer(index, held, "no such file in this app")
+                    }
+                    (None, _) => host_answer(index, false, "no such file in this app"),
+                }
             }
             Ok(ComponentCmd::Barrier) => host_answer(index, true, ""),
             Ok(ComponentCmd::Restored { .. }) => {
@@ -1860,23 +1963,44 @@ impl AppMachine {
                 failed,
                 retry,
                 ts_ms,
+                attempt,
+                usage,
             }) => {
                 let c = &mut self.state.component;
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                match action_in(tx, &id) {
-                    None => host_answer(index, false, "no such pending action"),
+                // Each attempt ends once, so its usage counts once, whichever leaders ran it.
+                let ended = match action_in(tx, &id) {
+                    None => Err("no such pending action"),
+                    Some(record) if attempt.is_some_and(|a| a != record.attempts) => {
+                        Err("that attempt ended already")
+                    }
                     Some(record) if retry => {
                         self.state.component.head.actions.retried(tx, record);
-                        host_answer(index, true, "")
+                        Ok(())
                     }
                     Some(record) => {
                         let _was = self.state.component.head.actions.ended(tx, &id);
                         if let Some(why) = &failed {
                             self.action_failed(tx, index, &record.caller, &id, &record.method, why);
                         }
+                        Ok(())
+                    }
+                };
+                match ended {
+                    Ok(()) => {
+                        if let Some(usage) = &usage {
+                            self.state.component.head.usage.note(ts_ms, usage);
+                        }
                         host_answer(index, true, "")
                     }
+                    Err(why) => host_answer(index, false, why),
                 }
+            }
+            Ok(ComponentCmd::UnloggedRun { ts_ms, usage }) => {
+                let head = &mut self.state.component.head;
+                head.last_ts_ms = head.last_ts_ms.max(ts_ms);
+                head.usage.note(ts_ms, &usage);
+                host_answer(index, true, "")
             }
             Ok(ComponentCmd::XcallDone { seq, dead, ts_ms }) => {
                 let head = outgoing_in(tx, seq);
@@ -2336,6 +2460,7 @@ mod tests {
             host::HttpExchange::record(&request, &response)
         };
         let ok = host::Outcome {
+            public_changes: Vec::new(),
             status: host::Status::Ok,
             result: br#"{"id":"7","n":[1,2.5,"\u00e9"]}"#.to_vec(),
             diff: vec![
@@ -2602,6 +2727,7 @@ mod tests {
             body: br#"{"success":true}"#.to_vec(),
         });
         let out = Outcome::from_host(host::Outcome {
+            public_changes: Vec::new(),
             status: host::Status::AppError {
                 code: "No".into(),
                 message: "{}".into(),
@@ -2635,6 +2761,7 @@ mod tests {
     #[test]
     fn the_outcome_of_a_run_carries_its_new_files_as_marks_and_only_when_ok() {
         let run = |status| host::Outcome {
+            public_changes: Vec::new(),
             status,
             result: Vec::new(),
             diff: Vec::new(),
@@ -2647,10 +2774,10 @@ mod tests {
             compute_cancels: Vec::new(),
             published: Vec::new(),
             new_files: vec![host::NewFile {
+                content_type: None,
                 id: fid(1),
                 size: 5,
                 sha256: vec![1; 32],
-                wrapped_key: vec![2; 60],
                 segments: vec![calimero_app_host::NewSegment {
                     hash: [1; 32],
                     bytes: vec![3; 21],
@@ -2677,6 +2804,7 @@ mod tests {
     fn a_runs_log_lines_never_reach_its_entry() {
         const LINE: &str = "user typed: my secret diagnosis";
         let run = |status| host::Outcome {
+            public_changes: Vec::new(),
             status,
             result: b"null".to_vec(),
             diff: Vec::new(),
@@ -3240,11 +3368,7 @@ mod tests {
         let who = |r: &Rig, n: u8| r.machine.file_uploader(&FileMark::fixture_id(n));
         assert_eq!(who(&r, 1), Some("bob".to_owned()));
         let again = r.apply(3, &file_by(1, 6, None, Some("cy")));
-        assert_eq!(
-            again.status,
-            Status::AppError,
-            "the same id is the same file"
-        );
+        assert_eq!(again.status, Status::Ok, "the same bytes are the same file");
         assert_eq!(who(&r, 1), Some("bob".to_owned()));
         let _a = r.apply(4, &file_by(2, 7, None, None));
         assert_eq!(who(&r, 2), None);
@@ -3272,7 +3396,7 @@ mod tests {
     }
 
     #[test]
-    fn an_uploaded_file_is_held_idle_and_a_second_under_its_id_is_refused() {
+    fn an_uploaded_file_is_held_idle_and_a_second_under_its_id_is_held_again() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
         let up = r.apply(2, &file_cmd(1, 5, Some("node:k")));
@@ -3287,10 +3411,14 @@ mod tests {
             .component_replay(&Caller::System, "node:k")
             .unwrap();
         assert_eq!(kept.result["mark"]["id"], json!(fid(1)));
+        // The same bytes uploaded again are that file, held idle from the second upload.
         assert_eq!(
             r.apply(3, &file_cmd(1, 6, Some("node:k2"))).status,
-            Status::AppError
+            Status::Ok
         );
+        let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
+        assert!((record.refs, record.idle_since_ms) == (0, 6));
+        assert_eq!(held(&r), [fid(1)]);
     }
 
     #[test]
@@ -3380,7 +3508,7 @@ mod tests {
             &file_call(1, 1, Status::Ok, vec![mark(1), mark(2)], vec![]),
         );
         let stats = r.machine.storage_stats();
-        assert_eq!(stats.blob_bytes, 2 * (5 + 16));
+        assert_eq!(stats.blob_bytes, 2 * 5);
         assert!(stats.blobs.is_empty());
     }
 
@@ -3396,7 +3524,6 @@ mod tests {
         let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
         let seal = record.file.as_ref().expect("the seal is kept");
         assert_eq!(seal.sha256, mark(1).sha256);
-        assert_eq!(seal.wrapped_key, mark(1).wrapped_key);
         assert_eq!((record.size, record.refs), (5, 1));
     }
 
@@ -4418,6 +4545,8 @@ mod tests {
                 failed: failed.map(str::to_owned),
                 retry,
                 ts_ms: 2,
+                attempt: None,
+                usage: None,
             })
         };
         let retried = applies_alike_in_one_batch(&[
@@ -4455,6 +4584,192 @@ mod tests {
             file_cmd(1, 3, Some("k")),
         ]);
         assert_eq!(r["remembered"]["status"], json!("ok"), "{r}");
+    }
+
+    /// An end of action `a1`'s attempt `attempt` that cost `usage`, as a leader past
+    /// `Feature::MeteredRuns` logs it.
+    fn action_end(
+        failed: Option<&str>,
+        retry: bool,
+        attempt: Option<u32>,
+        usage: Option<RunUsage>,
+    ) -> Vec<u8> {
+        host_cmd(&ComponentCmd::ActionEnd {
+            id: "a1".into(),
+            failed: failed.map(str::to_owned),
+            retry,
+            ts_ms: 2,
+            attempt,
+            usage,
+        })
+    }
+
+    fn started_action(base: u64) -> Vec<u8> {
+        sending(
+            base,
+            vec![],
+            vec![ActionOut {
+                id: "a1".into(),
+                method: "work".into(),
+                args: json!({}),
+            }],
+        )
+    }
+
+    /// Day 0's usage in a replica's state, as `replica_after` gives it.
+    fn day0(r: &Value) -> DayUsage {
+        serde_json::from_value(r["head"]["usage"]["0"].clone()).unwrap_or_default()
+    }
+
+    /// Day 0 of a replica after only `init` and the call that started `a1`: two runs that
+    /// cost nothing.
+    fn before_the_action() -> DayUsage {
+        let r = replica_after(&[init(0), started_action(1)], false);
+        assert_eq!(
+            day0(&r),
+            DayUsage {
+                runs: 2,
+                ..DayUsage::default()
+            }
+        );
+        day0(&r)
+    }
+
+    /// Each attempt of an action goes into the usage book once, with what its leader
+    /// measured: two attempts that timed out and the one that failed with an app error, so
+    /// three runs and their fuel, alike in a batch. A second leader's end of an attempt
+    /// already ended (a leader change mid-attempt) applies as nothing: no run, no fuel, no
+    /// extra attempt.
+    #[test]
+    fn each_action_attempt_goes_into_the_usage_book_once() {
+        let r = applies_alike_in_one_batch(&[
+            init(0),
+            started_action(1),
+            action_end(None, true, Some(0), Some(cost(5, 1))),
+            // Another leader ran attempt 0 too and logged its end second.
+            action_end(None, true, Some(0), Some(cost(1_000, 1))),
+            action_end(None, true, Some(1), Some(cost(7, 2))),
+            action_end(Some("boom"), false, Some(2), Some(cost(11, 3))),
+            // The action ended: an end of it now changes nothing either.
+            action_end(None, false, Some(2), Some(cost(1_000, 1))),
+        ]);
+        let answers = r["answers"].as_array().unwrap();
+        assert_eq!(answers[3]["status"], json!("appError"), "{r}");
+        assert_eq!(answers[3]["error"], json!("that attempt ended already"));
+        assert_eq!(answers[6]["error"], json!("no such pending action"));
+        assert_eq!(r["pendingActions"], json!([]), "{r}");
+        assert!(r["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == json!("ActionFailed")));
+        assert_eq!(
+            day0(&r),
+            DayUsage {
+                // `init`, the call that started it, and its three attempts.
+                runs: before_the_action().runs + 3,
+                fuel: 5 + 7 + 11,
+                wall_ms: 6,
+                writes: 6,
+                bytes_written: 30,
+                events: 3,
+            },
+            "{r}"
+        );
+    }
+
+    /// An action done on its first attempt is one run; an end with no usage (its method was
+    /// gone, so nothing ran) and an end an earlier release logged (no attempt, no usage)
+    /// count nothing, and the earlier release's end still applies as it did.
+    #[test]
+    fn an_action_end_without_usage_counts_nothing() {
+        let done = replica_after(
+            &[
+                init(0),
+                started_action(1),
+                action_end(None, false, Some(0), Some(cost(9, 4))),
+            ],
+            false,
+        );
+        assert_eq!(day0(&done).runs, before_the_action().runs + 1, "{done}");
+        assert_eq!(day0(&done).fuel, 9, "{done}");
+        let removed = replica_after(
+            &[
+                init(0),
+                started_action(1),
+                action_end(Some("method removed"), false, Some(0), None),
+            ],
+            false,
+        );
+        assert_eq!(removed["pendingActions"], json!([]), "{removed}");
+        assert_eq!(day0(&removed), before_the_action(), "{removed}");
+        let earlier = replica_after(
+            &[
+                init(0),
+                started_action(1),
+                action_end(None, true, None, None),
+                action_end(None, true, None, None),
+            ],
+            false,
+        );
+        assert_eq!(earlier["pendingActions"][0]["attempts"], json!(2));
+        assert_eq!(day0(&earlier), before_the_action(), "{earlier}");
+    }
+
+    /// A call or tick that timed out goes into the book as one run, with the fuel it burned up
+    /// to its deadline, whatever else the app holds; it writes nothing the app sees, and two
+    /// replicas fed the same entries hold the same book.
+    #[test]
+    fn a_timed_out_run_goes_into_the_usage_book() {
+        let timed_out = |fuel| {
+            host_cmd(&ComponentCmd::UnloggedRun {
+                ts_ms: 3,
+                usage: RunUsage {
+                    fuel,
+                    wall_ms: 2_000,
+                    writes: 1,
+                    bytes_written: 0,
+                    events: 0,
+                },
+            })
+        };
+        let cmds = [init(0), timed_out(40), timed_out(60)];
+        let r = applies_alike_in_one_batch(&cmds);
+        assert_eq!(
+            day0(&r),
+            DayUsage {
+                // `init` and the two that timed out.
+                runs: 3,
+                fuel: 100,
+                wall_ms: 4_000,
+                writes: 2,
+                bytes_written: 0,
+                events: 0,
+            },
+            "{r}"
+        );
+        assert!(r["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["status"] == json!("ok")));
+        // Negative control: without them, the book holds `init` alone.
+        let none = replica_after(&cmds[..1], false);
+        assert_eq!(
+            day0(&none),
+            DayUsage {
+                runs: 1,
+                ..DayUsage::default()
+            },
+            "{none}"
+        );
+        // The app's own keys are untouched: a call's diff is the only way in.
+        let mut rig = Rig::new();
+        for (cmd, index) in cmds.iter().zip(1..) {
+            let _a = rig.apply(index, cmd);
+        }
+        assert!(rig.machine.state.component.kv.is_empty());
+        assert_eq!(rig.machine.state.component.head.last_ts_ms, 3);
     }
 
     /// Watched views hear of every applied entry, once: a write by its keys, one that wrote

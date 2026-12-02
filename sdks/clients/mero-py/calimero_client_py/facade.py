@@ -116,6 +116,10 @@ from .openapi.api.apps import pipelines_start as _pipelines_start
 from .openapi.api.apps import pipelines_validate as _pipelines_validate
 from .openapi.api.apps import presence_get as _presence_get
 from .openapi.api.apps import presence_publish as _presence_publish
+from .openapi.api.apps import public_files_approve as _public_files_approve
+from .openapi.api.apps import public_files_list as _public_files_list
+from .openapi.api.apps import public_files_make_private as _public_files_make_private
+from .openapi.api.apps import public_files_read as _public_files_read
 from .openapi.api.apps import public_link_create as _public_link_create
 from .openapi.api.apps import public_link_list as _public_link_list
 from .openapi.api.apps import public_link_revoke as _public_link_revoke
@@ -138,6 +142,7 @@ from .openapi.api.ops import ops_deployer_grant as _ops_deployer_grant
 from .openapi.api.ops import ops_deployer_revoke_delete as _ops_deployer_revoke_delete
 from .openapi.api.ops import ops_deployer_revoke_post as _ops_deployer_revoke_post
 from .openapi.api.ops import ops_deployments_granted as _ops_deployments_granted
+from .openapi.api.ops import ops_groups as _ops_groups
 from .openapi.api.ops import ops_job_node_attestation as _ops_job_node_attestation
 from .openapi.api.ops import ops_metrics as _ops_metrics
 from .openapi.api.ops import ops_org_upgrade as _ops_org_upgrade
@@ -344,8 +349,6 @@ from .openapi.models import DeploymentBody
 from .openapi.models import DeploymentSecretBody
 from .openapi.models import DeploymentTransferAcceptBody
 from .openapi.models import DeploymentTransferOfferBody
-from .openapi.models import ExportsExportBody
-from .openapi.models import ExportsExportRunBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
 from .openapi.models import LoginBeginBody
@@ -512,13 +515,13 @@ _APP_EGRESS = Operation(
 _EXPORTS_EXPORT = Operation(
     _exports_export,
     "exports_export",
-    body=ExportsExportBody,
+    body="none",
     answer="json",
 )
 _EXPORTS_EXPORT_RUN = Operation(
     _exports_export_run,
     "exports_export_run",
-    body=ExportsExportRunBody,
+    body="none",
     answer="json",
 )
 _EXPORTS_SEGMENT = Operation(
@@ -722,6 +725,31 @@ _PRESENCE_PUBLISH = Operation(
     "presence_publish",
     body=PresencePublishBody,
     answer="json",
+)
+_PUBLIC_FILES_APPROVE = Operation(
+    _public_files_approve,
+    "public_files_approve",
+    body=ConfirmOnly,
+    answer="json",
+    confirm=True,
+)
+_PUBLIC_FILES_LIST = Operation(
+    _public_files_list,
+    "public_files_list",
+    body="none",
+    answer="json",
+)
+_PUBLIC_FILES_MAKE_PRIVATE = Operation(
+    _public_files_make_private,
+    "public_files_make_private",
+    body="none",
+    answer="json",
+)
+_PUBLIC_FILES_READ = Operation(
+    _public_files_read,
+    "public_files_read",
+    body="none",
+    answer="bytes",
 )
 _PUBLIC_LINK_CREATE = Operation(
     _public_link_create,
@@ -1064,7 +1092,7 @@ class Apps(Group):
     ):
         """Upload a blob (`POST /apps/{app}/blobs`, `blob_upload`).
 
-        A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: sealed files go through `/files`.
+        A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1226,17 +1254,17 @@ class Apps(Group):
         """
         return self._run(_APP_EGRESS, (app,), {}, None)
 
-    def exports_export(self, *, app, id, recipient):
-        """Export a sealed file's key (`POST /apps/{app}/files/{id}/export`, `exports_export`).
+    def exports_export(self, *, app, id, grant=UNSET):
+        """A file's record, to export it (`POST /apps/{app}/files/{id}/export`, `exports_export`).
 
-        The owner and the organization's members. `recipient` is an X25519 public key (64 hex characters); the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public key. The node never answers plaintext or a key in the clear. 30 a minute per account.
+        The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
 
         **Who:** signed in (a session or an API key).
 
         Args:
             app: path
             id: path
-            recipient: body `recipient`
+            grant: query
 
         Returns: FileExport
         """
@@ -1246,21 +1274,20 @@ class Apps(Group):
                 app,
                 id,
             ),
-            {},
-            {"recipient": recipient},
+            {"grant": grant},
+            None,
         )
 
-    def exports_export_run(self, *, app, run, recipient):
+    def exports_export_run(self, *, app, run):
         """Export a pipeline run's outputs (`POST /apps/{app}/pipeline-runs/{run}/export`, `exports_export_run`).
 
-        The owner and the organization's members. For an ended run: every file its steps made, cached ones included, each with its data key wrapped to `recipient` as a file export answers it. However many files, one export of the account's 30 a minute.
+        The owner and the organization's members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file's segments as for a file export. However many files, one export of the account's 30 a minute.
 
         **Who:** signed in (a session or an API key).
 
         Args:
             app: path
             run: path
-            recipient: body `recipient`
 
         Returns: PipelineRunExport
         """
@@ -1271,13 +1298,13 @@ class Apps(Group):
                 run,
             ),
             {},
-            {"recipient": recipient},
+            None,
         )
 
-    def exports_segment(self, *, app, id, k):
-        """One segment of a sealed file (`GET /apps/{app}/files/{id}/segments/{k}`, `exports_segment`).
+    def exports_segment(self, *, app, id, k, grant=UNSET):
+        """One segment of a file (`GET /apps/{app}/files/{id}/segments/{k}`, `exports_segment`).
 
-        Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members.
+        Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
 
         **Who:** signed in (a session or an API key).
 
@@ -1285,6 +1312,7 @@ class Apps(Group):
             app: path
             id: path
             k: path
+            grant: query
 
         Returns: File
         """
@@ -1295,12 +1323,12 @@ class Apps(Group):
                 id,
                 k,
             ),
-            {},
+            {"grant": grant},
             None,
         )
 
     def file_info(self, *, app, id):
-        """One sealed file (`GET /apps/{app}/files/{id}`, `file_info`).
+        """One file (`GET /apps/{app}/files/{id}`, `file_info`).
 
         Its plaintext size and SHA-256, never its key.
 
@@ -1323,7 +1351,7 @@ class Apps(Group):
         )
 
     def files_list(self, *, app):
-        """List an app's sealed files (`GET /apps/{app}/files`, `files_list`).
+        """List an app's files (`GET /apps/{app}/files`, `files_list`).
 
         **Who:** signed in (a session or an API key).
 
@@ -1335,9 +1363,9 @@ class Apps(Group):
         return self._run(_FILES_LIST, (app,), {}, None)
 
     def files_upload(self, *, app, body):
-        """Upload a sealed file (`POST /apps/{app}/files`, `files_upload`).
+        """Upload a file (`POST /apps/{app}/files`, `files_upload`).
 
-        Up to 16 MiB in one request; the owner and the organization's members.
+        Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).
 
         **Who:** signed in (a session or an API key).
 
@@ -1949,6 +1977,91 @@ class Apps(Group):
         """
         return self._run(_PRESENCE_PUBLISH, (app,), {}, {"seq": seq, "state": state})
 
+    def public_files_approve(self, *, app, id, confirm=None):
+        """Approve a public file (`POST /apps/{app}/files/{id}/public`, `public_files_approve`).
+
+        Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id, size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
+
+        **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            app: path
+            id: path
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: Logged
+        """
+        return self._run(
+            _PUBLIC_FILES_APPROVE,
+            (
+                app,
+                id,
+            ),
+            {},
+            {},
+            confirm=confirm,
+        )
+
+    def public_files_list(self, *, app):
+        """An app's public files (`GET /apps/{app}/files/public`, `public_files_list`).
+
+        Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+
+        Returns: PublicFiles
+        """
+        return self._run(_PUBLIC_FILES_LIST, (app,), {}, None)
+
+    def public_files_make_private(self, *, app, id):
+        """Make a file private (`DELETE /apps/{app}/files/{id}/public`, `public_files_make_private`).
+
+        The file is private again, or its pending request dropped: the app's owner or an admin of its organization, no passkey. A file the app does not hold is `404`.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+            id: path
+
+        Returns: Logged
+        """
+        return self._run(
+            _PUBLIC_FILES_MAKE_PRIVATE,
+            (
+                app,
+                id,
+            ),
+            {},
+            None,
+        )
+
+    def public_files_read(self, *, app, id):
+        """Read a public file (`GET /apps/{app}/files/{id}/public`, `public_files_read`).
+
+        The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
+
+        **Who:** anyone.
+
+        Args:
+            app: path
+            id: path
+
+        Returns: File
+        """
+        return self._run(
+            _PUBLIC_FILES_READ,
+            (
+                app,
+                id,
+            ),
+            {},
+            None,
+        )
+
     def public_link_create(
         self, *, app, label=UNSET, expires_at=UNSET, rate_per_minute=UNSET, confirm=None
     ):
@@ -2269,7 +2382,7 @@ class Apps(Group):
     def update(self, *, app):
         """Whether an update is available for an app (`GET /apps/{app}/update`, `app_update`).
 
-        For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, or a release declaring `lineage: pinned` pins an instance that was not (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment's owner may use it), when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's). `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else "Nothing changes where your data goes" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from, which chooses its updates, else `null`.
+        For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, a release declaring `lineage: pinned` pins an instance that was not, or a release newly declares `files.grants = export` (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment's owner may use it), when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's). `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else "Nothing changes where your data goes" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from, which chooses its updates, else `null`.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -2361,20 +2474,23 @@ class Apps(Group):
             None,
         )
 
-    def upload_begin(self, *, app, size):
+    def upload_begin(self, *, app, size, content_type=UNSET):
         """Begin a file upload (`POST /apps/{app}/files/uploads`, `upload_begin`).
 
-        A session for a file of `size` bytes, sent in parts of `partBytes`.
+        A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII, at most 127 bytes) is the file's.
 
         **Who:** signed in (a session or an API key).
 
         Args:
             app: path
             size: body `size`
+            content_type: body `contentType`
 
         Returns: UploadView
         """
-        return self._run(_UPLOAD_BEGIN, (app,), {}, {"size": size})
+        return self._run(
+            _UPLOAD_BEGIN, (app,), {}, {"size": size, "contentType": content_type}
+        )
 
     def upload_complete(self, *, app, upload):
         """Commit an upload (`POST /apps/{app}/files/uploads/{upload}/complete`, `upload_complete`).
@@ -3866,6 +3982,12 @@ _OPS_DEPLOYMENTS_GRANTED = Operation(
     answer="json",
     operator=True,
 )
+_OPS_GROUPS = Operation(
+    _ops_groups,
+    "ops_groups",
+    body="none",
+    answer="json",
+)
 _OPS_JOB_NODE_ATTESTATION = Operation(
     _ops_job_node_attestation,
     "ops_job_node_attestation",
@@ -4220,6 +4342,21 @@ class Ops(Group):
         return self._run(
             _OPS_DEPLOYMENTS_GRANTED, (), {}, {}, operator_proof=operator_proof
         )
+
+    def groups(self, *, after=UNSET, limit=UNSET):
+        """The control-plane groups on this node (`GET /ops/groups`, `ops_groups`).
+
+        Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
+
+        **Who:** the ops token.
+
+        Args:
+            after: query
+            limit: query
+
+        Returns: OpsGroups
+        """
+        return self._run(_OPS_GROUPS, (), {"after": after, "limit": limit}, None)
 
     def job_node_attestation(self, *, id):
         """Whether the cluster accepts a job node (`GET /ops/job-nodes/{id}/attestation`, `ops_job_node_attestation`).

@@ -22,7 +22,6 @@ process that made them. This page lists them all, shortest-lived first.
 | Account recovery code | Made for an account (`POST /auth/recovery`); the log keeps only its Ed25519 public key | Until used or removed | Set again; a start spends it |
 | Organization recovery key (Ed25519) | The organization's owner; only the public half is logged | Until replaced | `SetRecoveryKey` (a new key or `null` ends a recovery under way) |
 | Job key (Ed25519) | A job node, in memory, at start; attested with its transport key | Until the process stops | On restart; the leader attests the job node again |
-| A sealed file's data key | Random per file; kept wrapped under the app's file key | As long as the file | Never; an export re-wraps it to the requester's key |
 | Storage key K_r | HKDF of the KMS key and the cluster name | One mero-tee release (each has its own mero-kms) | Replaced with the release; it only wraps K_c and the receipt key |
 | Rollback session key | mero-kms, per key release; only in the TD's memory | Until the process stops | At the next start |
 | Cluster key K_c | The founding node's K_r; handed to new nodes by attestation | The cluster's lifetime | Not rotated; a cluster recovered from its recovery disk gets a new one |

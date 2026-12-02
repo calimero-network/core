@@ -60,6 +60,14 @@ code, and app code beyond what its owner approved.
   binding generation, verified at apply, so it is neither forged nor replayed.
 - **New code reaching data** — app upgrades held by one named party, with a
   passkey step-up for owners.
+- **An app's file leaving through the API** — an export hands the bytes only
+  over the exporter's attested sealed channel, to the app's owner and its
+  organization's members, or to the one caller an
+  [export grant](/protocol/blobs/#export-grants) names; a run mints a grant only
+  for a release whose signed manifest declares `files.grants`, shown before
+  install and red in an update, so a release that declares nothing lets no file
+  out whatever its code does. A grant expires within ten minutes and cannot be
+  revoked before then.
 - **Exfiltration over the network** — outbound HTTPS only to hosts the operator
   allows, under prefixes the app's signed manifest declares and its approver
   approved, from writing runs only. An API key goes only where the signed

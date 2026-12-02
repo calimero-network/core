@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::Caller;
 
-const ASSIGNMENT_LABEL: &[u8] = b"calimero.compute.assignment.v1\0"; // prefix of the signed assignment
+const ASSIGNMENT_LABEL: &[u8] = b"calimero.compute.assignment.v2\0"; // prefix of the signed assignment
 const BUNDLE_LABEL: &[u8] = b"calimero.compute.bundle.v1\0"; // prefix of the signed component hash
 const LOAD_LABEL: &[u8] = b"calimero.compute.load.v1\0"; // the signed message of a load request
 pub(crate) const SHA256_LEN: usize = 32; // bytes of a SHA-256
@@ -58,7 +58,7 @@ pub struct RunBudget {
     pub wall_secs: u32,
 }
 
-/// One input file: its blob record, and its data key wrapped to the job node.
+/// One input file: its blob record, which the job node checks the segments it is sent against.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunInput {
@@ -68,10 +68,8 @@ pub struct RunInput {
     pub size: u64,
     /// Hex SHA-256 of the plaintext.
     pub sha256: String,
-    /// Hex SHA-256 of each segment of the ciphertext, in order.
+    /// Hex SHA-256 of each segment, in order.
     pub segments: Vec<String>,
-    #[serde(with = "b64")]
-    pub wrapped: Vec<u8>,
 }
 
 impl std::fmt::Debug for RunInput {
@@ -79,7 +77,6 @@ impl std::fmt::Debug for RunInput {
         f.debug_struct("RunInput")
             .field("id", &self.id)
             .field("size", &self.size)
-            .field("wrapped", &format_args!("<{} bytes>", self.wrapped.len()))
             .finish_non_exhaustive()
     }
 }
@@ -114,7 +111,7 @@ pub struct Assignment {
 }
 
 impl std::fmt::Debug for Assignment {
-    /// Without the token and the wrapped keys.
+    /// Without the token and the wrapped seed.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Assignment")
             .field("app", &self.app)
@@ -189,7 +186,6 @@ pub fn assignment_message(a: &Assignment) -> EyreResult<Vec<u8>> {
         m.extend_from_slice(&input.size.to_be_bytes());
         push_prefixed(&mut m, input.sha256.as_bytes())?;
         push_segments(&mut m, &input.segments)?;
-        push_prefixed(&mut m, &input.wrapped)?;
     }
     push_prefixed(&mut m, &a.seed)?;
     push_prefixed(&mut m, a.token.as_bytes())?;
@@ -280,7 +276,8 @@ pub enum ReportStatus {
 }
 
 /// Why a run failed: the app's own doing, never the node's (a node-local failure is a lost
-/// attempt and is not reported).
+/// attempt and is not reported), or `Timeout`, an attempt that ran until its wall cap, reported
+/// so that what it used is charged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FailReason {
@@ -290,6 +287,10 @@ pub enum FailReason {
     AppError,
     Integrity,
     Cancelled,
+    /// The attempt ran until its wall cap. The leader charges the usage it signs and ends the
+    /// run with its own `timeout` outcome, never retried; the report itself is never in a final
+    /// entry. An earlier leader cannot decode it and reads the attempt as lost, as before.
+    Timeout,
 }
 
 impl FailReason {
@@ -303,6 +304,7 @@ impl FailReason {
             Self::AppError => "app-error",
             Self::Integrity => "integrity",
             Self::Cancelled => "cancelled",
+            Self::Timeout => "timeout",
         }
     }
 }
@@ -449,7 +451,6 @@ pub(crate) fn sample_assignment() -> Assignment {
             size: 7,
             sha256: "ef".repeat(32),
             segments: vec![hex::encode([0x12; 32])],
-            wrapped: vec![1, 2, 3],
         }],
         seed: vec![4, 5, 6],
         token: "01".repeat(32),
@@ -548,7 +549,6 @@ mod tests {
                 "input sha256",
                 Box::new(|a| a.inputs[0].sha256 = "00".repeat(32)),
             ),
-            ("input wrapped", Box::new(|a| a.inputs[0].wrapped.push(0))),
             ("no inputs", Box::new(|a| a.inputs.clear())),
             ("seed", Box::new(|a| a.seed.push(0))),
             ("token", Box::new(|a| a.token = "02".repeat(32))),
@@ -578,7 +578,6 @@ mod tests {
             size: 5,
             sha256: "s".into(),
             segments: vec!["11".repeat(32)],
-            wrapped: vec![7, 7],
         }];
         a.seed = vec![8];
         a.token = "t".into();
@@ -589,7 +588,7 @@ mod tests {
             memory_mib: 5,
             wall_secs: 6,
         };
-        let mut want = b"calimero.compute.assignment.v1\0".to_vec();
+        let mut want = b"calimero.compute.assignment.v2\0".to_vec();
         want.extend([0, 0, 0, 1, b'a', 0, 0, 0, 1, b'r', 0, 0, 0, 2]);
         want.extend([0, 0, 0, 1, b'm', 0, 0, 0, 1, 9, 0, 0, 0, 1, b'b']);
         want.extend([1, 0, 0, 0, 1, b'c', 0, 0, 0, 1, b'o']);
@@ -600,7 +599,6 @@ mod tests {
         want.extend(5u64.to_be_bytes());
         want.extend([0, 0, 0, 1, b's', 0, 0, 0, 1]);
         want.extend([0x11; 32]);
-        want.extend([0, 0, 0, 2, 7, 7]);
         want.extend([0, 0, 0, 1, 8, 0, 0, 0, 1, b't']);
         assert_eq!(assignment_message(&a).unwrap(), want);
     }
@@ -648,10 +646,10 @@ mod tests {
     }
 
     #[test]
-    fn debug_shows_neither_the_token_nor_the_wrapped_keys() {
+    fn debug_shows_neither_the_token_nor_the_wrapped_seed() {
         let mut a = sample_assignment();
         a.token = "feedface".into();
-        a.inputs[0].wrapped = vec![0xAB, 0xCD];
+        a.seed = vec![0xAB, 0xCD];
         let shown = format!("{a:?}");
         assert!(
             !shown.contains("feedface") && !shown.contains("171"),
@@ -710,6 +708,7 @@ mod tests {
             FailReason::AppError,
             FailReason::Integrity,
             FailReason::Cancelled,
+            FailReason::Timeout,
         ];
         let mut messages = Vec::new();
         for reason in reasons {

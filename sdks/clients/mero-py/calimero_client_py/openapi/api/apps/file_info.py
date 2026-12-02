@@ -74,7 +74,7 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[Union[Error, FileView]]:
-    """One sealed file
+    """One file
 
      Its plaintext size and SHA-256, never its key.
 
@@ -110,7 +110,7 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> Optional[Union[Error, FileView]]:
-    """One sealed file
+    """One file
 
      Its plaintext size and SHA-256, never its key.
 
@@ -141,7 +141,7 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[Union[Error, FileView]]:
-    """One sealed file
+    """One file
 
      Its plaintext size and SHA-256, never its key.
 
@@ -175,7 +175,7 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> Optional[Union[Error, FileView]]:
-    """One sealed file
+    """One file
 
      Its plaintext size and SHA-256, never its key.
 

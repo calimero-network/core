@@ -129,6 +129,7 @@ from .bundle_release import BundleRelease
 from .bundle_stored import BundleStored
 from .capabilities_body import CapabilitiesBody
 from .capability_card import CapabilityCard
+from .capability_card_file_grants_item import CapabilityCardFileGrantsItem
 from .capability_card_members_type_0 import CapabilityCardMembersType0
 from .cluster_identity import ClusterIdentity
 from .cluster_owner_named import ClusterOwnerNamed
@@ -305,8 +306,6 @@ from .egress_view_egress import EgressViewEgress
 from .egress_view_members import EgressViewMembers
 from .egress_view_off_by import EgressViewOffBy
 from .error import Error
-from .exports_export_body import ExportsExportBody
-from .exports_export_run_body import ExportsExportRunBody
 from .feature_not_active import FeatureNotActive
 from .file_export import FileExport
 from .file_list import FileList
@@ -385,6 +384,8 @@ from .operator_proof import OperatorProof
 from .operator_signature_required import OperatorSignatureRequired
 from .ops_apps import OpsApps
 from .ops_cluster_owner_body import OpsClusterOwnerBody
+from .ops_groups import OpsGroups
+from .ops_groups_groups_item import OpsGroupsGroupsItem
 from .ops_orgs import OpsOrgs
 from .ops_orgs_orgs_item import OpsOrgsOrgsItem
 from .ops_outbound_body import OpsOutboundBody
@@ -571,6 +572,8 @@ from .price_table_view import PriceTableView
 from .proof_only import ProofOnly
 from .public_deployment import PublicDeployment
 from .public_deployment_app import PublicDeploymentApp
+from .public_files import PublicFiles
+from .public_files_files_item import PublicFilesFilesItem
 from .public_link_create_body import PublicLinkCreateBody
 from .public_link_made import PublicLinkMade
 from .public_link_revoke_response_200 import PublicLinkRevokeResponse200
@@ -926,6 +929,7 @@ __all__ = (
     "BundleStored",
     "CapabilitiesBody",
     "CapabilityCard",
+    "CapabilityCardFileGrantsItem",
     "CapabilityCardMembersType0",
     "ClusterIdentity",
     "ClusterOwnerNamed",
@@ -1078,8 +1082,6 @@ __all__ = (
     "EgressViewMembers",
     "EgressViewOffBy",
     "Error",
-    "ExportsExportBody",
-    "ExportsExportRunBody",
     "FeatureNotActive",
     "FileExport",
     "FileList",
@@ -1156,6 +1158,8 @@ __all__ = (
     "OperatorSignatureRequired",
     "OpsApps",
     "OpsClusterOwnerBody",
+    "OpsGroups",
+    "OpsGroupsGroupsItem",
     "OpsOrgs",
     "OpsOrgsOrgsItem",
     "OpsOutboundBody",
@@ -1324,6 +1328,8 @@ __all__ = (
     "ProofOnly",
     "PublicDeployment",
     "PublicDeploymentApp",
+    "PublicFiles",
+    "PublicFilesFilesItem",
     "PublicLinkCreateBody",
     "PublicLinkMade",
     "PublicLinkRevokeResponse200",

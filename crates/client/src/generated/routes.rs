@@ -280,37 +280,33 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// Export a sealed file's key.
+    /// A file's record, to export it.
     ///
     /// `POST /apps/{app}/files/{id}/export` (`exports_export`). Who: signed in (a session or an API key).
-    pub async fn exports_export(self, app: &str, id: &str, recipient: &str) -> Result<FileExport> {
-        let mut fields = Map::new();
-        route::put(&mut fields, "recipient", &recipient)?;
-        let body = Value::Object(fields);
-        let req = Request::new(
+    pub async fn exports_export(
+        self,
+        app: &str,
+        id: &str,
+        grant: Option<&str>,
+    ) -> Result<FileExport> {
+        let mut req = Request::new(
             Method::POST,
             format!(
                 "apps/{}/files/{}/export",
                 route::segment(app),
                 route::segment(id)
             ),
-        )
-        .json(body);
+        );
+        if let Some(v) = grant {
+            req = req.query("grant", v);
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
     /// Export a pipeline run's outputs.
     ///
     /// `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`). Who: signed in (a session or an API key).
-    pub async fn exports_export_run(
-        self,
-        app: &str,
-        run: &str,
-        recipient: &str,
-    ) -> Result<PipelineRunExport> {
-        let mut fields = Map::new();
-        route::put(&mut fields, "recipient", &recipient)?;
-        let body = Value::Object(fields);
+    pub async fn exports_export_run(self, app: &str, run: &str) -> Result<PipelineRunExport> {
         let req = Request::new(
             Method::POST,
             format!(
@@ -318,16 +314,21 @@ impl Apps<'_> {
                 route::segment(app),
                 route::segment(run)
             ),
-        )
-        .json(body);
+        );
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// One segment of a sealed file.
+    /// One segment of a file.
     ///
     /// `GET /apps/{app}/files/{id}/segments/{k}` (`exports_segment`). Who: signed in (a session or an API key).
-    pub async fn exports_segment(self, app: &str, id: &str, k: &str) -> Result<Vec<u8>> {
-        let req = Request::new(
+    pub async fn exports_segment(
+        self,
+        app: &str,
+        id: &str,
+        k: &str,
+        grant: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let mut req = Request::new(
             Method::GET,
             format!(
                 "apps/{}/files/{}/segments/{}",
@@ -336,10 +337,13 @@ impl Apps<'_> {
                 route::segment(k)
             ),
         );
+        if let Some(v) = grant {
+            req = req.query("grant", v);
+        }
         route::bytes(self.client.transport(), req).await
     }
 
-    /// One sealed file.
+    /// One file.
     ///
     /// `GET /apps/{app}/files/{id}` (`file_info`). Who: signed in (a session or an API key).
     pub async fn file_info(self, app: &str, id: &str) -> Result<FileView> {
@@ -350,7 +354,7 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// List an app's sealed files.
+    /// List an app's files.
     ///
     /// `GET /apps/{app}/files` (`files_list`). Who: signed in (a session or an API key).
     pub async fn files_list(self, app: &str) -> Result<FileList> {
@@ -358,7 +362,7 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// Upload a sealed file.
+    /// Upload a file.
     ///
     /// `POST /apps/{app}/files` (`files_upload`). Who: signed in (a session or an API key).
     pub async fn files_upload(self, app: &str, bytes: Vec<u8>) -> Result<FileStored> {
@@ -877,6 +881,71 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Approve a public file.
+    ///
+    /// `POST /apps/{app}/files/{id}/public` (`public_files_approve`). Who: signed in (a session or an API key).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn public_files_approve(
+        self,
+        app: &str,
+        id: &str,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Logged> {
+        let body = Value::Object(Map::new());
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/files/{}/public",
+                route::segment(app),
+                route::segment(id)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// An app's public files.
+    ///
+    /// `GET /apps/{app}/files/public` (`public_files_list`). Who: signed in (a session or an API key).
+    pub async fn public_files_list(self, app: &str) -> Result<PublicFiles> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/files/public", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Make a file private.
+    ///
+    /// `DELETE /apps/{app}/files/{id}/public` (`public_files_make_private`). Who: signed in (a session or an API key).
+    pub async fn public_files_make_private(self, app: &str, id: &str) -> Result<Logged> {
+        let req = Request::new(
+            Method::DELETE,
+            format!(
+                "apps/{}/files/{}/public",
+                route::segment(app),
+                route::segment(id)
+            ),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Read a public file.
+    ///
+    /// `GET /apps/{app}/files/{id}/public` (`public_files_read`). Who: anyone.
+    pub async fn public_files_read(self, app: &str, id: &str) -> Result<Vec<u8>> {
+        let req = Request::new(
+            Method::GET,
+            format!(
+                "apps/{}/files/{}/public",
+                route::segment(app),
+                route::segment(id)
+            ),
+        );
+        route::bytes(self.client.transport(), req).await
+    }
+
     /// Make a public link of an instance.
     ///
     /// `POST /apps/{app}/public-links` (`public_link_create`). Who: an account holder (a passkey session not bound to an app's frontend).
@@ -1218,9 +1287,15 @@ impl Apps<'_> {
     /// Begin a file upload.
     ///
     /// `POST /apps/{app}/files/uploads` (`upload_begin`). Who: signed in (a session or an API key).
-    pub async fn upload_begin(self, app: &str, size: u64) -> Result<UploadView> {
+    pub async fn upload_begin(
+        self,
+        app: &str,
+        size: u64,
+        content_type: Option<&str>,
+    ) -> Result<UploadView> {
         let mut fields = Map::new();
         route::put(&mut fields, "size", &size)?;
+        route::put_some(&mut fields, "contentType", content_type)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
@@ -2367,6 +2442,20 @@ impl Ops<'_> {
         let body = Value::Object(Map::new());
         let req = Request::new(Method::POST, "ops/deployments/granted").json(body);
         route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// The control-plane groups on this node.
+    ///
+    /// `GET /ops/groups` (`ops_groups`). Who: the ops token.
+    pub async fn groups(self, after: Option<&str>, limit: Option<u64>) -> Result<OpsGroups> {
+        let mut req = Request::new(Method::GET, "ops/groups");
+        if let Some(v) = after {
+            req = req.query("after", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
+        route::json(self.client.transport(), req, None, None, false).await
     }
 
     /// Whether the cluster accepts a job node.

@@ -757,7 +757,45 @@ pub struct BackupWritten {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses` and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CapabilityCardFileGrantsItem {
+    /// `export`.
+    Export,
+    /// `public`.
+    Public,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl CapabilityCardFileGrantsItem {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Export => "export",
+            Self::Public => "public",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for CapabilityCardFileGrantsItem {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for CapabilityCardFileGrantsItem {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "export" => Self::Export,
+            "public" => Self::Public,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+/// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CapabilityCard {
     pub package: String,
@@ -781,6 +819,9 @@ pub struct CapabilityCard {
     pub uses: Value,
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     pub abi: Value,
+    #[serde(rename = "fileGrants")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_grants: Option<Vec<CapabilityCardFileGrantsItem>>,
     pub destinations: Option<Vec<String>>,
     pub members: Option<BTreeMap<String, UnitMember>>,
     /// The fields this client does not name, as the node sent them.
@@ -921,7 +962,7 @@ pub struct EgressView {
     pub extra: Map<String, Value>,
 }
 
-/// What `POST /apps/{app}/files/{id}/export` answers: the file's size, plaintext SHA-256 and segments, and its data key wrapped to the recipient (`ephemeral`, `wrapped`).
+/// What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FileExport {
     pub app: String,
@@ -929,8 +970,6 @@ pub struct FileExport {
     pub size: u64,
     pub sha256: String,
     pub segments: Vec<String>,
-    pub ephemeral: String,
-    pub wrapped: String,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1142,6 +1181,39 @@ pub struct OpsOrgs {
     pub fresh: bool,
     pub governance: Governance,
     pub orgs: Vec<OpsOrgsOrgsItem>,
+    pub next: Option<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpsGroupsGroupsItem {
+    pub family: String,
+    pub key: String,
+    pub group: u64,
+    pub role: String,
+    pub leader: Option<u64>,
+    pub term: u64,
+    #[serde(rename = "lastLog")]
+    pub last_log: Option<u64>,
+    pub applied: u64,
+    pub lag: u64,
+    pub voters: Vec<u64>,
+    pub learners: Vec<u64>,
+    #[serde(rename = "stateBytes")]
+    pub state_bytes: Option<u64>,
+    pub stopped: bool,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpsGroups {
+    pub node: u64,
+    pub groups: Vec<OpsGroupsGroupsItem>,
     pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -2366,7 +2438,7 @@ pub struct FileList {
     pub extra: Map<String, Value>,
 }
 
-/// A sealed file stored, and the index of the app's log entry that holds it.
+/// A file stored, and the index of the app's log entry that holds it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FileStored {
     #[serde(rename = "blobId")]
@@ -2380,7 +2452,7 @@ pub struct FileStored {
     pub extra: Map<String, Value>,
 }
 
-/// A sealed file of an app: its ids, plaintext size and SHA-256 (hex), never its key.
+/// A file of an app: its ids, size, SHA-256 (hex) and content type (absent for none).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FileView {
     #[serde(rename = "blobId")]
@@ -2388,6 +2460,56 @@ pub struct FileView {
     pub id: String,
     pub size: u64,
     pub sha256: String,
+    #[serde(rename = "contentType")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PublicFilesFilesItem {
+    pub id: String,
+    pub size: u64,
+    #[serde(rename = "contentType")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub content_type: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub uploader: Option<Option<String>>,
+    #[serde(rename = "requestedMs")]
+    pub requested_ms: u64,
+    #[serde(rename = "approvedBy")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub approved_by: Option<Option<String>>,
+    #[serde(rename = "approvedMs")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub approved_ms: Option<Option<u64>>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /apps/{app}/files/public`: the files a run asked to make public, pending (no `approvedBy`) or approved.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PublicFiles {
+    pub files: Vec<PublicFilesFilesItem>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5098,7 +5220,7 @@ pub struct UnitMember {
     pub extra: Map<String, Value>,
 }
 
-/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher.
+/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "code")]
 pub enum UpdateReason {

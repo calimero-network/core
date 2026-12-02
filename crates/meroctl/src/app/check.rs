@@ -502,6 +502,14 @@ fn say(r: &Reason) -> String {
                 who(member.as_ref())
             ),
         },
+        Reason::GrantsFileExports { member, package } => format!(
+            "{} declares files.grants export: its runs may let others than the owner and the organization's members export a file of {package}",
+            who(member.as_ref())
+        ),
+        Reason::GrantsPublicFiles { member, package } => format!(
+            "{} declares files.grants public: its runs may ask that a file of {package} be readable by anyone, which a person approves",
+            who(member.as_ref())
+        ),
         Reason::PinsLineage { member, package } => format!(
             "{} is pinned to {package} and its publisher from now on: only their newer releases follow",
             who(member.as_ref())

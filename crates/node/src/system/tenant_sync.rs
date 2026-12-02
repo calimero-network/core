@@ -402,6 +402,11 @@ pub fn apply_sync(
     Ok(())
 }
 
+/// Why root refuses a `MirrorTenant` for an organization it no longer binds:
+/// `Node::mirror_tenant` stops on it rather than retrying.
+pub(crate) const MIRROR_OF_DELETED_ORG: &str =
+    "a tenant mirror of an organization no longer bound: it was deleted";
+
 /// One of a tenant's records root mirrors: its value at the tenant, or `None`
 /// once the tenant dropped it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -511,11 +516,14 @@ pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<T
     out
 }
 
-/// Apply a `MirrorTenant` on root: refused unless computed against the mirror
-/// of `org` as it stands (`base`), then each record replaces the mirror's.
+/// Apply a `MirrorTenant` on root: refused for an organization root no longer
+/// binds (deleted after the mirror was computed), and unless computed against
+/// the mirror of `org` as it stands (`base`); then each record replaces the
+/// mirror's.
 ///
 /// # Errors
-/// The mirror was computed against another mirror than this one.
+/// The organization is deleted, or the mirror was computed against another
+/// mirror than this one.
 pub fn apply_mirror(
     s: &mut SystemState,
     org: &OrgId,
@@ -523,6 +531,14 @@ pub fn apply_mirror(
     through: u64,
     records: Vec<TenantRecord>,
 ) -> Result<(), Rejection> {
+    // A mirror computed while the organization lived but committed after its
+    // `DeleteOrg` would put its record, apps and invites back on root. Earlier
+    // logs applied such a mirror; none is replayed by this release, which
+    // follows the rc.41 hard cutover in `.github/upgrade-from`
+    // (https://calimero-network.github.io/core/operate/compatibility/#declaring-a-hard-cutover).
+    if !s.tenant_groups.contains_key(org) {
+        return Err(MIRROR_OF_DELETED_ORG.into());
+    }
     if s.mirrored.get(org).copied().unwrap_or_default() != base {
         return Err("a stale tenant mirror: computed against another mirror".into());
     }
@@ -538,21 +554,28 @@ pub fn apply_mirror(
                 // target's now (its own mirror brings its record); what root
                 // holds for it — its file bytes and compute runs — goes to the
                 // target as payer, and its origins, its managers' until now, go.
-                if s.apps.get(&id).is_some_and(|a| a.org == *org) {
-                    let held = s.app_file_bytes.get(&id).copied().unwrap_or(0);
-                    s.set_app_file_bytes(&id, 0);
-                    if let Some(a) = s.apps.get_mut(&id) {
-                        a.org.clone_from(&to);
-                    }
-                    s.set_app_file_bytes(&id, held);
-                    if let Some(slots) = s.compute.get_mut(&id) {
-                        for slot in slots.values_mut() {
-                            slot.payer.clone_from(&to);
-                        }
-                        s.grant_runs();
-                    }
-                    s.forget_app_origins(&id);
+                // A target root has deleted since holds no app: the app goes,
+                // as its `DeleteOrg` would have removed it.
+                if !s.apps.get(&id).is_some_and(|a| a.org == *org) {
+                    continue;
                 }
+                if !s.tenant_groups.contains_key(&to) {
+                    s.remove_app(&id);
+                    continue;
+                }
+                let held = s.app_file_bytes.get(&id).copied().unwrap_or(0);
+                s.set_app_file_bytes(&id, 0);
+                if let Some(a) = s.apps.get_mut(&id) {
+                    a.org.clone_from(&to);
+                }
+                s.set_app_file_bytes(&id, held);
+                if let Some(slots) = s.compute.get_mut(&id) {
+                    for slot in slots.values_mut() {
+                        slot.payer.clone_from(&to);
+                    }
+                    s.grant_runs();
+                }
+                s.forget_app_origins(&id);
             }
             TenantRecord::App {
                 id,

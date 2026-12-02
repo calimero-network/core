@@ -9,13 +9,13 @@ pub use memory::MemoryFiles;
 
 /// Open files (readers and writers) one run may hold at once.
 pub const MAX_OPEN_FILES: usize = 16;
-/// Plaintext bytes of one file: a compute run may write that much, a logged run is held to its own cap.
+/// Bytes of one file: a compute run may write that much, a logged run is held to its own cap.
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-/// Plaintext bytes one run may write across all its files; the node holds a logged run's new
-/// ciphertext in memory until its entry is proposed.
+/// Bytes one run may write across all its files; the node holds a logged run's new files in
+/// memory until its entry is proposed.
 pub const MAX_RUN_FILE_BYTES: u64 = 64 * 1024 * 1024;
-/// Plaintext bytes a compute run may write across all its files; a job node keeps them sealed
-/// on disk, not in memory.
+/// Bytes a compute run may write across all its files; a job node keeps them on disk, not in
+/// memory.
 pub const MAX_COMPUTE_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Bytes one `read` returns at most; a larger `max` is clamped.
 pub const MAX_READ_CHUNK: u32 = 1024 * 1024;
@@ -25,6 +25,12 @@ pub const MAX_NEW_FILES: usize = 1_000;
 pub const MAX_PUBLISHED_PER_RUN: usize = 16;
 /// Plaintext bytes one logged run may publish across all its outputs (held in memory like new files).
 pub const MAX_PUBLISHED_BYTES: u64 = 64 * 1024 * 1024;
+/// The longest export grant a run may hand out, in seconds (ten minutes).
+pub const MAX_EXPORT_GRANT_SECS: u32 = 600;
+/// The longest content type a file carries, as a plain blob's (printable ASCII).
+pub const MAX_CONTENT_TYPE_BYTES: usize = 127;
+/// Public requests and makings private one logged run may record together.
+pub const MAX_PUBLIC_CHANGES_PER_RUN: usize = 16;
 
 /// The soft errors of the `files` interface (the WIT `result<_, string>`), fixed so every
 /// engine and SDK returns and matches the same strings.
@@ -43,12 +49,38 @@ pub const NOT_A_RUN_OUTPUT: &str = "NOT_A_RUN_OUTPUT";
 pub const FILE_UNAVAILABLE: &str = "file bytes are not available";
 /// The reason of the trap a corrupt or truncated file ends the run with; never a soft error.
 pub const FILE_CORRUPT: &str = "file failed its integrity check";
+/// `runs.grant-export` with a TTL outside 1 to [`MAX_EXPORT_GRANT_SECS`].
+pub const GRANT_TTL: &str = "an export grant lasts 1 to 600 seconds";
+/// `runs.grant-export` in a run whose caller is no person or API key (a timer, `init`, another app).
+pub const GRANT_NO_HOLDER: &str = "an export grant is for a person or an API key";
+/// `runs.grant-export` by a release whose manifest does not declare `files.grants = export`.
+pub const GRANTS_NOT_DECLARED: &str = "the release does not declare files.grants";
+/// `runs.request-public` by a release whose manifest does not declare `files.grants` `public`.
+pub const PUBLIC_NOT_DECLARED: &str = "the release does not declare public files";
+/// `runs.make-private` where the cluster does not serve public files yet.
+pub const PUBLIC_DISABLED: &str = "public files are not enabled";
+/// More than [`MAX_PUBLIC_CHANGES_PER_RUN`] public requests and makings private in one run.
+pub const PUBLIC_TOO_MANY: &str = "too many public changes";
+/// `files.create-typed` with an empty content type, one over [`MAX_CONTENT_TYPE_BYTES`], or
+/// one that is not printable ASCII.
+pub const BAD_CONTENT_TYPE: &str = "malformed content type";
 
-/// A file's plaintext size and SHA-256, as the app's mark records them.
+/// Whether `content_type` may label a file: 1 to [`MAX_CONTENT_TYPE_BYTES`] bytes of printable
+/// ASCII.
+#[must_use]
+pub fn is_content_type(content_type: &str) -> bool {
+    !content_type.is_empty()
+        && content_type.len() <= MAX_CONTENT_TYPE_BYTES
+        && content_type.bytes().all(|b| (0x20..0x7f).contains(&b))
+}
+
+/// A file's size, SHA-256 and content type, as the app's mark records them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileInfo {
     pub size: u64,
     pub sha256: Vec<u8>,
+    /// Empty for a file made without one.
+    pub content_type: String,
 }
 
 /// One segment of a finished file: its SHA-256, and its bytes unless the provider stored them
@@ -66,8 +98,18 @@ pub struct NewFile {
     pub id: String,
     pub size: u64,
     pub sha256: Vec<u8>,
-    pub wrapped_key: Vec<u8>,
     pub segments: Vec<NewSegment>,
+    /// What `files.create-typed` named; the host core sets it, a provider leaves it none.
+    pub content_type: Option<String>,
+}
+
+/// A file a logged run asked to make public (`runs.request-public`) or made private
+/// (`runs.make-private`), in the order the run asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicChange {
+    pub id: String,
+    /// `true` for a request, `false` for making it private.
+    pub public: bool,
 }
 
 /// A compute output a logged run published: the plaintext, to be stored as a plain blob.
@@ -122,7 +164,7 @@ pub trait Files: Send + Sync {
     fn open(&self, id: &str) -> Result<Box<dyn FileRead>, FileError>;
     fn info(&self, id: &str) -> Option<FileInfo>;
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError>;
-    /// The account that uploaded the sealed file `id`; none for a file a run made or an unknown id.
+    /// The account that uploaded the file `id`; none for a file a run made or an unknown id.
     fn uploader(&self, _id: &str) -> Option<String> {
         None
     }
@@ -130,6 +172,20 @@ pub trait Files: Send + Sync {
     /// else `NOT_A_RUN_OUTPUT`.
     fn publish(&self, _id: &str) -> Result<PublishedFile, FileError> {
         Err(FileError::Failed(NOT_A_RUN_OUTPUT.to_owned()))
+    }
+    /// A grant for `holder` (`account:<id>` or `key:<id>`) to export the file `id`, which
+    /// the provider holds, for `ttl_secs`; a soft error when the release grants no exports.
+    fn grant_export(&self, _id: &str, _holder: &str, _ttl_secs: u32) -> Result<String, String> {
+        Err(GRANTS_NOT_DECLARED.to_owned())
+    }
+    /// Whether the running release declares `files.grants` `public` where the cluster serves
+    /// public files: only then may a run ask that a file be made public.
+    fn declares_public(&self) -> bool {
+        false
+    }
+    /// Whether the cluster serves public files: only then may a run make a file private.
+    fn public_enabled(&self) -> bool {
+        false
     }
 }
 

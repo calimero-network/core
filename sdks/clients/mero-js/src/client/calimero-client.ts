@@ -897,7 +897,7 @@ export class CalimeroClient {
   }
 
   /**
-   * Write the plaintext of sealed file `id` of component app `app` to `sink`, checked against its id,
+   * Write the content of file `id` of component app `app` to `sink`, checked against its id,
    * size and hash. On rejection, discard what `sink` received: it is authentic but may be a prefix of
    * the file. A failed check is an `ExportError`; `signal` aborts the download.
    */
@@ -905,7 +905,7 @@ export class CalimeroClient {
     return exportFileTo(this.exportClient, app, id, sink, signal);
   }
 
-  /** The plaintext of sealed file `id` of component app `app`, in memory; use {@link exportFileTo} for a large one. */
+  /** The content of file `id` of component app `app`, in memory; use {@link exportFileTo} for a large one. */
   exportFile(app: string, id: string, signal?: AbortSignal): Promise<Uint8Array> {
     return exportFile(this.exportClient, app, id, signal);
   }

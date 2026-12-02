@@ -1,4 +1,4 @@
-//! Files: encrypted, replicated byte streams the node keeps for the app.
+//! Files: replicated byte streams the node keeps for the app, named by their content.
 //!
 //! A [`Writer`] makes a file in a call, timer, init or xcall delivery; [`Reader`] opens one
 //! only inside a compute run (the host refuses `open` anywhere else). The app keeps the [`BlobRef`] in its own state: a file
@@ -26,13 +26,15 @@ mod mock;
 #[cfg(not(target_arch = "wasm32"))]
 use mock as backend;
 
-/// A file's size and SHA-256, both of the plaintext.
+/// A file's size, SHA-256 and content type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileInfo {
     /// Bytes of content.
     pub size: u64,
     /// SHA-256 of the content.
     pub sha256: Vec<u8>,
+    /// The content type the file was made or uploaded with; empty when it has none.
+    pub content_type: String,
 }
 
 /// The io error the reader and writer return, so `AppError` can tell a file failure from any
@@ -74,6 +76,18 @@ pub fn create() -> Result<Writer> {
         .map_err(fail)
 }
 
+/// Starts a new file of `content_type` (1 to 127 bytes of printable ASCII, such as
+/// `image/png`), which a public read answers with. A file is named by its bytes, so bytes the app
+/// already holds keep the type they were first stored with.
+pub fn create_typed(content_type: &str) -> Result<Writer> {
+    backend::create_typed(content_type)
+        .map(|file| Writer {
+            file,
+            buffer: Vec::new(),
+        })
+        .map_err(fail)
+}
+
 /// Opens a file this app holds.
 pub fn open(id: &BlobRef) -> Result<Reader> {
     backend::open(&id.id()).map(Reader).map_err(fail)
@@ -88,6 +102,29 @@ pub fn info(id: &BlobRef) -> Option<FileInfo> {
 /// key's upload); none for a file a call or a run made, and for one the app does not hold. Not available in a compute run.
 pub fn uploader(id: &BlobRef) -> Option<String> {
     crate::compute::uploader(id)
+}
+
+/// A grant for this run's caller (a person or an API key) to export the file `id` for
+/// `ttl_secs` (1 to 600): with it they take the file out as the owner would, over their sealed
+/// channel (`POST /apps/{app}/files/{id}/export?grant=`). Only a release whose manifest declares
+/// `files.grants` `export` mints one; the decision of who gets one is the app's, in the method
+/// that calls this. A refusal is the `Files` error with the host's message.
+pub fn grant_export(id: &BlobRef, ttl_secs: u32) -> Result<String> {
+    crate::compute::grant_export(id, ttl_secs).map_err(fail)
+}
+
+/// Asks that the file `id`, one the app holds, be readable by anyone at
+/// `GET /apps/{app}/files/{id}/public`. The file stays private until the instance's owner or an
+/// admin of its organization approves the request with a passkey. Logged writes only, and only
+/// a release whose manifest declares `files.grants` `public`.
+pub fn request_public(id: &BlobRef) -> Result<()> {
+    crate::compute::request_public(id).map_err(fail)
+}
+
+/// Makes the file `id` private again, or drops its pending request; needs no approval. Logged
+/// writes only.
+pub fn make_private(id: &BlobRef) -> Result<()> {
+    crate::compute::make_private(id).map_err(fail)
 }
 
 impl Writer {

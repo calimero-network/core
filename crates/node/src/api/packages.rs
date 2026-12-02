@@ -735,6 +735,11 @@ pub(super) struct CapabilityCard {
     secrets: Value,
     uses: Value,
     abi: Value,
+    /// The manifest's `files.grants`: `export` when its runs may grant a caller the export of
+    /// a file, `public` when they may ask that a file be readable by anyone (a person
+    /// approves each); absent when only the owner and the organization's members export one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    file_grants: Vec<calimero_bundle::FileGrants>,
     #[serde(default)]
     destinations: Option<Vec<String>>,
     #[serde(default)]

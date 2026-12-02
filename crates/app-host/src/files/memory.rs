@@ -1,14 +1,15 @@
-//! An in-memory file store for tests: ids are the hex SHA-256 of the plaintext and the
-//! ciphertext is the plaintext.
+//! An in-memory file store for tests: ids are the hex SHA-256 of the bytes, and a file is one
+//! segment.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sha2::{Digest, Sha256};
 
 use super::{
     FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, PublishedFile, ReadError,
-    NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
+    GRANTS_NOT_DECLARED, NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
 };
 
 /// Shared by every clone, so a test keeps a handle while the host core holds another.
@@ -16,6 +17,9 @@ use super::{
 pub struct MemoryFiles(
     Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
     Arc<Mutex<BTreeSet<String>>>,
+    Arc<Mutex<BTreeMap<String, String>>>,
+    Arc<AtomicBool>,
+    Arc<AtomicBool>,
     Arc<Mutex<BTreeMap<String, String>>>,
 );
 
@@ -47,6 +51,18 @@ impl MemoryFiles {
             .insert(id.to_owned());
     }
 
+    /// Plays a release that declares `files.grants = export`: `grant_export` then answers
+    /// `grant.<holder>.<id>.<ttl>` instead of refusing.
+    pub fn grant_exports(&self) {
+        self.3.store(true, Ordering::Relaxed);
+    }
+
+    /// Plays a release that declares `files.grants` `public` on a cluster that serves public
+    /// files: `runs.request-public` and `runs.make-private` then record instead of refusing.
+    pub fn declare_public(&self) {
+        self.4.store(true, Ordering::Relaxed);
+    }
+
     #[must_use]
     pub fn get(&self, id: &str) -> Option<Vec<u8>> {
         self.lock().get(id).cloned()
@@ -55,9 +71,14 @@ impl MemoryFiles {
     /// What the node does with an applied entry: keeps the new files.
     pub fn apply(&self, new_files: &[NewFile]) {
         let mut files = self.lock();
+        let mut types = self.5.lock().unwrap_or_else(PoisonError::into_inner);
         for file in new_files {
             let joined = file.segments.iter().flat_map(|s| s.bytes.clone()).collect();
-            let _ = files.insert(file.id.clone(), joined);
+            if files.insert(file.id.clone(), joined).is_none() {
+                if let Some(content_type) = &file.content_type {
+                    let _ = types.insert(file.id.clone(), content_type.clone());
+                }
+            }
         }
     }
 
@@ -93,12 +114,12 @@ impl FileWrite for Writer {
         Ok(NewFile {
             id: hex::encode(&sha256),
             size: self.0.len() as u64,
-            wrapped_key: Vec::new(),
             segments: vec![NewSegment {
                 hash: Sha256::digest(&self.0).into(),
                 bytes: self.0,
             }],
             sha256,
+            content_type: None,
         })
     }
 }
@@ -113,14 +134,27 @@ impl Files for MemoryFiles {
 
     fn info(&self, id: &str) -> Option<FileInfo> {
         let bytes = self.get(id)?;
+        let content_type = (self.5.lock().unwrap_or_else(PoisonError::into_inner))
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
         Some(FileInfo {
             size: bytes.len() as u64,
             sha256: Sha256::digest(&bytes).to_vec(),
+            content_type,
         })
     }
 
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
         Ok(Box::new(Writer(Vec::new())))
+    }
+
+    fn declares_public(&self) -> bool {
+        self.4.load(Ordering::Relaxed)
+    }
+
+    fn public_enabled(&self) -> bool {
+        self.4.load(Ordering::Relaxed)
     }
 
     fn uploader(&self, id: &str) -> Option<String> {
@@ -129,6 +163,13 @@ impl Files for MemoryFiles {
             .unwrap_or_else(PoisonError::into_inner)
             .get(id)
             .cloned()
+    }
+
+    fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {
+        if !self.3.load(Ordering::Relaxed) {
+            return Err(GRANTS_NOT_DECLARED.to_owned());
+        }
+        Ok(format!("grant.{holder}.{id}.{ttl_secs}"))
     }
 
     fn publish(&self, id: &str) -> Result<PublishedFile, FileError> {
