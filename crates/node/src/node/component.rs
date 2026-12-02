@@ -1072,6 +1072,7 @@ impl Node {
                 let host = host
                     .with_deadline(deadline)
                     .with_blobs(blobs)
+                    .with_mac_key(crate::backup::app_mac_key(&self.cluster_key, app_id))
                     .with_files(files.clone())
                     .with_logs(self.config.app_logs);
                 let host = match extras.runs {

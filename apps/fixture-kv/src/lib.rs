@@ -212,6 +212,18 @@ impl Kv {
         Ok(env::linked(&name))
     }
 
+    /// The app's tag of `data` (`env::sign`).
+    #[app::view]
+    pub fn mac_sign(&self, data: Vec<u8>) -> app::Result<Vec<u8>> {
+        env::sign(&data)
+    }
+
+    /// Whether `tag` is the app's tag of `data` (`env::verify`).
+    #[app::view]
+    pub fn mac_verify(&self, data: Vec<u8>, tag: Vec<u8>) -> app::Result<bool> {
+        env::verify(&data, &tag)
+    }
+
     /// The instance whose unit this app is a member of (`env::unit_of`): the one whose
     /// release created it; none for an app created on its own.
     #[app::view]
