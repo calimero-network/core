@@ -612,3 +612,87 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
         generation: generation + 1
     }))
 }
+
+impl SystemState {
+    /// Whether a WASM of `release`, to be installed under `package` signed by
+    /// `signer_id`, ships in a release of another package signed by another
+    /// key: a WASM belongs to one signer, whose packages alone may name it.
+    /// One signer may ship a WASM in several packages: each instance is
+    /// judged by the release it runs ([`AppRecord::release`]).
+    #[must_use]
+    pub fn ships_in_other_package(
+        &self,
+        package: &str,
+        signer_id: &str,
+        release: &PackageVersion,
+    ) -> bool {
+        release.parts(package).any(|(hash, _)| {
+            self.packages
+                .iter()
+                .filter(|(name, p)| name.as_str() != package && p.signer_id != signer_id)
+                .any(|(name, p)| {
+                    p.versions
+                        .values()
+                        .any(|v| v.parts(name).any(|(h, _)| h == hash))
+                })
+        })
+    }
+
+    /// Whether every module `release` pins passes [`Self::may_pin`].
+    #[must_use]
+    pub fn may_pin_all(
+        &self,
+        release: &PackageVersion,
+        actor: &str,
+        signer: &str,
+        private_for: Option<&BTreeSet<OrgId>>,
+    ) -> bool {
+        release
+            .pipelines
+            .values()
+            .flat_map(|r| r.modules.values())
+            .all(|pin| {
+                self.packages.get(&pin.package).is_some_and(|p| {
+                    p.versions
+                        .get(&pin.version)
+                        .is_some_and(|m| self.may_pin(p, m, actor, signer, private_for))
+                })
+            })
+    }
+
+    /// Whether a release other than `package`'s own pins `package@version` as a pipeline module.
+    #[must_use]
+    pub fn module_pinned(&self, package: &str, version: &str) -> bool {
+        self.packages
+            .iter()
+            .filter(|(name, _)| name.as_str() != package)
+            .flat_map(|(_, p)| p.versions.values())
+            .flat_map(|v| v.pipelines.values())
+            .flat_map(|r| r.modules.values())
+            .any(|m| m.package == package && m.version == version)
+    }
+
+    /// Whether every module `release` pins is an installed release with that compute component.
+    #[must_use]
+    pub fn modules_installed(&self, release: &PackageVersion) -> bool {
+        release
+            .pipelines
+            .values()
+            .flat_map(|r| r.modules.values())
+            .all(|m| {
+                self.packages
+                    .get(&m.package)
+                    .and_then(|p| p.versions.get(&m.version))
+                    .is_some_and(|v| v.compute.get("") == Some(&m.compute))
+            })
+    }
+
+    /// Whether some deployment offers `package@version`.
+    #[must_use]
+    pub fn offered(&self, package: &str, version: &str) -> bool {
+        self.deployments
+            .values()
+            .flat_map(|d| d.apps.values())
+            .any(|o| o.package == package && o.version == version)
+    }
+}

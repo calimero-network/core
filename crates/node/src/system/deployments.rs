@@ -1024,3 +1024,47 @@ fn clear_deployment_secret(
     }
     Ok(json!(DeploymentSecretCleared { deployment, name }))
 }
+
+impl SystemState {
+    /// Whether `actor` may grant or revoke deployers now: the operator while
+    /// it grants them, else whoever acts for the cluster's owner, that owner
+    /// organization read from `extra` when it holds it (the cross-shard read
+    /// convention at [`Self::member_of`]).
+    fn grants_deployers_with(
+        &self,
+        actor: &str,
+        extra: &BTreeMap<OrgId, Org>,
+    ) -> Result<(), &'static str> {
+        match self.deployers_owner() {
+            None if actor == OPERATOR => Ok(()),
+            None => Err("the operator grants this cluster's deployers"),
+            Some(owner) if actor != OPERATOR && self.acts_for_with(owner, actor, extra) => Ok(()),
+            Some(_) => Err("this cluster's owner grants its deployers"),
+        }
+    }
+
+    /// Whether some release of `package` ships the WASM `bundle`.
+    #[must_use]
+    pub fn ships(&self, package: &str, bundle: &str) -> bool {
+        self.packages.get(package).is_some_and(|p| {
+            p.versions
+                .values()
+                .any(|v| v.app_parts().values().any(|h| h == bundle))
+        })
+    }
+
+    /// Whether `actor` may change `d`: [`Self::acts_for`] its owner.
+    /// The owner organization is read from `extra` when it holds it (the
+    /// cross-shard read convention at [`Self::member_of`]).
+    fn manages_deployment_with(
+        &self,
+        d: &Deployment,
+        actor: &str,
+        extra: &BTreeMap<OrgId, Org>,
+    ) -> Result<(), &'static str> {
+        if actor == OPERATOR || !self.acts_for_with(&d.owner, actor, extra) {
+            return Err("only the deployment's owner, or MANAGE_APPLICATION in its organization, may manage it");
+        }
+        Ok(())
+    }
+}
