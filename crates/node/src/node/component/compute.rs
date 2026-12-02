@@ -850,6 +850,7 @@ impl Node {
             }),
             error: Value::Null,
             timeout: false,
+            stream: Vec::new(),
         })
     }
 
@@ -933,6 +934,7 @@ impl Node {
             }),
             error: Value::Null,
             timeout: false,
+            stream: Vec::new(),
         })
     }
 }

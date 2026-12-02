@@ -1,5 +1,5 @@
 //! The cluster tests' files fixture: writes deterministic files, keeps them by `BlobRef` and
-//! tries to stream them back, which only a compute run may do. Method names and arguments are the ABI's camelCase ones; the content of
+//! reads them back and answers views with streams of them. Method names and arguments are the ABI's camelCase ones; the content of
 //! `putFile(len, seed)` is [`stream`], which the tests recompute.
 
 use std::io::{Read, Write};
@@ -35,6 +35,16 @@ pub struct InfoOut {
     pub size: String,
     pub sha256: String,
     pub mime: String,
+}
+
+/// One part of `streamParts`: a kept file and, with both ends, the byte range `start..end` of it.
+#[derive(serde::Deserialize, AbiType)]
+pub struct PartArg {
+    pub id: BlobRef,
+    #[serde(default, with = "calimero_sdk::json::opt_u64_str")]
+    pub start: Option<u64>,
+    #[serde(default, with = "calimero_sdk::json::opt_u64_str")]
+    pub end: Option<u64>,
 }
 
 #[app::state(version = 1)]
@@ -80,6 +90,16 @@ fn hex(bytes: &[u8]) -> String {
 
 fn read_all(id: &BlobRef) -> app::Result<ReadOut> {
     read_reader(calimero_sdk::files::open(id)?)
+}
+
+fn read_rounds(id: &BlobRef, max: u64, rounds: u64) -> app::Result<u64> {
+    let mut reader = calimero_sdk::files::open(id)?;
+    let mut buf = vec![0u8; usize::try_from(max).unwrap_or(usize::MAX)];
+    let mut total = 0u64;
+    for _ in 0..rounds {
+        total += reader.read(&mut buf)? as u64;
+    }
+    Ok(total)
 }
 
 fn read_reader(mut reader: calimero_sdk::files::Reader) -> app::Result<ReadOut> {
@@ -197,13 +217,37 @@ impl Files {
         app::bail!(Error::Failed)
     }
 
-    /// Tries to stream the file back in a view; a sealed file opens only inside a compute run.
+    /// Reads the file back in a view, in 64 KiB reads.
     #[app::view]
     pub fn read_file(&self, id: BlobRef) -> app::Result<ReadOut> {
         read_all(&id)
     }
 
-    /// `readFile` as a call, which is logged: refused the same way.
+    /// Answers the view with these parts as a stream; what it would return is dropped.
+    #[app::view]
+    pub fn stream_parts(&self, parts: Vec<PartArg>) -> app::Result<()> {
+        let parts: Vec<_> = (parts.into_iter())
+            .map(|p| calimero_sdk::files::StreamPart {
+                file: p.id,
+                range: p.start.zip(p.end).map(|(start, end)| start..end),
+            })
+            .collect();
+        app::stream(&parts)
+    }
+
+    /// Reads `rounds` times `max` bytes of the file in a view, answering how many came back.
+    #[app::view]
+    pub fn read_sum(&self, id: BlobRef, max: u64, rounds: u64) -> app::Result<u64> {
+        read_rounds(&id, max, rounds)
+    }
+
+    /// `readSum` as a call.
+    pub fn touch_sum(&mut self, id: BlobRef, max: u64, rounds: u64) -> app::Result<u64> {
+        self.puts.add(1)?;
+        read_rounds(&id, max, rounds)
+    }
+
+    /// `readFile` as a call, which is logged.
     pub fn touch_file(&mut self, id: BlobRef) -> app::Result<ReadOut> {
         self.puts.add(1)?;
         read_all(&id)

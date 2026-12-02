@@ -10,7 +10,7 @@ use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::Method;
 
 /// The bytes the call route takes in one request.
-const BODY_MAX: usize = 16 * MIB;
+pub(super) const BODY_MAX: usize = 16 * MIB;
 /// How long a leader that cannot reach a majority holds a body before it answers 503.
 const SHORT_WAIT: Duration = Duration::from_secs(2);
 /// A body that fails its call, and the unkept bytes a node lets an account send: sixteen bodies.
@@ -18,7 +18,7 @@ const WASTED_BODY: usize = 256 << 10;
 const UNUSED_CAP: u64 = 16 * WASTED_BODY as u64;
 
 impl Fixture {
-    async fn body_call(
+    pub(super) async fn body_call(
         &self,
         via: usize,
         method: &str,
@@ -59,7 +59,7 @@ impl Fixture {
     }
 }
 
-fn code(e: &calimero_client::Error) -> (u16, String) {
+pub(super) fn code(e: &calimero_client::Error) -> (u16, String) {
     match e {
         calimero_client::Error::Api { status, code, .. } => (*status, code.clone()),
         other => panic!("{other:?}"),
@@ -408,7 +408,7 @@ async fn the_pending_bytes_budget_bounds_bodies_and_is_given_back() {
 }
 
 /// Alice owns an app of a shared organization, and bob (a member) can call it.
-async fn shared_app(f: &Fixture) -> (calimero_client::Client, String, String, String) {
+pub(super) async fn shared_app(f: &Fixture) -> (calimero_client::Client, String, String, String) {
     let alice = &f.clients[0];
     let (bob, mut bob_pk) = signed_up(&f.c, 1, "bob").await;
     let bob_id = bob.auth().me().await.map(wire).unwrap()["accountId"]
