@@ -248,8 +248,9 @@ its group, and drives the follow-ups and timers of the groups it leads.
 
 ## Reading the system state
 
-The system group's machine keeps its whole state in memory
-(`Machine::IN_MEMORY`) and is checkpointed with each snapshot. Reads come in
+The system group's machine keeps its state as rows of its group, its small fields
+decoded in memory ([The system group's rows](/protocol/storage/#the-system-groups-rows)).
+Reads come in
 three strengths:
 
 - **Local** (`Node::sys`): what this replica has applied. Used for lookups that

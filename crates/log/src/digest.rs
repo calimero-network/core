@@ -11,7 +11,7 @@
 //! the row it adds less the row it replaces ([`StateDigest::replace`]), which
 //! costs one read of the row it replaces, never a scan.
 //!
-//! Only disk machines have one: an in-memory machine (the system group) writes no
+//! Only disk machines have one: an in-memory machine (a test's) writes no
 //! rows as it applies.
 
 use std::collections::BTreeMap;

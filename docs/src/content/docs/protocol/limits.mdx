@@ -193,8 +193,9 @@ refusal is `429 QUOTA_EXCEEDED`.
 | Metadata bytes of the organizations one account owns, summed (`maxMetadataBytesPerAccount`) | 2 MiB (`MAX_METADATA_BYTES_PER_ACCOUNT`) |
 | Fuel per developer per UTC day (`maxFuelPerDeveloperPerDay`; the developer usage is billed to: a deployment's owner for its instances, else the app's org or owner) | 0 (no limit); checked before a client's call or an xcall to any of its apps runs, not at apply: `init`, timer ticks and event handlers still run and count |
 
-Every node holds the system state in memory and writes all of it into each snapshot, so
-what one organization or account keeps there is bounded: teams per organization, and
+Every node holds the system state's small fields (organizations among them) in memory, and
+each snapshot carries all of the state, so what one organization or account keeps there is
+bounded: teams per organization, and
 metadata bytes per organization and per owning account. Across the cluster, metadata is so
 bounded by `maxAccounts` times `maxMetadataBytesPerAccount`. A write that would not grow a
 total always passes, so an organization over a bound (from before it, or a lowered quota)

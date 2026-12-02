@@ -35,6 +35,7 @@ mod prejudge;
 mod recovery;
 mod rejection;
 mod routing;
+pub mod rows;
 /// The tenant-shard placement seam: see the module's own documentation.
 pub(crate) mod shard;
 mod sign_up;
@@ -888,16 +889,15 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
 /// group holds replaces root's copy (root keeps the one a sign-up opened, whose
 /// token the group may have exchanged since), and one it revoked stays revoked.
 pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
-    let held: BTreeSet<&String> = group
+    let held: BTreeSet<String> = group
         .refresh
         .values()
-        .chain(group.rotated_refresh.values())
-        .map(|r| &r.session)
-        .chain(group.revoked_sessions.iter())
+        .chain(group.rotated_refresh.values().cloned())
+        .map(|r| r.session)
+        .chain(group.revoked_sessions.iter().cloned())
         .collect();
     root.refresh.retain(|_, r| !held.contains(&r.session));
-    root.refresh
-        .extend(group.refresh.iter().map(|(h, r)| (h.clone(), r.clone())));
+    root.refresh.extend(group.refresh.iter());
     root.rotated_refresh.extend(
         group
             .rotated_refresh
@@ -908,7 +908,7 @@ pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
         .extend(group.revoked_sessions.iter().cloned());
     root.revoked_at
         .extend(group.revoked_at.iter().map(|(s, t)| (s.clone(), *t)));
-    root.used_proofs.extend(group.used_proofs.iter().cloned());
+    root.used_proofs.extend(group.used_proofs.iter());
 }
 
 /// How long a deleted organization still counts against its owner's
@@ -929,36 +929,36 @@ pub struct HeldDeletedOrg {
 }
 
 /// Everything the system group replicates.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemState {
     /// Per-payer quota overrides; left out when empty.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub org_quotas: BTreeMap<String, OrgQuotas>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub org_quotas: Tracked<BTreeMap<String, OrgQuotas>>,
     /// Job node pools by name; left out when empty (one legacy pool).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pools: BTreeMap<String, PoolConfig>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub pools: Tracked<BTreeMap<String, PoolConfig>>,
     /// The operator's prices; left out until set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub price_table: Option<PriceTable>,
-    pub nodes: BTreeMap<u64, NodeRecord>,
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub price_table: Tracked<Option<PriceTable>>,
+    pub nodes: Tracked<BTreeMap<u64, NodeRecord>>,
     /// Nodes the operator removed (`RemoveNode`): registered again only by
     /// the operator (`/ops/nodes`).
     #[serde(default)]
-    pub removed_nodes: std::collections::BTreeSet<u64>,
+    pub removed_nodes: Tracked<std::collections::BTreeSet<u64>>,
     /// Nodes being drained for their removal (`DrainNode`): placement picks none of them, and
     /// the tenant and session groups that vote on one move off it. Registering the node again
     /// or removing it ends the drain.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    pub draining_nodes: std::collections::BTreeSet<u64>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_set")]
+    pub draining_nodes: Tracked<std::collections::BTreeSet<u64>>,
     /// Moves with every registration and removal of a node id, so what a
     /// node kept about an id (an attestation) is dropped when the id changes.
     #[serde(default)]
-    pub node_epoch: BTreeMap<u64, u64>,
-    pub apps: BTreeMap<AppId, AppRecord>,
-    pub next_group: u64,
-    pub bundles: BTreeMap<String, BundleRecord>,
-    pub accounts: BTreeMap<AccountId, Account>,
+    pub node_epoch: Tracked<BTreeMap<u64, u64>>,
+    pub apps: Tracked<BTreeMap<AppId, AppRecord>>,
+    pub next_group: Tracked<u64>,
+    pub bundles: Tracked<BTreeMap<String, BundleRecord>>,
+    pub accounts: Rows<AccountRows>,
     /// What each account's passkeys did, oldest first: each sign-in and each
     /// change one approved, the last [`crate::types::ACTIVITY_KEPT`]. Shown
     /// to the account holder alone (`GET /auth/activity`). Written at apply
@@ -966,32 +966,32 @@ pub struct SystemState {
     /// none and add nothing. Kept beside the accounts, not in them, so the
     /// account a sign-up's passkey signs (`account_args`) is unchanged; left
     /// out when empty, so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub activity: BTreeMap<AccountId, VecDeque<crate::types::ActivityEntry>>,
+    #[serde(default, skip_serializing_if = "Rows::is_empty")]
+    pub activity: Rows<ActivityRows>,
     /// credential id -> account
-    pub credentials: BTreeMap<String, AccountId>,
+    pub credentials: Rows<CredentialRows>,
     /// API key hash -> record
-    pub api_keys: BTreeMap<String, ApiKeyRecord>,
+    pub api_keys: Tracked<BTreeMap<String, ApiKeyRecord>>,
     /// Recovery codes: the code's public key ([`crate::proof::recovery_key`],
     /// hex) -> the account it recovers. At most one per account; the code
     /// itself is never logged. Left out when empty, so state from before
     /// reads and writes as it did.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub recovery_keys: BTreeMap<String, AccountId>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub recovery_keys: Tracked<BTreeMap<String, AccountId>>,
     /// What each person lets an app do as them (`SetDelegation`): account -> source app ->
     /// target app -> the target's methods the source's runs for that person call as them.
     /// Left out when empty, so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub delegations: BTreeMap<AccountId, BTreeMap<AppId, BTreeMap<AppId, Vec<String>>>>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub delegations: Tracked<Delegations>,
     /// Account recoveries under way, by account: the passkey the start
     /// logged and when it may finish ([Account recovery](https://calimero-network.github.io/core/protocol/identities/#account-recovery)). At
     /// most one per account. Left out when empty, as `recovery_keys`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub account_recoveries: BTreeMap<AccountId, crate::types::PendingAccountRecovery>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub account_recoveries: Tracked<BTreeMap<AccountId, crate::types::PendingAccountRecovery>>,
     /// refresh token hash -> record
-    pub refresh: BTreeMap<String, RefreshRecord>,
-    pub revoked_sessions: BTreeSet<String>,
-    pub orgs: BTreeMap<OrgId, Org>,
+    pub refresh: Rows<RefreshRows>,
+    pub revoked_sessions: Tracked<BTreeSet<String>>,
+    pub orgs: Tracked<BTreeMap<OrgId, Org>>,
     /// The organization whose tenant group holds this state; `None` on root and on a
     /// session group. Not replicated: each machine knows its own shard
     /// (`SystemMachine::role`), and sets it at start and on every restore. On its own
@@ -999,6 +999,10 @@ pub struct SystemState {
     /// judged by it, never by the standing it carries ([`Self::org_judged`]).
     #[serde(skip)]
     pub(crate) own_org: Option<OrgId>,
+    /// The group store the rows are read from (none: a state held whole in memory). Never
+    /// copied: a copy holds what it read ([`rows::Rows`]'s `Clone`).
+    #[serde(skip)]
+    store: rows::StoreSlot,
     /// Root-owned: the system shard that carries each organization's own state.
     /// An org's tenant group is allocated from `next_group` when the org is
     /// created and dropped when it is deleted, so a tenant's control plane lives
@@ -1006,42 +1010,42 @@ pub struct SystemState {
     /// first org is created under sharding; left out of a snapshot while empty, so
     /// state written before sharding reads and writes as it did
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub tenant_groups: BTreeMap<OrgId, u64>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub tenant_groups: Tracked<BTreeMap<OrgId, u64>>,
     /// Root-owned: the next tenant group id to hand out, monotonic across org
     /// deletions so a tenant group id is never reused. Starts from
     /// `shard::TENANT_GROUP_BASE`; left out of a snapshot while unset, so state
     /// written before sharding reads and writes as it did.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub next_tenant_group: u64,
+    #[serde(default, skip_serializing_if = "rows::skip::zero")]
+    pub next_tenant_group: Tracked<u64>,
     /// Tenant-owned: the root index this tenant's replica of root's registries
     /// reflects (`SyncTenantRoot`, `tenant_sync`); 0 on root and before sharding.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub root_through: u64,
+    #[serde(default, skip_serializing_if = "rows::skip::zero")]
+    pub root_through: Tracked<u64>,
     /// Root-owned: for each organization, the index of its tenant group that
     /// root's mirror of its records reflects (`MirrorTenant`, `tenant_sync`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub mirrored: BTreeMap<OrgId, u64>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub mirrored: Tracked<BTreeMap<OrgId, u64>>,
     /// Root-owned: the system-family groups (tenant and session groups) a node
     /// has initialized (`MarkGroupsFormed`). A group root names here is joined,
     /// never initialized again: a node that starts hosting it before its
     /// members add it would otherwise found a second, empty group under the
     /// same id.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub formed_groups: BTreeSet<u64>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_set")]
+    pub formed_groups: Tracked<BTreeSet<u64>>,
     /// Root-owned: the voters each system-family group not yet formed is founded with
     /// (`FoundGroup`, the first one logged for a group). Every one of them initializes it
     /// with exactly these, so a founder that is down is replaced without ever founding two
     /// groups of different memberships under one id; dropped once the group is formed.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub founding: BTreeMap<u64, Vec<u64>>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub founding: Tracked<BTreeMap<u64, Vec<u64>>>,
     /// Tenant-owned: apps this tenant let go to another organization
     /// (`ReleaseApp`), with that organization, so root's mirror re-homes them
     /// rather than deleting them (`tenant_sync`). Kept until the next one.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub moved_out: BTreeMap<AppId, OrgId>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub moved_out: Tracked<BTreeMap<AppId, OrgId>>,
     /// invite key (the token's Ed25519 public key, hex) -> invite
-    pub invites: BTreeMap<String, Invite>,
+    pub invites: Tracked<BTreeMap<String, Invite>>,
     /// Root-held routing directory for organization invites: invite key -> the
     /// organization it belongs to. An invite token names no organization, so the
     /// redeem path reads this on root to find the invite's tenant group and
@@ -1051,38 +1055,38 @@ pub struct SystemState {
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     /// Left out when empty, so a state from before sharding reads and writes as
     /// it did.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub invite_org: BTreeMap<String, OrgId>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub invite_org: Tracked<BTreeMap<String, OrgId>>,
     /// Instance invites ([`crate::types::AppInvite`]), by the token's Ed25519 public key:
     /// whoever redeems one becomes a guest of its instance. Left out when empty, so a
     /// state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub app_invites: BTreeMap<String, crate::types::AppInvite>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub app_invites: Tracked<BTreeMap<String, crate::types::AppInvite>>,
     #[serde(default)]
-    pub quotas: Quotas,
+    pub quotas: Tracked<Quotas>,
     /// Installed packages by name.
     #[serde(default)]
-    pub packages: BTreeMap<String, PackageRecord>,
+    pub packages: Tracked<BTreeMap<String, PackageRecord>>,
     /// The rules the cluster was deployed with, written once at genesis
     /// (`SystemCmd::Genesis`) and attested with every receipt key. `None` is
     /// state from before governance, which reads as [`Governance::default`].
     #[serde(default)]
-    pub governance: Option<Governance>,
+    pub governance: Tracked<Option<Governance>>,
     /// When the operator holds release approvals ([`Governance::releases`]):
     /// the mero-tee releases it approved to hold every app's data.
     #[serde(default)]
-    pub operator_releases: BTreeSet<String>,
+    pub operator_releases: Tracked<BTreeSet<String>>,
     /// When the operator holds outbound approvals ([`Governance::outbound`]):
     /// what it approved, by package signer, for every app.
     #[serde(default)]
-    pub operator_outbound: BTreeMap<String, crate::types::OutboundApproval>,
+    pub operator_outbound: Tracked<BTreeMap<String, crate::types::OutboundApproval>>,
     /// The operator's end-of-new-work deadlines (`SetReleaseDeadline`): mero-tee
     /// release -> Unix seconds. From a release's deadline on, an organization
     /// or account whose newest approved release is older creates, installs
     /// and upgrades nothing until it approves that release or a newer one
     /// ([`SystemState::stalled`]); its apps keep running, and no data moves.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub release_deadlines: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub release_deadlines: Tracked<BTreeMap<String, u64>>,
     /// Publishers (`BindPublisher`): a package signing key (`did:key`) -> the
     /// organization it is bound to, and how many bindings it has had. Where
     /// owners hold release approvals, that organization's approved releases govern every instance
@@ -1090,14 +1094,14 @@ pub struct SystemState {
     /// ([`SystemState::approved_for_release`]); where a package declares
     /// `upgrades: publisher`, its `MANAGE_APPLICATION` holders upgrade them
     /// ([`SystemState::may_upgrade`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub publishers: BTreeMap<String, PublisherBinding>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub publishers: Tracked<BTreeMap<String, PublisherBinding>>,
     /// Package signing keys whose organization was deleted (`DeleteOrg`), and
     /// how many bindings each has had: the generation its next binding signs,
     /// so a signature that bound it once never binds it again. Left out when
     /// empty, so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub unbound_publishers: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub unbound_publishers: Tracked<BTreeMap<String, u64>>,
     /// Root-owned: organizations deleted within the last
     /// [`DELETED_ORG_HOLD_SECS`] (a `DeleteOrg` with its time), each with its
     /// owner, counted against that owner's `maxOrgsPerAccount` until every node
@@ -1105,24 +1109,24 @@ pub struct SystemState {
     /// a loop keeps no more groups alive than the quota allows. Forgotten by
     /// the next `CreateOrg` or `DeleteOrg` past the hold. Left out when empty,
     /// so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub held_deleted_orgs: BTreeMap<OrgId, HeldDeletedOrg>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub held_deleted_orgs: Tracked<BTreeMap<OrgId, HeldDeletedOrg>>,
     /// When each session in `revoked_sessions` was revoked (Unix seconds), so
     /// it can be forgotten once no token of it can still be valid.
     #[serde(default)]
-    pub revoked_at: BTreeMap<String, u64>,
+    pub revoked_at: Tracked<BTreeMap<String, u64>>,
     /// Refresh tokens already exchanged (hash -> whose session, until when): a
     /// second use is a stolen token, and revokes the session.
     #[serde(default)]
-    pub rotated_refresh: BTreeMap<String, RefreshRecord>,
+    pub rotated_refresh: Tracked<BTreeMap<String, RefreshRecord>>,
     /// The proofs decisions were logged with ([`crate::proof`]), each usable
     /// once: a node cannot log a decision again after its maker reversed it.
     #[serde(default)]
-    pub used_proofs: BTreeSet<String>,
+    pub used_proofs: RowSet<UsedProofRows>,
     /// The operator's verify key, recorded at genesis: what the operator's
     /// decisions are signed with.
     #[serde(default)]
-    pub operator_key: Option<crate::proof::OperatorKey>,
+    pub operator_key: Tracked<Option<crate::proof::OperatorKey>>,
     /// The log index from which sign-ups, sign-ins, refreshes, counters and
     /// API key revocations carry their proofs ([`SystemCmd::is_session_command`]):
     /// genesis's, or that of the [`SystemCmd::RequireSessionProofs`] the first
@@ -1130,16 +1134,16 @@ pub struct SystemState {
     /// releases that made none, apply as they did when a restart replays them.
     /// `None` (state from before): none required yet. Left out when `None`,
     /// so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_proofs_from: Option<u64>,
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub session_proofs_from: Tracked<Option<u64>>,
     /// Whether an app's upgrades, publisher and release approvals are its
     /// release's ([`SystemState::governing_release`]), and a package's WASM
     /// ships in no other package: from the [`SystemCmd::AttributeByRelease`]
     /// the first leader on a release that judges so wrote. Before it, logged
     /// entries replay judging the release each bundle was first recorded
     /// from, as the releases that logged them did. Left out when `false`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub attributes_by_release: bool,
+    #[serde(default, skip_serializing_if = "rows::skip::not")]
+    pub attributes_by_release: Tracked<bool>,
     /// The log index from which every entry applies under this release's
     /// rules ([`SystemCmd::hold_to_current_rules`]): the
     /// [`SystemCmd::RequireCurrentRules`] the first system leader on a release
@@ -1148,8 +1152,8 @@ pub struct SystemState {
     /// did when a restart replays them. `None` (state from before): none
     /// required yet. Left out when `None`, so state from before reads and
     /// writes as it did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_rules_from: Option<u64>,
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub current_rules_from: Tracked<Option<u64>>,
     /// Whether the sign-in proofs in [`Self::used_proofs`] expire: from the
     /// [`SystemCmd::ExpireProofs`] the first system leader on a release that
     /// makes it wrote. From then on a sign-in's or sign-up's proof is
@@ -1158,41 +1162,41 @@ pub struct SystemState {
     /// Before it, proofs are kept for good, as the releases that logged them
     /// kept them. Left out when `false`, so state from before reads and
     /// writes as it did.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub expires_proofs: bool,
+    #[serde(default, skip_serializing_if = "rows::skip::not")]
+    pub expires_proofs: Tracked<bool>,
     /// The proofs in [`Self::used_proofs`] that are forgotten at a time
     /// (Unix seconds): a sign-in's or sign-up's, by the expiry of the
     /// session it opened. Left out when empty.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub proof_expiry: BTreeMap<u64, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "Rows::is_empty")]
+    pub proof_expiry: Rows<ProofExpiryRows>,
     /// The latest time (an entry's own `now`, never a clock) up to which
     /// expired proofs were forgotten: a sign-in whose session expires by
     /// then is refused, since its proof may have been forgotten. 0: none
     /// forgotten yet. Left out when 0.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub proofs_forgotten_through: u64,
+    #[serde(default, skip_serializing_if = "rows::skip::zero")]
+    pub proofs_forgotten_through: Tracked<u64>,
     /// The active cluster version ([`cluster_version`]): the newest core
     /// release every node supports, logged by the system leader
     /// (`SetClusterVersion`), only ever raised. `None` until the first.
     /// Left out when `None`, so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cluster_version: Option<String>,
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub cluster_version: Tracked<Option<String>>,
     /// Who may install apps where deployments are granted
     /// ([`Governance::deployments`]), by [`Deployer::key`]
     /// (`account:<id>`, `org:<id>`); [`SystemState::may_deploy`] judges them.
     /// Left out when empty, so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub deployers: BTreeMap<String, DeployerGrant>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub deployers: Tracked<BTreeMap<String, DeployerGrant>>,
     /// The cluster's owner (`SetClusterOwner`), named once by the operator
     /// where governance says `deployers: owner`; from then on it grants
     /// deployers, not the operator.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cluster_owner: Option<Deployer>,
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub cluster_owner: Tracked<Option<Deployer>>,
     /// Deployments by id: each an owner's list of the apps it offers, every
     /// entry naming one installed release ([`Deployment`]). Left out when
     /// empty, so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub deployments: BTreeMap<String, Deployment>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub deployments: Tracked<BTreeMap<String, Deployment>>,
     /// The values a deployment's managers set for secrets its offered releases
     /// declare (`SetDeploymentSecret`), by deployment id, then name: every
     /// instance created from it uses one unless it set its own. Never in an
@@ -1200,53 +1204,311 @@ pub struct SystemState {
     /// (`Node::outbound_for`, [`SystemState::deployment_secrets_of`]); the
     /// routes answer each one's fingerprint. Left out when empty, so state from
     /// before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub deployment_secrets: BTreeMap<String, crate::component::InstanceSecrets>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub deployment_secrets: Tracked<BTreeMap<String, crate::component::InstanceSecrets>>,
     /// Web origins packages' managers registered for their frontends
     /// (`AddPackageOrigin`), by origin: a passkey ceremony there opens a
     /// session bound to the package ([`crate::origins`]). Left out when
     /// empty, so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub package_origins: BTreeMap<String, crate::origins::PackageOrigin>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub package_origins: Tracked<BTreeMap<String, crate::origins::PackageOrigin>>,
     /// Plaintext bytes of the files each app holds (`ChargeFileBytes`).
     #[serde(default)]
-    pub app_file_bytes: BTreeMap<AppId, u64>,
+    pub app_file_bytes: Tracked<BTreeMap<AppId, u64>>,
     /// `app_file_bytes` summed per payer, kept in step by `set_app_file_bytes`.
     #[serde(default)]
-    pub payer_file_bytes: BTreeMap<String, u64>,
+    pub payer_file_bytes: Tracked<BTreeMap<String, u64>>,
     /// Cluster sign-up invites (`CreateSignUpInvite`), by the token's Ed25519
     /// public key ([`crate::proof::invite_key`]): what lets someone create an
     /// account where sign-up is `invite` or `closed`. Left out when empty, so
     /// state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub sign_up_invites: BTreeMap<String, SignUpInvite>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub sign_up_invites: Tracked<BTreeMap<String, SignUpInvite>>,
     /// The compute runs queued or granted, by app and run id.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub compute: BTreeMap<AppId, BTreeMap<String, RunSlot>>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub compute: Tracked<BTreeMap<AppId, BTreeMap<String, RunSlot>>>,
     /// The `seq` the next queued run gets.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub next_run_seq: u64,
+    #[serde(default, skip_serializing_if = "rows::skip::zero")]
+    pub next_run_seq: Tracked<u64>,
     /// When each payer last got a place, as a count of grants: free places go to the payer
     /// served longest ago. Only payers that still have runs are kept.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub run_served: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub run_served: Tracked<BTreeMap<String, u64>>,
     /// Places granted so far, the clock of `run_served`.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub run_grants: u64,
+    #[serde(default, skip_serializing_if = "rows::skip::zero")]
+    pub run_grants: Tracked<u64>,
     /// The last run ids released per app, oldest first.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub released_runs: BTreeMap<AppId, VecDeque<String>>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub released_runs: Tracked<BTreeMap<AppId, VecDeque<String>>>,
     /// The public keys the recovery disk encrypts backups to, by
     /// [`BackupHolder::key`] (`SetBackupKey`): whoever upgrades an app holds
     /// the key that opens its backups ([`SystemState::backup_holder`]). Left
     /// out when empty, so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub backup_keys: BTreeMap<String, BackupKey>,
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub backup_keys: Tracked<BTreeMap<String, BackupKey>>,
 }
 
 /// Who holds the key that opens an app's recovery-disk backups: the party
 /// that upgrades it ([`SystemState::backup_holder`]); shared with clients,
 /// which read the files.
+pub use rows::{RowSet, Rows, Tracked};
+
+/// [`SystemState::delegations`]: per account, per source app, the target apps and the methods
+/// granted on each.
+pub type Delegations = BTreeMap<AccountId, BTreeMap<AppId, BTreeMap<AppId, Vec<String>>>>;
+
+/// [`SystemState::accounts`]'s rows.
+pub struct AccountRows;
+impl rows::Collection for AccountRows {
+    const NAME: &'static str = "accounts";
+    type Key = AccountId;
+    type Value = Account;
+}
+
+/// [`SystemState::activity`]'s rows.
+pub struct ActivityRows;
+impl rows::Collection for ActivityRows {
+    const NAME: &'static str = "activity";
+    type Key = AccountId;
+    type Value = VecDeque<crate::types::ActivityEntry>;
+}
+
+/// [`SystemState::credentials`]'s rows.
+pub struct CredentialRows;
+impl rows::Collection for CredentialRows {
+    const NAME: &'static str = "credentials";
+    type Key = String;
+    type Value = AccountId;
+}
+
+/// [`SystemState::refresh`]'s rows.
+pub struct RefreshRows;
+impl rows::Collection for RefreshRows {
+    const NAME: &'static str = "refresh";
+    type Key = String;
+    type Value = RefreshRecord;
+}
+
+/// [`SystemState::used_proofs`]'s rows.
+pub struct UsedProofRows;
+impl rows::Collection for UsedProofRows {
+    const NAME: &'static str = "usedProofs";
+    type Key = String;
+    type Value = ();
+}
+
+/// [`SystemState::proof_expiry`]'s rows.
+pub struct ProofExpiryRows;
+impl rows::Collection for ProofExpiryRows {
+    const NAME: &'static str = "proofExpiry";
+    type Key = u64;
+    type Value = BTreeSet<String>;
+}
+
+/// Calls `$m!` with every small field of [`SystemState`]: each is one row
+/// ([`rows`]), keyed by its name.
+macro_rules! small_fields {
+    ($m:ident) => {
+        $m!(
+            org_quotas,
+            pools,
+            price_table,
+            nodes,
+            removed_nodes,
+            draining_nodes,
+            node_epoch,
+            apps,
+            next_group,
+            bundles,
+            api_keys,
+            recovery_keys,
+            delegations,
+            account_recoveries,
+            revoked_sessions,
+            orgs,
+            tenant_groups,
+            next_tenant_group,
+            root_through,
+            mirrored,
+            formed_groups,
+            founding,
+            moved_out,
+            invites,
+            invite_org,
+            app_invites,
+            quotas,
+            packages,
+            governance,
+            operator_releases,
+            operator_outbound,
+            release_deadlines,
+            publishers,
+            unbound_publishers,
+            held_deleted_orgs,
+            revoked_at,
+            rotated_refresh,
+            operator_key,
+            session_proofs_from,
+            attributes_by_release,
+            current_rules_from,
+            expires_proofs,
+            proofs_forgotten_through,
+            cluster_version,
+            deployers,
+            cluster_owner,
+            deployments,
+            deployment_secrets,
+            package_origins,
+            app_file_bytes,
+            payer_file_bytes,
+            sign_up_invites,
+            compute,
+            next_run_seq,
+            run_served,
+            run_grants,
+            released_runs,
+            backup_keys
+        )
+    };
+}
+
+/// A copy held whole in memory: it reads no store, so it stays what it was when copied (a
+/// collection's rows are read into it, [`rows::Rows`]'s `Clone`).
+impl Clone for SystemState {
+    fn clone(&self) -> Self {
+        macro_rules! copy {
+            ($($f:ident),*) => {
+                Self {
+                    $( $f: Tracked::new((*self.$f).clone()), )*
+                    accounts: self.accounts.clone(),
+                    activity: self.activity.clone(),
+                    credentials: self.credentials.clone(),
+                    refresh: self.refresh.clone(),
+                    used_proofs: self.used_proofs.clone(),
+                    proof_expiry: self.proof_expiry.clone(),
+                    own_org: self.own_org.clone(),
+                    store: rows::StoreSlot(None),
+                }
+            };
+        }
+        small_fields!(copy)
+    }
+}
+
+/// The state as rows ([`rows`]): read from a group's store, written through the batch of the
+/// entry that changes it.
+///
+/// Spec: [The system group's rows](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-rows)
+impl SystemState {
+    /// Read `store` from now on: the small fields as it holds them, the collections from it
+    /// as they are asked for. Whatever was held before goes.
+    pub(crate) fn attach(&mut self, store: rows::Store) {
+        macro_rules! load {
+            ($($f:ident),*) => { $( self.$f = Tracked::load(&store, stringify!($f)); )* };
+        }
+        small_fields!(load);
+        self.accounts.attach(store.clone());
+        self.activity.attach(store.clone());
+        self.credentials.attach(store.clone());
+        self.refresh.attach(store.clone());
+        self.used_proofs.attach(store.clone());
+        self.proof_expiry.attach(store.clone());
+        self.store = rows::StoreSlot(Some(store));
+    }
+
+    /// The store the state reads, if any.
+    pub(crate) fn store(&self) -> Option<&rows::Store> {
+        self.store.0.as_ref()
+    }
+
+    /// Hand what the entry applying changed to its batch: each collection's rows it wrote,
+    /// and each small field it took mutably whose bytes changed.
+    pub(crate) fn flush(&mut self, tx: &mut calimero_log::StateTx<'_>) {
+        macro_rules! flush {
+            ($($f:ident),*) => { $( self.$f.flush(stringify!($f), tx); )* };
+        }
+        small_fields!(flush);
+        self.accounts.flush(tx);
+        self.activity.flush(tx);
+        self.credentials.flush(tx);
+        self.refresh.flush(tx);
+        self.used_proofs.flush(tx);
+        self.proof_expiry.flush(tx);
+    }
+
+    /// The batch committed: the collections let go of what they held for it.
+    pub(crate) fn committed(&mut self) {
+        self.accounts.committed();
+        self.activity.committed();
+        self.credentials.committed();
+        self.refresh.committed();
+        self.used_proofs.committed();
+        self.proof_expiry.committed();
+    }
+
+    /// Every row of the state as a store holds it, `(key, value)`: what seeds a group with a
+    /// state read whole ([`Self::from_rows`] reads them back).
+    ///
+    /// # Errors
+    /// A value that does not encode.
+    pub fn to_rows(&self) -> Result<rows::RowPairs, calimero_cbor::Error> {
+        let mut out = Vec::new();
+        macro_rules! put {
+            ($($f:ident),*) => {
+                $( out.push((rows::field_key(stringify!($f)), crate::stored::row(&*self.$f)?)); )*
+            };
+        }
+        small_fields!(put);
+        rows::rows_of(&self.accounts, &mut out)?;
+        rows::rows_of(&self.activity, &mut out)?;
+        rows::rows_of(&self.credentials, &mut out)?;
+        rows::rows_of(&self.refresh, &mut out)?;
+        rows::rows_of(self.used_proofs.rows(), &mut out)?;
+        rows::rows_of(&self.proof_expiry, &mut out)?;
+        Ok(out)
+    }
+
+    /// A state held whole in memory from its rows (a snapshot's or a backup's), in any order.
+    ///
+    /// # Errors
+    /// A row that is not one of the state's, or does not decode.
+    pub fn from_rows<'r>(
+        rows: impl IntoIterator<Item = (&'r [u8], &'r [u8])>,
+    ) -> eyre::Result<Self> {
+        let mut s = Self::default();
+        for (key, value) in rows {
+            s.take_row(key, value)?;
+        }
+        Ok(s)
+    }
+
+    /// Take one row into a state held in memory.
+    ///
+    /// # Errors
+    /// As [`Self::from_rows`].
+    pub fn take_row(&mut self, key: &[u8], value: &[u8]) -> eyre::Result<()> {
+        macro_rules! take {
+            ($($f:ident),*) => {
+                $( if key == rows::field_key(stringify!($f)) {
+                    self.$f = Tracked::new(crate::stored::read(value)?);
+                    return Ok(());
+                } )*
+            };
+        }
+        small_fields!(take);
+        if self.accounts.take_row(key, value)?
+            || self.activity.take_row(key, value)?
+            || self.credentials.take_row(key, value)?
+            || self.refresh.take_row(key, value)?
+            || self.used_proofs.take_row(key, value)?
+            || self.proof_expiry.take_row(key, value)?
+        {
+            return Ok(());
+        }
+        eyre::bail!("a row that is not the system state's")
+    }
+}
+
 pub use calimero_client::recovery::BackupHolder;
 
 /// A holder's backup key: the X25519 public key (hex) the recovery disk
@@ -1523,7 +1785,8 @@ impl OrgSettings {
 
 /// Public links one instance holds at most ([`crate::types::PublicLink`]).
 pub const MAX_PUBLIC_LINKS_PER_APP: usize = 16;
-/// Public links the cluster holds at most: the system state is one checkpoint.
+/// Public links the cluster holds at most: they are a small field of the system state, held
+/// in memory and written whole.
 pub const MAX_PUBLIC_LINKS: usize = 10_000;
 /// A public link's label, at most this many characters.
 pub const MAX_PUBLIC_LINK_LABEL_CHARS: usize = 64;
@@ -1564,7 +1827,8 @@ pub fn app_invite_args(invite_key: &str, invite: &crate::types::AppInvite) -> Va
 
 /// Pending invites one instance holds at most ([`crate::types::AppInvite`]).
 pub const MAX_APP_INVITES_PER_APP: usize = 64;
-/// Pending instance invites the cluster holds at most: the system state is one checkpoint.
+/// Pending instance invites the cluster holds at most: they are a small field of the system
+/// state, held in memory and written whole.
 pub const MAX_APP_INVITES: usize = 10_000;
 /// Uses one instance invite admits at most.
 pub const MAX_APP_INVITE_USES: u32 = 1_000;
@@ -1773,8 +2037,8 @@ pub const MAX_DEPLOYMENT_NAME_CHARS: usize = 64;
 /// ([`calimero_bundle::MAX_SECRETS`]).
 pub const MAX_SECRETS_PER_DEPLOYMENT: usize = calimero_bundle::MAX_SECRETS;
 
-/// How many deployment secret values a cluster keeps in all: the system state is
-/// one checkpoint, so they stay under 16 MiB of it together.
+/// How many deployment secret values a cluster keeps in all: they are one small field of
+/// the system state, held in memory and written whole, so they stay under 16 MiB together.
 pub const MAX_DEPLOYMENT_SECRETS: usize = 4096;
 
 /// Why a deployment's secret is refused: no release it offers declares the name, nor (for
@@ -2404,7 +2668,7 @@ impl SystemState {
         }
         let (mut granted_in, mut load) = self.held();
         let mut waiting: BTreeMap<String, Vec<WaitingRun>> = BTreeMap::new();
-        for (app, runs) in &self.compute {
+        for (app, runs) in &*self.compute {
             for (run, slot) in runs.iter().filter(|(_, s)| !s.refused && !s.granted) {
                 waiting.entry(slot.payer.clone()).or_default().push((
                     slot.seq,
@@ -2450,8 +2714,8 @@ impl SystemState {
                 held.0 += 1;
                 held.1 += fuel;
                 *used += 1;
-                self.run_grants += 1;
-                let _prev = self.run_served.insert(payer, self.run_grants);
+                *self.run_grants += 1;
+                let _prev = self.run_served.insert(payer, *self.run_grants);
                 grants.push((app, run));
             } else {
                 let _new = passed.insert(payer);
@@ -2576,7 +2840,7 @@ impl SystemState {
         since: u64,
     ) -> Option<&'a PackageRef> {
         let recorded = || self.bundles.get(bundle).and_then(|b| b.package.as_ref());
-        if !self.attributes_by_release {
+        if !*self.attributes_by_release {
             return recorded();
         }
         if release.is_some() {
@@ -3041,7 +3305,7 @@ impl SystemState {
     #[must_use]
     pub fn sole_release_of(&self, bundle: &str) -> Option<PackageRef> {
         let mut found = None;
-        for (name, p) in &self.packages {
+        for (name, p) in &*self.packages {
             for v in p.versions.values() {
                 for (service, hash) in v.app_parts() {
                     if hash != bundle {
@@ -6115,15 +6379,19 @@ impl SystemState {
         // Only sessions opened by `now`: a revocation retried later (a session group that did
         // not take it at once, `Node::revoke_sessions_everywhere`) never ends a session the
         // account opened after it.
+        // Two passes over the sessions' rows, not one per session: which sessions, then
+        // every refresh token of theirs.
         let sessions: BTreeSet<String> = self
             .refresh
             .values()
             .filter(|r| r.account == account && r.opened_at <= now)
-            .map(|r| r.session.clone())
+            .map(|r| r.session)
             .collect();
         let n = sessions.len();
+        self.refresh.retain(|_, r| !sessions.contains(&r.session));
         for session in sessions {
-            self.revoke_session(&session, now);
+            let _new = self.revoked_sessions.insert(session.clone());
+            let _prev = self.revoked_at.insert(session, now);
         }
         self.prune_sessions(now);
         n
@@ -6143,7 +6411,7 @@ impl SystemState {
             let _gone = self.revoked_sessions.remove(&s);
         }
         self.rotated_refresh.retain(|_, r| r.expires_at > now);
-        if self.expires_proofs {
+        if *self.expires_proofs {
             self.forget_expired_proofs(now);
         }
     }
@@ -6152,21 +6420,23 @@ impl SystemState {
     /// a sign-in that expired by then is refused before its proof is checked
     /// against [`Self::used_proofs`] ([`Self::proofs_forgotten_through`]).
     fn forget_expired_proofs(&mut self, now: u64) {
-        let live = self.proof_expiry.split_off(&now.saturating_add(1));
-        let expired = std::mem::replace(&mut self.proof_expiry, live);
-        if let Some(&through) = expired.keys().next_back() {
-            self.proofs_forgotten_through = self.proofs_forgotten_through.max(through);
+        let expired = self.proof_expiry.up_to(&now);
+        if let Some(&(through, _)) = expired.last() {
+            *self.proofs_forgotten_through = (*self.proofs_forgotten_through).max(through);
         }
-        for proof in expired.into_values().flatten() {
-            let _gone = self.used_proofs.remove(&proof);
+        for (at, proofs) in expired {
+            let _gone = self.proof_expiry.remove(&at);
+            for proof in proofs {
+                let _gone = self.used_proofs.remove(&proof);
+            }
         }
     }
 }
 
 impl SystemState {
-    pub fn account_of_credential(&self, cred_id: &str) -> Option<(&Account, &Credential)> {
-        let account = self.accounts.get(self.credentials.get(cred_id)?)?;
-        let cred = account.passkeys.iter().find(|c| c.id == cred_id)?;
+    pub fn account_of_credential(&self, cred_id: &str) -> Option<(Account, Credential)> {
+        let account = self.accounts.get(&self.credentials.get(cred_id)?)?;
+        let cred = account.passkeys.iter().find(|c| c.id == cred_id)?.clone();
         Some((account, cred))
     }
 
@@ -6428,7 +6698,7 @@ impl SystemState {
     pub fn record_activity(&mut self, account: &str, entry: crate::types::ActivityEntry) {
         if self.accounts.contains_key(account) {
             crate::types::record_activity(
-                self.activity.entry(account.to_owned()).or_default(),
+                &mut self.activity.entry(account.to_owned()).or_default(),
                 entry,
             );
         }
@@ -6532,9 +6802,9 @@ impl Proofs<'_> {
             .s
             .accounts
             .get(actor)
-            .map(|a| a.passkeys.as_slice())
+            .map(|a| a.passkeys)
             .ok_or("unknown account")?;
-        crate::proof::verify_consent(consent, credentials)
+        crate::proof::verify_consent(consent, &credentials)
     }
 
     /// The operator's signature, under the key recorded at genesis.
@@ -9607,6 +9877,21 @@ impl SystemMachine {
         Self::new(cluster, shard::ShardId::Root)
     }
 
+    /// Unit tests only: every row of the state as a snapshot carries them.
+    #[cfg(test)]
+    pub(crate) fn snapshot_rows(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.state.to_rows().expect("the system state encodes")
+    }
+
+    /// Unit tests only: hold `rows` (a snapshot's, [`Self::snapshot_rows`]) as a replica
+    /// that installed them does.
+    #[cfg(test)]
+    pub(crate) fn install(&mut self, rows: &[(Vec<u8>, Vec<u8>)]) {
+        self.state = SystemState::from_rows(rows.iter().map(|(k, v)| (&k[..], &v[..])))
+            .expect("the rows read back");
+        self.restore(&[]).expect("restores");
+    }
+
     /// Unit tests only: the machine of the cluster named `cluster` that applies
     /// every shard's commands, as `default()`'s does.
     #[cfg(test)]
@@ -9765,12 +10050,12 @@ impl SystemMachine {
         // From the `ExpireProofs` mark on, a sign-in's proof is forgotten
         // once its session expires: one whose session expired by the last
         // time proofs were forgotten may be a forgotten proof logged again.
-        let expiry = if self.state.expires_proofs && used.is_some() {
+        let expiry = if *self.state.expires_proofs && used.is_some() {
             cmd.signed_session_expiry()
         } else {
             None
         };
-        if expiry.is_some_and(|at| at <= self.state.proofs_forgotten_through) {
+        if expiry.is_some_and(|at| at <= *self.state.proofs_forgotten_through) {
             return Err("that sign-in's session has expired: sign in again".into());
         }
         let out = self.run_authorized(cmd)?;
@@ -9916,7 +10201,10 @@ pub fn decode_cmd(bytes: &[u8]) -> Result<SystemCmd, calimero_cbor::Error> {
 }
 
 impl Machine for SystemMachine {
-    const IN_MEMORY: bool = true;
+    fn attach(&mut self, state: calimero_log::GroupState) {
+        self.state.attach(rows::Store::new(state));
+        self.state.own_org = self.role.tenant_org();
+    }
 
     fn apply(
         &mut self,
@@ -9927,7 +10215,9 @@ impl Machine for SystemMachine {
         self.index = index;
         // Whatever the entry changes, what was derived from the state goes.
         self.routing.forget();
-        match decode_cmd(command) {
+        // A fault a reader met outside the log is not this entry's.
+        let _before = self.state.store().and_then(rows::Store::take_fault);
+        let out = match decode_cmd(command) {
             Ok(cmd) => {
                 let effect = match &cmd {
                     SystemCmd::MirrorTenant { org, records, .. } => {
@@ -9961,29 +10251,32 @@ impl Machine for SystemMachine {
                 ));
                 err(&Rejection::from(format!("malformed command: {e}")))
             }
-        }
-    }
-
-    fn snapshot(&self) -> eyre::Result<Vec<u8>> {
-        // Never an empty snapshot: restoring one fails on the node that receives it,
-        // far from here, with nothing logged where it happened.
-        let bytes = crate::stored::row(&self.state)
-            .map_err(|e| eyre::eyre!("the system state does not serialize: {e}"))?;
-        let (family, group) = self.role.metric_family();
-        crate::metrics::system_state_bytes(family, group, bytes.len());
-        Ok(bytes)
-    }
-
-    fn restore(&mut self, data: &[u8]) -> eyre::Result<()> {
-        // Empty: the group stopped before its first checkpoint, and starts over.
-        self.state = if data.is_empty() {
-            SystemState::default()
-        } else {
-            crate::stored::read(data)?
         };
+        // A row this entry read but could not (a storage fault, a row of another shape)
+        // stops the group here, as a read through the batch would: the entry may have
+        // applied differently from the other replicas.
+        if let Some(fault) = self.state.store().and_then(rows::Store::take_fault) {
+            state.fail(format_args!("system entry {index}: {fault}"));
+        }
+        self.state.flush(state);
+        out
+    }
+
+    fn committed(&mut self) {
+        self.state.committed();
+    }
+
+    /// Read the state again from the group's rows (after a restart, a snapshot install, or
+    /// the group's Raft core stopping); a machine with no store (a unit test's) holds its rows
+    /// itself, and keeps them. `_data` is empty: a disk machine has no checkpoint.
+    fn restore(&mut self, _data: &[u8]) -> eyre::Result<()> {
+        if let Some(store) = self.state.store().cloned() {
+            self.state.attach(store.clone());
+            if let Some(fault) = store.take_fault() {
+                eyre::bail!("the system state does not read back: {fault}");
+            }
+        }
         self.state.own_org = self.role.tenant_org();
-        let (family, group) = self.role.metric_family();
-        crate::metrics::system_state_bytes(family, group, data.len());
         self.routing.forget();
         self.registries_epoch = next_registries_epoch();
         self.effects.send(self.index, effects::SysEffect::All);
@@ -9998,5 +10291,7 @@ mod queue_tests;
 mod answer_tests;
 #[cfg(test)]
 mod prop_tests;
+#[cfg(test)]
+mod rows_tests;
 #[cfg(test)]
 mod tests;

@@ -351,7 +351,7 @@ fn authorize_counter(
         .ok_or(UNKNOWN_CREDENTIAL)?;
     let assertion: calimero_identity::Assertion =
         serde_json::from_value(assertion.clone()).map_err(|_| NO_ASSERTION)?;
-    let carried = calimero_identity::assertion_counter(credential, &assertion)
+    let carried = calimero_identity::assertion_counter(&credential, &assertion)
         .map_err(|_| ASSERTION_FAILS)?;
     if carried != count {
         return Err(OTHER_COUNTER);
@@ -694,7 +694,7 @@ fn add_passkey(
     if state.credentials.contains_key(&credential.id) {
         return Err(CREDENTIAL_REGISTERED);
     }
-    let record = state.accounts.get_mut(&account).ok_or(UNKNOWN_ACCOUNT)?;
+    let mut record = state.accounts.get_mut(&account).ok_or(UNKNOWN_ACCOUNT)?;
     if record.passkeys.len() >= MAX_PASSKEYS {
         return Err(TOO_MANY_PASSKEYS);
     }
@@ -720,7 +720,7 @@ fn remove_passkey(
     credential_id: &str,
     now: u64,
 ) -> Result<Value, Rejection> {
-    let record = state.accounts.get_mut(account).ok_or(UNKNOWN_ACCOUNT)?;
+    let mut record = state.accounts.get_mut(account).ok_or(UNKNOWN_ACCOUNT)?;
     if record.passkeys.len() <= 1 {
         return Err(LAST_PASSKEY);
     }
@@ -736,12 +736,13 @@ fn remove_passkey(
         .retain(|credential| credential.id != credential_id);
     let _gone = record.passkey_times.remove(credential_id);
     let _gone = record.passkey_sites.remove(credential_id);
+    drop(record);
     let _prev = state.credentials.remove(credential_id);
     let sessions: BTreeSet<String> = state
         .refresh
         .values()
         .filter(|token| token.account == account && token.passkey.as_deref() == Some(credential_id))
-        .map(|token| token.session.clone())
+        .map(|token| token.session)
         .collect();
     for session in sessions {
         state.revoke_session(&session, now);
@@ -760,9 +761,8 @@ fn set_sign_count(
     let account = state
         .credentials
         .get(credential_id)
-        .cloned()
         .ok_or(UNKNOWN_CREDENTIAL)?;
-    let record = state.accounts.get_mut(&account).ok_or(UNKNOWN_ACCOUNT)?;
+    let mut record = state.accounts.get_mut(&account).ok_or(UNKNOWN_ACCOUNT)?;
     let credential = record
         .passkeys
         .iter_mut()
@@ -819,7 +819,7 @@ fn create_refresh(
 /// session's group and root takes this half from a node-written `NoteSignIn`.
 pub(super) fn note_sign_in(state: &mut SystemState, record: &RefreshRecord) {
     let mut signed_in = false;
-    if let (Some(passkey), Some(account), true) = (
+    if let (Some(passkey), Some(mut account), true) = (
         &record.passkey,
         state.accounts.get_mut(&record.account),
         record.opened_at > 0,
@@ -883,7 +883,7 @@ fn set_passkey_label(
     if label.chars().count() > MAX_LABEL_CHARS {
         return Err(LABEL_TOO_LONG);
     }
-    let record = state.accounts.get_mut(account).ok_or(UNKNOWN_ACCOUNT)?;
+    let mut record = state.accounts.get_mut(account).ok_or(UNKNOWN_ACCOUNT)?;
     if !record.passkeys.iter().any(|known| known.id == credential) {
         return Err(NO_SUCH_PASSKEY);
     }

@@ -532,7 +532,7 @@ fn finish_account_recovery(
     {
         credential.sign_count = credential.sign_count.max(count);
     }
-    let record = state.accounts.get_mut(&account).ok_or(UNKNOWN_ACCOUNT)?;
+    let mut record = state.accounts.get_mut(&account).ok_or(UNKNOWN_ACCOUNT)?;
     // Not held to the 10-passkey cap: a person who lost every passkey of a
     // full account must still get back in. Each recovery spends a code a
     // passkey approved, so this grows by one per code at most.
@@ -548,6 +548,7 @@ fn finish_account_recovery(
         times.signed_in(opened);
         let _prev = record.passkey_times.insert(credential.id.clone(), times);
     }
+    drop(record);
     let _prev = state.credentials.insert(credential.id, account.clone());
     let _done = state.account_recoveries.remove(&account);
     let revoked = state.revoke_account_sessions(&account, at);
@@ -687,7 +688,7 @@ fn finish_recovery(
     // The previous owner's apps in the organization reach their owner
     // whatever the membership: they move with it.
     let mut reassigned = Vec::new();
-    for (id, app) in &mut state.apps {
+    for (id, app) in state.apps.iter_mut() {
         if app.org == org && previous.contains(&app.owner) {
             app.owner.clone_from(&actor);
             reassigned.push(id.clone());
@@ -776,7 +777,7 @@ fn import_holder(
         let mut record = slice.apps[&app.app_id].clone();
         record.lineage = pins.remove(&app.app_id).flatten();
         let group = state.next_group.max(1) + 1;
-        state.next_group = group;
+        *state.next_group = group;
         record.group = group;
         record.replicas = app.replicas;
         record.restore = Some(crate::types::PendingRestore {
@@ -808,12 +809,12 @@ fn locked_passkeys(state: &SystemState, incoming: &[&SliceAccount]) -> Vec<Value
     incoming
         .iter()
         .filter_map(|a| {
-            let gone: Vec<&String> = state
+            let gone: Vec<String> = state
                 .accounts
                 .get(&a.account_id)?
                 .passkey_sites
-                .values()
-                .filter(|site| !live.contains(*site))
+                .into_values()
+                .filter(|site| !live.contains(site))
                 .collect();
             let kinds: BTreeSet<&str> = gone.iter().filter_map(|s| s.split(':').next()).collect();
             (!gone.is_empty())

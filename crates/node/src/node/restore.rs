@@ -115,32 +115,33 @@ pub(crate) fn backup_code(
 /// at its old address, before founding the cluster again.
 pub const OLD_NODE_PROBE: Duration = Duration::from_secs(3);
 
-/// The system state a system backup holds: its in-memory machine's checkpoint.
+/// The system state a system backup holds: its rows, read into a state held whole.
 fn system_state_of(cluster_key: &[u8; 32], found: &Found) -> eyre::Result<SystemState> {
     state_of_group(cluster_key, found, SYSTEM_GROUP)
 }
 
 /// The state a backup of system-family group `group` (the system group, or a
-/// session group) holds: its in-memory machine's checkpoint.
+/// session group) holds: its rows, read into a state held whole.
 fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Result<SystemState> {
     if found.group != group {
         eyre::bail!("{} is not a backup of group {group}", found.name);
     }
-    let mut data = None;
+    let mut state = SystemState::default();
+    let mut rows = 0_u64;
     calimero_log::read_snapshot_file(
         cluster_key,
         found.group,
         &found.snapshot_id,
         &found.path,
         |key, value| {
-            if key == calimero_log::machine::CHECKPOINT_KEY {
-                data = Some(value.to_vec());
-            }
-            Ok(())
+            rows += 1;
+            state.take_row(key, value)
         },
     )?;
-    let data = data.ok_or_else(|| eyre::eyre!("{} holds no system state", found.name))?;
-    Ok(crate::stored::read(&data)?)
+    if rows == 0 {
+        eyre::bail!("{} holds no system state", found.name);
+    }
+    Ok(state)
 }
 
 /// Refuse a system backup an earlier release than the sharded system group wrote: it holds
@@ -218,10 +219,11 @@ impl Node {
             };
             let invites: Vec<(String, crate::types::Invite)> = tenant
                 .invites
+                .into_inner()
                 .into_iter()
                 .filter(|(_, i)| i.org == org)
                 .collect();
-            let used: Vec<String> = tenant.used_proofs.into_iter().collect();
+            let used: Vec<String> = tenant.used_proofs.iter().collect();
             if !invites.is_empty() || !used.is_empty() {
                 let _prev = self
                     .tenant_restores
@@ -287,8 +289,15 @@ impl Node {
             .collect();
         crate::system::refound(&mut state, &founders, self.config.replicas);
         let counts = (state.apps.len(), state.accounts.len());
-        let data = crate::stored::row(&state)?;
-        super::off_workers(|| self.system.replace_machine_data(&data))?;
+        let rows = state.to_rows()?;
+        let _written = super::off_workers(|| {
+            self.system.replace_state_rows(|put| {
+                for (key, value) in rows {
+                    put(calimero_log::PortableRow::Plain { key, value })?;
+                }
+                Ok(())
+            })
+        })?;
         let index = self.system.applied();
         self.system.snapshot_through(index, SEED_WAIT).await?;
         self.system.purge_log_through(index, SEED_WAIT).await?;

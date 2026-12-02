@@ -39,7 +39,7 @@ the node meet only at the `calimero:app` WIT world (`calimero-app-wit`). The
 | Part | Where | Does |
 | --- | --- | --- |
 | Log engine | `calimero-log` | Multi-group Raft (openraft) over one sealed RocksDB per node: logs, votes, state, blobs and snapshots. |
-| System group | `crates/node/src/system.rs` (group 1), commands by area in `system/<area>.rs` | The fleet, app directory, packages and bundle hashes, accounts, passkeys, API keys, refresh tokens, session keys, organizations, teams, invites, quotas, governance. Commands carry their actor and are authorized in `apply`, so the log decides. Kept in memory, checkpointed with snapshots. |
+| System group | `crates/node/src/system.rs` (group 1), commands by area in `system/<area>.rs` | The fleet, app directory, packages and bundle hashes, accounts, passkeys, API keys, refresh tokens, session keys, organizations, teams, invites, quotas, governance. Commands carry their actor and are authorized in `apply`, so the log decides. Kept as rows of its groups (one per account, passkey, session and used proof; one per small field), written as entries apply. |
 | App groups | `crates/node/src/app.rs`, `component.rs` | One Raft group per app instance on its replicas. State lives on disk as hidden rows of the group; only a small head is in memory. |
 | Engine | `crates/node/src/node/component.rs` over `calimero-app-engine-wasmtime` and `calimero-app-host` | Run a call's component on the leader against the applied state and return `{ result, diff, events }`. |
 | Node | `crates/node/src/node.rs`, `membership.rs`, `placement.rs` | Routing to leaders, placement, system voter promotion, reconciling hosted groups with the directory, xcalls and timers, blob replication, backups. |

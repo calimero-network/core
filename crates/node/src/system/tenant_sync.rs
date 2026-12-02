@@ -112,7 +112,7 @@ impl ClusterRecords {
             quotas: s.quotas.clone(),
             org_quotas: s.org_quotas.clone(),
             pools: s.pools.clone(),
-            price_table: s.price_table,
+            price_table: *s.price_table,
             removed_nodes: s.removed_nodes.clone(),
             governance: s.governance.clone(),
             operator_key: s.operator_key.clone(),
@@ -126,19 +126,19 @@ impl ClusterRecords {
     }
 
     fn put(self, s: &mut SystemState) {
-        s.quotas = self.quotas;
-        s.org_quotas = self.org_quotas;
-        s.pools = self.pools;
-        s.price_table = self.price_table;
-        s.removed_nodes = self.removed_nodes;
-        s.governance = self.governance;
-        s.operator_key = self.operator_key;
-        s.operator_releases = self.operator_releases;
-        s.operator_outbound = self.operator_outbound;
-        s.release_deadlines = self.release_deadlines;
-        s.unbound_publishers = self.unbound_publishers;
-        s.deployers = self.deployers;
-        s.cluster_owner = self.cluster_owner;
+        *s.quotas = self.quotas;
+        *s.org_quotas = self.org_quotas;
+        *s.pools = self.pools;
+        *s.price_table = self.price_table;
+        *s.removed_nodes = self.removed_nodes;
+        *s.governance = self.governance;
+        *s.operator_key = self.operator_key;
+        *s.operator_releases = self.operator_releases;
+        *s.operator_outbound = self.operator_outbound;
+        *s.release_deadlines = self.release_deadlines;
+        *s.unbound_publishers = self.unbound_publishers;
+        *s.deployers = self.deployers;
+        *s.cluster_owner = self.cluster_owner;
     }
 }
 
@@ -196,7 +196,7 @@ pub fn root_diff(
         .collect();
     for id in accounts {
         let (held, source) = (tenant.accounts.get(id), root.accounts.get(id));
-        let differs = match (held, source) {
+        let differs = match (&held, &source) {
             (Some(h), Some(r)) => !same(h, r),
             (None, None) => false,
             _ => true,
@@ -204,7 +204,7 @@ pub fn root_diff(
         if differs {
             out.push(RootRecord::Account {
                 id: id.clone(),
-                record: source.cloned().map(Box::new),
+                record: source.map(Box::new),
             });
         }
     }
@@ -341,7 +341,7 @@ pub fn apply_sync(
     through: u64,
     records: Vec<RootRecord>,
 ) -> Result<(), Rejection> {
-    if s.root_through != base {
+    if *s.root_through != base {
         return Err("a stale root sync: computed against another replica".into());
     }
     for record in records {
@@ -360,12 +360,19 @@ pub fn apply_sync(
                     put(&mut s.orgs, id, record.map(|o| *o));
                 }
             }
-            RootRecord::Account { id, record } => put(&mut s.accounts, id, record.map(|a| *a)),
+            RootRecord::Account { id, record } => match record {
+                Some(a) => {
+                    let _new = s.accounts.insert(id, *a);
+                }
+                None => {
+                    let _gone = s.accounts.remove(&id);
+                }
+            },
             RootRecord::ApiKey { hash, record } => put(&mut s.api_keys, hash, record.map(|k| *k)),
             RootRecord::Cluster(c) => c.put(s),
         }
     }
-    s.root_through = s.root_through.max(through);
+    *s.root_through = s.root_through.max(through);
     Ok(())
 }
 
@@ -576,11 +583,11 @@ pub fn account_diff(
         .filter(|id| {
             held.accounts
                 .get(*id)
-                .is_none_or(|h| root.accounts.get(*id).is_some_and(|r| !same(h, r)))
+                .is_none_or(|h| root.accounts.get(*id).is_some_and(|r| !same(&h, &r)))
         })
         .map(|id| RootRecord::Account {
             id: id.clone(),
-            record: root.accounts.get(id).cloned().map(Box::new),
+            record: root.accounts.get(id).map(Box::new),
         })
         .collect()
 }

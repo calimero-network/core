@@ -943,7 +943,7 @@ async fn refresh(
     if let Some(k) = crate::system::shard::refresh_shard(token) {
         node.host_session_now(k).await;
     }
-    let mut found = node.refresh_sys(token, |s| s.refresh.get(&old_hash).cloned());
+    let mut found = node.refresh_sys(token, |s| s.refresh.get(&old_hash));
     let mut caught_up = true;
     if found.is_none() {
         // Not here yet, or exchanged or revoked already: this replica may be
@@ -953,7 +953,7 @@ async fn refresh(
         // this replica has caught up, so a revoked token is refused at once
         // rather than after waiting `read_wait` for a record that will not come.
         caught_up = node.refresh_fresh(token).await;
-        found = node.refresh_sys(token, |s| s.refresh.get(&old_hash).cloned());
+        found = node.refresh_sys(token, |s| s.refresh.get(&old_hash));
     }
     if found.is_none() && crate::system::shard::refresh_shard(token).is_some() {
         found = rehome_root_session(&node, &old_hash, body.holder_proof.as_ref()).await?;
@@ -1017,7 +1017,7 @@ async fn refresh(
     // records are its session group's, the passkeys root's, so judged here on
     // root's directory, fresh.
     if let Some(passkey) = &rec.passkey {
-        if node.sys(|s| s.credentials.get(passkey) != Some(&rec.account)) {
+        if node.sys(|s| s.credentials.get(passkey).as_ref() != Some(&rec.account)) {
             return Err(ApiError::unauthenticated(
                 "the passkey this session used was removed",
             ));
@@ -1130,12 +1130,7 @@ async fn rehome_root_session(
     holder_proof: Option<&crate::types::HolderProof>,
 ) -> Result<Option<crate::types::RefreshRecord>, ApiError> {
     let _caught_up = node.sys_fresh_with(std::time::Duration::ZERO).await;
-    let (live, rotated) = node.sys(|s| {
-        (
-            s.refresh.get(hash).cloned(),
-            s.rotated_refresh.get(hash).cloned(),
-        )
-    });
+    let (live, rotated) = node.sys(|s| (s.refresh.get(hash), s.rotated_refresh.get(hash).cloned()));
     if let Some(old) = rotated {
         check_holder(&old, hash, holder_proof)?;
         let session = old.session.clone();
@@ -1174,7 +1169,7 @@ async fn rehome_root_session(
     let token_shard = crate::system::shard::session_shard(&rec.session);
     let found = node
         .hosted_session(token_shard)
-        .and_then(|g| g.read_local(|m, _| m.state.refresh.get(hash).cloned()));
+        .and_then(|g| g.read_local(|m, _| m.state.refresh.get(hash)));
     Ok(found.or(Some(rec)))
 }
 
@@ -1213,11 +1208,11 @@ fn kept_refresh(
     let passkey_held = node.sys(|s| {
         rec.passkey
             .as_ref()
-            .is_none_or(|p| s.credentials.get(p) == Some(&rec.account))
+            .is_none_or(|p| s.credentials.get(p).as_ref() == Some(&rec.account))
     });
     let live = passkey_held
         && node.session_sys(&rec.session, |s| {
-            s.refresh.get(hash) == Some(rec)
+            s.refresh.get(hash).as_ref() == Some(rec)
                 && rec.expires_at > now
                 && !s.revoked_sessions.contains(&rec.session)
         });
@@ -1299,21 +1294,23 @@ fn account_sessions(
     current: Option<&str>,
     now: u64,
 ) -> Vec<SessionView> {
-    let mut latest: BTreeMap<&str, &RefreshRecord> = BTreeMap::new();
+    let mut latest: BTreeMap<String, RefreshRecord> = BTreeMap::new();
     for r in s.refresh.values() {
         if r.account != account || r.expires_at <= now || s.revoked_sessions.contains(&r.session) {
             continue;
         }
-        let _prev = latest
-            .entry(r.session.as_str())
-            .and_modify(|seen| {
+        match latest.get_mut(&r.session) {
+            Some(seen) => {
                 if r.expires_at > seen.expires_at {
                     *seen = r;
                 }
-            })
-            .or_insert(r);
+            }
+            None => {
+                let _prev = latest.insert(r.session.clone(), r);
+            }
+        }
     }
-    let mut sessions: Vec<&RefreshRecord> = latest.into_values().collect();
+    let mut sessions: Vec<RefreshRecord> = latest.into_values().collect();
     sessions.sort_by_key(|r| std::cmp::Reverse(r.expires_at));
     sessions
         .into_iter()
@@ -1462,7 +1459,7 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
     let account = p.account()?;
     // An instance's own site learns the account's name and that instance's organization alone.
     let (acc, orgs, (recovery, pending), site) = node.sys(|s| {
-        let acc = s.accounts.get(&account).cloned();
+        let acc = s.accounts.get(&account);
         let site = p
             .site_instance(s)
             .map(|app| s.apps.get(&app).map(|a| a.org.clone()));

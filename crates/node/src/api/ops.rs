@@ -19,6 +19,7 @@ async fn ops_metrics(
 ) -> Result<Response, ApiError> {
     operator(&node, &headers)?;
     let disk = crate::metrics::disk_sample(&node.config.data_dir).await;
+    node.note_system_state_sizes().await;
     Ok(metrics_response(&node, disk))
 }
 
@@ -759,7 +760,7 @@ async fn ops_prices_set(
 async fn ops_prices_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
     operator(&node, &headers)?;
     Ok(Json(json!(node
-        .sys(|s| s.price_table)
+        .sys(|s| *s.price_table)
         .map_or_else(PriceTableView::default, PriceTableView::of))))
 }
 

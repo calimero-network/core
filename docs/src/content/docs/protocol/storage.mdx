@@ -18,8 +18,7 @@ Everything a node persists is in its data directory (`--data-dir`, by default
 ```
 
 Every value the node writes is CBOR (`calimero-cbor`, the codec apps store their values
-in): Raft entries and group metadata, an app group's and the system group's rows, and the
-system state's checkpoint. A row a replica writes as it applies an entry is deterministic CBOR
+in): Raft entries and group metadata, and an app group's and the system groups' rows. A row a replica writes as it applies an entry is deterministic CBOR
 (`calimero_node::stored::row`: map keys sorted), so replicas that applied the same entries
 hold the same bytes; a log entry, which the leader writes once and every replica keeps as
 written, keeps its maps in their own order (`stored::entry`).
@@ -98,17 +97,47 @@ run: that runtime is gone.
 Only the `Head` is kept in memory; runs read the app's keys through the group's
 state (`KvView`), so an app's state is never loaded whole.
 
-The **system group** keeps its state in memory and writes one checkpoint row
-(`\0calimero.log.checkpoint`) with each snapshot.
+## The system group's rows
+
+Every system group (root, a tenant group, a session group) keeps its state
+(`SystemState`) as rows, written through the batch of the entry that changes them, in
+the same write as the applied index, as an app group's are
+(`crates/node/src/system/rows.rs`). None is hidden:
+
+| Row | Holds |
+| --- | --- |
+| `f/<field>` | One small field of the state, by its name (`f/orgs`, `f/apps`, `f/nodes`, `f/quotas`, …) |
+| `r/accounts/<account id>` | An account: name, passkeys, aliases, passkey times and sites |
+| `r/activity/<account id>` | An account's activity, its last entries |
+| `r/credentials/<credential id>` | The account a passkey belongs to |
+| `r/refresh/<token hash>` | A live session's refresh token (a session group's) |
+| `r/usedProofs/<proof>` | A proof spent (`null`): a sign-in, an invite redemption, a consent |
+| `r/proofExpiry/<at (u64 BE)>` | The proofs forgotten once their sessions expire at `at` |
+| `n/<collection>` | How many rows `r/<collection>/` holds |
+
+The collections that grow with the people a cluster serves are one row per entry and
+are never held whole in memory: a read goes to the store. The small fields are held
+decoded, read when the group opens, and a field's row is written again only when an
+entry took the field to change it and its bytes changed. An entry's writes stay in
+memory (decoded) until its batch commits, so it and the later entries of its batch read
+what it wrote; a batch that fails to commit is dropped and the state read again from the
+rows. A row that does not decode, or that the disk fails to give, stops the group on the
+entry that read it ([A row an apply cannot read](#a-row-an-apply-cannot-read)).
+
+A restart therefore reads only the small fields and resumes at the applied index, with
+no replay; a snapshot streams the rows as an app group's does, a lagging replica
+installs one, and the group's state has a digest that replicas compare. Before store
+format 6 the system group held its state in memory and wrote it whole as one checkpoint
+row (`\0calimero.log.checkpoint`) with each snapshot, and a restart replayed its log
+from there; no release reads that row.
 
 ## Snapshot files
 
 A snapshot is `snapshots/<…>.snap`: a first line naming its format
-(`CALIMERO-SNAPSHOT-3`, [Format versions](#format-versions)), then
+(`CALIMERO-SNAPSHOT-4`, [Format versions](#format-versions)), then
 frames of up to about 1 MiB of rows each, each frame sealed with associated
 data naming the group, the snapshot id, the frame's position and whether it is
-the last. A reader refuses a frame over 64 MiB. A row too large for one frame
-(an in-memory machine's checkpoint, which holds the whole system state) is
+the last. A reader refuses a frame over 64 MiB. A row too large for one frame is
 written in pieces of about 1 MiB, one frame each: a row entry whose value length
 has its top bit set is a piece, and the next entry, under the same key, continues
 it. It is written from a consistent RocksDB view, so a large state is
@@ -190,15 +219,15 @@ refuses what a later release wrote instead of misreading it:
 
 | Container | Where the version is | This release | Unmarked (written before markers) |
 | --- | --- | --- | --- |
-| The store (every row of every column) | node row `format` in `meta` (sealed, `calimero_log::STORE_FORMAT`) | 5 (CBOR rows, the system group sharded, openraft 0.10's vote and snapshot rows; only format 5 is read) | refused, as every format before 5 |
-| Snapshot and backup files | the first line, `CALIMERO-SNAPSHOT-<n>` (`calimero_log::SNAPSHOT_FORMAT`) | 3 (format 2's framing, store format 4's rows; only format 3 is read) | none: every file says its format |
+| The store (every row of every column) | node row `format` in `meta` (sealed, `calimero_log::STORE_FORMAT`) | 6 (CBOR rows, the system group sharded, openraft 0.10's vote and snapshot rows, the system state as rows; only format 6 is read) | refused, as every format before 6 |
+| Snapshot and backup files | the first line, `CALIMERO-SNAPSHOT-<n>` (`calimero_log::SNAPSHOT_FORMAT`) | 4 (format 2's framing, store format 6's rows; only format 4 is read) | none: every file says its format |
 | A component app's log entries (with the outcomes and file marks they carry) | the first byte, a CBOR integer below 24 (`component::ENTRY_FORMAT`); a JSON entry (format 1) starts `{` | 3 (CBOR, each command `{ "op", "args" }`, its name first; only format 3 is read) | format 1, JSON, and format 2, CBOR with fields beside `op`: refused |
 | Sealed files and their segments | the domain strings the chunk AAD and the file id are bound to (`calimero.file.v1`, `calimero.file.segments.v1`) | v1 | none |
 | Recovery files (`.rbak`) | the first line, `calimero.recovery-backup.v1`, and the header's `format` (`calimero_client::recovery::FORMAT`) | 1 | none |
 
 The store's format is settled when the engine opens it, before any group
 starts: an empty store takes the current format, and a store in any other
-format is refused (`the store is in format N, and this release reads format 5
+format is refused (`the store is in format N, and this release reads format 6
 only`), and the node does not start. No earlier store is read; a rollout
 never needs one, since a new release's nodes start on empty data directories
 and receive their data by snapshot, whose format is unchanged. A snapshot or backup of a later format is refused
@@ -263,7 +292,7 @@ Code: `app.rs`, `component.rs`.
 records).
 The app's keys are hidden rows of its group (`rows::CKV`), idempotency records too (`rows::CIDEM`),
 events a ring of `EVENT_RING` (`rows::EVENT`).
-The system group stays in memory (`Machine::IN_MEMORY`).
+The system groups keep their state as rows too (`system/rows.rs`, [The system group's rows](#the-system-groups-rows)).
 Backups (`Node::backup`) copy the group's sealed snapshot file, without the [run keys](/protocol/blobs/#run-keys) an app's state holds (`calimero_log::filter_snapshot_file`; the system group's is copied as it is), with a sealed manifest beside it
 (`backup::Manifest`: app, group, index, SHA-256, `backup::FORMAT`, the `merod` and release that
 wrote it, bound to the app and file name under `HMAC(K_c, "calimero.backup.manifest.v1")`);

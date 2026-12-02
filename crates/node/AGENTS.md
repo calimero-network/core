@@ -28,6 +28,24 @@ that implements it. A module's own detail is in its `//!` doc. Read
   `Executor::Wasmer` stays only so records written before still read (no executor = wasmer).
 - **The system group** (`system.rs`, group 1) holds the fleet, app directory, bundles and
   releases, accounts and credentials, organizations, teams, invites and used proofs.
+- **The system state is rows** (`system/rows.rs`; [storage](../../docs/src/content/docs/protocol/storage.mdx),
+  "The system group's rows"). `SystemMachine` is a disk machine like `AppMachine`: the
+  collections that grow with people (`accounts`, `activity`, `credentials`, `refresh`,
+  `used_proofs`, `proof_expiry`) are `Rows`/`RowSet`, one row per entry (`r/<collection>/<key>`,
+  count `n/<collection>`), read from the store (`get` answers an owned value; `get_mut` and
+  `entry` answer a guard that writes back as it drops; `iter`/`keys`/`values` scan); every
+  other field is a `Tracked` small field, decoded in memory and one row (`f/<field>`),
+  rewritten when an entry took it through `DerefMut` and its bytes changed (so assign through
+  `*`: `*s.next_group += 1`). An entry's writes stay decoded in each collection's `pending`
+  until the batch commits (`Machine::committed`): the entry and the later entries of its batch
+  read them there; `apply` hands them to the `StateTx` as it ends (`SystemState::flush`), and a
+  read fault (`rows::Store::take_fault`) fails the entry. A state with no store
+  (`SystemState::default()`, a unit test's, a backup read whole) keeps everything in `pending`:
+  one code path. `Clone` reads everything into such a copy. Snapshots stream the rows, installs
+  work, digests are compared like an app group's. Regressions: `system/rows_tests.rs`,
+  `system/prop_tests.rs` (batches committed, a replica restored from copied rows),
+  `tests/it/cluster.rs`'s `a_restarted_node_reads_its_system_state_from_its_rows_without_replaying`
+  and `a_lagging_system_replica_installs_a_snapshot_of_roots_rows`.
 - **The log decides authority.** System commands carry their `actor` and their proof; `apply`
   judges them on every node, so a node that only sees the log cannot forge a decision
   (`proof.rs`, `system::authorize`).
@@ -66,7 +84,7 @@ that implements it. A module's own detail is in its `//!` doc. Read
   it only once every replica of the group reads it, or declares a cutover.
 - **Everything stored is CBOR** (`stored.rs`, through `calimero-cbor`): `stored::row` for a row
   a replica writes on its own (an app's head and events, idempotency, blob, run, proof and
-  pipeline records, the system state's checkpoint), deterministic so replicas hold the same
+  pipeline records, the system state's rows), deterministic so replicas hold the same
   bytes; `stored::entry` for a log entry (app and system: `system::encode_cmd`,
   `decode_cmd`), its maps in their own order. The HTTP API, peer RPCs and apply's answers stay
   JSON. A decode error is logged by kind (`log_safe::cbor`), never its words.

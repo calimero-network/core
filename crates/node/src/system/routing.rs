@@ -38,7 +38,7 @@ struct Index {
 impl Index {
     fn build(s: &SystemState) -> Self {
         let mut ix = Self::default();
-        for (id, app) in &s.apps {
+        for (id, app) in &*s.apps {
             let _first = ix.by_group.entry(app.group).or_insert_with(|| id.clone());
             for node in &app.replicas {
                 ix.by_replica.entry(*node).or_default().push(id.clone());
@@ -138,8 +138,11 @@ mod tests {
             let a = app(i);
             let _prev = state.apps.insert(a.app_id.clone(), a);
         }
-        let mut m = SystemMachine::default();
-        m.restore(&crate::stored::row(&state).unwrap()).unwrap();
+        let mut m = SystemMachine {
+            state,
+            ..SystemMachine::default()
+        };
+        m.restore(&[]).unwrap();
         m
     }
 
@@ -221,8 +224,7 @@ mod tests {
         assert_eq!(m.routing.builds.load(Ordering::Relaxed), 2);
 
         // A snapshot restored over it.
-        m.restore(&crate::stored::row(&machine(3).state).unwrap())
-            .unwrap();
+        m.install(&machine(3).snapshot_rows());
         assert_eq!(m.app_of_group(2).unwrap().app_id, "app-000000");
         assert!(m.app_of_group(99).is_none());
         assert!(m.app_of_group(5).is_none());

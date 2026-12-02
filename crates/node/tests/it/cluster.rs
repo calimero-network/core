@@ -233,6 +233,185 @@ async fn sessions_survive_a_restart_of_the_node_that_issued_them() {
     }
 }
 
+/// A restarted node reads its system state back from its system groups' rows, with
+/// no entry applied: every apply of root and of the session groups is held from the
+/// moment it starts, yet it holds the accounts, passkeys, used proofs and sessions it
+/// held before, at the index it had applied, and no checkpoint row
+/// ([The system group's rows](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-rows)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restarted_node_reads_its_system_state_from_its_rows_without_replaying() {
+    use calimero_node::system::SystemState;
+    let mut c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (_bob, _pk) = signed_up(&c, 0, "bob").await;
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Every write so far has applied on node 1.
+    let leader_index = (0..3)
+        .filter_map(|i| c.nodes[i].as_ref())
+        .map(|r| r.node.system.status())
+        .find(|s| s.is_leader)
+        .and_then(|s| s.last_log)
+        .unwrap();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    for _ in 0..100 {
+        if node.system.applied() >= leader_index {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    type Seen = (bool, Vec<String>, usize, usize, usize);
+    let seen = |states: &[(String, SystemState)]| -> Seen {
+        let root = &states[0].1;
+        let sessions: usize = states
+            .iter()
+            .filter(|(name, _)| name.starts_with("session:"))
+            .map(|(_, s)| s.refresh.len())
+            .sum();
+        (
+            root.accounts.contains_key(&alice_id),
+            root.accounts.keys().collect(),
+            root.credentials.len(),
+            root.used_proofs.len(),
+            sessions,
+        )
+    };
+    let sessions = |states: &[(String, SystemState)]| {
+        states
+            .iter()
+            .filter(|(n, _)| n.starts_with("session:"))
+            .count()
+    };
+    let states = node.system_family_states();
+    let session_groups = sessions(&states);
+    let before = seen(&states);
+    let applied = node.system.applied();
+    let dir = node.config.data_dir.clone();
+    assert!(
+        before.0 && before.2 >= 2 && before.3 >= 2 && before.4 >= 2,
+        "{before:?}"
+    );
+
+    let held: Vec<u64> = std::iter::once(1)
+        .chain(calimero_node::Node::session_group_ids())
+        .collect();
+    for g in &held {
+        calimero_log::testing::hold_apply(&dir, *g);
+    }
+    c.restart(0).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    // The session groups open once the node is up.
+    let mut states = node.system_family_states();
+    for _ in 0..100 {
+        if sessions(&states) == session_groups {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        states = node.system_family_states();
+    }
+    let after = seen(&states);
+    let reopened = node.system.applied();
+    let checkpoint = node
+        .engine
+        .group_state(1)
+        .get(calimero_log::machine::CHECKPOINT_KEY);
+    for g in &held {
+        calimero_log::testing::release_apply(&dir, *g);
+    }
+    assert_eq!(after, before, "read back from the rows, nothing applied");
+    assert_eq!(reopened, applied, "resumed at the index it had applied");
+    assert!(checkpoint.is_none(), "no checkpoint row");
+}
+
+/// A system replica that was down while the others snapshotted and purged their logs
+/// catches up by installing a snapshot of root's rows, and then holds the same state, to
+/// the digest, as the replica it came from
+/// ([The system group's rows](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-rows)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lagging_system_replica_installs_a_snapshot_of_roots_rows() {
+    let mut c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let leader = (0..3)
+        .find(|i| c.nodes[*i].as_ref().unwrap().node.system.status().is_leader)
+        .unwrap();
+    let lagging = (leader + 1) % 3;
+    let lagged_at = c.nodes[lagging].as_ref().unwrap().node.system.applied();
+    c.stop(lagging).await;
+
+    // While it is down: new accounts, then every other node snapshots root and
+    // purges its log, so only a snapshot brings the lagging node up.
+    let mut ids = Vec::new();
+    for name in ["bob", "carol", "dave"] {
+        let (cl, _pk) = signed_up(&c, leader, name).await;
+        ids.push(
+            cl.auth().me().await.map(wire).unwrap()["accountId"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        );
+    }
+    let _ = alice;
+    let target = c.nodes[leader].as_ref().unwrap().node.system.applied();
+    for i in (0..3).filter(|i| *i != lagging) {
+        let g = &c.nodes[i].as_ref().unwrap().node.system;
+        g.snapshot_through(target, Duration::from_secs(30))
+            .await
+            .unwrap();
+        g.purge_log_through(target, Duration::from_secs(30))
+            .await
+            .unwrap();
+    }
+
+    c.start_again(lagging).await;
+    let node = &c.nodes[lagging].as_ref().unwrap().node;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let installed = || {
+        node.engine
+            .snapshot_file(1)
+            .unwrap()
+            .map(|(index, _, _)| index)
+    };
+    while node.system.applied() < target || installed().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "node {lagging} did not catch up to {target}: applied {}, snapshot {:?}",
+            node.system.applied(),
+            installed()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        installed().is_some_and(|i| i > lagged_at),
+        "no snapshot installed past {lagged_at}: {:?}",
+        installed()
+    );
+    for id in &ids {
+        assert!(
+            node.sys(|s| s.accounts.contains_key(id)),
+            "the installed rows hold {id}"
+        );
+    }
+    // Same entries applied, same rows: the digests agree once both stand at one index.
+    let from = &c.nodes[leader].as_ref().unwrap().node.system;
+    let mut agreed = false;
+    for _ in 0..100 {
+        let (ours, theirs) = (from.digests().unwrap(), node.system.digests().unwrap());
+        if ours.applied.index == theirs.applied.index {
+            assert_eq!(
+                ours.applied.digest, theirs.applied.digest,
+                "at {}",
+                ours.applied.index
+            );
+            agreed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(agreed, "the two never stood at one index");
+}
+
 /// A node that does not vote in the system group (a fourth node: the system
 /// group has three voters) holds the session groups too, as a learner, so a
 /// session signed out through a voter is refused there at once: judged on its
@@ -4145,7 +4324,7 @@ async fn the_cluster_version_rises_to_what_every_node_supports() {
     let marked = |c: &Cluster| {
         c.nodes.iter().flatten().all(|n| {
             n.node
-                .sys(|s| s.attributes_by_release && s.current_rules_from.is_some())
+                .sys(|s| *s.attributes_by_release && s.current_rules_from.is_some())
         })
     };
     harness::poll::until(
@@ -5377,6 +5556,29 @@ async fn the_control_planes_share_of_a_node_is_on_its_metrics() {
     );
     assert!(
         text.contains("calimero_leader_index_requests_total "),
+        "{text}"
+    );
+    // Root's state size is its latest snapshot's: the state is rows, with no checkpoint to
+    // measure, and a snapshot carries every row.
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    node.system
+        .snapshot_through(node.system.applied(), std::time::Duration::from_secs(30))
+        .await
+        .unwrap();
+    let text = scrape().await;
+    let root = text.lines().find_map(|l| {
+        l.strip_prefix("calimero_system_state_bytes ")?
+            .parse::<f64>()
+            .ok()
+    });
+    assert!(root.is_some_and(|b| b > 0.0), "root's size: {text}");
+    assert!(
+        sample(
+            &text,
+            "calimero_system_family_state_bytes",
+            "family=\"root\""
+        )
+        .is_some_and(|b| b > 0.0),
         "{text}"
     );
 }

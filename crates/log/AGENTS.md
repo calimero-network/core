@@ -177,8 +177,12 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `testing::fail_state_reads` hook makes a node's reads of a group fail).
   `GroupState::get` (views, routes) still reads a fault as absent and logs it; a
   machine's `restore` reads with `GroupState::try_get`, and `scan_hidden` fails on a
-  malformed row. `Machine::IN_MEMORY` machines (the system
-  group) keep state in memory and are checkpointed with each snapshot instead.
+  malformed row. `Machine::IN_MEMORY` machines keep state in memory and are
+  checkpointed with each snapshot instead (only test machines now: the node's system
+  machine keeps its state as rows since store format 5). `Machine::committed` tells a
+  machine its last applies' batch committed: one that keeps an entry's writes in memory for
+  the later entries of its batch to read (the node's system machine) lets them go there; a
+  batch that fails to commit is followed by `restore` instead.
   `Machine::snapshot` answers a `Result`: a state that does not serialize fails the
   build (logged with the group) and keeps the last checkpoint, never an empty one that
   a receiving node fails to restore. Regression:
@@ -243,21 +247,22 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   synced like a vote: the node's rollback counter lives in the same store as the
   data, so a copy of the store carries the counter it had.
 - Format versions (`format.rs`, `machine::SNAPSHOT_FORMAT`): the store keeps its format in
-  the sealed node row `format` (`STORE_FORMAT`, 5). `Engine::open` settles it before anything
+  the sealed node row `format` (`STORE_FORMAT`, 6). `Engine::open` settles it before anything
   else: an empty one is marked current, any other format is refused.
-  This release reads format 5 only (format 3, 1.0.0-rc.40's development, shards the system group;
-  format 4 makes every row CBOR; format 5 holds openraft 0.10's vote and snapshot rows: hard
-  cutovers), and refuses any other (`OtherStore`, the node does not
+  This release reads format 6 only (format 3, 1.0.0-rc.40's development, shards the system group;
+  format 4 makes every row CBOR; format 5 holds openraft 0.10's vote and snapshot rows; format 6
+  keeps the node's system state as rows, where it was one checkpoint row: hard cutovers), and
+  refuses any other (`OtherStore`, the node does not
   start); there is no migration step, and no reader of the redb store before RocksDB. A
   rollout never meets an older store: a new release's nodes start on empty data directories
   (each release has its own K_r) and receive their data by snapshot, whose format is
   unchanged; only a node restarted in place on an older directory (development) is refused. Tests: `format::tests`
   (`any_other_store_format_is_refused_and_left_as_it_was`).
   A snapshot file's first line is `CALIMERO-SNAPSHOT-<n>`; any format but `SNAPSHOT_FORMAT`
-  (3) is refused by it, not by its frames (a later one, or one from before the CBOR cutover,
-  backups included). A row may span frames (pieces of `FRAME_BYTES`, the value length's top
+  (4) is refused by it, not by its frames (a later one, or one from before the CBOR or the
+  system-rows cutover, backups included). A row may span frames (pieces of `FRAME_BYTES`, the value length's top
   bit marking "continued"): a reader refuses a frame over `MAX_FRAME_BYTES` (64 MiB), and an
-  in-memory machine's checkpoint (the whole system state) is one row. Regression:
+  in-memory machine's checkpoint is one row. Regression:
   `machine::large_rows`. A change to any row's shape raises `STORE_FORMAT` (and
   `SNAPSHOT_FORMAT`, since snapshots carry rows) and appends its step. Tests:
   `format::tests`, `machine::snapshot_format`.
