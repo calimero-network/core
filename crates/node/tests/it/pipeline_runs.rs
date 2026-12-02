@@ -1578,7 +1578,7 @@ async fn only_a_runs_final_outputs_are_listed_and_exported() {
             assert_eq!(e.code(), Some("NOT_FOUND"), "{who} exports {held}: {e}");
             let e = client
                 .apps()
-                .exports_segment(&rig.app, held, "0")
+                .exports_segment(&rig.app, held, "0", None)
                 .await
                 .unwrap_err();
             assert_eq!(e.code(), Some("NOT_FOUND"), "{who} reads a segment: {e}");
@@ -4185,7 +4185,11 @@ async fn export_run(client: &Client, app: &str, run: &str) -> (u16, Value) {
 async fn single_exports_left(client: &Client, app: &str, id: &str) -> usize {
     let recipient = hex::encode(calimero_sealed::wrap::export_keypair().1);
     for n in 0..60 {
-        if let Err(e) = client.apps().exports_export(app, id, &recipient).await {
+        if let Err(e) = client
+            .apps()
+            .exports_export(app, id, &recipient, None)
+            .await
+        {
             assert_eq!(e.code(), Some("TOO_MANY_EXPORTS"), "{e}");
             return n;
         }

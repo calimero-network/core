@@ -124,7 +124,7 @@ impl RunExport<'_> {
             .get(id)
             .ok_or_else(|| eyre::eyre!("the run's export does not hold the file {id}"))?;
         self.client
-            .open_export(self.app, id, &self.secret, export, out)
+            .open_export(self.app, id, &self.secret, export, None, out)
             .await
     }
 }
@@ -175,12 +175,39 @@ impl Client {
     where
         W: AsyncWrite + Unpin,
     {
+        self.export_to(app, id, None, out).await
+    }
+
+    /// [`Self::export_file`] with an export grant one of the app's runs made for this caller
+    /// (`runs.grant-export`), for a caller who is not the app's owner or a member of its
+    /// organization.
+    ///
+    /// # Errors
+    /// As [`Self::export_file_to`]; a grant that does not hold (expired, for another caller,
+    /// file or app) is `404`.
+    pub async fn export_granted_file(&self, app: &str, id: &str, grant: &str) -> Result<Vec<u8>> {
+        let mut plaintext = Vec::new();
+        let _proof = self.export_to(app, id, Some(grant), &mut plaintext).await?;
+        Ok(plaintext)
+    }
+
+    async fn export_to<W>(
+        &self,
+        app: &str,
+        id: &str,
+        grant: Option<&str>,
+        out: &mut W,
+    ) -> Result<ExportedFile>
+    where
+        W: AsyncWrite + Unpin,
+    {
         let (secret, public) = export_keypair();
         let export = self
             .apps()
-            .exports_export(app, id, &hex::encode(public))
+            .exports_export(app, id, &hex::encode(public), grant)
             .await?;
-        self.open_export(app, id, &secret, &export, out).await
+        self.open_export(app, id, &secret, &export, grant, out)
+            .await
     }
 
     /// Asks once for the keys of every file the ended pipeline run `run` of `app` made: one export
@@ -227,6 +254,7 @@ impl Client {
         id: &str,
         secret: &[u8; 32],
         export: &FileExport,
+        grant: Option<&str>,
         out: &mut W,
     ) -> Result<ExportedFile>
     where
@@ -262,7 +290,10 @@ impl Client {
                 route::segment(app),
                 route::segment(id)
             );
-            let req = Request::new(Method::GET, path);
+            let mut req = Request::new(Method::GET, path);
+            if let Some(grant) = grant {
+                req = req.query("grant", grant);
+            }
             let segment = route::bytes_up_to(self.transport(), req, SEGMENT_BYTES).await?;
             write_plaintext(out, &reader.push(&segment)?).await?;
         }

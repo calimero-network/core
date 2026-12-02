@@ -713,7 +713,7 @@ fn uses_of(
 /// (and `cargo mero` before it) read: `metadata` (`name`, `description`,
 /// `author`, `icon`, `tags`, `license`, `category`, `guide`), `handlers.slug`
 /// (default: the package), `links` (`frontend`, `github`, `docs`),
-/// `frontendAliases`, `outbound`, `upgrades`, `instanceOrg` (`instance-org`), `guests` and `lineage`, and `buildInfo` (the
+/// `frontendAliases`, `outbound`, `upgrades`, `instanceOrg` (`instance-org`), `guests`, `lineage` and `files` (`[package.metadata.calimero.files]`'s `grants`), and `buildInfo` (the
 /// `calimero-sdk` git source and tag). A flag wins over the table.
 fn manifest_extras(
     a: &PackArgs,
@@ -1255,6 +1255,9 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
     if let Some(l) = lineage_of(&meta.table)? {
         let _ = manifest.insert("lineage".into(), json!(l));
     }
+    if let Some(grants) = file_grants_of(&meta.table)? {
+        let _ = manifest.insert("files".into(), json!({ "grants": grants }));
+    }
 
     let key = signing_key(a.key.as_deref())?;
     if a.key.is_none() {
@@ -1432,6 +1435,23 @@ fn lineage_of(t: &toml::Table) -> eyre::Result<Option<&str>> {
     Ok(Some(l))
 }
 
+/// The crate's `files.grants` (`[package.metadata.calimero.files]`): `export`, the only way a
+/// release may let others export its instances' files.
+fn file_grants_of(t: &toml::Table) -> eyre::Result<Option<&str>> {
+    let Some(files) = t.get("files") else {
+        return Ok(None);
+    };
+    let grants = files
+        .as_table()
+        .filter(|f| f.keys().all(|k| k == "grants"))
+        .and_then(|f| f.get("grants"))
+        .and_then(toml::Value::as_str);
+    match grants {
+        Some("export") => Ok(Some("export")),
+        _ => bail!("[package.metadata.calimero.files] takes only grants = \"export\""),
+    }
+}
+
 #[cfg(test)]
 mod lineage_tests {
     /// `lineage` is copied as written when it is `pinned` or `free`, and refused otherwise.
@@ -1444,6 +1464,22 @@ mod lineage_tests {
             assert_eq!(super::lineage_of(&t).unwrap(), Some(word));
         }
         assert!(super::lineage_of(&table("lineage = \"locked\"")).is_err());
+    }
+
+    /// `files.grants` is copied when it is `export`; anything else under `files` is refused.
+    #[test]
+    fn file_grants_are_export_only() {
+        let table = |s: &str| -> toml::Table { s.parse().unwrap() };
+        assert_eq!(super::file_grants_of(&table("")).unwrap(), None);
+        let export = table("[files]\ngrants = \"export\"");
+        assert_eq!(super::file_grants_of(&export).unwrap(), Some("export"));
+        for bad in [
+            "[files]\ngrants = \"plain\"",
+            "[files]\ngrants = \"export\"\nmore = 1",
+            "files = 1",
+        ] {
+            assert!(super::file_grants_of(&table(bad)).is_err(), "{bad}");
+        }
     }
 }
 

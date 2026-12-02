@@ -1291,6 +1291,7 @@ fn undo_release(version: &str, wasm: &[u8]) -> Vec<u8> {
         lineage: None,
         services: None,
         pipelines: Vec::new(),
+        files: None,
         recipes: Vec::new(),
         signature: None,
     };

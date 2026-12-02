@@ -984,6 +984,31 @@ impl Node {
         grant_key(self.cluster_key())
     }
 
+    /// The key export grants of sealed files are signed under
+    /// ([`crate::files::export_grant`]).
+    #[must_use]
+    pub fn export_grant_key(&self) -> [u8; 32] {
+        crate::files::export_grant_key(self.cluster_key())
+    }
+
+    /// Whether a run of `app_id` on `bundle` may mint export grants: the app's record runs
+    /// `bundle` from the release it names, which declares `files.grants = export`, and the
+    /// cluster version brings them. Never a release guessed from the bundle: releases may
+    /// share a WASM, and an instance from a raw bundle, or from a release declaring nothing,
+    /// must not borrow another release's grants.
+    pub(crate) fn grants_exports(&self, app_id: &str, bundle: &str) -> bool {
+        if !self.sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::FileGrants)) {
+            return false;
+        }
+        self.sys(|s| {
+            let app = s.apps.get(app_id).filter(|a| a.bundle == bundle)?;
+            let at = app.release.as_ref()?;
+            let version = s.packages.get(&at.package)?.versions.get(&at.version)?;
+            Some(version.file_grants == Some(calimero_bundle::FileGrants::Export))
+        })
+        .unwrap_or(false)
+    }
+
     /// Run one invocation of `app_id` against `state` and its blobs at `applied`.
     fn run_component(
         &self,
@@ -1054,7 +1079,8 @@ impl Node {
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
         let directory = Arc::new(SysDirectory::new(this, app_id.to_owned()));
         let held = Arc::clone(&blobs);
-        let files = NodeFiles::new(self, app_id, Arc::clone(&blobs), invocation.kind);
+        let files = NodeFiles::new(self, app_id, Arc::clone(&blobs), invocation.kind)
+            .running(&prepared.hash);
         let pending = files.pending();
         let files = Arc::new(files);
         let blobs = Arc::new(RunBlobs {

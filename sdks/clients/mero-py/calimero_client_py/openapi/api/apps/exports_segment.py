@@ -9,15 +9,25 @@ from ... import errors
 
 from ...models.error import Error
 from ...types import File, FileTypes
+from ...types import UNSET, Unset
 from io import BytesIO
 from typing import cast
+from typing import Union
 
 
 def _get_kwargs(
     app: str,
     id: str,
     k: str,
+    *,
+    grant: Union[Unset, str] = UNSET,
 ) -> dict[str, Any]:
+
+    params: dict[str, Any] = {}
+
+    params["grant"] = grant
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
     _kwargs: dict[str, Any] = {
         "method": "get",
@@ -26,6 +36,7 @@ def _get_kwargs(
             id=id,
             k=k,
         ),
+        "params": params,
     }
 
     return _kwargs
@@ -87,10 +98,12 @@ def sync_detailed(
     k: str,
     *,
     client: AuthenticatedClient,
+    grant: Union[Unset, str] = UNSET,
 ) -> Response[Union[Error, File]]:
     """One segment of a sealed file
 
-     Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members.
+     Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the
+    holder of an export `grant` for the file (as `export`).
 
     **Who:** signed in (a session or an API key).
 
@@ -98,6 +111,7 @@ def sync_detailed(
         app (str):
         id (str):
         k (str):
+        grant (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -111,6 +125,7 @@ def sync_detailed(
         app=app,
         id=id,
         k=k,
+        grant=grant,
     )
 
     response = client.get_httpx_client().request(
@@ -126,10 +141,12 @@ def sync(
     k: str,
     *,
     client: AuthenticatedClient,
+    grant: Union[Unset, str] = UNSET,
 ) -> Optional[Union[Error, File]]:
     """One segment of a sealed file
 
-     Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members.
+     Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the
+    holder of an export `grant` for the file (as `export`).
 
     **Who:** signed in (a session or an API key).
 
@@ -137,6 +154,7 @@ def sync(
         app (str):
         id (str):
         k (str):
+        grant (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -151,6 +169,7 @@ def sync(
         id=id,
         k=k,
         client=client,
+        grant=grant,
     ).parsed
 
 
@@ -160,10 +179,12 @@ async def asyncio_detailed(
     k: str,
     *,
     client: AuthenticatedClient,
+    grant: Union[Unset, str] = UNSET,
 ) -> Response[Union[Error, File]]:
     """One segment of a sealed file
 
-     Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members.
+     Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the
+    holder of an export `grant` for the file (as `export`).
 
     **Who:** signed in (a session or an API key).
 
@@ -171,6 +192,7 @@ async def asyncio_detailed(
         app (str):
         id (str):
         k (str):
+        grant (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -184,6 +206,7 @@ async def asyncio_detailed(
         app=app,
         id=id,
         k=k,
+        grant=grant,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -197,10 +220,12 @@ async def asyncio(
     k: str,
     *,
     client: AuthenticatedClient,
+    grant: Union[Unset, str] = UNSET,
 ) -> Optional[Union[Error, File]]:
     """One segment of a sealed file
 
-     Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members.
+     Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members, or the
+    holder of an export `grant` for the file (as `export`).
 
     **Who:** signed in (a session or an API key).
 
@@ -208,6 +233,7 @@ async def asyncio(
         app (str):
         id (str):
         k (str):
+        grant (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -223,5 +249,6 @@ async def asyncio(
             id=id,
             k=k,
             client=client,
+            grant=grant,
         )
     ).parsed

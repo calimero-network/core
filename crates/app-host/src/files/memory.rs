@@ -2,13 +2,14 @@
 //! ciphertext is the plaintext.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sha2::{Digest, Sha256};
 
 use super::{
     FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, PublishedFile, ReadError,
-    NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
+    GRANTS_NOT_DECLARED, NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
 };
 
 /// Shared by every clone, so a test keeps a handle while the host core holds another.
@@ -17,6 +18,7 @@ pub struct MemoryFiles(
     Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
     Arc<Mutex<BTreeSet<String>>>,
     Arc<Mutex<BTreeMap<String, String>>>,
+    Arc<AtomicBool>,
 );
 
 impl MemoryFiles {
@@ -45,6 +47,12 @@ impl MemoryFiles {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id.to_owned());
+    }
+
+    /// Plays a release that declares `files.grants = export`: `grant_export` then answers
+    /// `grant.<holder>.<id>.<ttl>` instead of refusing.
+    pub fn grant_exports(&self) {
+        self.3.store(true, Ordering::Relaxed);
     }
 
     #[must_use]
@@ -129,6 +137,13 @@ impl Files for MemoryFiles {
             .unwrap_or_else(PoisonError::into_inner)
             .get(id)
             .cloned()
+    }
+
+    fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {
+        if !self.3.load(Ordering::Relaxed) {
+            return Err(GRANTS_NOT_DECLARED.to_owned());
+        }
+        Ok(format!("grant.{holder}.{id}.{ttl_secs}"))
     }
 
     fn publish(&self, id: &str) -> Result<PublishedFile, FileError> {

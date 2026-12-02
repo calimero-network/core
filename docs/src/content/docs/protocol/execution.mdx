@@ -125,7 +125,7 @@ The `calimero:app` world (`crates/app-wit/wit/calimero-app.wit`):
 | `blobs`, `files` | The app's [blobs](/protocol/blobs/) and sealed files |
 | `search` | The app's own full-text indexes, in views |
 | `xcall` | Send a call into another app (outbox), or call or view one synchronously |
-| `runs` | Start or cancel a [compute run](/protocol/compute-actions/) on a job node, the uploader of a sealed file, publish a done run's output (logged writes only) |
+| `runs` | Start or cancel a [compute run](/protocol/compute-actions/) on a job node, the uploader of a sealed file, publish a done run's output (logged writes only), an [export grant](/protocol/blobs/#export-grants) of a sealed file for the run's caller (0.5.8; calls and views) |
 | `rebuild` | A migration's new key space; migrations are refused (`MigrationsNotSupported`), so no run gets it |
 | `action` | Inside an action: its key, and views and calls of the app |
 | `wasi:clocks`, `wasi:random` | The run's clock and randomness, served by the host ([Time and randomness](#time-and-randomness)) |
@@ -164,7 +164,7 @@ the run may do. A host call the kind does not allow traps `HostDenied`.
 | `action` | Whoever started it | Its calls are | No state: `action.view`, `action.call`, synchronous xcalls, outbound HTTP |
 
 `blobs.*` work in every kind but an action; `files.info` and `runs.uploader` in
-every kind; `files.open` only in a compute run, which is an `action` run on a
+every kind; `runs.grant-export` in every kind but an action and a migration; `files.open` only in a compute run, which is an `action` run on a
 job node ([Compute actions](/protocol/compute-actions/)). A method's kind and
 whom it admits come from the [ABI](/build/app-abi/#what-the-node-enforces), which
 the node checks before it calls `handle`: a view never runs as a write, and a
