@@ -49,6 +49,10 @@ pub use entry::{entry_bytes, EntryIds, EntryOf, MAX_ENTRY_BYTES};
 #[cfg(feature = "testing")]
 pub use files::MemoryFiles;
 pub use files::{
+    is_content_type, PublicChange, BAD_CONTENT_TYPE, MAX_CONTENT_TYPE_BYTES,
+    MAX_PUBLIC_CHANGES_PER_RUN, PUBLIC_DISABLED, PUBLIC_NOT_DECLARED, PUBLIC_TOO_MANY,
+};
+pub use files::{
     FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, NoFiles, PublishedFile,
     ReadError, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED, FILE_TOO_LARGE,
     FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, GRANTS_NOT_DECLARED, GRANT_NO_HOLDER,

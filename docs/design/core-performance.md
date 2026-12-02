@@ -56,7 +56,10 @@ read index, `Node::sys_fresh`, with the lease at 0); a strong view paid two (tha
 #5511 (`perf(log): take the read-index confirm off the idle-heartbeat batch window`, merged the
 day rc.38 was tagged, after it) sends a heartbeat at once unless it falls within
 `TICK_COALESCE_GRACE` (10 ms) of the ticker's firing, so idle heartbeats still batch and a read's
-confirm does not wait.
+confirm does not wait. Past about 1,500 groups a node's heartbeats took longer than that grace
+to reach the batcher and went alone (5,000 idle groups: 3,577 messages a tick to one peer); the
+batcher now holds a group's first empty append of each tick for its batch and sends any later
+one (a confirm) at once, so 5,000 groups send 15 (`HeartbeatPacing`, `crates/log/AGENTS.md`).
 
 Proof, `request_latency`, 1 client, p50, in process:
 

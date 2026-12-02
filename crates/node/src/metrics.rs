@@ -385,6 +385,15 @@ pub fn system_state_bytes(family: &'static str, group: String, bytes: usize) {
     let _prev = r.family_state_bytes.insert((family, group), bytes);
 }
 
+/// The state size [`system_state_bytes`] last recorded for one group of `family` (`group`:
+/// the organization for a tenant group, the shard for a session group, empty for root).
+pub fn family_state_bytes_of(family: &'static str, group: &str) -> Option<u64> {
+    registry()
+        .family_state_bytes
+        .get(&(family, group.to_owned()))
+        .copied()
+}
+
 /// Forget a tenant group's state size: this node stopped hosting it (its organization was
 /// deleted).
 pub fn forget_family_state(family: &'static str, group: &str) {

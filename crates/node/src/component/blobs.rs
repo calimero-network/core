@@ -93,7 +93,7 @@ impl BlobRecord {
         mark.segment_hashes()?;
         let record = Self {
             size: mark.size,
-            mime: String::new(),
+            mime: mark.content_type.clone().unwrap_or_default(),
             refs: 0,
             idle_since_ms: ts_ms,
             file: Some(FileSeal {
@@ -104,6 +104,8 @@ impl BlobRecord {
                 held: false,
                 final_refs: 0,
                 uploader: None,
+                public: None,
+                content_type: mark.content_type.clone(),
                 scope: mark.scope.clone(),
             }),
             charged: false,
@@ -148,6 +150,36 @@ pub struct FileSeal {
     /// ([Run-scoped files](https://calimero-network.github.io/core/protocol/blobs/#run-scoped-files)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// Set once a run asked that the file be readable by anyone; approved once a person did
+    /// ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public: Option<PublicState>,
+    /// The content type the file was first made or uploaded with (also the record's `mime`);
+    /// none for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+}
+
+/// A file's public read: asked for by a run, approved by a person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicState {
+    /// When a run asked (its entry's time).
+    pub requested_ms: u64,
+    /// `account:<id>` of the person who approved it; none while the request is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_by: Option<String>,
+    /// When they approved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_ms: Option<u64>,
+}
+
+impl PublicState {
+    /// Whether a person approved it: only then does anyone read the file.
+    #[must_use]
+    pub fn approved(&self) -> bool {
+        self.approved_by.is_some()
+    }
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -321,6 +353,76 @@ impl BlobTable {
         }
         self.put(tx, id, record);
         Some(metered && !held_charge)
+    }
+
+    /// A run asked that file `id` be public (`public`), or made it private again: a request
+    /// is recorded once (a request for a file already approved or pending changes nothing),
+    /// making it private drops a request and an approval. Whether the app holds the file.
+    pub fn set_public_request(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        id: &[u8; 32],
+        public: bool,
+        ts_ms: u64,
+    ) -> bool {
+        let Some(mut record) = self.records.get(id).filter(|r| r.file.is_some()).cloned() else {
+            return false;
+        };
+        let Some(seal) = record.file.as_mut() else {
+            return false;
+        };
+        let changed = match (public, &seal.public) {
+            (true, None) => {
+                seal.public = Some(PublicState {
+                    requested_ms: ts_ms,
+                    approved_by: None,
+                    approved_ms: None,
+                });
+                true
+            }
+            (false, Some(_)) => {
+                seal.public = None;
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            self.put(tx, *id, record);
+        }
+        true
+    }
+
+    /// A person approved the pending request to make file `id` public. Whether there was one.
+    pub fn approve_public(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        id: &[u8; 32],
+        by: String,
+        ts_ms: u64,
+    ) -> bool {
+        let Some(mut record) = self.records.get(id).cloned() else {
+            return false;
+        };
+        let Some(state) = record.file.as_mut().and_then(|f| f.public.as_mut()) else {
+            return false;
+        };
+        if state.approved() {
+            return false;
+        }
+        state.approved_by = Some(by);
+        state.approved_ms = Some(ts_ms);
+        self.put(tx, *id, record);
+        true
+    }
+
+    /// Whether file `id` is approved for anyone to read.
+    #[must_use]
+    pub fn is_public(&self, id: &[u8; 32]) -> bool {
+        self.records
+            .get(id)
+            .and_then(|r| r.file.as_ref())
+            .and_then(|f| f.public.as_ref())
+            .is_some_and(PublicState::approved)
     }
 
     /// Record a file an entry finished, unreferenced: held [`BLOB_IDLE_MS`] from `ts_ms` unless
@@ -774,6 +876,8 @@ mod tests {
             refs: 1,
             idle_since_ms: 0,
             file: file.then(|| FileSeal {
+                content_type: None,
+                public: None,
                 sha256: Bytes(vec![9; 32]),
                 segments: vec![hex::encode([7; 32])],
                 output: false,

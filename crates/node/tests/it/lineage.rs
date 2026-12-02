@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::harness;
 
+use harness::poll::{settles, EVENTUALLY};
 use harness::{kv_wasm, signed_up, typed, wire, Cluster};
 
 const SEALED: &str = "com.test.sealed";
@@ -458,8 +459,16 @@ async fn a_half_finished_upgrade_is_repaired_by_upgrading_to_what_the_group_runs
         .await
         .unwrap();
     assert!(switched.error.is_null(), "{:?}", switched.error);
-    assert_eq!(group_bundle(&c, &app), Some(ahead.clone()));
-    assert_eq!(node.app(&app).await.unwrap().bundle, recorded, "no record");
+    let in_group = || std::future::ready(group_bundle(&c, &app));
+    let in_record = || async { node.app(&app).await.unwrap().bundle };
+    settles(
+        EVENTUALLY,
+        "the group switched",
+        Some(ahead.clone()),
+        in_group,
+    )
+    .await;
+    assert_eq!(in_record().await, recorded, "no record");
 
     let up = alice
         .apps()
@@ -468,12 +477,8 @@ async fn a_half_finished_upgrade_is_repaired_by_upgrading_to_what_the_group_runs
         .map(wire)
         .unwrap();
     assert_eq!(up["status"], "ok", "{up}");
+    settles(EVENTUALLY, "the record caught up", ahead.clone(), in_record).await;
     assert_eq!(group_bundle(&c, &app), Some(ahead.clone()));
-    assert_eq!(
-        node.app(&app).await.unwrap().bundle,
-        ahead,
-        "the record caught up"
-    );
     // Catching up ran nothing, so it left nothing to undo: an undo would claim to revert
     // code the group no longer ran before it.
     let e = alice.apps().undo(&app, Some(&mut pk)).await.unwrap_err();
@@ -487,8 +492,16 @@ async fn a_half_finished_upgrade_is_repaired_by_upgrading_to_what_the_group_runs
         .map(wire)
         .unwrap();
     assert_eq!(up["status"], "ok", "{up}");
-    let record = node.app(&app).await.unwrap().bundle;
-    assert_eq!(group_bundle(&c, &app), Some(record));
+    // 1.3.0's bundle, in the record and the group alike once node 0 has applied both.
+    let to = node.sys(|s| s.packages[SEALED].versions["1.3.0"].services[""].clone());
+    settles(
+        EVENTUALLY,
+        "the record moved to 1.3.0",
+        to.clone(),
+        in_record,
+    )
+    .await;
+    settles(EVENTUALLY, "the group moved to 1.3.0", Some(to), in_group).await;
 }
 
 /// The code `app`'s group runs on node 0: its bundle and compute part.

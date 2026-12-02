@@ -640,11 +640,17 @@ pub struct PackageVersion {
     /// only from `Feature::FrontendConnect`, so every node's update check counts them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frontend_connect: Vec<String>,
-    /// Who its runs may let export a sealed file, from its signed manifest (`files.grants`,
-    /// [`calimero_bundle::FileGrants`]); absent: only the owner and the organization's
-    /// members. Installed only from `Feature::FileGrants`; left out when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_grants: Option<calimero_bundle::FileGrants>,
+    /// The ways its runs may let a file leave beyond the owner and the organization's
+    /// members, from its signed manifest (`files.grants`, [`calimero_bundle::FileGrants`]):
+    /// `export` installed only from `Feature::FileGrants`, `public` only from
+    /// `Feature::PublicFiles`; left out when empty. A record of the single word reads as a
+    /// list of it.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "file_grants_of"
+    )]
+    pub file_grants: Vec<calimero_bundle::FileGrants>,
     /// The oldest runtime its signed manifest says it runs on
     /// (`minRuntimeVersion`), kept so placement and the reports judge it
     /// without the `.mpk` ([`crate::runtime`]). Absent in releases recorded
@@ -10542,3 +10548,20 @@ mod prop_tests;
 mod rows_tests;
 #[cfg(test)]
 mod tests;
+
+/// Reads a release record's `fileGrants`: absent or `null` (none), one word, or a list.
+fn file_grants_of<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<calimero_bundle::FileGrants>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(calimero_bundle::FileGrants),
+        Many(Vec<calimero_bundle::FileGrants>),
+    }
+    Ok(match Option::<OneOrMany>::deserialize(d)? {
+        None => Vec::new(),
+        Some(OneOrMany::One(one)) => vec![one],
+        Some(OneOrMany::Many(many)) => many,
+    })
+}

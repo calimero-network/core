@@ -362,6 +362,7 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::BlobsCollected { .. }
         | ComponentCmd::Sweep { .. }
         | ComponentCmd::File { .. }
+        | ComponentCmd::FilePublic { .. }
         | ComponentCmd::Barrier
         | ComponentCmd::Restored { .. }
         | ComponentCmd::XcallDone { .. }
@@ -1006,9 +1007,31 @@ impl Node {
             let app = s.apps.get(app_id).filter(|a| a.bundle == bundle)?;
             let at = app.release.as_ref()?;
             let version = s.packages.get(&at.package)?.versions.get(&at.version)?;
-            Some(version.file_grants == Some(calimero_bundle::FileGrants::Export))
+            Some(
+                version
+                    .file_grants
+                    .contains(&calimero_bundle::FileGrants::Export),
+            )
         })
         .unwrap_or(false)
+    }
+
+    /// Whether a run of `app_id` on `bundle` may ask that a file be public: the release the
+    /// app's record names declares `files.grants` `public`, once the cluster serves public
+    /// files ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
+    pub(crate) fn declares_public(&self, app_id: &str, bundle: &str) -> bool {
+        self.sys(|s| {
+            if !s.cluster_brings(crate::system::cluster_version::Feature::PublicFiles) {
+                return false;
+            }
+            let Some(app) = s.apps.get(app_id).filter(|a| a.bundle == bundle) else {
+                return false;
+            };
+            app.release
+                .as_ref()
+                .and_then(|at| s.packages.get(&at.package)?.versions.get(&at.version))
+                .is_some_and(|v| v.file_grants.contains(&calimero_bundle::FileGrants::Public))
+        })
     }
 
     /// Run one invocation of `app_id` against `state` and its blobs at `applied`.
@@ -2742,7 +2765,8 @@ impl Node {
     }
 
     /// A component's blob command on its leader: `__blob { id, size, mime, metered }` (an upload),
-    /// `__blob_forget` or `__blob_revoke` (`{ id }`, the owner's), built by the API after judging who may.
+    /// `__blob_forget` or `__blob_revoke` (`{ id }`, the owner's), `__file_public` (`{ id, by }`)
+    /// or `__file_private` (`{ id }`), built by the API after judging who may.
     pub(super) async fn component_blob_cmd(
         &self,
         g: &Group<AppMachine>,
@@ -2760,6 +2784,16 @@ impl Node {
                         metered: req.args["metered"].as_bool().unwrap_or(false),
                     },
                     "__blob_revoke" => ComponentCmd::BlobRevoke { id: id.clone() },
+                    "__file_public" => ComponentCmd::FilePublic {
+                        id: id.clone(),
+                        by: req.args["by"].as_str().map(str::to_owned),
+                        ts_ms: self.stamp(m),
+                    },
+                    "__file_private" => ComponentCmd::FilePublic {
+                        id: id.clone(),
+                        by: None,
+                        ts_ms: self.stamp(m),
+                    },
                     _ => ComponentCmd::BlobForget { id: id.clone() },
                 };
                 Proposal::Append(crate::component::encode_entry(&cmd))
@@ -4189,6 +4223,7 @@ mod tests {
         use crate::component::{FileMark, FinalEntry, FinalOutcome};
         use crate::job_wire::ReportUsage;
         let file = |size| FileMark {
+            content_type: None,
             id: "ab".repeat(32),
             size,
             sha256: calimero_log::Bytes(vec![1; 32]),
@@ -4226,6 +4261,7 @@ mod tests {
         use crate::component::{FileMark, FinalEntry, FinalOutcome};
         use crate::job_wire::ReportUsage;
         let file = |i: usize| FileMark {
+            content_type: None,
             id: format!("{i:064x}"),
             size: 10,
             sha256: calimero_log::Bytes(vec![1; 32]),

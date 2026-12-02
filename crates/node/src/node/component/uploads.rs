@@ -86,6 +86,9 @@ fn key_room(files: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
 pub(crate) enum UploadOp {
     Begin {
         size: u64,
+        /// The file's content type, checked ([`calimero_app_host::is_content_type`]) by the
+        /// route that took it.
+        content_type: Option<String>,
     },
     Part {
         upload: String,
@@ -109,17 +112,22 @@ impl UploadOp {
         let path =
             |tail: &[&str]| path_of(&[&["internal", "upload", app_id, account], tail].concat());
         match self {
-            Self::Begin { size } => (
-                Method::POST,
-                path_of(&[
+            Self::Begin { size, content_type } => {
+                let mut at = path_of(&[
                     "internal",
                     "upload-begin",
                     app_id,
                     account,
                     &size.to_string(),
-                ]),
-                None,
-            ),
+                ]);
+                if let Some(content_type) = content_type {
+                    let query: String = url::form_urlencoded::Serializer::new(String::new())
+                        .append_pair("contentType", content_type)
+                        .finish();
+                    at = format!("{at}?{query}");
+                }
+                (Method::POST, at, None)
+            }
             Self::Part { upload, k, bytes } => (
                 Method::PUT,
                 path(&[upload, &k.to_string()]),
@@ -183,6 +191,8 @@ struct State {
     finished: Option<Finished>,
     /// The quota was charged; a retried `complete` must not charge again.
     charged: bool,
+    /// The content type the session began with, which the file's mark carries.
+    content_type: Option<String>,
 }
 
 struct Finished {
@@ -352,6 +362,7 @@ impl Node {
         app: &AppRecord,
         bytes: Bytes,
         account: &str,
+        content_type: Option<String>,
     ) -> Result<Uploaded, ApiError> {
         if bytes.len() > PART_BYTES {
             return Err(crate::node::part_too_large());
@@ -360,6 +371,7 @@ impl Node {
         while Instant::now() < deadline {
             let begin = UploadOp::Begin {
                 size: bytes.len() as u64,
+                content_type: content_type.clone(),
             };
             let begun = self.upload_op(app, account, begin).await?;
             let upload = begun["uploadId"].as_str().unwrap_or_default().to_owned();
@@ -484,13 +496,13 @@ impl Node {
         let (app_id, now) = (app.app_id.as_str(), self.app_clock().now_ms());
         let done: Result<Value, ApiError> = async {
             match op {
-                UploadOp::Begin { size } => {
+                UploadOp::Begin { size, content_type } => {
                     let held = if is_key_uploader(account) {
                         g.read_local(|m, _| m.uploaded_by(account))
                     } else {
                         (0, 0)
                     };
-                    self.begin_upload(app, account, *size, now, held)
+                    self.begin_upload(app, account, (*size, content_type.clone()), now, held)
                 }
                 UploadOp::Complete { upload } => {
                     self.complete_upload(g, app, account, upload, now).await
@@ -548,7 +560,7 @@ impl Node {
         &self,
         app: &AppRecord,
         account: &str,
-        size: u64,
+        (size, content_type): (u64, Option<String>),
         now: u64,
         held: (usize, u64),
     ) -> Result<Value, ApiError> {
@@ -603,6 +615,7 @@ impl Node {
             ended: AtomicBool::new(false),
             state: tokio::sync::Mutex::new(State {
                 writer: Some(SegmentWriter::new()),
+                content_type,
                 ..State::default()
             }),
         });
@@ -957,6 +970,7 @@ fn mark_of(st: &State) -> Result<FileMark, ApiError> {
         sha256: calimero_log::Bytes(done.sha256.to_vec()),
         segments: st.segments.iter().map(hex::encode).collect(),
         scope: None,
+        content_type: st.content_type.clone(),
     })
 }
 

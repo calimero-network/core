@@ -7,7 +7,16 @@ target=${1:?usage: scripts/fuzz-ci.sh <target> <seconds>}
 seconds=${2:?usage: scripts/fuzz-ci.sh <target> <seconds>}
 cd "$(git rev-parse --show-toplevel)"
 
-FUZZ_LOG=$(mktemp) scripts/fuzz.sh "$target" "$seconds" && exit 0
+log=$(mktemp)
+status=0
+FUZZ_LOG=$log scripts/fuzz.sh "$target" "$seconds" || status=$?
+# Lines that carry no input, each with its second (scripts/fuzz.sh): whether and why
+# cargo rebuilt anything, when the fuzzer started, finished and exited.
+{ grep -E '^\[ *[0-9]+ s\] +(Compiling|Finished|Running) |^\[ *[0-9]+ s\] (INFO: (Running with|Loaded|seed corpus)|#[0-9]+[[:space:]]+(INITED|DONE)|Done [0-9]+ runs)' "$log" || true
+  grep -oE '^\[ *[0-9]+ s\]|(fingerprint dirty for [^ ]+ [^ ]+|stale: changed "[^"]+")' "$log" | grep -B1 -E 'dirty|stale' | grep -v '^--$' | paste -d' ' - - | head -20 || true
+} | head -80
+echo "fuzz-ci.sh: the run's log ends at $(tail -n1 "$log" | cut -d']' -f1)]"
+[ "$status" -eq 0 ] && exit 0
 
 shopt -s nullglob
 inputs=(fuzz/artifacts/"$target"/*)

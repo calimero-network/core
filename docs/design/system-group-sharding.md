@@ -895,6 +895,12 @@ governance slice), then more with the read and prejudge fixes. Then:
   it `moved_out`; its mirror tells root, which **re-homes** the app (its file
   bytes and compute runs to the target as payer, its origins forgotten) rather
   than deleting it, and the target's mirror then brings the record.
+- **A deleted organization stays deleted on root.** `DeleteOrg` drops root's
+  binding and mirror base with the record, and root refuses a `MirrorTenant`
+  for an organization it no longer binds: one computed before the deletion
+  (a reconcile racing it) would otherwise put the record, apps and invites
+  back. An app moved to an organization root has since deleted is removed,
+  not re-homed. The node stops mirroring once the binding is gone.
 - **Root's per-app records follow the mirror.** An app deleted on its tenant is
   removed on root with root's own records of it (file bytes, delegations,
   released runs); one handed on or deleted loses its origins; one moved to
