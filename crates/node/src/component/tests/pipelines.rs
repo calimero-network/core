@@ -6,10 +6,12 @@ use ed25519_dalek::SigningKey;
 use super::runs::{job_key, leader, out, report, started, why, World, DIGEST, INPUT};
 use super::*;
 use crate::app::rows;
+use crate::component::pipelines::charged_usage;
 use crate::component::pipelines::{
-    BAD_START, CACHE_GONE, CANCELLING, COST_CAP, DECIDED, INPUT_NOT_HELD, KEY_TAKEN, KNOWN,
-    NOT_FAN_OUT, NOT_NEXT, NOT_RUNNING, STEP_STOPPING, TOO_MANY_FAILURES,
+    BAD_START, BUDGET_EXHAUSTED, CACHE_GONE, CANCELLING, COST_CAP, DECIDED, INPUT_NOT_HELD,
+    KEY_TAKEN, KNOWN, NOT_FAN_OUT, NOT_NEXT, NOT_RUNNING, STEP_STOPPING, TOO_MANY_FAILURES,
 };
+use crate::component::{Units, UsageCap};
 use crate::job_wire::{sign_report, FailReason, ReportStatus};
 
 const PIPE: &str = "p1";
@@ -36,6 +38,7 @@ fn start_entry(id: &str, steps: &[&str]) -> PipelineStartEntry {
         payer: "account:alice".into(),
         fail_fast: false,
         cost: None,
+        usage: None,
         retry_of: None,
         limits: BTreeMap::new(),
         key: None,
@@ -1248,6 +1251,297 @@ fn a_capped_step_lets_its_active_runs_finish_then_fails_with_the_cap() {
     assert_eq!(p.steps["a"].reason.as_deref(), Some(COST_CAP));
     assert_eq!(p.state, PipelineState::Failed);
     assert!(p.cost_so_far <= UNIT);
+}
+
+const WALL_MS: u64 = 7_000; // what `step_run`'s caps hold: 7 seconds
+
+fn begin_budgeted(w: &mut World, id: &str, fuel: u64, wall_ms: u64) -> Applied {
+    let entry = PipelineStartEntry {
+        usage: Some(UsageCap {
+            max_usage: Units { fuel, wall_ms },
+            worst_case: Units::default(),
+        }),
+        ..start_entry(id, &["a"])
+    };
+    w.push(&ComponentCmd::PipelineStart(Box::new(entry)))
+}
+
+/// A run of `step` that was granted `fuel` and `wall_secs`, less than its method's caps.
+fn granted(step: &str, i: usize, fuel: u64, wall_secs: u32) -> StepRun {
+    let mut run = step_run(PIPE, step, i);
+    run.caps.fuel = fuel;
+    run.caps.wall_secs = wall_secs;
+    run
+}
+
+fn more_with(w: &mut World, step: &str, runs: Vec<StepRun>) -> Applied {
+    let more = StepVerdict::More {
+        runs,
+        cached: Vec::new(),
+    };
+    decide(w, PIPE, step, more)
+}
+
+/// A done final of `run` that used `fuel` and `cpu_micros`.
+fn run_done_using(w: &mut World, run: &str, n: u8, fuel: u64, cpu_micros: u64) -> Applied {
+    let k = job_key(1);
+    let _a = w.assign(run, &k);
+    let mut entry = done_with(w, run, &k, n);
+    entry.usage.fuel = fuel;
+    entry.usage.cpu_micros = cpu_micros;
+    if let Some(rep) = entry.report.as_mut() {
+        rep.usage.fuel = fuel;
+        rep.usage.cpu_micros = cpu_micros;
+        entry.signature = Some(sign_report(&k, &DIGEST, rep).unwrap());
+    }
+    w.finish(entry)
+}
+
+fn units(p: &PipelineRun) -> (Units, Units) {
+    (p.usage_so_far, p.usage_held)
+}
+
+#[test]
+fn a_start_granting_more_than_the_budget_has_left_is_refused_and_changes_nothing() {
+    let mut w = World::new();
+    let _b = begin_budgeted(&mut w, PIPE, 9, 100_000);
+    let a = fan_start(&mut w, "a", 3, 0, 2);
+    assert_eq!(why(&a), BUDGET_EXHAUSTED, "two grants of 5 pass 9");
+    assert_eq!(status(&w, PIPE, "a"), StepStatus::Pending);
+    assert!(w.r.machine.run_record("p1.a.0").is_none());
+    let a = fan_start(&mut w, "a", 3, 0, 1);
+    assert!(a.status == Status::Ok, "{a:?}");
+    let held = Units {
+        fuel: 5,
+        wall_ms: WALL_MS,
+    };
+    assert_eq!(units(&pipeline(&w, PIPE)), (Units::default(), held));
+    assert_eq!(
+        why(&more(&mut w, "a", 1, 2)),
+        BUDGET_EXHAUSTED,
+        "4 fuel left"
+    );
+    assert!(w.r.machine.run_record("p1.a.1").is_none());
+}
+
+#[test]
+fn a_job_granted_what_is_left_may_start_and_one_granted_nothing_may_not() {
+    let mut w = World::new();
+    let _b = begin_budgeted(&mut w, PIPE, 7, 100_000);
+    let _s = fan_start(&mut w, "a", 3, 0, 1);
+    assert_eq!(
+        why(&more_with(&mut w, "a", vec![granted("a", 1, 3, 7)])),
+        BUDGET_EXHAUSTED
+    );
+    let a = more_with(&mut w, "a", vec![granted("a", 1, 2, 7)]);
+    assert!(a.status == Status::Ok, "{a:?}");
+    assert_eq!(pipeline(&w, PIPE).usage_held.fuel, 7);
+    for (fuel, secs) in [(0, 1), (1, 0)] {
+        let zero = more_with(&mut w, "a", vec![granted("a", 2, fuel, secs)]);
+        assert_eq!(why(&zero), BUDGET_EXHAUSTED, "{fuel} fuel, {secs} s");
+    }
+}
+
+#[test]
+fn a_job_that_ends_gives_back_what_it_did_not_use() {
+    let mut w = World::new();
+    let _b = begin_budgeted(&mut w, PIPE, 10, 14_000);
+    let _s = fan_start(&mut w, "a", 4, 0, 2);
+    assert_eq!(
+        why(&more(&mut w, "a", 2, 3)),
+        BUDGET_EXHAUSTED,
+        "all of it is held"
+    );
+    // 1 fuel and 2.5 s of CPU time
+    let _r = run_done_using(&mut w, "p1.a.0", 1, 1, 2_500_000);
+    let p = pipeline(&w, PIPE);
+    let used = Units {
+        fuel: 1,
+        wall_ms: 2_500,
+    };
+    let held = Units {
+        fuel: 5,
+        wall_ms: WALL_MS,
+    };
+    assert_eq!(units(&p), (used, held));
+    // 4 fuel and 4500 ms are left now
+    assert_eq!(
+        pipeline(&w, PIPE).usage_left(),
+        Some(Units {
+            fuel: 4,
+            wall_ms: 4_500
+        })
+    );
+    let a = more_with(&mut w, "a", vec![granted("a", 2, 4, 4)]);
+    assert!(a.status == Status::Ok, "{a:?}");
+    assert_eq!(
+        pipeline(&w, PIPE).usage_left(),
+        Some(Units {
+            fuel: 0,
+            wall_ms: 500
+        })
+    );
+}
+
+#[test]
+fn a_job_is_charged_no_more_than_it_was_granted_and_one_with_no_report_all_of_it() {
+    let mut w = World::new();
+    let _b = begin_budgeted(&mut w, PIPE, 100, 100_000);
+    let _s = fan_start(&mut w, "a", 2, 0, 2);
+    let _r = run_done_using(&mut w, "p1.a.0", 1, 5, 7_000_000);
+    let mut record = w.record("p1.a.0");
+    let all = Units {
+        fuel: 5,
+        wall_ms: WALL_MS,
+    };
+    assert_eq!(charged_usage(&record), all);
+    let done = record.final_.as_mut().unwrap();
+    done.usage.fuel = 50;
+    done.usage.cpu_micros = 60_000_000;
+    assert_eq!(charged_usage(&record), all, "cut to the grant");
+    record.final_.as_mut().unwrap().usage = Default::default();
+    assert_eq!(
+        charged_usage(&record),
+        Units {
+            fuel: 0,
+            wall_ms: 0
+        }
+    );
+    for reason in [FailedReason::Timeout, FailedReason::Lost] {
+        record.final_.as_mut().unwrap().outcome = FinalOutcome::Failed { reason };
+        assert_eq!(charged_usage(&record), all, "{reason:?}");
+    }
+}
+
+#[test]
+fn a_job_that_timed_out_is_charged_what_it_was_granted() {
+    let mut w = World::new();
+    let _b = begin_budgeted(&mut w, PIPE, 100, 100_000);
+    let _s = fan_start(&mut w, "a", 1, 0, 1);
+    let _a = w.assign("p1.a.0", &job_key(1));
+    let end = leader(
+        &w,
+        "p1.a.0",
+        FinalOutcome::Failed {
+            reason: FailedReason::Timeout,
+        },
+    );
+    let _f = w.finish(end);
+    let all = Units {
+        fuel: 5,
+        wall_ms: WALL_MS,
+    };
+    assert_eq!(units(&pipeline(&w, PIPE)), (all, Units::default()));
+}
+
+#[test]
+fn parallel_jobs_hold_and_release_their_own_grants() {
+    let mut w = World::new();
+    let _b = begin_budgeted(&mut w, PIPE, 20, 100_000);
+    let _s = fan_start(&mut w, "a", 4, 0, 3);
+    assert_eq!(pipeline(&w, PIPE).usage_held.fuel, 15);
+    // they end out of order, each giving back its own grant
+    let _r = run_done_using(&mut w, "p1.a.2", 3, 2, 1_000_000);
+    assert_eq!(pipeline(&w, PIPE).usage_held.fuel, 10);
+    let _r = run_done_using(&mut w, "p1.a.0", 1, 5, 7_000_000);
+    let _r = run_done_using(&mut w, "p1.a.1", 2, 1, 0);
+    let p = pipeline(&w, PIPE);
+    assert_eq!(
+        units(&p),
+        (
+            Units {
+                fuel: 8,
+                wall_ms: 8_000
+            },
+            Units::default()
+        )
+    );
+    assert_eq!(
+        p.usage_left(),
+        Some(Units {
+            fuel: 12,
+            wall_ms: 92_000
+        })
+    );
+}
+
+#[test]
+fn a_budgeted_step_lets_its_active_runs_finish_then_fails_with_the_budget() {
+    let mut w = World::new();
+    let _b = begin_budgeted(&mut w, PIPE, 5, 100_000);
+    let _s = fan_start(&mut w, "a", 3, 0, 1);
+    let spent = StepVerdict::Failed {
+        reason: BUDGET_EXHAUSTED.into(),
+    };
+    let a = decide(&mut w, PIPE, "a", spent);
+    assert!(a.status == Status::Ok, "{a:?}");
+    let step = &pipeline(&w, PIPE).steps["a"];
+    assert_eq!(step.status, StepStatus::Running, "the active run goes on");
+    assert!(step.capped && !w.record("p1.a.0").cancel_requested);
+    assert_eq!(why(&more(&mut w, "a", 1, 2)), BUDGET_EXHAUSTED);
+    let _r = run_done_using(&mut w, "p1.a.0", 1, 5, 1_000_000);
+    let p = pipeline(&w, PIPE);
+    assert_eq!(p.steps["a"].status, StepStatus::Failed);
+    assert_eq!(p.steps["a"].reason.as_deref(), Some(BUDGET_EXHAUSTED));
+    assert_eq!(p.state, PipelineState::Failed);
+}
+
+#[test]
+fn a_run_answered_from_the_cache_holds_no_budget() {
+    let mut w = World::new();
+    make_entry(&mut w, "e", "k1", 1, 9);
+    let _b = begin_budgeted(&mut w, PIPE, 5, 100_000);
+    let fan = FanOut {
+        total: 2,
+        items: 2,
+        batch: 1,
+        allowed: 0,
+    };
+    let start = StepVerdict::Start {
+        runs: vec![step_run(PIPE, "a", 0)],
+        fan,
+        cached: vec![hit(1, "k1")],
+    };
+    let a = decide(&mut w, PIPE, "a", start);
+    assert!(a.status == Status::Ok, "{a:?}");
+    assert_eq!(pipeline(&w, PIPE).usage_held.fuel, 5);
+}
+
+#[test]
+fn a_record_from_before_usage_budgets_still_loads_and_a_new_one_round_trips() {
+    let mut w = World::new();
+    let _b = begin_capped(&mut w, PIPE, 2 * UNIT);
+    let old = serde_json::to_value(pipeline(&w, PIPE)).unwrap();
+    for key in ["usage", "usageSoFar", "usageHeld"] {
+        assert!(
+            old.get(key).is_none(),
+            "an old-shaped record writes no {key}"
+        );
+    }
+    assert_eq!(old["cost"]["maxCost"], 2 * UNIT);
+    let read: PipelineRun = serde_json::from_value(old).unwrap();
+    assert!(read.usage.is_none() && read.cost.is_some());
+    assert_eq!(read.usage_left(), None);
+    assert!(
+        !read.over_usage(&[granted("a", 0, 1_000_000, 1)]),
+        "no budget, no refusal"
+    );
+
+    let mut w = World::new();
+    let _b = begin_budgeted(&mut w, PIPE, 9, 100_000);
+    let _s = fan_start(&mut w, "a", 3, 0, 1);
+    let new = pipeline(&w, PIPE);
+    let back: PipelineRun = serde_json::from_value(serde_json::to_value(&new).unwrap()).unwrap();
+    assert_eq!(back, new);
+    assert!(new.cost.is_none() && new.usage.is_some());
+}
+
+#[test]
+fn a_start_entry_of_the_earlier_shape_decodes_without_a_budget() {
+    let old = serde_json::to_value(start_entry(PIPE, &["a"])).unwrap();
+    assert!(old.get("usage").is_none());
+    let read: PipelineStartEntry = serde_json::from_value(old).unwrap();
+    assert!(read.usage.is_none());
 }
 
 #[test]

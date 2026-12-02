@@ -1790,7 +1790,7 @@ class Apps(Group):
     def pipelines_get(self, *, app, run):
         """One pipeline run (`GET /apps/{app}/pipeline-runs/{run}`, `pipelines_get`).
 
-        Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+        Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1826,11 +1826,11 @@ class Apps(Group):
         return self._run(_PIPELINES_LIST, (app,), {"limit": limit}, None)
 
     def pipelines_retry(
-        self, *, app, run, limits=UNSET, max_cost=UNSET, idempotency_key=UNSET
+        self, *, app, run, limits=UNSET, max_usage=UNSET, idempotency_key=UNSET
     ):
         """Retry a pipeline run (`POST /apps/{app}/pipeline-runs/{run}/retry`, `pipelines_retry`).
 
-        The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+        The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
 
         **Who:** signed in (a session or an API key).
 
@@ -1838,7 +1838,7 @@ class Apps(Group):
             app: path
             run: path
             limits: body `limits`
-            max_cost: body `maxCost`
+            max_usage: body `maxUsage`
             idempotency_key: body `idempotencyKey`
 
         Returns: PipelineStarted
@@ -1850,7 +1850,11 @@ class Apps(Group):
                 run,
             ),
             {},
-            {"limits": limits, "maxCost": max_cost, "idempotencyKey": idempotency_key},
+            {
+                "limits": limits,
+                "maxUsage": max_usage,
+                "idempotencyKey": idempotency_key,
+            },
         )
 
     def pipelines_start(
@@ -1860,12 +1864,12 @@ class Apps(Group):
         name,
         inputs=UNSET,
         params=UNSET,
-        max_cost=UNSET,
+        max_usage=UNSET,
         idempotency_key=UNSET,
     ):
         """Start a pipeline run (`POST /apps/{app}/pipelines/{name}/runs`, `pipelines_start`).
 
-        The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
+        The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
 
         **Who:** signed in (a session or an API key).
 
@@ -1874,7 +1878,7 @@ class Apps(Group):
             name: path
             inputs: body `inputs`
             params: body `params`
-            max_cost: body `maxCost`
+            max_usage: body `maxUsage`
             idempotency_key: body `idempotencyKey`
 
         Returns: PipelineStarted
@@ -1889,7 +1893,7 @@ class Apps(Group):
             {
                 "inputs": inputs,
                 "params": params,
-                "maxCost": max_cost,
+                "maxUsage": max_usage,
                 "idempotencyKey": idempotency_key,
             },
         )

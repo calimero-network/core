@@ -393,6 +393,12 @@ pub enum Feature {
     /// that holds no copy of a group knows whom to ask; an earlier release cannot decode it
     /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
     TenantsOnReplicas,
+    /// `usage` on a `pipelineStart` in an app's log: a pipeline run's jobs are held to a budget of
+    /// fuel and wall time, each granted what is left of it
+    /// ([Usage budget](https://calimero-network.github.io/core/protocol/compute-actions/#usage-budget)).
+    /// An earlier release ignores the field and would run the jobs unbudgeted. An app's entry, not
+    /// a system one: the leader writes it from the logged version.
+    PipelineUsageBudget,
 }
 
 /// Every feature, oldest first.
@@ -481,6 +487,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::IndexedSessions,
     Feature::QuietGroups,
     Feature::TenantsOnReplicas,
+    Feature::PipelineUsageBudget,
 ];
 
 impl Feature {
@@ -572,6 +579,7 @@ impl Feature {
             Self::IndexedSessions => "indexedSessions",
             Self::QuietGroups => "quietGroups",
             Self::TenantsOnReplicas => "tenantsOnReplicas",
+            Self::PipelineUsageBudget => "pipelineUsageBudget",
         }
     }
 
@@ -579,7 +587,7 @@ impl Feature {
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
     /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles` and
-    /// `MeteredRuns` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
+    /// `MeteredRuns` and `PipelineUsageBudget` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
     /// Raft message a node sends by the logged version), which the node writes by the logged version:
     /// no system entry names them.
     #[must_use]
@@ -602,6 +610,7 @@ impl Feature {
                 | Self::MeteredRuns
                 | Self::IndexedSessions
                 | Self::QuietGroups
+                | Self::PipelineUsageBudget
         )
     }
 
@@ -689,6 +698,7 @@ impl Feature {
             | Self::PlacedSystemGroups
             | Self::MeteredRuns
             | Self::IndexedSessions
+            | Self::PipelineUsageBudget
             | Self::FileGrants
             | Self::PublicFiles
             | Self::QuietGroups
@@ -1935,7 +1945,8 @@ mod tests {
             | Feature::RunScopedFiles
             | Feature::MeteredRuns
             | Feature::IndexedSessions
-            | Feature::QuietGroups => unreachable!("no system entry names {feature:?}"),
+            | Feature::QuietGroups
+            | Feature::PipelineUsageBudget => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "args": { "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big" }

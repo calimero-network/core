@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use calimero_pipeline::{
-    compile, estimate, run_cost, worst_case_cost, worst_case_fuel, Caps, Env, PriceTable,
+    compile, estimate, run_cost, worst_case_cost, worst_case_fuel, worst_case_wall_ms, Caps, Env,
+    PriceTable,
 };
 
 const TABLE: PriceTable = PriceTable {
@@ -61,6 +62,19 @@ fn no_counts_is_the_worst_case_in_fuel_and_cost() {
     assert_eq!(e.cost, Some(worst_case_cost(&p, &env(), &TABLE)));
     let one = run_cost(CAPS.fuel, CAPS.memory_mib, CAPS.wall_secs, &TABLE);
     assert_eq!(e.steps["fan"].cost, Some(one * 25));
+}
+
+#[test]
+fn the_worst_case_wall_time_is_each_steps_wall_cap_over_its_runs() {
+    let p = compile(SRC).unwrap();
+    // 25 + 4 + 1 runs, each up to 60 s
+    assert_eq!(worst_case_wall_ms(&p, &env()), 30 * 60 * 1000);
+    let raised = SRC.replace(
+        "once: { method: run }",
+        "once: { method: run, limits: { wallSecs: 5 } }",
+    );
+    let p = compile(&raised).unwrap();
+    assert_eq!(worst_case_wall_ms(&p, &env()), (29 * 60 + 5) * 1000);
 }
 
 #[test]
