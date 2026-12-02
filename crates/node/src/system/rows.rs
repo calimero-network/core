@@ -317,6 +317,254 @@ pub mod skip {
     }
 }
 
+/// A map of the state held decoded in memory, as a [`Tracked`] field is, but stored one row
+/// per entry (`r/<collection>/<key>`, as [`Rows`]): an entry writes the rows of the keys it
+/// changed, not the whole map. For a collection small enough to hold (every organization's
+/// record) that many readers walk: they read it as a `BTreeMap` (through [`Deref`]), and only
+/// what changes it goes through these methods, which note the keys they touch.
+///
+/// Spec: [The system group's rows](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-rows)
+pub struct TrackedMap<C: Collection> {
+    map: BTreeMap<C::Key, C::Value>,
+    /// Keys changed since the last flush (present: written; absent: deleted).
+    dirty: BTreeSet<C::Key>,
+    /// Every row to be written again, and the stored keys the map no longer has deleted: a
+    /// map made whole (a copy, a backup read, a test's, one assigned over an attached state).
+    all: bool,
+    /// The keys whose rows the store holds, as last loaded or flushed: what a whole rewrite
+    /// deletes when the map no longer has them.
+    stored: BTreeSet<C::Key>,
+}
+
+impl<C: Collection> Default for TrackedMap<C> {
+    fn default() -> Self {
+        Self::new(BTreeMap::new())
+    }
+}
+
+impl<C: Collection> std::fmt::Debug for TrackedMap<C>
+where
+    C::Value: std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.map.fmt(f)
+    }
+}
+
+impl<C: Collection> TrackedMap<C> {
+    /// A map whose every row is written at the next flush.
+    #[must_use]
+    pub fn new(map: BTreeMap<C::Key, C::Value>) -> Self {
+        Self {
+            map,
+            dirty: BTreeSet::new(),
+            all: true,
+            stored: BTreeSet::new(),
+        }
+    }
+
+    /// Replace the whole map (a restore, a reseed); every row is rewritten at the next flush
+    /// and the stored ones it no longer has are deleted.
+    pub fn replace(&mut self, map: BTreeMap<C::Key, C::Value>) {
+        self.map = map;
+        self.all = true;
+    }
+
+    /// The map as `store` holds it (every `r/<collection>/` row), unchanged since.
+    pub(crate) fn load(store: &Store) -> Self {
+        let prefix = rows_prefix(C::NAME);
+        let mut map = BTreeMap::new();
+        store.scan(&prefix, &prefix, |k, v| {
+            match (
+                C::Key::from_key_bytes(k),
+                store.decode::<C::Value>(C::NAME, v),
+            ) {
+                (Some(k), Some(v)) => {
+                    let _prev = map.insert(k, v);
+                }
+                _ => store.fault(format_args!("a row of {} does not decode", C::NAME)),
+            }
+            true
+        });
+        Self {
+            stored: map.keys().cloned().collect(),
+            map,
+            dirty: BTreeSet::new(),
+            all: false,
+        }
+    }
+
+    fn row_key(k: &C::Key) -> Vec<u8> {
+        let mut key = rows_prefix(C::NAME);
+        key.extend_from_slice(&k.key_bytes());
+        key
+    }
+
+    /// The entry under `k`, to change in place; its row is written at the next flush.
+    pub fn get_mut<Q>(&mut self, k: &Q) -> Option<&mut C::Value>
+    where
+        C::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        let (key, value) = self.map.get_key_value(k)?;
+        let _new = self.dirty.insert(key.clone());
+        let _ = value;
+        self.map.get_mut(k)
+    }
+
+    pub fn insert(&mut self, k: C::Key, v: C::Value) -> Option<C::Value> {
+        let _new = self.dirty.insert(k.clone());
+        self.map.insert(k, v)
+    }
+
+    pub fn remove<Q>(&mut self, k: &Q) -> Option<C::Value>
+    where
+        C::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        let (key, v) = self.map.remove_entry(k)?;
+        let _new = self.dirty.insert(key);
+        Some(v)
+    }
+
+    pub fn entry(&mut self, k: C::Key) -> std::collections::btree_map::Entry<'_, C::Key, C::Value> {
+        let _new = self.dirty.insert(k.clone());
+        self.map.entry(k)
+    }
+
+    /// Every entry, to change in place: each one's row is written at the next flush (when
+    /// its bytes changed).
+    pub fn values_mut(&mut self) -> std::collections::btree_map::ValuesMut<'_, C::Key, C::Value> {
+        self.dirty.extend(self.map.keys().cloned());
+        self.map.values_mut()
+    }
+
+    pub fn iter_mut(&mut self) -> std::collections::btree_map::IterMut<'_, C::Key, C::Value> {
+        self.dirty.extend(self.map.keys().cloned());
+        self.map.iter_mut()
+    }
+
+    pub fn retain(&mut self, mut f: impl FnMut(&C::Key, &mut C::Value) -> bool) {
+        let dirty = &mut self.dirty;
+        self.map.retain(|k, v| {
+            let keep = f(k, v);
+            let _new = dirty.insert(k.clone());
+            keep
+        });
+    }
+
+    pub fn extend(&mut self, entries: impl IntoIterator<Item = (C::Key, C::Value)>) {
+        for (k, v) in entries {
+            let _prev = self.insert(k, v);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.dirty.extend(self.map.keys().cloned());
+        self.map.clear();
+    }
+
+    /// The map, by value.
+    #[must_use]
+    pub fn into_inner(self) -> BTreeMap<C::Key, C::Value> {
+        self.map
+    }
+
+    /// Write the rows of the keys changed since the last flush whose bytes changed, and
+    /// delete those of the keys removed.
+    pub(crate) fn flush(&mut self, tx: &mut StateTx<'_>) {
+        let keys: Vec<C::Key> = if std::mem::take(&mut self.all) {
+            self.dirty.clear();
+            self.stored.iter().chain(self.map.keys()).cloned().collect()
+        } else {
+            std::mem::take(&mut self.dirty).into_iter().collect()
+        };
+        for k in keys {
+            let key = Self::row_key(&k);
+            match self.map.get(&k) {
+                Some(v) => {
+                    Self::write(tx, key, v);
+                    let _new = self.stored.insert(k);
+                }
+                None => {
+                    if tx.get(&key).is_some() {
+                        tx.delete(key);
+                    }
+                    let _gone = self.stored.remove(&k);
+                }
+            }
+        }
+    }
+
+    fn write(tx: &mut StateTx<'_>, key: Vec<u8>, v: &C::Value) {
+        let Some(bytes) = encoded(tx, C::NAME, v) else {
+            return;
+        };
+        if tx.get(&key).as_deref() != Some(&bytes[..]) {
+            tx.put(key, bytes);
+        }
+    }
+
+    /// Take one row of a state read whole; `false` for a row not this map's.
+    pub(crate) fn take_row(&mut self, key: &[u8], value: &[u8]) -> eyre::Result<bool> {
+        let Some(k) = key.strip_prefix(&rows_prefix(C::NAME)[..]) else {
+            return Ok(false);
+        };
+        let k = C::Key::from_key_bytes(k)
+            .ok_or_else(|| eyre::eyre!("a key of {} does not decode", C::NAME))?;
+        let _prev = self.insert(k, crate::stored::read(value)?);
+        Ok(true)
+    }
+
+    /// Every row of the map as it is written, `(row key, value)`.
+    pub(crate) fn rows_of(&self, out: &mut RowPairs) -> Result<(), calimero_cbor::Error> {
+        for (k, v) in &self.map {
+            out.push((Self::row_key(k), crate::stored::row(v)?));
+        }
+        Ok(())
+    }
+}
+
+impl<C: Collection> Deref for TrackedMap<C> {
+    type Target = BTreeMap<C::Key, C::Value>;
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl<C: Collection> PartialEq<BTreeMap<C::Key, C::Value>> for TrackedMap<C>
+where
+    C::Value: PartialEq,
+{
+    fn eq(&self, other: &BTreeMap<C::Key, C::Value>) -> bool {
+        self.map == *other
+    }
+}
+
+impl<C: Collection> From<BTreeMap<C::Key, C::Value>> for TrackedMap<C> {
+    fn from(map: BTreeMap<C::Key, C::Value>) -> Self {
+        Self::new(map)
+    }
+}
+
+impl<C: Collection> Serialize for TrackedMap<C>
+where
+    C::Key: Serialize,
+{
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.map.serialize(s)
+    }
+}
+
+impl<'de, C: Collection> Deserialize<'de> for TrackedMap<C>
+where
+    C::Key: Deserialize<'de>,
+{
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        BTreeMap::deserialize(d).map(Self::new)
+    }
+}
+
 /// One collection of the state as rows: an entry's writes in `pending` until its batch
 /// commits, everything else in the group's store.
 pub struct Rows<C: Collection> {

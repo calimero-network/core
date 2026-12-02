@@ -106,7 +106,8 @@ the same write as the applied index, as an app group's are
 
 | Row | Holds |
 | --- | --- |
-| `f/<field>` | One small field of the state, by its name (`f/orgs`, `f/apps`, `f/nodes`, `f/quotas`, …) |
+| `f/<field>` | One small field of the state, by its name (`f/apps`, `f/nodes`, `f/quotas`, …) |
+| `r/orgs/<org id>` | An organization: its members, roles, teams, grants, approvals and upgrade runs |
 | `r/accounts/<account id>` | An account: name, passkeys, aliases, passkey times and sites |
 | `r/activity/<account id>` | An account's activity, its last entries |
 | `r/credentials/<credential id>` | The account a passkey belongs to |
@@ -116,7 +117,11 @@ the same write as the applied index, as an app group's are
 | `n/<collection>` | How many rows `r/<collection>/` holds |
 
 The collections that grow with the people a cluster serves are one row per entry and
-are never held whole in memory: a read goes to the store. The small fields are held
+are never held whole in memory: a read goes to the store. The organizations
+(`r/orgs/`, a `TrackedMap`) are held decoded like a small field, since many readers walk
+them, but stored one row each: an entry writes the rows of the organizations it changed,
+never the others (as one row, a membership change rewrote every organization: about
+9 MiB at 100,000 people). The small fields are held
 decoded, read when the group opens, and a field's row is written again only when an
 entry took the field to change it and its bytes changed. An entry's writes stay in
 memory (decoded) until its batch commits, so it and the later entries of its batch read
