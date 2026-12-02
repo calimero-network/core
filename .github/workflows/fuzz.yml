@@ -111,7 +111,7 @@ jobs:
           prefix-key: v1-fuzz
           shared-key: ${{ matrix.target }}
           workspaces: fuzz -> target
-          save-if: ${{ false }}
+          save-if: "false"
       - name: Add swap
         # The sanitized build of calimero-node peaks near the runner's memory, and a runner
         # out of memory is shut down mid-build with no error of the build's own. Only
