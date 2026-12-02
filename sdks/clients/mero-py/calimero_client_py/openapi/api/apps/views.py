@@ -93,7 +93,14 @@ def sync_detailed(
     leads, and sends the view to the leader if it cannot catch up; or (`\"stale\"`) on the replica
     answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`).
     `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET
-    /apps/{app}/abi`, or its OpenAPI document) types them.
+    /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts
+    (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type:
+    application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{
+    size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment
+    hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A
+    client checks each whole segment against its hash as it arrives and the trailer at the end; a body
+    that ends before the trailer is cut short. A node serves at most 16 streams at once (`503 BUSY`);
+    the view's own value is dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -134,7 +141,14 @@ def sync(
     leads, and sends the view to the leader if it cannot catch up; or (`\"stale\"`) on the replica
     answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`).
     `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET
-    /apps/{app}/abi`, or its OpenAPI document) types them.
+    /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts
+    (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type:
+    application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{
+    size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment
+    hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A
+    client checks each whole segment against its hash as it arrives and the trailer at the end; a body
+    that ends before the trailer is cut short. A node serves at most 16 streams at once (`503 BUSY`);
+    the view's own value is dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -170,7 +184,14 @@ async def asyncio_detailed(
     leads, and sends the view to the leader if it cannot catch up; or (`\"stale\"`) on the replica
     answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`).
     `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET
-    /apps/{app}/abi`, or its OpenAPI document) types them.
+    /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts
+    (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type:
+    application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{
+    size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment
+    hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A
+    client checks each whole segment against its hash as it arrives and the trailer at the end; a body
+    that ends before the trailer is cut short. A node serves at most 16 streams at once (`503 BUSY`);
+    the view's own value is dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -209,7 +230,14 @@ async def asyncio(
     leads, and sends the view to the leader if it cannot catch up; or (`\"stale\"`) on the replica
     answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`).
     `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET
-    /apps/{app}/abi`, or its OpenAPI document) types them.
+    /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts
+    (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type:
+    application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{
+    size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment
+    hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A
+    client checks each whole segment against its hash as it arrives and the trailer at the end; a body
+    that ends before the trailer is cut short. A node serves at most 16 streams at once (`503 BUSY`);
+    the view's own value is dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
