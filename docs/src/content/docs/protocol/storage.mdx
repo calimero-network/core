@@ -227,7 +227,7 @@ refuses what a later release wrote instead of misreading it:
 
 | Container | Where the version is | This release | Unmarked (written before markers) |
 | --- | --- | --- | --- |
-| The store (every row of every column) | node row `format` in `meta` (sealed, `calimero_log::STORE_FORMAT`) | 7 (CBOR rows, the system group sharded, openraft 0.10's vote and snapshot rows, the system state as `calimero-collections`' tables; only format 7 is read; format 6, the system state as rows of its own layout, was 1.0.0-rc.41's development and no release) | refused, as every format before 6 |
+| The store (every row of every column) | node row `format` in `meta` (sealed, `calimero_log::STORE_FORMAT`) | 7 (CBOR rows, the system group sharded, openraft 0.10's vote and snapshot rows, the system state as `calimero-collections`' tables; only format 7 is read; format 6, the system state as rows of its own layout, was 1.0.0-rc.41's development and no release) | refused, as every format before 7 |
 | Snapshot and backup files | the first line, `CALIMERO-SNAPSHOT-<n>` (`calimero_log::SNAPSHOT_FORMAT`) | 5 (format 2's framing, store format 7's rows; only format 5 is read; format 4, store format 6's rows, was no release) | none: every file says its format |
 | A component app's log entries (with the outcomes and file marks they carry) | the first byte, a CBOR integer below 24 (`component::ENTRY_FORMAT`); a JSON entry (format 1) starts `{` | 3 (CBOR, each command `{ "op", "args" }`, its name first; only format 3 is read) | format 1, JSON, and format 2, CBOR with fields beside `op`: refused |
 | Sealed files and their segments | the domain strings the chunk AAD and the file id are bound to (`calimero.file.v1`, `calimero.file.segments.v1`) | v1 | none |

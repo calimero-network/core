@@ -391,7 +391,7 @@ sequence.
 
 ## Upgrading the on-disk format
 
-The store names its format (`calimero_log::STORE_FORMAT`, 6) in a sealed node
+The store names its format (`calimero_log::STORE_FORMAT`, 7) in a sealed node
 row, settled when the engine opens it: an empty store takes it, any other
 format is refused ([Format versions](/protocol/storage/#format-versions)).
 No earlier store, and no `log.redb` store from before RocksDB, is read: a

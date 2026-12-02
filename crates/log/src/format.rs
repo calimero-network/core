@@ -100,11 +100,12 @@ mod tests {
         assert_eq!(settle(&db).unwrap(), Settled::Current, "marked once");
     }
 
-    /// Format 6 is a hard cutover: a store from before (format 5 to 1, or unmarked with rows)
+    /// Format 7 is a hard cutover: a store from before (format 6 to 1, or unmarked with rows)
     /// is refused, named as such and left as it was; so is one a later release wrote.
     #[test]
     fn any_other_store_format_is_refused_and_left_as_it_was() {
         for (found, says) in [
+            (Some(6), "hard cutover"),
             (Some(5), "hard cutover"),
             (Some(4), "hard cutover"),
             (Some(3), "hard cutover"),
