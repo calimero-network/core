@@ -250,7 +250,8 @@ pub enum FailedReason {
     Lost,
     /// Acquiring a place was refused for good before any attempt.
     Refused,
-    /// No report by the deadline.
+    /// No report by the deadline, or an attempt ran until its wall cap (its job node signed
+    /// what it used, which is charged; the final carries none of it).
     Timeout,
     /// The outputs would pass the payer's stored-file quota.
     Quota,
@@ -269,6 +270,8 @@ impl From<FailReason> for FailedReason {
             FailReason::AppError => Self::AppError,
             FailReason::Integrity => Self::Integrity,
             FailReason::Cancelled => Self::Cancelled,
+            // Never a final's own reason (the leader ends such a run itself), but the same word.
+            FailReason::Timeout => Self::Timeout,
         }
     }
 }
@@ -313,6 +316,18 @@ impl FinalOutcome {
             }
             | Self::Cancelled => RunState::Cancelled,
             Self::Failed { .. } => RunState::Failed,
+        }
+    }
+
+    /// Whether a final of this outcome carries its job's signed report, and so its usage. A
+    /// leader's cancel carries none here: the leader proposes the job node's cancel as
+    /// `Failed { Cancelled }`.
+    #[must_use]
+    pub const fn carries_report(self) -> bool {
+        match self {
+            Self::Done => true,
+            Self::Failed { reason } => reason.job().is_some(),
+            Self::Cancelled => false,
         }
     }
 
@@ -793,17 +808,27 @@ impl AppMachine {
 
     /// What a run measured cannot pass what its caps allow.
     pub fn check_usage(caps: &RunCaps, usage: &ReportUsage) -> Result<(), &'static str> {
+        if Self::capped_usage(caps, usage) != *usage {
+            return Err(USAGE_OVER_CAPS);
+        }
+        Ok(())
+    }
+
+    /// `usage`, each measure cut down to the most its caps allow.
+    #[must_use]
+    pub fn capped_usage(caps: &RunCaps, usage: &ReportUsage) -> ReportUsage {
         // CPU is one thread's clock and a report may come up to the grace after the wall cap.
         let micros =
             (u128::from(caps.wall_secs) + u128::from(DEADLINE_GRACE.as_secs())) * 1_000_000;
         let gib_cap = u128::from(caps.memory_mib) * micros / 1024;
-        if usage.fuel > caps.fuel
-            || u128::from(usage.cpu_micros) > micros
-            || u128::from(usage.gib_micros) > gib_cap
-        {
-            return Err(USAGE_OVER_CAPS);
+        let cap = |measured: u64, most: u128| {
+            u64::try_from(u128::from(measured).min(most)).unwrap_or(measured)
+        };
+        ReportUsage {
+            cpu_micros: cap(usage.cpu_micros, micros),
+            gib_micros: cap(usage.gib_micros, gib_cap),
+            fuel: usage.fuel.min(caps.fuel),
         }
-        Ok(())
     }
 
     /// A job's outcome: the report is the attempt's, signed by its job key, and the entry
