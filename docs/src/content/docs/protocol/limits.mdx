@@ -257,8 +257,10 @@ replica, the others from `Node::refresh_usage`, which every `USAGE_REFRESH` (5 s
 asks all peers at once (`internal/usage/today`) and keeps a silent peer's last figures; so the cap
 is approximate by one interval and an app no peer ever reported counts as nothing (fails open).
 A refused delivered xcall is the target's final answer (D29, `deliver_one`), not a dead letter.
-The refusal is not logged, so the key is not spent; `init`, timer ticks and event handlers are never
-refused, and they still count toward the developer's day.
+The refusal is not logged, so the key is not spent; `init`, timer ticks, event handlers and action
+attempts are never refused, and they still count toward the developer's day, as does the fuel a call
+or tick burned before it timed out (from `Feature::MeteredRuns`, `componentUnloggedRun`;
+[The usage book](/protocol/execution/#the-usage-book)).
 The quota is fuel; wall time is information only (D76).
 A non-zero cap is written only once every registered node's attested release is this node's or newer
 (`Node::nodes_behind_release`, as D71 gates `base_seq`), else `409 UPGRADE_PENDING`
