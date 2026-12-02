@@ -124,6 +124,24 @@ impl Files {
         Ok(out)
     }
 
+    /// Keeps the byte body of the call and answers its id; none when the call carried no body.
+    #[app::accepts_body]
+    pub fn put_body(&mut self) -> app::Result<Option<String>> {
+        self.puts.add(1)?;
+        let Some(id) = calimero_sdk::files::body() else {
+            return Ok(None);
+        };
+        self.kept.insert(&id.to_string(), &id)?;
+        Ok(Some(id.to_string()))
+    }
+
+    /// Answers the id of the byte body and keeps nothing: nothing retains it.
+    #[app::accepts_body]
+    pub fn drop_body(&mut self) -> app::Result<Option<String>> {
+        self.puts.add(1)?;
+        Ok(calimero_sdk::files::body().map(|id| id.to_string()))
+    }
+
     /// Writes a file and keeps no reference to it: nothing retains it.
     pub fn put_unkept(&mut self, len: u64, seed: u64) -> app::Result<PutOut> {
         self.puts.add(1)?;

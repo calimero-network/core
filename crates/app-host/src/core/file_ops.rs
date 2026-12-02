@@ -375,6 +375,13 @@ impl HostCore {
         Ok(self.provider.uploader(id))
     }
 
+    /// The ref of the byte body of the call being run; none in every other kind of run.
+    pub fn bytes_body(&self) -> Option<String> {
+        (self.inv.kind == InvocationKind::Call)
+            .then(|| self.provider.body())
+            .flatten()
+    }
+
     /// A grant for the run's caller to export the sealed file `id` (one the app holds, not one
     /// this run made) for `ttl_secs`, bound to that caller: `account:<id>` for a person,
     /// `key:<id>` for an API key. Calls, views, timers, `init` and deliveries; a timer, `init` or

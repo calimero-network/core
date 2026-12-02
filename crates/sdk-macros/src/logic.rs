@@ -19,9 +19,9 @@ use crate::types::{
 };
 
 /// The world the app component's ABI names.
-const WORLD: &str = "calimero:app@0.5.10";
+const WORLD: &str = "calimero:app@0.5.11";
 /// The world the compute component's ABI names.
-const COMPUTE_WORLD: &str = "calimero:app/compute@0.5.10";
+const COMPUTE_WORLD: &str = "calimero:app/compute@0.5.11";
 /// The ABI version this SDK writes; a field nodes must enforce raises it.
 const ABI_VERSION: u64 = 1;
 /// Most wall time an action may declare, as the host reads it.
@@ -66,6 +66,8 @@ struct Attrs {
     allow_apps: Vec<String>,
     compute: Option<ComputeAttr>,
     compute_result: bool,
+    /// `accepts_body`: the call may carry a byte body, read with `bytes::body()`.
+    accepts_body: bool,
 }
 
 struct Method {
@@ -271,6 +273,7 @@ fn parse_attrs(f: &mut ImplItemFn) -> syn::Result<Attrs> {
                 }
             }
             "confirm" => attrs.confirm = true,
+            "accepts_body" => attrs.accepts_body = true,
             "public" => {
                 attrs.public = true;
                 if matches!(attr.meta, syn::Meta::List(_)) {
@@ -346,6 +349,7 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
             || attrs.every.is_some()
             || attrs.action
             || attrs.action_only
+            || attrs.accepts_body
             || attrs.compute.is_some();
         if any || attrs.allow_system || !attrs.allow_apps.is_empty() {
             return Err(syn::Error::new_spanned(
@@ -421,6 +425,9 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
     }
     if attrs.compute_result && kind != Kind::Call {
         return fail("`compute_result` goes on a plain call method");
+    }
+    if attrs.accepts_body && (kind != Kind::Call || attrs.compute_result) {
+        return fail("`accepts_body` goes on a plain call method");
     }
     if attrs.compute_result && attrs.public {
         return fail("a `compute_result` method is not public: only the node runs it");
@@ -528,6 +535,9 @@ fn abi_entry(m: &Method) -> Value {
     }
     if m.attrs.compute_result {
         let _ = entry.insert("computeResult".into(), true.into());
+    }
+    if m.attrs.accepts_body {
+        let _ = entry.insert("acceptsBody".into(), true.into());
     }
     if let Some(wall_secs) = m.attrs.action_wall_secs {
         let _ = entry.insert("action".into(), json!({ "wallSecs": wall_secs }));
@@ -1120,6 +1130,27 @@ mod tests {
     }
 
     #[test]
+    fn accepts_body_lands_in_the_abi_and_goes_on_plain_calls_only() {
+        let item: ItemImpl = parse_quote! {
+            impl S {
+                #[app::accepts_body]
+                pub fn upload(&mut self) -> Result<()> { Ok(()) }
+                pub fn plain(&mut self) -> Result<()> { Ok(()) }
+            }
+        };
+        let out = expand(item).unwrap().to_string().replace(r#"\""#, "\"");
+        assert!(
+            out.contains(r#""upload":{"acceptsBody":true,"allowSystem":false"#),
+            "{out}"
+        );
+        assert!(out.contains(r#""plain":{"allowSystem":false"#), "{out}");
+        let msg = refused(parse_quote! {
+            impl S { #[app::view] #[app::accepts_body] pub fn m(&self) -> Result<()> { Ok(()) } }
+        });
+        assert!(msg.contains("accepts_body"), "{msg}");
+    }
+
+    #[test]
     fn an_action_declares_its_wall_clock_in_the_abi() {
         let item: ItemImpl = parse_quote! {
             impl S {
@@ -1163,12 +1194,12 @@ mod tests {
         assert!(out.contains(&compute_methods), "{out}");
         assert!(
             out.contains(
-                r#",\"world\":\"calimero:app/compute@0.5.10\"}"#.replace(r#"\""#, "\"").as_str()
+                r#",\"world\":\"calimero:app/compute@0.5.11\"}"#.replace(r#"\""#, "\"").as_str()
             ),
             "{out}"
         );
         assert!(
-            out.contains(r#",\"world\":\"calimero:app@0.5.10\"}"#.replace(r#"\""#, "\"").as_str()),
+            out.contains(r#",\"world\":\"calimero:app@0.5.11\"}"#.replace(r#"\""#, "\"").as_str()),
             "{out}"
         );
     }

@@ -133,6 +133,12 @@ impl Rooms {
         Ok(self.titles.get(&key)?)
     }
 
+    /// Whether the call carried a byte body.
+    #[app::accepts_body]
+    pub fn has_body(&mut self) -> app::Result<bool> {
+        Ok(calimero_sdk::files::body().is_some())
+    }
+
     /// Books `room_id` at `start`; `Taken` when the slot is held.
     pub fn book(&mut self, room_id: String, start: u64, title: String) -> app::Result<String> {
         if title.is_empty() {
