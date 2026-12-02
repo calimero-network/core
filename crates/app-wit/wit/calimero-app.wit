@@ -1,4 +1,4 @@
-package calimero:app@0.5.9;
+package calimero:app@0.5.10;
 
 interface types {
   type account-id = string;
@@ -111,6 +111,14 @@ interface blobs {
   grant: func(id: blob-id, ttl-seconds: u32) -> string;
 }
 
+// 0.5.10: a tag any node of the cluster can check and no other cluster or app can make:
+// HMAC-SHA256 under a key derived from the cluster key and the app's id. The key never reaches
+// the guest. `data` is at most 512 KiB; calls, views, timers and actions, never compute runs.
+interface crypto {
+  sign: func(data: list<u8>) -> result<list<u8>, string>;
+  verify: func(data: list<u8>, tag: list<u8>) -> result<bool, string>;
+}
+
 // Full-text search over a table's declared fields: the host keeps the index from the app's
 // state and answers views only.
 interface search {
@@ -200,6 +208,7 @@ world app {
   import events;
   import blobs;
   import search;
+  import crypto;
   import files;
   import xcall;
   import action;
