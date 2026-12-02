@@ -378,6 +378,10 @@ pub enum Feature {
     /// (`SystemState::note_rotated`): a rule apply reads from the logged version, which an
     /// earlier release would apply otherwise. No entry names it.
     IndexedSessions,
+    /// Idle Raft groups stop heartbeating ([quiet groups](https://github.com/calimero-network/core/blob/master/docs/design/quiet-groups.md)):
+    /// the quiet, wake and alive notices are Raft messages an earlier release cannot decode,
+    /// so a node sends them only from this version (`Node::reconcile`). No entry names it.
+    QuietGroups,
 }
 
 /// Every feature, oldest first.
@@ -463,6 +467,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::HeldDeletedOrgs,
     Feature::PlacedSystemGroups,
     Feature::IndexedSessions,
+    Feature::QuietGroups,
 ];
 
 impl Feature {
@@ -551,6 +556,7 @@ impl Feature {
             Self::HeldDeletedOrgs => "heldDeletedOrgs",
             Self::PlacedSystemGroups => "placedSystemGroups",
             Self::IndexedSessions => "indexedSessions",
+            Self::QuietGroups => "quietGroups",
         }
     }
 
@@ -558,7 +564,8 @@ impl Feature {
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
     /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention` and `RunScopedFiles` shape an
-    /// app's entry (and `IndexedSessions` is a rule apply reads), which the node writes by the logged version: no system entry names them.
+    /// app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a Raft message a
+    /// node sends by the logged version), which the node writes by the logged version: no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
         !matches!(
@@ -577,6 +584,7 @@ impl Feature {
                 | Self::FileRetention
                 | Self::RunScopedFiles
                 | Self::IndexedSessions
+                | Self::QuietGroups
         )
     }
 
@@ -664,7 +672,8 @@ impl Feature {
             | Self::PlacedSystemGroups
             | Self::IndexedSessions
             | Self::FileGrants
-            | Self::PublicFiles => "1.0.0-rc.41",
+            | Self::PublicFiles
+            | Self::QuietGroups => "1.0.0-rc.41",
         }
     }
 }
@@ -1900,7 +1909,8 @@ mod tests {
             | Feature::FinalOutputsOnly
             | Feature::FileRetention
             | Feature::RunScopedFiles
-            | Feature::IndexedSessions => unreachable!("no system entry names {feature:?}"),
+            | Feature::IndexedSessions
+            | Feature::QuietGroups => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "args": { "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big" }

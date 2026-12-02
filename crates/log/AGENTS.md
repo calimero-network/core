@@ -289,6 +289,28 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `batched_heartbeats_keep_every_leader_and_fall_back_when_a_peer_refuses_them`
   (batched, then a peer refusing batches, then taking them again: no group changes
   leader or term; without the item-by-item fallback it fails).
+- Quiet groups (`quiet.rs`, [design note](https://github.com/calimero-network/core/blob/master/docs/design/quiet-groups.md)), off until
+  `Engine::set_quiet` (the node turns it on with its cluster version): a leader whose group's
+  log has not grown for `QUIET_AFTER` ticks, applied in full and matched by every follower,
+  sends each follower a `Quiet` notice (`RpcRequest::Quiet`, batched per peer); a follower
+  that knows the same leader, term and last index turns the group's elections off
+  (`runtime_config().elect(false)`) and says yes, and once all have, the ticker skips the
+  group. An empty append from that leader (a read-index confirm) leaves a follower quiet;
+  any other message for the group wakes it (`Quiet::touch`), and the leader's tick wakes it
+  when its log grows, or sends `Wake` when its core stopped or it no longer leads. Liveness:
+  a node that leads quiet groups sends each of their members one `Alive` a tick
+  (`quiet::ALIVE_GROUP`); a follower that hears nothing from a quiet group's leader for
+  `election_max_ms` wakes every group it quieted, and `Alive` carries the sender's start
+  time, so a leader that sees a follower restarted wakes the groups they share before its
+  fresh cores campaign. openraft's CheckQuorum refuses a write on a leader whose last quorum
+  acknowledgement is older than `election_timeout_max`, which a silent leader's is, so a
+  write or membership change first runs one confirmation round when it lapsed
+  (`Group::renew_quorum_if_lapsed`). The ticker also skips every group this node does not
+  lead (a follower's core ignores the trigger). Regressions (`tests/quiet.rs`):
+  `idle_groups_go_quiet_keep_their_leaders_and_wake_on_a_write` (the write failed with
+  `NotLeader` before the renewal), `a_silent_leaders_quiet_groups_elect_new_leaders`,
+  `a_restarted_follower_does_not_start_elections_in_quiet_groups` (without the restart check
+  the restarted node took a group over). Bench: `HEARTBEAT_QUIET=1` (below).
 - Network: `Transport` trait; the node supplies an attested channel, tests an in-memory one.
   openraft takes the sender an RPC names (`vote.leader_id`) on trust and a
   follower accepts an append from any node with a higher term:
@@ -321,7 +343,10 @@ Raft message. Batched, a peer gets about one message per 200 ms tick (1.2 at 1,0
 groups, ~800 heartbeats each; 15 at 5,000); before batching, one per shared group per
 300 ms (663 per 200 ms at 1,000 groups). At 10,000 groups on three engines in one
 process (30,000 Raft cores) the cores fall behind the ticker and it degrades (700 a
-tick); the process holds about 76 KB per group per engine.
+tick); the process holds about 76 KB per group per engine. With `HEARTBEAT_QUIET=1` the
+groups go quiet first: one message per peer per tick (an `Alive`) and no heartbeat at any
+group count, and the process's CPU over the window falls from 0.43 / 2.28 / 3.48 cores at
+1,000 / 5,000 / 10,000 groups to 0.03 / 0.12 / 0.25 (0.47 at 20,000).
 Routing a message is a hash lookup here (`Engine::handle_rpc`) and in the node
 (`SystemMachine::app_of_group`), so the CPU per message stays flat with the
 groups.

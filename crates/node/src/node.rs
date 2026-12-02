@@ -4290,6 +4290,9 @@ impl Node {
     }
 
     pub async fn reconcile(&self) {
+        // Idle groups go quiet once every node decodes the quiet-group notices
+        // (`Feature::QuietGroups`; calimero_log's `quiet` module).
+        self.engine.set_quiet(self.quiets_groups());
         // App groups take the read lease once the cluster version brings it (and drop it if
         // the operator, or a node's clock, no longer allows it).
         if self.app_read_lease.is_none() {
@@ -4983,6 +4986,18 @@ impl Node {
             })
             .map(|g| g.id())
             .collect()
+    }
+
+    /// Whether idle Raft groups go quiet here: from the logged cluster version that brings
+    /// `Feature::QuietGroups` (every node decodes the notices).
+    fn quiets_groups(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::QuietGroups],
+            )
+            .is_ok()
+        })
     }
 
     /// Keep tenant or session group `g`'s voters, on its leader: from `PlacedSystemGroups` on,
