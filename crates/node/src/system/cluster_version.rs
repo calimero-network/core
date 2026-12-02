@@ -373,6 +373,12 @@ pub enum Feature {
     /// (`SystemState::note_rotated`): a rule apply reads from the logged version, which an
     /// earlier release would apply otherwise. No entry names it.
     IndexedSessions,
+    /// `usage` on a `pipelineStart` in an app's log: a pipeline run's jobs are held to a budget of
+    /// fuel and wall time, each granted what is left of it
+    /// ([Usage budget](https://calimero-network.github.io/core/protocol/compute-actions/#usage-budget)).
+    /// An earlier release ignores the field and would run the jobs unbudgeted. An app's entry, not
+    /// a system one: the leader writes it from the logged version.
+    PipelineUsageBudget,
 }
 
 /// Every feature, oldest first.
@@ -457,6 +463,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::HeldDeletedOrgs,
     Feature::PlacedSystemGroups,
     Feature::IndexedSessions,
+    Feature::PipelineUsageBudget,
 ];
 
 impl Feature {
@@ -544,14 +551,15 @@ impl Feature {
             Self::HeldDeletedOrgs => "heldDeletedOrgs",
             Self::PlacedSystemGroups => "placedSystemGroups",
             Self::IndexedSessions => "indexedSessions",
+            Self::PipelineUsageBudget => "pipelineUsageBudget",
         }
     }
 
     /// Whether a system entry carries it ([`SystemCmd::features`] names it). `HeldTeamGrants`,
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
-    /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention` and `RunScopedFiles` shape an
-    /// app's entry (and `IndexedSessions` is a rule apply reads), which the node writes by the logged version: no system entry names them.
+    /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles` and
+    /// `PipelineUsageBudget` shape an app's entry (and `IndexedSessions` is a rule apply reads), which the node writes by the logged version: no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
         !matches!(
@@ -570,6 +578,7 @@ impl Feature {
                 | Self::FileRetention
                 | Self::RunScopedFiles
                 | Self::IndexedSessions
+                | Self::PipelineUsageBudget
         )
     }
 
@@ -656,6 +665,7 @@ impl Feature {
             Self::HeldDeletedOrgs
             | Self::PlacedSystemGroups
             | Self::IndexedSessions
+            | Self::PipelineUsageBudget
             | Self::FileGrants => "1.0.0-rc.41",
         }
     }
@@ -1858,7 +1868,8 @@ mod tests {
             | Feature::FinalOutputsOnly
             | Feature::FileRetention
             | Feature::RunScopedFiles
-            | Feature::IndexedSessions => unreachable!("no system entry names {feature:?}"),
+            | Feature::IndexedSessions
+            | Feature::PipelineUsageBudget => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "args": { "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big" }

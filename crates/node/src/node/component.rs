@@ -3631,6 +3631,19 @@ impl Node {
         })
     }
 
+    /// Whether a pipeline run may start under a usage budget (`PipelineStartEntry::usage`): from
+    /// the logged cluster version that brings `Feature::PipelineUsageBudget` on, so every replica
+    /// enforces it alike.
+    pub(crate) fn meters_usage(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::PipelineUsageBudget],
+            )
+            .is_ok()
+        })
+    }
+
     /// Whom `source`'s call of `method` on `target` runs as: `person` (and `via` = `source`)
     /// where they granted `source` that method of `target` (`SystemState::delegates`) and
     /// still reach `target`; else `source` itself, with no person named. A grant exists only

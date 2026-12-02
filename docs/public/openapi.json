@@ -5824,7 +5824,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "One pipeline run",
-        "description": "Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
+        "description": "Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
         "security": [
           {
             "session": []
@@ -6423,7 +6423,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Retry a pipeline run",
-        "description": "The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.\n\n**Who:** signed in (a session or an API key).",
+        "description": "The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
             "session": []
@@ -6484,8 +6484,20 @@
                       }
                     }
                   },
-                  "maxCost": {
-                    "type": "string"
+                  "maxUsage": {
+                    "type": "object",
+                    "properties": {
+                      "fuel": {
+                        "type": "string"
+                      },
+                      "wallMs": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "fuel",
+                      "wallMs"
+                    ]
                   },
                   "idempotencyKey": {
                     "type": "string"
@@ -6508,7 +6520,7 @@
             }
           },
           "400": {
-            "description": "`BAD_IDEMPOTENCY_KEY`; `BAD_LIMITS`; `BAD_MAX_COST`; `LIMIT_EXCEEDS_CAP`; `MAX_COST_REQUIRED`",
+            "description": "`BAD_IDEMPOTENCY_KEY`; `BAD_LIMITS`; `BAD_MAX_USAGE`; `LIMIT_EXCEEDS_CAP`; `MAX_USAGE_REQUIRED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -6519,9 +6531,9 @@
             "x-calimero-codes": [
               "BAD_IDEMPOTENCY_KEY",
               "BAD_LIMITS",
-              "BAD_MAX_COST",
+              "BAD_MAX_USAGE",
               "LIMIT_EXCEEDS_CAP",
-              "MAX_COST_REQUIRED"
+              "MAX_USAGE_REQUIRED"
             ]
           },
           "401": {
@@ -6564,7 +6576,7 @@
             ]
           },
           "409": {
-            "description": "`CLUSTER_NOT_UPGRADED`; `IDEMPOTENCY_KEY_REUSED`; `NO_PRICE_TABLE`; `STILL_RUNNING`",
+            "description": "`CLUSTER_NOT_UPGRADED`; `FEATURE_NOT_ACTIVE`; `IDEMPOTENCY_KEY_REUSED`; `STILL_RUNNING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6574,10 +6586,15 @@
             },
             "x-calimero-codes": [
               "CLUSTER_NOT_UPGRADED",
+              "FEATURE_NOT_ACTIVE",
               "IDEMPOTENCY_KEY_REUSED",
-              "NO_PRICE_TABLE",
               "STILL_RUNNING"
-            ]
+            ],
+            "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
           },
           "410": {
             "description": "`INPUT_EXPIRED`",
@@ -7058,7 +7075,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Start a pipeline run",
-        "description": "The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).\n\n**Who:** signed in (a session or an API key).",
+        "description": "The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
             "session": []
@@ -7109,8 +7126,20 @@
                     "type": "object",
                     "additionalProperties": true
                   },
-                  "maxCost": {
-                    "type": "string"
+                  "maxUsage": {
+                    "type": "object",
+                    "properties": {
+                      "fuel": {
+                        "type": "string"
+                      },
+                      "wallMs": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "fuel",
+                      "wallMs"
+                    ]
                   },
                   "idempotencyKey": {
                     "type": "string"
@@ -7133,7 +7162,7 @@
             }
           },
           "400": {
-            "description": "`BAD_IDEMPOTENCY_KEY`; `BAD_INPUTS`; `BAD_MAX_COST`; `BAD_PARAMS`; `MAX_COST_REQUIRED`",
+            "description": "`BAD_IDEMPOTENCY_KEY`; `BAD_INPUTS`; `BAD_MAX_USAGE`; `BAD_PARAMS`; `MAX_USAGE_REQUIRED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -7144,9 +7173,9 @@
             "x-calimero-codes": [
               "BAD_IDEMPOTENCY_KEY",
               "BAD_INPUTS",
-              "BAD_MAX_COST",
+              "BAD_MAX_USAGE",
               "BAD_PARAMS",
-              "MAX_COST_REQUIRED"
+              "MAX_USAGE_REQUIRED"
             ]
           },
           "401": {
@@ -7190,7 +7219,7 @@
             ]
           },
           "409": {
-            "description": "`CLUSTER_NOT_UPGRADED`; `IDEMPOTENCY_KEY_REUSED`; `NO_PRICE_TABLE`",
+            "description": "`CLUSTER_NOT_UPGRADED`; `FEATURE_NOT_ACTIVE`; `IDEMPOTENCY_KEY_REUSED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7200,9 +7229,14 @@
             },
             "x-calimero-codes": [
               "CLUSTER_NOT_UPGRADED",
-              "IDEMPOTENCY_KEY_REUSED",
-              "NO_PRICE_TABLE"
-            ]
+              "FEATURE_NOT_ACTIVE",
+              "IDEMPOTENCY_KEY_REUSED"
+            ],
+            "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
           },
           "410": {
             "description": "`INPUT_EXPIRED`",
@@ -31909,6 +31943,38 @@
         },
         "description": "Who started a pipeline run."
       },
+      "PipelineUsage": {
+        "type": "object",
+        "properties": {
+          "fuel": {
+            "type": "string"
+          },
+          "wallMs": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "fuel",
+          "wallMs"
+        ],
+        "description": "An amount of fuel and wall time, both decimal strings; `wallMs` is the total of the jobs' own wall time, not the clock's."
+      },
+      "PipelineRunBudget": {
+        "type": "object",
+        "properties": {
+          "maxUsage": {
+            "$ref": "#/components/schemas/PipelineUsage"
+          },
+          "worstCase": {
+            "$ref": "#/components/schemas/PipelineUsage"
+          }
+        },
+        "required": [
+          "maxUsage",
+          "worstCase"
+        ],
+        "description": "The usage budget of a pipeline run: the most all its jobs may use together, and what the pipeline could use at its caps."
+      },
       "PipelineRunCost": {
         "type": "object",
         "properties": {
@@ -31983,7 +32049,7 @@
           "table",
           "worstCase"
         ],
-        "description": "The cost cap of a pipeline run and the price table it was admitted under; the figures that can pass 2^53 are decimal strings."
+        "description": "The cost cap of a pipeline run that started before usage budgets, and the price table it was admitted under; the figures that can pass 2^53 are decimal strings."
       },
       "PipelineRunOutput": {
         "type": "object",
@@ -32137,7 +32203,7 @@
           "cachedItems",
           "cached"
         ],
-        "description": "One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap."
+        "description": "One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap of a run that started before usage budgets."
       },
       "PipelineRunView": {
         "type": "object",
@@ -32237,6 +32303,12 @@
             "pattern": "^(0|[1-9][0-9]*)$",
             "description": "an unsigned 64-bit integer as a decimal string, exact past 2^53"
           },
+          "usage": {
+            "$ref": "#/components/schemas/PipelineRunBudget"
+          },
+          "usageSoFar": {
+            "$ref": "#/components/schemas/PipelineUsage"
+          },
           "retryOf": {
             "type": "string"
           },
@@ -32303,7 +32375,7 @@
           "steps",
           "endTsMs"
         ],
-        "description": "A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap."
+        "description": "A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap of a run that started before usage budgets. `usage` and `usageSoFar` are under a usage budget."
       },
       "PipelineStarted": {
         "type": "object",
@@ -32312,7 +32384,7 @@
             "type": "string"
           },
           "worstCase": {
-            "type": "string"
+            "$ref": "#/components/schemas/PipelineUsage"
           },
           "retryOf": {
             "type": "string"
@@ -32321,7 +32393,7 @@
         "required": [
           "run"
         ],
-        "description": "What a pipeline run's start (and retry) answers: its id, its worst-case cost under a cap, and the run it retries."
+        "description": "What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries."
       },
       "PlacedApp": {
         "type": "object",

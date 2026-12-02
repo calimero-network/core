@@ -537,11 +537,14 @@ impl Kv {
         inputs: std::collections::BTreeMap<String, Vec<String>>,
         key: Option<String>,
         stall: Option<bool>,
-        max_cost: Option<u64>,
+        max_fuel: Option<u64>,
+        max_wall_ms: Option<u64>,
     ) -> app::Result<String> {
         let start = pipeline_runs::Start {
             inputs,
-            max_cost,
+            max_usage: max_fuel
+                .zip(max_wall_ms)
+                .map(|(fuel, wall_ms)| pipeline_runs::Usage { fuel, wall_ms }),
             idempotency_key: key,
             ..Default::default()
         };

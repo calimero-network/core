@@ -53,6 +53,7 @@ pub const TOO_MANY_PIPELINE_RUNS: &str = "TOO_MANY_PIPELINE_RUNS";
 pub const TOO_MANY_FAILURES: &str = "TOO_MANY_FAILURES";
 pub const NO_ROOM: &str = "NO_ROOM";
 pub const COST_CAP: &str = "COST_CAP";
+pub const BUDGET_EXHAUSTED: &str = "BUDGET_EXHAUSTED";
 pub(super) const KNOWN: &str = "the pipeline run exists";
 pub const KEY_TAKEN: &str = "the idempotency key started another pipeline run";
 pub(super) const BAD_START: &str = "the pipeline run is not well formed";
@@ -363,8 +364,74 @@ struct ItemRow {
     result: Option<Bytes>,
 }
 
-/// The cost cap of a run: what the caller allows, and the price table the run was admitted under,
-/// copied so apply never reads system state.
+/// Fuel and wall time, the units a run's budget is counted in. Wall time is the total of the
+/// jobs' own (a job's cap is whole seconds), not the clock's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Units {
+    pub fuel: u64,
+    pub wall_ms: u64,
+}
+
+impl Units {
+    /// What a job with `caps` may use at most.
+    #[must_use]
+    pub fn of(caps: RunCaps) -> Self {
+        Self {
+            fuel: caps.fuel,
+            wall_ms: u64::from(caps.wall_secs) * 1000,
+        }
+    }
+
+    #[must_use]
+    pub fn plus(self, o: Self) -> Self {
+        Self {
+            fuel: self.fuel.saturating_add(o.fuel),
+            wall_ms: self.wall_ms.saturating_add(o.wall_ms),
+        }
+    }
+
+    #[must_use]
+    pub fn minus(self, o: Self) -> Self {
+        Self {
+            fuel: self.fuel.saturating_sub(o.fuel),
+            wall_ms: self.wall_ms.saturating_sub(o.wall_ms),
+        }
+    }
+
+    fn is_zero(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// As the run view shows it: decimal strings.
+    #[must_use]
+    pub fn view(self) -> Value {
+        serde_json::json!({ "fuel": self.fuel.to_string(), "wallMs": self.wall_ms.to_string() })
+    }
+
+    /// What `view` wrote.
+    #[must_use]
+    pub fn from_view(v: &Value) -> Option<Self> {
+        let n = |k: &str| v[k].as_str()?.parse().ok();
+        Some(Self {
+            fuel: n("fuel")?,
+            wall_ms: n("wallMs")?,
+        })
+    }
+}
+
+/// The usage budget of a run: the most its jobs may use in all, and what the pipeline could use
+/// at its caps, saturated; the budget does not refuse a run whose worst case is above it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCap {
+    pub max_usage: Units,
+    pub worst_case: Units,
+}
+
+/// The cost cap of a run started before `Feature::PipelineUsageBudget`: what the caller allowed,
+/// and the price table the run was admitted under, copied so apply never reads system state. Read
+/// only: a run starts under a [`UsageCap`] now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CostCap {
@@ -441,12 +508,21 @@ pub struct PipelineRun {
     pub stopping: bool,
     pub steps: BTreeMap<String, StepState>,
     pub end_ts_ms: Option<u64>,
-    /// The cost cap the run started with, if it has one.
+    /// The cost cap a run that started before `Feature::PipelineUsageBudget` has, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<CostCap>,
     /// What the finished runs of all steps used, priced.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cost_so_far: u64,
+    /// The usage budget the run started with, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageCap>,
+    /// What the jobs that ended charged against the budget.
+    #[serde(default, skip_serializing_if = "Units::is_zero")]
+    pub usage_so_far: Units,
+    /// What the jobs still running were granted, which they give back as they end.
+    #[serde(default, skip_serializing_if = "Units::is_zero")]
+    pub usage_held: Units,
     /// The run this one retries, if it does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<String>,
@@ -503,6 +579,49 @@ impl PipelineRun {
         self.committed_cost() + new > u128::from(cap.max_cost)
     }
 
+    /// What the budget still has to grant: less what ended jobs used and running jobs hold.
+    #[must_use]
+    pub fn usage_left(&self) -> Option<Units> {
+        let cap = self.usage?;
+        Some(
+            cap.max_usage
+                .minus(self.usage_so_far)
+                .minus(self.usage_held),
+        )
+    }
+
+    /// Whether `runs`, with the caps the leader granted them, would take more than the budget
+    /// has left, or hold a job that could not run.
+    #[must_use]
+    pub fn over_usage(&self, runs: &[StepRun]) -> bool {
+        let Some(left) = self.usage_left() else {
+            return false;
+        };
+        let granted = runs
+            .iter()
+            .fold(Units::default(), |sum, r| sum.plus(Units::of(r.caps)));
+        runs.iter()
+            .any(|r| r.caps.fuel == 0 || r.caps.wall_secs == 0)
+            || granted.fuel > left.fuel
+            || granted.wall_ms > left.wall_ms
+    }
+
+    /// Takes the caps of `runs`, once started, out of what the budget has left.
+    fn hold(&mut self, runs: &[StepRun]) {
+        if self.usage.is_some() {
+            let granted = runs
+                .iter()
+                .fold(Units::default(), |sum, r| sum.plus(Units::of(r.caps)));
+            self.usage_held = self.usage_held.plus(granted);
+        }
+    }
+
+    /// A job that was granted `granted` ended having used `charged` of it.
+    fn release(&mut self, granted: Units, charged: Units) {
+        self.usage_held = self.usage_held.minus(granted);
+        self.usage_so_far = self.usage_so_far.plus(charged);
+    }
+
     /// Holds back the worst case of `step`'s runs, once started.
     fn reserve(&mut self, step: &str, runs: &[StepRun]) {
         let Some(cap) = self.cost else { return };
@@ -534,6 +653,10 @@ pub struct PipelineStartEntry {
     pub fail_fast: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<CostCap>,
+    /// The run's usage budget; the leader writes it only once `Feature::PipelineUsageBudget` is
+    /// logged and refuses a start that names one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageCap>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -626,6 +749,27 @@ pub struct PipelineCancelEntry {
 
 fn name_fits(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_NAME_BYTES && !name.contains(['.', '/'])
+}
+
+/// What a job that ended charges against its run's budget: what it used, cut to what it was
+/// granted. A job with no report to count (lost, or out of time) is charged what it was granted.
+pub(super) fn charged_usage(record: &RunRecord) -> Units {
+    let granted = Units::of(record.caps);
+    let Some(done) = &record.final_ else {
+        return granted;
+    };
+    if matches!(
+        done.outcome,
+        FinalOutcome::Failed {
+            reason: FailedReason::Lost | FailedReason::Timeout
+        }
+    ) {
+        return granted;
+    }
+    Units {
+        fuel: done.usage.fuel.min(granted.fuel),
+        wall_ms: done.usage.cpu_micros.div_ceil(1000).min(granted.wall_ms),
+    }
 }
 
 /// The reason a run that did not finish done gives its step.
@@ -874,6 +1018,9 @@ impl AppMachine {
             end_ts_ms: None,
             cost: entry.cost,
             cost_so_far: 0,
+            usage: entry.usage,
+            usage_so_far: Units::default(),
+            usage_held: Units::default(),
             retry_of: entry.retry_of.clone(),
             limits: entry.limits.clone(),
             key: entry.key.clone(),
@@ -949,6 +1096,9 @@ impl AppMachine {
                 if pipeline.over_cap(runs) {
                     return no_op(COST_CAP);
                 }
+                if pipeline.over_usage(runs) {
+                    return no_op(BUDGET_EXHAUSTED);
+                }
                 let started =
                     if fan.well_formed() && runs.len() + cached.len() <= fan.total as usize {
                         self.start_wave(
@@ -971,6 +1121,7 @@ impl AppMachine {
                         }
                         hit_any = !wave.hits.is_empty();
                         pipeline.reserve(&entry.step, runs);
+                        pipeline.hold(runs);
                         self.record_hits(tx, &mut pipeline, &entry.step, wave.hits, ts_ms);
                         (StepStatus::Running, None)
                     }
@@ -986,6 +1137,9 @@ impl AppMachine {
                 if pipeline.over_cap(runs) {
                     return no_op(COST_CAP);
                 }
+                if pipeline.over_usage(runs) {
+                    return no_op(BUDGET_EXHAUSTED);
+                }
                 match self.start_more_runs(tx, &pipeline, &entry.step, (runs, cached), ts_ms) {
                     Ok(wave) => {
                         if let Some(step) = pipeline.steps.get_mut(&entry.step) {
@@ -993,6 +1147,7 @@ impl AppMachine {
                         }
                         hit_any = !wave.hits.is_empty();
                         pipeline.reserve(&entry.step, runs);
+                        pipeline.hold(runs);
                         self.record_hits(tx, &mut pipeline, &entry.step, wave.hits, ts_ms);
                         (StepStatus::Running, None)
                     }
@@ -1011,10 +1166,12 @@ impl AppMachine {
             StepVerdict::Skipped => (StepStatus::Skipped, None),
             StepVerdict::UpstreamFailed => (StepStatus::UpstreamFailed, None),
             StepVerdict::Cancelled => (StepStatus::Cancelled, None),
-            StepVerdict::Failed { reason } if running && reason == COST_CAP => {
+            StepVerdict::Failed { reason }
+                if running && (reason == COST_CAP || reason == BUDGET_EXHAUSTED) =>
+            {
                 // The runs already going finish and are paid for; only new ones are refused.
                 capped = true;
-                (StepStatus::Running, Some(COST_CAP.to_owned()))
+                (StepStatus::Running, Some(reason.clone()))
             }
             StepVerdict::Failed { reason } => {
                 self.stop_step_runs(tx, &pipeline, &entry.step);
@@ -1402,6 +1559,9 @@ impl AppMachine {
             u64::try_from(cost).unwrap_or(u64::MAX)
         });
         pipeline.cost_so_far = pipeline.cost_so_far.saturating_add(spent);
+        if pipeline.usage.is_some() {
+            pipeline.release(Units::of(record.caps), charged_usage(record));
+        }
         let Some(step) = pipeline.steps.get_mut(&link.step) else {
             self.hold_files(tx, made.iter().map(|o| &o.id));
             return;
@@ -1412,7 +1572,7 @@ impl AppMachine {
             if pipeline.final_steps.is_some() {
                 self.hold_files(tx, made.iter().map(|o| &o.id));
             }
-            if pipeline.cost.is_some() {
+            if pipeline.cost.is_some() || pipeline.usage.is_some() {
                 put_row(tx, rows::CPIPE, &pipeline.id, &pipeline);
             }
             return;
@@ -1804,6 +1964,7 @@ fn same_start(known: &PipelineRun, entry: &PipelineStartEntry) -> bool {
         && known.caller == entry.caller
         && known.fail_fast == entry.fail_fast
         && known.cost == entry.cost
+        && known.usage == entry.usage
         && known.retry_of == entry.retry_of
         && known.limits == entry.limits
         && known.key == entry.key

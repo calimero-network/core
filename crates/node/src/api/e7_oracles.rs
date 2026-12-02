@@ -224,7 +224,7 @@ fn pipeline_and_file_answers_answer_as_before() {
     }));
     writes_as_before::<super::pipelines::PipelineStarted>(&json!({ "run": "r" }));
     writes_as_before::<super::pipelines::PipelineStarted>(
-        &json!({ "run": "r", "worstCase": "9", "retryOf": "q" }),
+        &json!({ "run": "r", "worstCase": { "fuel": "9", "wallMs": "8" }, "retryOf": "q" }),
     );
     writes_as_before::<super::pipelines::PipelineRunList>(&json!({ "runs": [{
             "id": "r", "pipeline": "p", "version": "1", "hash": "h", "computeBundle": "b",

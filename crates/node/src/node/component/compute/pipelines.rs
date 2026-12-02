@@ -22,7 +22,7 @@ use crate::component::run_keys::RunKeyGrant;
 use crate::component::{
     cache_key, run_id, CachedRun, ComponentCmd, CostCap, FanOut, PipelineCancelEntry, PipelineRun,
     PipelineStartEntry, PipelineState, RunCaps, StepDecisionEntry, StepRun, StepStatus,
-    StepVerdict, COST_CAP, MAX_CACHED_PER_DECISION, MAX_STEP_RUNS,
+    StepVerdict, Units, BUDGET_EXHAUSTED, COST_CAP, MAX_CACHED_PER_DECISION, MAX_STEP_RUNS,
 };
 use crate::error::ApiError;
 use crate::node::component::entry_bytes;
@@ -124,7 +124,7 @@ pub(super) fn plan(
                             decided.push((name.clone(), StepVerdict::More { runs, cached }));
                         }
                         if blocked {
-                            decided.push((name.clone(), cost_capped()));
+                            decided.push((name.clone(), cost_capped(run)));
                             let _prev = status.insert(name.as_str(), StepStatus::Failed);
                         }
                     }
@@ -165,7 +165,7 @@ pub(super) fn plan(
                             admit((&all, 0, true), wave, view, (&mut budget, &mut *queue));
                         capped = blocked;
                         match (runs.is_empty() && cached.is_empty(), blocked) {
-                            (true, true) => Some(cost_capped()),
+                            (true, true) => Some(cost_capped(run)),
                             (true, false) => None,
                             (false, _) => {
                                 room -= runs.len();
@@ -191,7 +191,7 @@ pub(super) fn plan(
             let _prev = status.insert(name.as_str(), after);
             decided.push((name.clone(), verdict));
             if capped && after == StepStatus::Running {
-                decided.push((name.clone(), cost_capped()));
+                decided.push((name.clone(), cost_capped(run)));
                 let _prev = status.insert(name.as_str(), StepStatus::Failed);
             }
         }
@@ -228,18 +228,27 @@ fn receipt_source(m: &AppMachine, r: crate::component::PipelineRun, evidence: bo
     serde_json::to_value(source).unwrap_or(Value::Null)
 }
 
-/// The step is stopped because starting its next run would pass the run's cost cap.
-fn cost_capped() -> StepVerdict {
+/// The step is stopped because the run's budget (or, for an earlier run, its cost cap) cannot
+/// start its next run.
+fn cost_capped(run: &PipelineRun) -> StepVerdict {
+    let reason = if run.usage.is_some() {
+        BUDGET_EXHAUSTED
+    } else {
+        COST_CAP
+    };
     StepVerdict::Failed {
-        reason: COST_CAP.to_owned(),
+        reason: reason.to_owned(),
     }
 }
 
-/// What a run may still start under its cost cap: the committed cost, counting what this round
-/// already decided.
+/// What a run may still start under its budget or, for a run that has a cost cap, under that: the
+/// committed cost, or the usage left, counting what this round already decided.
 struct Budget {
     cap: Option<CostCap>,
     committed: u128,
+    left: Option<Units>,
+    /// Whether jobs of the run hold part of the budget, so it comes back as they end.
+    holding: bool,
 }
 
 impl Budget {
@@ -247,11 +256,20 @@ impl Budget {
         Self {
             cap: run.cost,
             committed: run.committed_cost(),
+            left: run.usage_left(),
+            holding: run.usage_held != Units::default(),
         }
     }
 
-    /// How many runs with `caps` still fit.
+    /// How many runs with `caps` can start: under a cost cap, those whose worst cases fit; under a
+    /// usage budget, those granted something of both fuel and wall time (the last may get less
+    /// than its caps).
     fn afford(&self, caps: RunCaps) -> usize {
+        if let Some(left) = self.left {
+            let fuel = left.fuel.div_ceil(caps.fuel.max(1));
+            let wall = (left.wall_ms / 1000).div_ceil(u64::from(caps.wall_secs.max(1)));
+            return usize::try_from(fuel.min(wall)).unwrap_or(usize::MAX);
+        }
         let Some(cap) = &self.cap else {
             return usize::MAX;
         };
@@ -261,9 +279,28 @@ impl Budget {
             .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX))
     }
 
-    fn spend(&mut self, caps: RunCaps, runs: usize) {
-        if let Some(cap) = &self.cap {
-            self.committed += u128::from(cap.unit(caps)) * runs as u128;
+    /// Whether the budget keeps out runs the wave carries, so the step stops: under a usage
+    /// budget, only when nothing is left and no running job will give any back.
+    fn blocks(&self, fits: usize, wave: usize) -> bool {
+        if self.left.is_some() {
+            fits == 0 && !self.holding
+        } else {
+            fits < wave
+        }
+    }
+
+    /// Takes `runs` out of the budget; under a usage budget each is cut to what is left.
+    fn spend(&mut self, runs: &mut [StepRun]) {
+        if let Some(left) = &mut self.left {
+            for run in runs.iter_mut() {
+                let secs = u32::try_from(left.wall_ms / 1000).unwrap_or(u32::MAX);
+                run.caps.fuel = run.caps.fuel.min(left.fuel);
+                run.caps.wall_secs = run.caps.wall_secs.min(secs);
+                *left = left.minus(Units::of(run.caps));
+                self.holding = true;
+            }
+        } else if let (Some(cap), Some(first)) = (&self.cap, runs.first()) {
+            self.committed += u128::from(cap.unit(first.caps)) * runs.len() as u128;
         }
     }
 }
@@ -284,9 +321,10 @@ fn admit(
     let granted = queue.fits(caps.fuel, caps.memory_mib, pool);
     let wave = wave.min(granted.max(usize::from(idle)));
     let fits = budget.afford(caps);
-    let (fresh, hits) = take_wave(runs, from, wave.min(fits), view);
-    let blocked = fits < wave && take_wave(runs, from, wave, view).0.len() > fresh.len();
-    budget.spend(caps, fresh.len());
+    let (mut fresh, hits) = take_wave(runs, from, wave.min(fits), view);
+    let blocked =
+        budget.blocks(fits, wave) && take_wave(runs, from, wave, view).0.len() > fresh.len();
+    budget.spend(&mut fresh);
     queue.take(caps.fuel, caps.memory_mib, pool, fresh.len());
     (fresh, hits, blocked)
 }
@@ -754,6 +792,12 @@ fn run_json(run: &PipelineRun, files: bool, items: bool, hide: Option<(&str, &[u
         v["cost"]["maxCost"] = json!(cap.max_cost.to_string());
         v["cost"]["worstCase"] = json!(cap.worst_case.to_string());
         v["costSoFar"] = json!(run.cost_so_far.to_string());
+    }
+    let _held = v.as_object_mut().and_then(|o| o.remove("usageHeld"));
+    if let Some(cap) = &run.usage {
+        v["usage"] =
+            json!({ "maxUsage": cap.max_usage.view(), "worstCase": cap.worst_case.view() });
+        v["usageSoFar"] = run.usage_so_far.view();
     }
     if let (false, Some(held)) = (
         files,
@@ -1260,6 +1304,12 @@ impl Node {
         let p = g
             .propose_led(|m, _, _| {
                 let ts_ms = self.stamp(m);
+                let budget_too_early = req.method == "__pipeline_start"
+                    && req.args["usage"].is_object()
+                    && !self.meters_usage();
+                if budget_too_early {
+                    return Proposal::Reply(Vec::new());
+                }
                 let cmd = match req.method.as_str() {
                     "__pipeline_start" => {
                         serde_json::from_value::<PipelineStartEntry>(req.args.clone()).map(|e| {
@@ -1299,7 +1349,7 @@ mod tests {
     use calimero_pipeline::Limits;
 
     use super::*;
-    use crate::component::{PipelineState, StepState};
+    use crate::component::{PipelineState, StepState, UsageCap};
     use crate::system::{PoolConfig, RunSlot, SystemState};
     use crate::types::Caller;
 
@@ -1376,6 +1426,9 @@ steps:
             end_ts_ms: None,
             cost: None,
             cost_so_far: 0,
+            usage: None,
+            usage_so_far: Units::default(),
+            usage_held: Units::default(),
             retry_of: None,
             limits: BTreeMap::new(),
             key: None,
@@ -1856,6 +1909,173 @@ steps:
         let decided = plan(&p, &run, &caps(), 10);
         assert_eq!(decided.len(), 1, "a cap that covers the step stops nothing");
         assert_eq!(started(&decided, "each").0.len(), 10);
+    }
+
+    fn budgeted(run: &mut PipelineRun, fuel: u64, wall_ms: u64) {
+        run.usage = Some(UsageCap {
+            max_usage: Units { fuel, wall_ms },
+            worst_case: Units::default(),
+        });
+    }
+
+    fn is_budget_spent(v: &StepVerdict) -> bool {
+        matches!(v, StepVerdict::Failed { reason } if reason == BUDGET_EXHAUSTED)
+    }
+
+    const EACH: &str = "  each: { method: digest, forEach: inputs.docs, maxItems: 20 }\n";
+
+    #[test]
+    fn each_job_of_a_wave_is_granted_what_is_left_of_the_fuel_budget() {
+        let p = fan_pipeline(EACH);
+        let mut run = fan_run(&p, 10);
+        budgeted(&mut run, 350, 1_000_000_000);
+        let decided = plan(&p, &run, &caps(), 10);
+        assert_eq!(decided.len(), 1, "the jobs hold the rest: {decided:?}");
+        let (runs, _) = started(&decided, "each");
+        let fuel: Vec<u64> = runs.iter().map(|r| r.caps.fuel).collect();
+        assert_eq!(
+            fuel,
+            [100, 100, 100, 50],
+            "three full grants and what is left"
+        );
+        assert!(
+            runs.iter().all(|r| r.caps.wall_secs == 30),
+            "wall time was ample"
+        );
+    }
+
+    #[test]
+    fn each_job_of_a_wave_is_granted_what_is_left_of_the_wall_budget() {
+        let p = fan_pipeline(EACH);
+        let mut run = fan_run(&p, 10);
+        budgeted(&mut run, u64::MAX, 100_500);
+        let (runs, _) = started(&plan(&p, &run, &caps(), 10), "each");
+        let wall: Vec<u32> = runs.iter().map(|r| r.caps.wall_secs).collect();
+        assert_eq!(wall, [30, 30, 30, 10], "whole seconds, 500 ms left unspent");
+        assert!(runs.iter().all(|r| r.caps.fuel == 100));
+    }
+
+    #[test]
+    fn what_a_run_has_used_or_holds_is_not_left_to_grant() {
+        let p = fan_pipeline(EACH);
+        let mut run = fan_run(&p, 10);
+        budgeted(&mut run, 350, 1_000_000_000);
+        run.usage_so_far = Units {
+            fuel: 100,
+            wall_ms: 0,
+        };
+        run.usage_held = Units {
+            fuel: 50,
+            wall_ms: 0,
+        };
+        let (runs, _) = started(&plan(&p, &run, &caps(), 10), "each");
+        let fuel: Vec<u64> = runs.iter().map(|r| r.caps.fuel).collect();
+        assert_eq!(fuel, [100, 100], "350 less 100 used and 50 held");
+    }
+
+    #[test]
+    fn a_budget_above_what_the_jobs_can_use_cuts_nothing() {
+        let p = fan_pipeline(EACH);
+        let mut run = fan_run(&p, 10);
+        budgeted(&mut run, u64::MAX, u64::MAX);
+        let decided = plan(&p, &run, &caps(), 10);
+        assert_eq!(decided.len(), 1);
+        let (runs, _) = started(&decided, "each");
+        assert_eq!(runs.len(), 10);
+        assert!(runs
+            .iter()
+            .all(|r| (r.caps.fuel, r.caps.wall_secs) == (100, 30)));
+    }
+
+    #[test]
+    fn a_step_that_no_job_can_start_under_fails_with_the_budget() {
+        let p = fan_pipeline(EACH);
+        for (fuel, wall_ms) in [(1_000, 999), (0, 1_000_000)] {
+            let mut run = fan_run(&p, 10);
+            budgeted(&mut run, fuel, wall_ms);
+            let decided = plan(&p, &run, &caps(), 10);
+            assert_eq!(decided.len(), 1, "{decided:?}");
+            assert!(
+                is_budget_spent(&decided[0].1),
+                "{fuel} fuel, {wall_ms} ms: {decided:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pending_step_waits_for_the_jobs_that_hold_the_budget() {
+        let p = calimero_pipeline::compile(SOURCE).unwrap();
+        let mut run = run_of(&p);
+        budgeted(&mut run, 100, 30_000);
+        run.usage_held = Units {
+            fuel: 100,
+            wall_ms: 30_000,
+        };
+        assert!(
+            plan(&p, &run, &caps(), 10).is_empty(),
+            "nothing left, but it comes back"
+        );
+        run.usage_held = Units::default();
+        run.usage_so_far = Units {
+            fuel: 100,
+            wall_ms: 30_000,
+        };
+        let decided = plan(&p, &run, &caps(), 10);
+        assert!(is_budget_spent(&decided[0].1), "{decided:?}");
+    }
+
+    #[test]
+    fn a_running_fan_out_waits_for_its_jobs_then_stops_when_nothing_comes_back() {
+        let p = fan_pipeline(
+            "  each: { method: digest, forEach: inputs.docs, maxItems: 20, maxParallel: 5 }\n",
+        );
+        let mut run = fan_run(&p, 10);
+        budgeted(&mut run, 350, 1_000_000_000);
+        let (_, fan) = started(&plan(&p, &run, &caps(), 10), "each");
+        let step = run.steps.get_mut("each").unwrap();
+        step.status = StepStatus::Running;
+        step.fan = fan;
+        step.runs = (0..4).map(|i| format!("r.each.{i}")).collect();
+        step.started = 4;
+        run.usage_held = Units {
+            fuel: 350,
+            wall_ms: 120_000,
+        };
+        assert!(
+            plan(&p, &run, &caps(), 10).is_empty(),
+            "the four hold all of it"
+        );
+
+        // Two ended having used 60 of their 200; the rest is still held.
+        run.steps.get_mut("each").unwrap().finished = 2;
+        run.usage_held = Units {
+            fuel: 150,
+            wall_ms: 60_000,
+        };
+        run.usage_so_far = Units {
+            fuel: 60,
+            wall_ms: 1_000,
+        };
+        let decided = plan(&p, &run, &caps(), 10);
+        let StepVerdict::More { runs, .. } = &decided[0].1 else {
+            panic!("{decided:?}")
+        };
+        let fuel: Vec<u64> = runs.iter().map(|r| r.caps.fuel).collect();
+        assert_eq!(
+            fuel,
+            [100, 40],
+            "140 came back: one full job and what is left"
+        );
+
+        run.steps.get_mut("each").unwrap().finished = 4;
+        run.usage_held = Units::default();
+        run.usage_so_far = Units {
+            fuel: 350,
+            wall_ms: 120_000,
+        };
+        let decided = plan(&p, &run, &caps(), 10);
+        assert_eq!(decided.len(), 1, "no wave, only the stop: {decided:?}");
+        assert!(is_budget_spent(&decided[0].1));
     }
 
     #[test]
