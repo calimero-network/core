@@ -27,7 +27,7 @@ cargo test -p calimero-build-utils git_details_or_unknown_returns_unknown_outsid
 | --- | --- | --- |
 | `set_version_env_vars(prefix)` | fn | The one-call entry point for a `build.rs`: sets `<PREFIX>_VERSION`, `<PREFIX>_BUILD`, `<PREFIX>_COMMIT`, `<PREFIX>_RUSTC_VERSION` |
 | `read_workspace_version()` | fn | Walks up from `CARGO_MANIFEST_DIR` to find `[workspace.metadata.workspaces].version` in a `Cargo.toml`; emits `cargo:rerun-if-changed` on the file it found; `None` if not found |
-| `git_details(pkg_dir)` | fn | Runs `git describe --always --dirty=-modified --tags --match [0-9]*` and `git rev-parse --short HEAD` from `pkg_dir`; emits `cargo:rerun-if-changed` for `HEAD`/`logs/HEAD`/`index`; returns `Result<GitInfo, _>` |
+| `git_details(pkg_dir)` | fn | Runs `git describe --always --tags --match [0-9]*` (plus `-modified` when `git --no-optional-locks status` lists a change) and `git rev-parse --short HEAD` from `pkg_dir`, writing nothing in the repository; emits `cargo:rerun-if-changed` for `HEAD`/`logs/HEAD`/`index`; returns `Result<GitInfo, _>` |
 | `git_details_or_unknown(pkg_dir)` | fn | Same as above but swallows errors into `GitInfo { describe: "unknown", commit: "unknown" }` and emits `cargo:warning` instead of failing the build |
 | `GitInfo` | struct | `{ describe: String, commit: String }` |
 | `run_command(cmd, args, cwd)` | fn | Thin wrapper over `std::process::Command`; returns stdout as `String`, error includes stderr on non-zero exit |
@@ -52,6 +52,7 @@ The workspace release version is `[workspace.metadata.workspaces].version` in th
 
 - `git_details` resolves `git rev-parse --git-dir` and joins it onto `pkg_dir` before reading `HEAD`/`logs/HEAD`/`index` for `rerun-if-changed` - this is deliberate because `--git-dir` can print a relative path, and getting this wrong means cargo caches a stale build across git commits instead of re-running.
 - `read_workspace_version` walks *up* the directory tree from `CARGO_MANIFEST_DIR` looking for a `Cargo.toml` with `[workspace.metadata.workspaces].version` - it will find the first ancestor `Cargo.toml` that has that key, so a crate must actually be inside the workspace for this to resolve; outside a workspace it returns `None` and `set_version_env_vars` turns that into a hard `Err`.
+- `git_details` must not write the files it names in `rerun-if-changed`: cargo would run the build script again on its next command and recompile every crate above it (for `calimero-app-build`, all of `calimero-node`). `git describe --dirty` writes the index back when its stat data is stale (a fresh checkout), so dirtiness comes from a read-only `status` instead.
 - `git_details_or_unknown` exists specifically so binaries still build (with `"unknown"` version metadata) when packaged/built outside a git repo; `git_details` itself is strict and returns `Err` in that case.
 - The workspace version lives in the root `Cargo.toml` under `[workspace.metadata.workspaces]`, separate from `[workspace.package].version` (which stays `"0.0.0"`, managed by `cargo-workspaces` per [RELEASING.md](../../RELEASING.md)) - don't confuse the two when debugging a wrong version string.
 

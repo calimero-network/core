@@ -128,7 +128,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **App groups**: `app.rs` (`AppMachine`), `component.rs` (entries and apply),
   `component/` (`action`, `blobs`, `runs`, `pipelines`, `proofs`, `step_cache`, `search`,
   `xcall`), `idempotency.rs`.
-- **Running components**: `node/component.rs` (engine, calls, views, actions, xcalls),
+- **Running components**: `node/component.rs` (calls, views, actions, xcalls), `node/engines.rs`
+  (`Engines`: the app and compute wasmtime engines and the components prepared on them),
   `action_streams.rs` (an action's live answer, in memory),
   `node/component/{files,uploads,compute}.rs`, `node/component/compute/` (driving compute
   and pipeline runs), `compile.rs`.
