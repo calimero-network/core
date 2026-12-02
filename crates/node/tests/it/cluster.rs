@@ -5382,6 +5382,52 @@ async fn the_control_planes_share_of_a_node_is_on_its_metrics() {
     );
 }
 
+/// Idle groups go quiet once the cluster version brings `QuietGroups`: an organization's
+/// tenant group and an app's group stop heartbeating on every node, keeping their leaders and
+/// terms. A write to each still commits at once (the leader renews openraft's quorum lease
+/// first, which a silent leader lets lapse), and the groups go quiet again after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn idle_groups_go_quiet_and_a_write_still_commits() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Quiet", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({ "org": org })).await;
+    set_through(&alice, &app, "a", "1").await.unwrap();
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let tenant = node(0).sys(|s| s.tenant_groups[&org]);
+    let app_group = node(0).sys(|s| s.apps[&app].group);
+    let quiet = |g: u64| (0..3).all(|i| node(i).engine.is_quiet(g));
+    harness::poll::until(
+        Duration::from_secs(30),
+        "the tenant and app groups go quiet on every node",
+        || quiet(tenant) && quiet(app_group),
+    )
+    .await;
+    let led = |g: u64| (0..3).find_map(|i| node(i).engine.lead_term(g).map(|term| (i, term)));
+    let before = (led(tenant), led(app_group));
+
+    let _ok = alice
+        .orgs()
+        .metadata(&org, json!({ "after": "quiet" }))
+        .await
+        .unwrap();
+    set_through(&alice, &app, "b", "2").await.unwrap();
+    assert_eq!(
+        (led(tenant), led(app_group)),
+        before,
+        "a leader or term changed"
+    );
+    harness::poll::until(Duration::from_secs(30), "the groups go quiet again", || {
+        quiet(tenant) && quiet(app_group)
+    })
+    .await;
+}
+
 /// `GET /ops/groups` lists the control-plane groups a node hosts: root, the organization's
 /// tenant group (keyed by the organization) and the four session groups, each with this node's
 /// role, its leader and members (none yet while it hosts a group it has not joined); across

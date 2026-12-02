@@ -1,7 +1,8 @@
 //! What a node's Raft traffic costs as it hosts more groups: `n` groups on
 //! three engines in one process (the in-memory transport of `tests/cluster.rs`),
 //! each led by node 1, idle, on the production timing (`Config::default()`).
-//! For 1, 100 and 1,000 groups (`HEARTBEAT_GROUPS=1,100,1000`) it prints the
+//! For 1, 100 and 1,000 groups (`HEARTBEAT_GROUPS=1,100,1000`; `HEARTBEAT_QUIET=1` lets idle
+//! groups go quiet first) it prints the
 //! network messages node 1 sends one follower per second and per heartbeat
 //! interval, the heartbeats each carries, and the process CPU time per Raft
 //! message handled.
@@ -142,6 +143,7 @@ fn cpu_time() -> Duration {
 
 struct Row {
     groups: u64,
+    cpu_share: f64,
     per_sec: f64,
     per_interval: f64,
     heartbeats_per_message: f64,
@@ -149,7 +151,7 @@ struct Row {
 }
 
 #[allow(clippy::cast_precision_loss, reason = "printed rates")]
-async fn measure(groups: u64, window: Duration) -> Row {
+async fn measure(groups: u64, window: Duration, quiet: bool) -> Row {
     let config = Config::default();
     let net = Arc::new(Net::default());
     let mut dirs = Vec::new();
@@ -165,6 +167,7 @@ async fn measure(groups: u64, window: Duration) -> Row {
             config.clone(),
         )
         .expect("the engine opens");
+        engine.set_quiet(quiet);
         let _prev = net
             .engines
             .write()
@@ -197,8 +200,9 @@ async fn measure(groups: u64, window: Duration) -> Row {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    // Let the initial appends settle, then count an idle window.
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Let the initial appends settle (and, quieting, the groups go quiet), then count an idle
+    // window.
+    tokio::time::sleep(Duration::from_secs(if quiet { 6 } else { 2 })).await;
     let c = &net.counts;
     let (sent0, hb0, handled0) = (
         c.to_follower.load(Ordering::Relaxed),
@@ -217,6 +221,7 @@ async fn measure(groups: u64, window: Duration) -> Row {
     let per_sec = sent as f64 / window.as_secs_f64();
     Row {
         groups,
+        cpu_share: cpu.as_secs_f64() / window.as_secs_f64(),
         per_sec,
         per_interval: per_sec * config.heartbeat_ms as f64 / 1000.0,
         heartbeats_per_message: heartbeats as f64 / sent.max(1) as f64,
@@ -246,19 +251,26 @@ fn main() {
         .filter_map(|s| s.trim().parse().ok())
         .collect();
     let window = Duration::from_secs(5);
+    // `HEARTBEAT_QUIET=1`: idle groups go quiet (`Engine::set_quiet`) before the window.
+    let quiet = std::env::var_os("HEARTBEAT_QUIET").is_some();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
         .build()
         .expect("a runtime");
     println!(
-        "groups | msgs node1->node2 /s | per heartbeat interval | heartbeats per msg | CPU per Raft message"
+        "groups | msgs node1->node2 /s | per heartbeat interval | heartbeats per msg | CPU per Raft message | process CPU (cores)"
     );
     for groups in sizes {
-        let r = rt.block_on(measure(groups, window));
+        let r = rt.block_on(measure(groups, window, quiet));
         println!(
-            "{:>6} | {:>20.1} | {:>22.1} | {:>18.1} | {:?}",
-            r.groups, r.per_sec, r.per_interval, r.heartbeats_per_message, r.cpu_per_message
+            "{:>6} | {:>20.1} | {:>22.1} | {:>18.1} | {:>20?} | {:.2}",
+            r.groups,
+            r.per_sec,
+            r.per_interval,
+            r.heartbeats_per_message,
+            r.cpu_per_message,
+            r.cpu_share
         );
     }
 }

@@ -32,6 +32,7 @@ pub mod digest;
 pub mod format;
 pub mod machine;
 pub mod network;
+pub mod quiet;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -398,6 +399,15 @@ trait RpcTarget: Send + Sync {
     /// MAX_SNAPSHOT_SCALE)`), trigger a build. A follower, a stopped core or a
     /// group without the entries does nothing.
     fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()>;
+    /// What quieting reads of the group on a tick ([`quiet::View`]); its members and their
+    /// matched indexes only when `full` (a group about to be quieted), so the per-tick check
+    /// of every group copies no membership.
+    fn quiet_view(&self, full: bool) -> quiet::View;
+    /// Whether this node leads the group now (its metrics; no round).
+    fn leads(&self) -> bool;
+    /// Turn the group's automatic elections on or off here (off while it is quiet: no
+    /// heartbeat resets its election timer).
+    fn set_elect(&self, on: bool);
 }
 
 /// One Raft group on this node.
@@ -593,6 +603,30 @@ impl<M: Machine> Group<M> {
     /// this node has applied everything committed before it; answers that
     /// read index. A round that misses a majority (a follower slow to answer one heartbeat)
     /// is tried again once per heartbeat, until the longest election timeout has passed.
+    /// A leader whose last quorum acknowledgement is older than openraft's leader lease
+    /// (`election_timeout_max`, its CheckQuorum) refuses new writes with an empty
+    /// `ForwardToLeader`. A quiet group's leader sends no heartbeats ([`quiet`]), so its lease
+    /// lapses while the group is idle: one confirmation round renews it before a write. A
+    /// group in use is acknowledged every heartbeat and skips this.
+    async fn renew_quorum_if_lapsed(&self) -> Result<(), WriteError> {
+        let raft = self.raft();
+        let lapsed = {
+            let config = raft.config();
+            let margin = Duration::from_millis(config.heartbeat_interval);
+            let lease = Duration::from_millis(config.election_timeout_max);
+            let metrics = raft.metrics();
+            let m = metrics.borrow_watched();
+            m.state == ServerState::Leader
+                && m.last_quorum_acked
+                    .as_ref()
+                    .is_none_or(|at| openraft::Instant::elapsed(&**at) + margin >= lease)
+        };
+        if lapsed {
+            let _index = self.confirm_leader().await?;
+        }
+        Ok(())
+    }
+
     async fn confirm_leader(&self) -> Result<u64, WriteError> {
         let config = Arc::clone(self.raft().config());
         let heartbeat = Duration::from_millis(config.heartbeat_interval);
@@ -1070,6 +1104,7 @@ impl<M: Machine> Group<M> {
             ),
             None => (None, None),
         };
+        self.renew_quorum_if_lapsed().await?;
         let (responder, rx) = openraft::impls::ProgressResponder::complete_only();
         if let Err(e) = self
             .raft()
@@ -1205,6 +1240,7 @@ impl<M: Machine> Group<M> {
                 max: MAX_ENTRY_BYTES,
             });
         }
+        self.renew_quorum_if_lapsed().await?;
         match self.raft().client_write(Bytes(cmd)).await {
             Ok(r) => Ok((r.log_id.index, r.data.0)),
             Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
@@ -1344,6 +1380,7 @@ impl<M: Machine> Group<M> {
 
     /// Add `id` as a learner and wait until it has caught up.
     pub async fn add_learner(&self, id: NodeId, addr: String) -> Result<(), WriteError> {
+        self.renew_quorum_if_lapsed().await?;
         match self.raft().add_learner(id, BasicNode { addr }, true).await {
             Ok(_) => Ok(()),
             Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
@@ -1355,6 +1392,7 @@ impl<M: Machine> Group<M> {
 
     /// Replace the voter set (joint consensus under the hood).
     pub async fn change_voters(&self, voters: BTreeSet<NodeId>) -> Result<(), WriteError> {
+        self.renew_quorum_if_lapsed().await?;
         match self.raft().change_membership(voters, false).await {
             Ok(_) => Ok(()),
             Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
@@ -1517,8 +1555,54 @@ impl<M: Machine> RpcTarget for Group<M> {
                         .await
                         .unwrap_or_else(|e| RpcResponse::Error(e.to_string()))
                 }
+                // The engine answers these itself (`Engine::handle_rpc`).
+                RpcRequest::Quiet(_) | RpcRequest::Wake(_) | RpcRequest::Alive(_) => {
+                    RpcResponse::Error("a quiet-group notice reached a group".to_owned())
+                }
             }
         })
+    }
+
+    fn quiet_view(&self, full: bool) -> quiet::View {
+        let raft = self.raft();
+        let metrics = raft.metrics();
+        let m = metrics.borrow_watched();
+        let mut view = quiet::View {
+            is_leader: m.state == ServerState::Leader,
+            stopped: self.stopped().is_some(),
+            leader: m.current_leader,
+            term: m.current_term,
+            last_log: m.last_log_index,
+            applied: self.applied(),
+            ..quiet::View::default()
+        };
+        if full {
+            view.members = m
+                .membership_config
+                .membership()
+                .nodes()
+                .filter(|(id, _)| **id != self.node)
+                .map(|(id, n)| (*id, n.addr.clone()))
+                .collect();
+            view.matched = m
+                .replication
+                .as_ref()
+                .map(|r| {
+                    r.iter()
+                        .map(|(id, log)| (*id, log.as_ref().map(|l| l.index)))
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        view
+    }
+
+    fn set_elect(&self, on: bool) {
+        self.raft().runtime_config().elect(on);
+    }
+
+    fn leads(&self) -> bool {
+        self.raft().metrics().borrow_watched().state == ServerState::Leader
     }
 
     fn shutdown(&self) -> BoxFuture<()> {
@@ -1742,6 +1826,8 @@ pub struct Engine {
     /// each firing so its idle burst coalesces, while a read-index confirm
     /// between ticks is sent at once.
     pacing: Arc<network::HeartbeatPacing>,
+    /// Idle groups that stopped heartbeating ([`quiet`]), off until [`Engine::set_quiet`].
+    quiet: Arc<quiet::Quiet>,
     config: Config,
     groups: Arc<RwLock<HashMap<GroupId, Arc<dyn RpcTarget>>>>,
     /// Whether the heartbeat ticker ([`heartbeat_ticker`]) runs.
@@ -1831,6 +1917,7 @@ impl Engine {
             db,
             batcher: Arc::new(Batcher::new(transport, Arc::clone(&pacing))),
             pacing,
+            quiet: Arc::new(quiet::Quiet::new(node)),
             config,
             groups: Arc::new(RwLock::new(HashMap::new())),
             ticking: AtomicBool::new(false),
@@ -1999,7 +2086,10 @@ impl Engine {
             drop(tokio::spawn(heartbeat_ticker(
                 Arc::downgrade(&self.groups),
                 Arc::clone(&self.pacing),
+                Arc::clone(&self.quiet),
+                Arc::clone(&self.batcher.transport),
                 Duration::from_millis(self.config.heartbeat_ms),
+                Duration::from_millis(self.config.election_max_ms),
             )));
         }
         if let Some(scale) = self.config.snapshot_scale_bytes {
@@ -2135,7 +2225,14 @@ impl Engine {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (i, (group, request)) in items.into_iter().enumerate() {
                 match groups.get(&group) {
-                    Some(t) => answers.push(Some(tokio::spawn(t.handle(request)))),
+                    Some(t) if request.is_quiet_notice() => {
+                        let answer = self.quiet_notice(group, request, Some(t), &groups);
+                        answers.push(Some(tokio::spawn(std::future::ready(answer))));
+                    }
+                    Some(t) => {
+                        self.quiet.touch(group, &request, t.as_ref());
+                        answers.push(Some(tokio::spawn(t.handle(request))));
+                    }
                     None => {
                         answers.push(None);
                         unhosted.push((i, group, request));
@@ -2163,6 +2260,13 @@ impl Engine {
 
     /// Dispatch an RPC that arrived from a peer.
     pub async fn handle_rpc(&self, group: GroupId, request: RpcRequest) -> RpcResponse {
+        if matches!(request, RpcRequest::Alive(_)) {
+            let groups = self
+                .groups
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            return self.quiet_notice(group, request, None, &groups);
+        }
         let target = self
             .groups
             .read()
@@ -2193,7 +2297,63 @@ impl Engine {
                 }
             }
         };
+        if request.is_quiet_notice() {
+            let groups = self
+                .groups
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            return self.quiet_notice(group, request, Some(&target), &groups);
+        }
+        self.quiet.touch(group, &request, target.as_ref());
         target.handle(request).await
+    }
+
+    /// Answer a quiet-group notice ([`quiet`]): a quiet or wake notice for `target`'s group,
+    /// or a node's alive notice.
+    fn quiet_notice(
+        &self,
+        group: GroupId,
+        request: RpcRequest,
+        target: Option<&Arc<dyn RpcTarget>>,
+        groups: &HashMap<GroupId, Arc<dyn RpcTarget>>,
+    ) -> RpcResponse {
+        match (request, target) {
+            (RpcRequest::Alive(n), _) => self.quiet.alive_notice(n, groups),
+            (RpcRequest::Quiet(n), Some(t)) => self.quiet.quiet_notice(group, n, t.as_ref()),
+            (RpcRequest::Wake(n), Some(t)) => self.quiet.wake_notice(group, n, t.as_ref()),
+            _ => RpcResponse::Error(format!("group {group} is not hosted here")),
+        }
+    }
+
+    /// Let idle groups stop heartbeating ([`quiet`]): only once every node of the cluster
+    /// decodes the quiet-group notices (the node turns it on with its cluster version).
+    pub fn set_quiet(&self, on: bool) {
+        self.quiet.set_enabled(on);
+    }
+
+    /// The groups quiet here: as their leader, and as a follower.
+    #[must_use]
+    pub fn quiet_counts(&self) -> (usize, usize) {
+        self.quiet.counts()
+    }
+
+    /// The term in which this node leads `group`, if it does (its metrics; no round).
+    #[must_use]
+    pub fn lead_term(&self, group: GroupId) -> Option<u64> {
+        let target = self
+            .groups
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&group)
+            .cloned()?;
+        let view = target.quiet_view(false);
+        view.is_leader.then_some(view.term)
+    }
+
+    /// Whether `group` is quiet here, as leader or follower.
+    #[must_use]
+    pub fn is_quiet(&self, group: GroupId) -> bool {
+        self.quiet.is_quiet(group)
     }
 }
 
@@ -2203,7 +2363,10 @@ impl Engine {
 async fn heartbeat_ticker(
     groups: Weak<RwLock<HashMap<GroupId, Arc<dyn RpcTarget>>>>,
     pacing: Arc<network::HeartbeatPacing>,
+    quiet: Arc<quiet::Quiet>,
+    transport: Arc<dyn Transport>,
     every: Duration,
+    election_timeout: Duration,
 ) {
     let mut tick = tokio::time::interval(every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -2215,16 +2378,26 @@ async fn heartbeat_ticker(
         // Open the burst so the batcher coalesces the heartbeats these ticks trigger
         // (`network::HeartbeatPacing`); a read-index confirm is sent at once.
         pacing.begin_burst(every);
-        let targets: Vec<_> = groups
+        let targets: HashMap<GroupId, Arc<dyn RpcTarget>> = groups
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .cloned()
-            .collect();
+            .clone();
         drop(groups);
-        for t in targets {
+        let quieting = quiet.enabled();
+        for (id, t) in &targets {
+            // Only a leader sends heartbeats (a follower's core ignores the trigger), and a
+            // quiet group none ([`quiet`]).
+            let skip = if quieting {
+                quiet.on_tick(*id, t.as_ref(), &transport) == quiet::Decision::Skip
+            } else {
+                !t.leads()
+            };
+            if skip {
+                continue;
+            }
             t.tick().await;
         }
+        quiet.after_tick(&transport, election_timeout, &targets);
     }
 }
 

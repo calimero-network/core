@@ -2759,6 +2759,11 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "# HELP calimero_leader_index_requests_total Read-index requests this node sent to other groups' leaders (internal/read-index, or one group's route), and the groups they asked for: more groups than requests is rounds sent together. Unanswered groups got no index (no leader, unreachable) and their rounds tried again.\n# TYPE calimero_leader_index_requests_total counter\ncalimero_leader_index_requests_total {}\n# TYPE calimero_leader_index_groups_total counter\ncalimero_leader_index_groups_total {}\n# TYPE calimero_leader_index_unanswered_total counter\ncalimero_leader_index_unanswered_total {}",
         li.requests, li.groups, li.unanswered
     );
+    let (quiet_led, quiet_followed) = node.engine.quiet_counts();
+    let _r = writeln!(
+        out,
+        "# HELP calimero_raft_quiet_groups Raft groups quiet here (idle, sending no heartbeats until written to), as their leader and as a follower: how much of the idle cost of many groups this node is spared.\n# TYPE calimero_raft_quiet_groups gauge\ncalimero_raft_quiet_groups{{role=\"leader\"}} {quiet_led}\ncalimero_raft_quiet_groups{{role=\"follower\"}} {quiet_followed}"
+    );
     let _r = writeln!(
         out,
         "# HELP calimero_group_applied An app group's applied index here.\n# TYPE calimero_group_applied gauge"
