@@ -1307,10 +1307,13 @@ impl Drive<'_> {
         self.node.forget_job(attempt.node);
         if self.rec.cancel_requested {
             self.end_cancelled(watch).await;
-        } else if self.rec.attempts.len() < usize::try_from(MAX_ATTEMPTS).unwrap_or(usize::MAX)
-            && self.retry_affordable()
-        {
-            let _placed = self.assign(&[attempt.node], watch).await;
+        } else if self.rec.attempts.len() < usize::try_from(MAX_ATTEMPTS).unwrap_or(usize::MAX) {
+            if self.retry_affordable() {
+                let _placed = self.assign(&[attempt.node], watch).await;
+            } else {
+                // Apply takes `lost` only once every attempt is used, so this ends as a timeout.
+                self.end_timeout(watch).await;
+            }
         } else {
             let plan = FinalPlan::failed(self.rec, FailedReason::Lost);
             self.end(&plan, watch).await;
@@ -1318,8 +1321,7 @@ impl Drive<'_> {
     }
 
     /// Whether the run's pipeline budget has what another attempt would hold; a run outside a
-    /// budgeted pipeline run always does. A retry it could not hold ends the run as lost, as one
-    /// with no attempts left.
+    /// budgeted pipeline run always does. A retry it could not hold ends the run `timeout`.
     fn retry_affordable(&self) -> bool {
         let Some(link) = &self.rec.pipeline else {
             return true;

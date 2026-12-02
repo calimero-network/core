@@ -401,7 +401,7 @@ A job charges every attempt it made, each cut to that attempt's grant.
 An attempt's wall time is the time the logged entries put between its start and its end: the first attempt starts at the grant, so it counts the wait for a job node, which errs on the safe side.
 A report has no wall figure, and the CPU time it does carry is not what a waiting job holds.
 Its fuel is what the last attempt's report says it used, and the granted fuel for an attempt that ended in a retry or left no report (lost, out of time, or stopped by the leader's cancel).
-A retry holds one more grant while it runs: when the budget has none to hold, the retry is refused and the job ends `lost`.
+A retry holds one more grant while it runs: when the budget has none to hold, the retry is refused and the job ends `timeout`.
 When the run ends, what its jobs still hold is freed, and a job that ends after that still counts what it used.
 A job that would get no fuel or less than a second of wall time is not started.
 While running jobs hold part of the budget a step waits for them to end; when nothing is left and nothing is held, the step is failed with `BUDGET_EXHAUSTED`: the jobs already going finish, no more start, dependents are `upstreamFailed` and the run ends `failed`.
