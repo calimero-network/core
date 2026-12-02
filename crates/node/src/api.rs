@@ -819,7 +819,7 @@ impl Principal {
                 !s.revoked_sessions.contains(&c.session)
                     && c.passkey
                         .as_ref()
-                        .is_none_or(|k| s.credentials.get(k) == Some(&c.account))
+                        .is_none_or(|k| s.credentials.get(k).as_ref() == Some(&c.account))
                     && self.origin_admits(s, Some(app_id))
                     && self
                         .issuer_release
@@ -1183,7 +1183,7 @@ async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal
     }
     // A session opened with a passkey the account no longer has is over.
     if let Some(passkey) = &claims.passkey {
-        let still = node.sys(|s| s.credentials.get(passkey) == Some(&claims.account));
+        let still = node.sys(|s| s.credentials.get(passkey).as_ref() == Some(&claims.account));
         if !still {
             return Err(ApiError::unauthenticated(
                 "the passkey this session used was removed",
@@ -2613,6 +2613,7 @@ fn operator(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
 /// `GET /metrics` on `--metrics-listen`: the same text, in plain HTTP.
 pub async fn plain_metrics(State(node): State<Arc<Node>>) -> Response {
     let disk = crate::metrics::disk_sample(&node.config.data_dir).await;
+    node.note_system_state_sizes().await;
     metrics_response(&node, disk)
 }
 
@@ -2793,6 +2794,12 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     let here: std::collections::HashSet<&str> = hosted.iter().map(|(a, _)| a.as_str()).collect();
     node.usage.retain(|app| here.contains(app));
     node.usage.render(&mut out);
+    // Egress: an app's series stay while the cluster knows it, hosted here or not.
+    node.sys(|s| {
+        node.usage
+            .retain_egress(|key| crate::usage::egress::known(s, key));
+    });
+    node.usage.render_egress(&mut out);
     crate::metrics::render_node(&mut out, node.config.node_id, disk);
     crate::metrics::render_process(&mut out);
     crate::metrics::render(&mut out);
@@ -3234,6 +3241,12 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(internal::routes())
         .merge(watches::routes())
         .merge(ops::routes())
+        // Each app route's answer bytes, for the app (`usage::egress`); inside
+        // the sealed envelope, so a sealed answer counts its plaintext once.
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&node),
+            crate::usage::egress::meter,
+        ))
         // Counted, timed and sized per route template (`metrics::track`);
         // inside the sealed envelope, so it sees what each handler answered.
         .route_layer(axum::middleware::from_fn(crate::metrics::track))

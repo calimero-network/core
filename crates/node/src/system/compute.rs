@@ -90,8 +90,8 @@ fn acquire_run(
         if let Some((code, retryable)) = refusal {
             return Ok(acquire_refused(code, retryable));
         }
-        let seq = state.next_run_seq;
-        state.next_run_seq += 1;
+        let seq = *state.next_run_seq;
+        *state.next_run_seq += 1;
         let _prev = state.compute.entry(app.clone()).or_default().insert(
             run.clone(),
             RunSlot {

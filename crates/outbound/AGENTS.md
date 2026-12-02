@@ -50,7 +50,7 @@ none. Why: a placeholder the app placed could go where an honest upstream reads 
 as content and answers it back transformed (the reflection trick,
 `an_app_cannot_read_a_secret_back_through_a_reflecting_upstream`), which no
 redaction follows. The echo answers each attached value's length (`secretBytes`),
-never a value, and the run's timeout (`timeoutMs`), which `for_run_counted` sets on each
+never a value, and the run's timeout (`timeoutMs`), which `for_run_metered` (and `for_run_counted` through it) sets on each
 `Prepared` and `HttpsTransport` waits.
 
 What it logs (every line reaches the operator): a refusal as `refusal_kind`
@@ -100,8 +100,12 @@ A run made with a `TextSink` (`for_run_counted`'s `texts`) also gets each piece 
 `read_event_stream` answers a recorded stream as the node would, for a connector's tests.
 
 - `OutboundService::from_settings` → `for_run(app, declared, approval, context)`;
-  `for_run_counted(.., sent, audit, texts)` also counts each request handed to the transport
-  (the node's `calimero_app_outbound_requests_total`).
+  `for_run_counted(.., sent, audit, timeout, texts)` also counts each request handed to the
+  transport (the node's `calimero_app_outbound_requests_total`); `for_run_metered(.., sent,
+  bytes, audit, timeout, texts)` also adds the body bytes sent (by the answer's class, or
+  unanswered) and received before redaction (a streamed answer's every byte) to an
+  `OutboundBytes` (the node's `calimero_app_outbound_bytes_total` and
+  `calimero_app_egress_bytes_total{via="outbound"}`). The audit ring is unchanged.
 - `merge_approval` computes the approval an owner's selection leaves.
 - `OutboundAudit` (`audit.rs`): each request a `for_run_counted` client is handed,
   sent or refused, as an `AuditEntry` under the run's `context` (the instance): time,

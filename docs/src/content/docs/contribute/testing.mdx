@@ -712,9 +712,17 @@ when nothing is left for master to run). That cache records its own commit
 touched after the restore: it can be older than the rust-cache's commit, and a
 crate changed in between would otherwise keep the old mtime, so cargo would reuse
 a stale build (trybuild once ran `calimero-sdk-macros` from before its messages
-changed). With no commit recorded, trybuild drops the workspace crates' builds
-but keeps their dependencies' (a cold build of those runs past
-`refused_declarations`' time limit), and `target/tmp` starts fresh.
+changed). That commit holds for every build in the cache only when the restore
+matched its key exactly: master's push need not run the tests that build
+`target/tmp` and trybuild, so a run that fell back to an older entry would save
+builds older than the commit it records (a guest of `crates/app-build/tests/build.rs`
+once kept importing an older WIT). A save never replaces an entry under the same
+key, so only a run that missed the exact key saves, and such a run starts without
+any workspace build: on any restore but an exact one, trybuild drops the workspace
+crates' builds but keeps their dependencies' (a cold build of those runs past
+`refused_declarations`' time limit), and `target/tmp` starts fresh. A change to
+this rule raises the key's generation (`test-apps-v3-`), so no entry saved under
+the old rule is restored.
 
 A pull request and its merge-queue entry run only the tests the change can reach: `Scope`'s `test_filter`
 (`scripts/ci-scope.py`) is a nextest `rdeps(...)` filterset over the workspace

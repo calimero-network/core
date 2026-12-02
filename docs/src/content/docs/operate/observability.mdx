@@ -58,13 +58,12 @@ A few series keep conventional names (`http_requests_total`,
 | `calimero_replica_strong_views_total` | | Counter: strong views this replica answered itself after a read index from the app's leader. A follower whose count stays flat while it takes strong views is forwarding them to the leader (it could not catch up within `read_wait`, or the leader runs an earlier release). |
 | `calimero_raft_misaddressed_total` | `reason` | Counter: Raft messages from peers whose addressee did not check out. `not_addressee`: addressed to another node, refused (`421 NOT_ADDRESSEE`; peers only); a steady rate means a peer reaches this node at an address the cluster has for another one. `no_target`: no addressee, from a peer on an earlier release; accepted this release (with a warning at most once a minute) and refused from the next, so it should fall to zero once every node runs this release. |
 | `calimero_log_undecodable_entries_total` | `log` | Counter: log entries this node could not decode (`system` or `app` log). The group stops on each (its batch fails, nothing after it applies on this node) rather than skip it and diverge. Every new command and field is gated on the [cluster version](/protocol/upgrades/#the-cluster-version), so anything above zero is a node on an older release than the log: alert on it. |
-| `calimero_system_state_bytes` | | The **root** system group's serialized state size in bytes, as this node last checkpointed (every root snapshot) or restored it; `0` before either. The whole state is one checkpoint row: a root snapshot carries it across frames of about 1 MiB, but every snapshot build serializes it under the lock applies wait on, so system writes stall for longer as it grows. Sign-in proofs are forgotten once their sessions expire ([`ExpireProofs`](/protocol/upgrades/#the-cluster-version)); what is left grows with accounts, organizations and apps. Tenant and session groups count in `calimero_system_family_state_bytes` (from 1.0.0-rc.41; before it, their checkpoints overwrote this gauge). |
-| `calimero_system_family_state_bytes` | `family` (`root`, `tenant`, `session`) | The state this node holds of every system-family group, as last checkpointed or restored here, summed by family: how the control plane's size on this node grows with organizations and sessions. |
+| `calimero_system_state_bytes` | | The **root** system group's state size in bytes: its latest snapshot here, which carries every row of its state ([The system group's rows](/protocol/storage/#the-system-groups-rows)); `0` before its first. A snapshot streams the rows outside the lock applies wait on; the size sets how long a snapshot takes to build and a lagging replica to install. Sign-in proofs are forgotten once their sessions expire ([`ExpireProofs`](/protocol/upgrades/#the-cluster-version)); what is left grows with accounts, organizations and apps. Tenant and session groups count in `calimero_system_family_state_bytes` (from 1.0.0-rc.41; before it, their checkpoints overwrote this gauge). |
+| `calimero_system_family_state_bytes` | `family` (`root`, `tenant`, `session`) | The state this node holds of every system-family group, as the bytes of each one's latest snapshot here, summed by family: how the control plane's size on this node grows with organizations and sessions. |
 | `calimero_system_family_groups` | `family` (`tenant`, `session`), `role` (`voter`, `learner`, `leader`) | Tenant and session groups this node hosts, by its role in them; `leader` counts the ones it also leads. Placed groups ([replication](/protocol/replication/#removing-nodes)) spread `voter` and `leader` over the fleet; every system member still holds the rest as `learner`. |
 | `calimero_system_family_applied` | `family` (`root`, `tenant`, `session`) | The applied indexes of the system-family groups this node hosts, summed by family. Its rate is the control-plane entries this node applies a second, per family; it falls when a deleted organization's group is dropped. |
 | `calimero_system_records` | `kind` (`accounts`, `orgs`, `apps`) | Records the root system state holds: the scale the rest grows with. |
 | `calimero_leader_index_requests_total`, `calimero_leader_index_groups_total`, `calimero_leader_index_unanswered_total` | | Counters: read-index requests this node sent to other groups' leaders, the groups they asked for (more groups than requests is rounds sent together, [Rounds of several groups](/protocol/reads/#rounds-of-several-groups)), and the groups that got no index (no leader, unreachable), whose rounds tried again. |
-| `calimero_raft_quiet_groups` | `role` (`leader`, `follower`) | Raft groups quiet here: idle, sending no heartbeats until written to ([quiet groups](https://github.com/calimero-network/core/blob/master/docs/design/quiet-groups.md)), from the cluster version that brings `quietGroups`. On a cluster of many organizations most groups should be here; one that wakes and quiets over and over is written to every few seconds. |
 | `calimero_group_diverged` | `group`, `peer` | On an app group's leader: present only while the latest comparison found the replica `peer` (a node id) holding a different state at the same log index; the value is that index. The leader compares every minute ([State digests](/protocol/replication/#state-digests)). Anything here is a bug or a disk fault: [A replica's state differs](/operate/runbooks/#a-replicas-state-differs). |
 | `calimero_group_divergences_total` | | Counter: times a leader found a replica's state newly different from its own. |
 | `calimero_group_digest_comparisons_total` | `group` | Counter, on an app group's leader: comparisons with a replica that agreed or differed. Zero while `calimero_group_diverged` is absent means no comparison ran, not that the replicas agree. |
@@ -142,6 +141,8 @@ group's read index, so a read made right after a call counts it on any node
 | `calimero_app_compute_fuel_total` | counter | `app`, `org`, `developer` | Fuel those attempts used. |
 | `calimero_app_compute_unaccounted_attempts_total` | counter | `app`, `org`, `developer` | Compute attempts left behind with no signed report that held up (a job node that went silent, was lost, never answered a cancel, or signed a report that did not hold up): their usage is unknown and in none of the totals above. Counted by the same node, the same way. |
 | `calimero_app_outbound_requests_total` | counter | `app`, `org`, `developer` | Outbound HTTPS requests the app's runs on this node sent. A request the gate refused, or a malformed one, never left the node and is not counted; one that failed on the network is. |
+| `calimero_app_egress_bytes_total` | counter | `app`, `org`, `developer`, `via`, `status` | Body bytes this node sent on the app's behalf ([Egress](#egress)). `via` is `api`, `events`, `blobs`, `frontend` or `outbound`; `status` is the answer's class (`2xx`, `3xx`, `4xx`, `5xx`): error answers count too. |
+| `calimero_app_outbound_bytes_total` | counter | `app`, `org`, `developer`, `direction` | Body bytes of the app's outbound HTTPS requests on this node: `sent` (as handed to the network, credentials attached) and `received` (before redaction). Headers are not counted. |
 | `calimero_app_state_bytes` | gauge | `app`, `org`, `developer` | Key and value bytes of the app's state on this replica (blob marks excluded), sampled every 5 minutes. Logical bytes: the store's sealing and indexes are not counted. |
 | `calimero_app_blob_bytes` | gauge | `app`, `org`, `developer` | Bytes of the blobs the app holds, on this replica, sampled with the state. |
 
@@ -153,13 +154,18 @@ usage on a shared cluster: for an instance a customer made from a deployment
 (its unit's members), the deployment's owner, in the same form (an
 organization's id, or `account:{id}`); for an app made from a release
 directly, the same value as `org`. A transfer to another payer starts a new
-series from zero. No other label exists.
+series from zero. Beside `kind`, `via`, `status` and `direction`, each a
+short fixed list, no other label exists (a page's bytes may also be counted
+under a deployment or a package: [Egress](#egress)).
 
 **Cardinality.** `org` and `developer` each have one value per app at a time,
-so they add no series: a node exports at most 14 `calimero_app_*` series per
-app it runs or hosts (below), whatever the number of developers: 5 call kinds
-(with `action`), CPU, memory, 4 compute (CPU, GiB-seconds, fuel, unaccounted
-attempts), outbound requests, state and blobs.
+so they add no series: a node exports at most 36 `calimero_app_*` series per
+app it runs or hosts (below), whatever the number of developers: 14 for its runs
+and stored bytes (5 call kinds with `action`, CPU, memory, 4 compute (CPU,
+GiB-seconds, fuel, unaccounted attempts), outbound requests, state, blobs) and
+22 for its egress (20 `calimero_app_egress_bytes_total`, 2
+`calimero_app_outbound_bytes_total`); a node that only answers the app's
+clients exports its 22 egress series at most.
 
 **Where a run is counted.** On the node that ran the WASM, once:
 
@@ -180,9 +186,58 @@ not sum them).
 **Series per app.** A counter's series appears once it counts something, and
 `calimero_app_blob_bytes` once the app holds a blob, so an app that takes
 mutations and views costs 5 series on each node that runs or hosts it
-(`mutation`, `view`, CPU, memory, state bytes) and up to 14 with blobs,
-follow-ups, actions, outbound requests and compute runs. An app's series leave the node's output once
-it is deleted or its replica moves off the node.
+(`mutation`, `view`, CPU, memory, state bytes), and one more
+(`calimero_app_egress_bytes_total{via="api",status="2xx"}`) on each node its
+clients call; up to 14 of the first kind with blobs, follow-ups, actions,
+outbound requests and compute runs, and up to 22 egress series. An app's run and
+stored-bytes series leave the node's output once it is deleted or its replica
+moves off the node; its egress series once the cluster forgets it
+([Egress](#egress)).
+
+### Egress
+
+`calimero_app_egress_bytes_total` counts response body bytes as the node
+hands them to the connection (never a declared length), on the node the client
+asked:
+
+- `api`: answers on the app's routes (`/apps/{app}` and below) that are none of
+  the others: calls, views, runs, settings, an upload's answer.
+- `events`: the app's event streams (`/apps/{app}/events`, its presence stream, a
+  pipeline run's events), counted as each event goes out.
+- `blobs`: downloads of the app's blobs and sealed files' segments. A body goes
+  out in slices of at most 64 KiB, each counted as it is written, so a download
+  the client abandons counts about what was sent, not the whole blob.
+- `frontend`: the pages an app host serves. A page counts under the deployment
+  (`app` is the deployment's id, `org` is empty, `developer` its owner) or the
+  package (`app` is `package:{name}`, `org` is empty, `developer` the account
+  that installed it), so who pays for a page can be chosen later:
+  - on a deployment's own host, every page counts to the deployment;
+  - on the package's shared host, the entry page reached with `?deployment=`
+    counts to the deployment, and everything else counts to the package: that
+    page's assets (they carry no query, and pages send no referrer), and every
+    page of an instance link after its redirect;
+  - the `/app/{app}/` and `/d/{id}/` links themselves only answer redirects
+    (or a 404), whose empty bodies count to the instance or the deployment they
+    name. The redirect does not carry the instance, so an instance's series
+    holds only those redirects, never its pages' bytes.
+- `outbound`: the request bodies the app's runs sent to the internet, by the
+  class of the host's answer; a request the host never answered counts as `5xx`.
+  A streamed answer that fails after its status came (a timeout, its size, a
+  reset) counts by that status, and what was read of it as received.
+
+Error answers are counted with their `status` class so billing can exclude
+them; `4xx` includes answers to callers who are not signed in.
+
+A sealed request counts its answer's plaintext once, never the envelope. Not an
+app's egress: what nodes send each other (`/internal/*`: Raft, forwarded calls,
+views, event streams and blobs), attestation, health and the operator's routes. A
+request for an app the cluster does not know is not counted. A cache in front of
+the node (none today) would serve bytes the node never sees.
+
+They add at most 22 series per app (20 egress, 2 outbound) and 4 per deployment
+and per package (their pages'). Unlike the others, an app's egress series stay
+while the cluster knows the app, whether or not this node hosts it: any node
+answers an app's clients. Code: `crates/node/src/usage/egress.rs`.
 
 **Restarts.** The counters are in memory and start from zero when merod
 starts; `increase()` and `rate()` treat the drop as a counter reset. Runs made
@@ -205,6 +260,9 @@ sum by (developer, app) (increase(calimero_app_wasm_memory_byte_seconds_total[1h
 
 # Outbound requests
 sum by (developer, app) (increase(calimero_app_outbound_requests_total[1h]))
+
+# Egress GB, by where it went, over the last hour
+sum by (developer, app, via) (increase(calimero_app_egress_bytes_total[1h])) / 1e9
 
 # State and blob GB-months over a 30-day month: the average size, one replica
 max by (developer, app) (avg_over_time(calimero_app_state_bytes[30d])) / 1e9
@@ -253,7 +311,7 @@ prints the text, or mdma's `OpsClient` (`mdma_common.cloud_v2`).
 | `calimero_event_streams` | well under 4096 | near the limit: new streams answer `429` |
 | `calimero_build_info{release}` | the release you deployed, on every node | a node on a release you did not expect |
 | `calimero_log_undecodable_entries_total` | `0` | anything above zero: a node met an entry its release cannot decode and stopped that group; run it on the cluster's release |
-| `calimero_system_state_bytes` | well under 32 MiB, growing with accounts, organizations and apps | above 32 MiB, or rising steadily with sign-ins alone: system writes stall while each snapshot serializes it; check that the cluster version logged `expireProofs` |
+| `calimero_system_state_bytes` | growing with accounts, organizations and apps | rising steadily with sign-ins alone: check that the cluster version logged `expireProofs` |
 | `calimero_system_family_state_bytes`, `calimero_system_family_groups` | grows with organizations and sessions; on more than three nodes, `voter` and `leader` spread across them | one node far above the others in `voter` or `leader`: its share of the control plane's writes is not spreading (leadership does not move back after a failover) |
 | `rate(calimero_leader_index_unanswered_total)` | near 0 | rising: rounds are failing to reach a group's leader (an election, an unreachable node), and access checks wait to retry |
 | `calimero_group_diverged` | absent | any series: a replica applied differently from its leader ([runbook](/operate/runbooks/#a-replicas-state-differs)) |

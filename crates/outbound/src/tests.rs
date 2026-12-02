@@ -829,6 +829,76 @@ fn a_counted_run_counts_only_the_requests_it_sent() {
     assert_eq!(sent.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
 
+/// Answers `status` with `body`, or fails in transit when `status` is 0.
+#[derive(Debug)]
+struct Answers(u16, &'static [u8]);
+
+impl Transport for Answers {
+    fn send(&self, _request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
+        if self.0 == 0 {
+            bail!("connection reset");
+        }
+        Ok((self.0, self.1.to_vec()))
+    }
+}
+
+/// The node meters an app's outbound bytes (`calimero_app_outbound_bytes_total`):
+/// the body as handed to the transport, credentials attached, by the class of the
+/// host's answer, and the body the host answered before redaction. A refused
+/// request sent nothing and counts nothing.
+#[test]
+fn a_metered_run_counts_the_body_bytes_it_sent_and_received() {
+    let fake = Arc::new(Fake::default());
+    let bytes = Arc::new(OutboundBytes::default());
+    let metered = |transport: Arc<dyn Transport>| {
+        OutboundService::with_parts(&[HOST], Some(Arc::new(OneSecret)), transport)
+            .for_run_metered(
+                forms(),
+                vec![VERIFY.to_owned()],
+                Some(approving(&declared())),
+                "ctx".to_owned(),
+                Arc::default(),
+                Arc::clone(&bytes),
+                Arc::default(),
+                Duration::from_millis(TIMEOUT_MS),
+                None,
+            )
+            .unwrap()
+    };
+    let answer = metered(fake.clone())
+        .send(&borsh::to_vec(&post(VERIFY, "response=tok")).unwrap())
+        .expect("sent");
+    let _refused = metered(fake.clone())
+        .send(&borsh::to_vec(&post("https://elsewhere.example/", "1234")).unwrap())
+        .unwrap_err();
+    let sent_body = fake.0.lock().unwrap()[0].1.len() as u64;
+    assert!(
+        sent_body > "response=tok".len() as u64,
+        "the secret attached counts"
+    );
+    let raw = format!(r#"{{"success":true,"echo":"{SECRET}"}}"#).len() as u64;
+    let got = OutboundResponse::try_from_slice(&answer).unwrap();
+    assert_ne!(got.body.len() as u64, raw, "the run got it redacted");
+    assert_eq!(bytes.sent_answered(), [sent_body, 0, 0, 0]);
+    assert_eq!(bytes.received(), raw);
+
+    let _not_found = metered(Arc::new(Answers(404, b"nope")))
+        .send(&borsh::to_vec(&post(VERIFY, "abc")).unwrap())
+        .expect("answered");
+    let _failed = metered(Arc::new(Answers(0, b"")))
+        .send(&borsh::to_vec(&post(VERIFY, "abcdefg")).unwrap())
+        .unwrap_err();
+    let [ok, redirect, client, server] = bytes.sent_answered();
+    assert_eq!((ok, redirect, server), (sent_body, 0, 0));
+    assert!(client > 3 && bytes.sent_unanswered() > 7, "{client}");
+    assert_eq!(
+        client + 4,
+        bytes.sent_unanswered(),
+        "abc and abcdefg, same secret"
+    );
+    assert_eq!(bytes.received(), raw + 4);
+}
+
 /// The transport waits as long as the run allows: an action's declared wall clock, or
 /// `TIMEOUT_MS` for a run that names none.
 #[test]
@@ -1686,6 +1756,89 @@ fn a_streamed_request_goes_out_as_written_and_answers_its_events() {
     );
     assert_eq!(response.status, 200);
     assert_eq!(String::from_utf8(response.body).unwrap(), events);
+}
+
+/// A streamed answer is metered as the host sent it: every byte received, the comment
+/// lines the run never sees included, not the events the run gets.
+#[test]
+fn a_streamed_answer_counts_every_byte_the_host_sent() {
+    let events = text_events(&["a", "b"]);
+    let sent_by_host = format!(": hello\n{events}");
+    let transport = Streams::new(200, true, sent_by_host.clone());
+    let bytes = Arc::new(OutboundBytes::default());
+    let run = OutboundService::with_parts(&["api.example.com"], None, transport.clone())
+        .for_run_metered(
+            streaming_app(&[]),
+            vec![STREAM_URL.to_owned()],
+            Some(approving(&BTreeSet::from([STREAM_URL.to_owned()]))),
+            "ctx".to_owned(),
+            Arc::default(),
+            Arc::clone(&bytes),
+            Arc::default(),
+            Duration::from_millis(TIMEOUT_MS),
+            None,
+        )
+        .expect("the app declares a URL");
+    let answer = run
+        .send(&borsh::to_vec(&streamed_request(&[], "abc")).unwrap())
+        .map(|b| OutboundResponse::try_from_slice(&b).unwrap())
+        .expect("sent");
+    assert_eq!(String::from_utf8(answer.body).unwrap(), events);
+    assert_eq!(bytes.received(), sent_by_host.len() as u64);
+    assert_eq!(bytes.sent_answered(), [3, 0, 0, 0]);
+}
+
+/// Streams a 2xx event stream's `body` in pieces, then fails as a reset connection does.
+#[derive(Debug)]
+struct CutOff(Vec<u8>);
+
+impl Transport for CutOff {
+    fn send(&self, _request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
+        bail!("a streamed request is sent streamed")
+    }
+
+    fn send_streamed(
+        &self,
+        _request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        sink.head(200, true)?;
+        for piece in self.0.chunks(7) {
+            sink.chunk(piece)?;
+        }
+        bail!("connection reset")
+    }
+}
+
+/// A streamed answer that fails part-way was still answered: what the host sent of it
+/// counts as received, and the request's bytes by the status that came.
+#[test]
+fn a_streamed_answer_cut_off_counts_what_came_by_its_status() {
+    let sent_by_host = text_events(&["a", "b"]);
+    let bytes = Arc::new(OutboundBytes::default());
+    let run = OutboundService::with_parts(
+        &["api.example.com"],
+        None,
+        Arc::new(CutOff(sent_by_host.clone().into_bytes())),
+    )
+    .for_run_metered(
+        streaming_app(&[]),
+        vec![STREAM_URL.to_owned()],
+        Some(approving(&BTreeSet::from([STREAM_URL.to_owned()]))),
+        "ctx".to_owned(),
+        Arc::default(),
+        Arc::clone(&bytes),
+        Arc::default(),
+        Duration::from_millis(TIMEOUT_MS),
+        None,
+    )
+    .expect("the app declares a URL");
+    let _failed = run
+        .send(&borsh::to_vec(&streamed_request(&[], "abc")).unwrap())
+        .unwrap_err();
+    assert_eq!(bytes.received(), sent_by_host.len() as u64);
+    assert_eq!(bytes.sent_answered(), [3, 0, 0, 0]);
+    assert_eq!(bytes.sent_unanswered(), 0);
 }
 
 /// A header binding of `/v1/` on the stream's host, declaring its text at `text`.

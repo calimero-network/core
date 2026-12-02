@@ -10,8 +10,9 @@
 //! comparison agrees. A peer on a release before the route answers `404` and is
 //! not compared; a peer whose digests are of another `DIGEST_VERSION` neither.
 //!
-//! The system group is not compared: its machine keeps its state in memory and
-//! writes no rows as it applies.
+//! The system groups (root, the tenant groups, the session groups) are compared
+//! alike: their state is rows too
+//! ([The system group's rows](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-rows)).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -53,48 +54,69 @@ pub struct Compared {
     pub outcome: Comparison,
 }
 
+/// A group's status and digests, whatever its machine.
+type GroupDigests = (calimero_log::Status, Option<Digests>);
+
 impl Node {
+    /// The status and digests of every group this node hosts: its app groups and its
+    /// system groups.
+    fn every_groups_digests(&self) -> Vec<(GroupId, calimero_log::Status, Option<Digests>)> {
+        let mut out: Vec<_> = self
+            .apps
+            .read()
+            .map(|a| {
+                a.iter()
+                    .map(|(id, g)| (*id, g.status(), g.digests()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for g in self.system_family() {
+            out.push((g.id(), g.status(), g.digests()));
+        }
+        out
+    }
+
+    /// [`Self::every_groups_digests`] of one group.
+    fn group_digests(&self, group: GroupId) -> Option<GroupDigests> {
+        if let Some(g) = self.app_group(group) {
+            return Some((g.status(), g.digests()));
+        }
+        self.system_family()
+            .into_iter()
+            .find(|g| g.id() == group)
+            .map(|g| (g.status(), g.digests()))
+    }
+
     /// This node's digests of `groups`, for `caller`: only of a group this node
     /// hosts and the caller is a member of, which holds the same state already.
     #[must_use]
     pub fn digests_for(&self, caller: NodeId, groups: &[GroupId]) -> DigestsAnswer {
         let mut out = DigestsAnswer::default();
         for group in groups {
-            let Some(g) = self.app_group(*group) else {
+            let Some((status, digests)) = self.group_digests(*group) else {
                 continue;
             };
-            let status = g.status();
             if !status.voters.contains(&caller) && !status.learners.contains(&caller) {
                 continue;
             }
-            if let Some(d) = g.digests() {
+            if let Some(d) = digests {
                 let _prev = out.groups.insert(*group, d);
             }
         }
         out
     }
 
-    /// Compare the digests of every app group this node leads with each other
+    /// Compare the digests of every group this node leads (app and system) with each other
     /// replica's, recording what it finds ([`crate::metrics::digest_compared`]).
     pub async fn compare_digests(&self) -> Vec<Compared> {
         let me = self.config.node_id;
         // Each peer, and the groups led here it replicates: (group, our digests).
         let mut asks: BTreeMap<NodeId, Vec<(GroupId, Digests)>> = BTreeMap::new();
-        let groups: Vec<_> = self
-            .apps
-            .read()
-            .map(|a| {
-                a.iter()
-                    .map(|(id, g)| (*id, std::sync::Arc::clone(g)))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for (id, g) in groups {
-            let status = g.status();
+        for (id, status, ours) in self.every_groups_digests() {
             if !status.is_leader {
                 continue;
             }
-            let Some(ours) = g.digests() else { continue };
+            let Some(ours) = ours else { continue };
             for peer in status.voters.iter().chain(&status.learners) {
                 if *peer != me {
                     asks.entry(*peer).or_default().push((id, ours.clone()));

@@ -899,7 +899,7 @@ pub(super) fn apply(
     {
         return Err(NOT_FORWARD.into());
     }
-    state.cluster_version = Some(version.clone());
+    *state.cluster_version = Some(version.clone());
     Ok(json!({ "clusterVersion": version }))
 }
 

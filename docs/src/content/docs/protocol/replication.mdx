@@ -197,8 +197,8 @@ same index hold the same digest exactly when they hold the same rows.
   `DIGEST_VERSION`, raised with any change to a row's stored shape; a peer on a
   release before digests answers `404` and is not compared.
 
-The system group is not covered: its machine keeps its state in memory and
-writes no rows as it applies.
+The system groups (root, the tenant groups, the session groups) are covered
+alike: their state is rows too ([The system group's rows](/protocol/storage/#the-system-groups-rows)).
 
 ## Timing
 
@@ -228,8 +228,9 @@ bounds, active runs, the last write's time). Each applied
 batch commits its writes and the applied index together, so a restarted node
 resumes from where it stopped instead of replaying the log.
 
-The system group's machine keeps its state in memory and is checkpointed with
-every snapshot; a restart restores the checkpoint and replays the log after it.
+The system groups' machine keeps its state as rows too, the small fields of it
+decoded in memory as well ([The system group's rows](/protocol/storage/#the-system-groups-rows)),
+so a restarted node resumes them the same way.
 
 The commit index is written without a sync: a crash can lose it or leave an
 older one. On start openraft takes the applied index when the record is
@@ -244,8 +245,7 @@ write the disk refused (EIO, ENOSPC), a machine that panicked in an entry, an
 entry it could not apply. openraft treats each as fatal to the core, so the
 group itself starts it again. As the core stops, the node drops what it applied
 in memory (a batch that never committed, half an entry) and reads the group's
-state and applied index back from the disk: the last committed batch for an app
-group, the last checkpoint for the system group. A stopped replica then answers
+state and applied index back from the disk: the last committed batch. A stopped replica then answers
 like one that lags (a read that waits for an index waits for it to be applied
 again), and the node forwards its app's calls and views to the other replicas.
 After `RESTART_FIRST` (1 s) it starts a new core on the disk's state, which
@@ -391,7 +391,7 @@ sequence.
 
 ## Upgrading the on-disk format
 
-The store names its format (`calimero_log::STORE_FORMAT`, 5) in a sealed node
+The store names its format (`calimero_log::STORE_FORMAT`, 6) in a sealed node
 row, settled when the engine opens it: an empty store takes it, any other
 format is refused ([Format versions](/protocol/storage/#format-versions)).
 No earlier store, and no `log.redb` store from before RocksDB, is read: a
@@ -497,8 +497,8 @@ reads its state back from the disk and restarts on its own, after 1 s, up to 5 m
 again.
 Meanwhile `Node::replica_group` answers `None` for it, so the node forwards that app's calls and
 views to the other replicas as a non-replica does; a stopped system group serves the state of its
-last checkpoint, and fresh reads wait for it to apply again.
-`SystemMachine::restore(&[])` is its starting state.
+last committed batch, read again from its rows (`SystemMachine::restore`), and fresh reads wait for
+it to apply again.
 Metrics: `calimero_group_stopped`, `calimero_group_restarts_total`.
 
 ### Stopping
@@ -522,4 +522,4 @@ A difference logs an error once per (group, peer) and sets `calimero_group_diver
 `calimero_group_divergences_total` counts them, and `calimero_group_digest_comparisons_total{group}`
 every comparison that agreed or differed.
 A peer that answers `404` (a release before) or another `DIGEST_VERSION` is not compared.
-The system group is not (in-memory machine).
+The system groups are compared alike.
