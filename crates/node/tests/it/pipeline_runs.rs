@@ -3271,18 +3271,41 @@ async fn a_fuel_failure_is_not_retried_automatically() {
     assert_eq!(runs_of(&rig, &run).len(), 1, "and no second run");
 }
 
-/// An item whose job node goes silent is lost and runs again on another job node, as one run of the
-/// item, and is billed once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_lost_item_is_retried_and_billed_once() {
-    let mut rig = Rig::start(&[JOB_A, JOB_B]).await;
-    // The stopped node's silence is a loss after 3 s here, not the 20 s a cluster waits.
-    for n in rig.c.nodes.iter().flatten() {
-        n.node.set_compute_limits(ComputeLimits {
+/// Stops the job node of each of the first `n` attempts of `item`, once it is assigned. The
+/// stopped node's silence is a loss after 3 s here, not the 20 s a cluster waits.
+async fn lose_attempts(rig: &mut Rig, item: &str, n: usize) {
+    for live in rig.c.nodes.iter().flatten() {
+        live.node.set_compute_limits(ComputeLimits {
             lost_after: Duration::from_secs(3),
             ..test_limits()
         });
     }
+    for i in 0..n {
+        rig.until("an attempt is assigned", async || {
+            let records = rig.all_records();
+            records
+                .iter()
+                .any(|r| r.run == item && r.attempts.len() > i)
+        })
+        .await;
+        let node = rig.record(item).attempts[i].node;
+        let at = rig.jobs.iter().position(|j| j.id == node).unwrap();
+        rig.jobs.remove(at).running.stop().await;
+    }
+}
+
+/// The figures of a run's `usageSoFar`.
+fn so_far(done: &Value) -> (u64, u64) {
+    let figure = |k: &str| done["usageSoFar"][k].as_str().unwrap().parse().unwrap();
+    (figure("fuel"), figure("wallMs"))
+}
+
+/// An item whose job node goes silent is lost and runs again on another job node, as one run of the
+/// item. The lost attempt is charged its granted fuel and the wall time it sat there, the second
+/// what it used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lost_item_is_retried_and_both_attempts_are_charged() {
+    let mut rig = Rig::start(&[JOB_A, JOB_B]).await;
     let file = rig.upload(&vec![5u8; INPUT_LEN]).await;
     let body = json!({ "inputs": { "docs": [file] }, "maxUsage": ample_usage() });
     let started = rig
@@ -3292,16 +3315,8 @@ async fn a_lost_item_is_retried_and_billed_once() {
         .unwrap();
     let run = started["run"].as_str().unwrap().to_owned();
     let item = format!("{run}.a.0");
-    rig.until("an attempt is assigned", async || {
-        let records = rig.all_records();
-        records
-            .iter()
-            .any(|r| r.run == item && !r.attempts.is_empty())
-    })
-    .await;
+    lose_attempts(&mut rig, &item, 1).await;
     let first = rig.record(&item).attempts[0].node;
-    let at = rig.jobs.iter().position(|j| j.id == first).unwrap();
-    rig.jobs.remove(at).running.stop().await;
 
     let done = rig.ended(&run).await;
     assert_eq!(done["state"], "succeeded", "{done}");
@@ -3315,14 +3330,71 @@ async fn a_lost_item_is_retried_and_billed_once() {
     assert_eq!(runs_of(&rig, &run).len(), 1, "one run for the item");
     let usage = record.final_.as_ref().unwrap().usage;
     assert!(usage.fuel > 0 && usage.cpu_micros > 0);
-    assert_eq!(
-        done["usageSoFar"],
-        json!({
-            "fuel": usage.fuel.to_string(),
-            "wallMs": usage.cpu_micros.div_ceil(1000).to_string(),
-        }),
-        "charged once: {done}"
+    let (fuel, wall_ms) = so_far(&done);
+    assert_eq!(fuel, record.caps.fuel + usage.fuel, "{done}");
+    // The lost attempt waited 3 s for nothing, and the budget counts it.
+    assert!(wall_ms >= 3_000, "{wall_ms} ms: {done}");
+    assert!(
+        wall_ms <= 2 * u64::from(record.caps.wall_secs) * 1000,
+        "{done}"
     );
+}
+
+/// Attempts that were lost after waiting, and the third that ran, are all charged; the run never
+/// uses more than its budget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn two_lost_attempts_and_the_one_that_ran_are_charged_within_the_budget() {
+    let mut rig = Rig::start(&[JOB_A, JOB_A + 1, JOB_A + 2]).await;
+    let file = rig.upload(&vec![5u8; INPUT_LEN]).await;
+    // Three grants of 20 billion fuel fit, with some to spare.
+    let budget = 7 * CHECK_FUEL / 2;
+    let body =
+        json!({ "inputs": { "docs": [file] }, "maxUsage": max_usage(budget, AMPLE_WALL_MS) });
+    let started = rig
+        .alice
+        .start_pipeline_run_with(&rig.app, "metered", body)
+        .await
+        .unwrap();
+    let run = started["run"].as_str().unwrap().to_owned();
+    let item = format!("{run}.a.0");
+    lose_attempts(&mut rig, &item, 2).await;
+
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let record = rig.record(&item);
+    assert_eq!(record.attempts.len(), 3, "{done}");
+    let usage = record.final_.as_ref().unwrap().usage;
+    let (fuel, wall_ms) = so_far(&done);
+    assert_eq!(fuel, 2 * record.caps.fuel + usage.fuel, "{done}");
+    assert!(fuel <= budget, "{fuel} of {budget}: {done}");
+    assert!(wall_ms >= 6_000, "two attempts waited 3 s each: {done}");
+}
+
+/// A retry the budget could not hold would take the run past it: the run ends lost instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lost_attempt_is_not_retried_when_the_budget_cannot_hold_another() {
+    let mut rig = Rig::start(&[JOB_A, JOB_B]).await;
+    let file = rig.upload(&vec![5u8; INPUT_LEN]).await;
+    let budget = 3 * CHECK_FUEL / 2;
+    let body =
+        json!({ "inputs": { "docs": [file] }, "maxUsage": max_usage(budget, AMPLE_WALL_MS) });
+    let started = rig
+        .alice
+        .start_pipeline_run_with(&rig.app, "metered", body)
+        .await
+        .unwrap();
+    let run = started["run"].as_str().unwrap().to_owned();
+    let item = format!("{run}.a.0");
+    lose_attempts(&mut rig, &item, 1).await;
+
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "failed", "{done}");
+    assert_eq!(done["steps"]["a"]["reason"], "lost", "{done}");
+    let record = rig.record(&item);
+    assert_eq!(record.attempts.len(), 1, "no second attempt: {done}");
+    let (fuel, _) = so_far(&done);
+    assert_eq!(fuel, record.caps.fuel, "the lost attempt's grant: {done}");
+    assert!(fuel <= budget, "{done}");
 }
 
 /// A retry of a run that has not ended is refused `409 STILL_RUNNING`.

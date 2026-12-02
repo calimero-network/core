@@ -753,7 +753,7 @@ fn name_fits(name: &str) -> bool {
 
 /// What a job that ended charges against its run's budget: what it used, cut to what it was
 /// granted. A job with no report to count (lost, or out of time) is charged what it was granted.
-pub(super) fn charged_usage(record: &RunRecord) -> Units {
+fn charged_usage(record: &RunRecord) -> Units {
     let granted = Units::of(record.caps);
     let Some(done) = &record.final_ else {
         return granted;
