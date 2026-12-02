@@ -149,6 +149,41 @@ class OpsState(DeepCase):
 
 
 @case
+class ControlGroups(DeepCase):
+    name = "ops-control-groups"
+    area = "Ops"
+    since = "1.0.0-rc.41"
+    seeds = "an organization, so each node hosts its tenant group beside root and the session groups"
+    verifies = ("`GET /ops/groups` on every node lists root, the organization's tenant group and the four "
+                "session groups, and each of them has exactly one leader across the nodes")
+
+    def populate(self, w):
+        return {"org": new_org(person(w, "grouper"), "Grouped Org")}
+
+    def check(self, w, s):
+        until("every control-plane group listed, one leader each",
+              lambda: check(_one_leader_each(w, s["org"]), "a group missing or not led once"))
+
+    def exercise(self, w, s):
+        self.check(w, s)
+
+
+def _one_leader_each(w, org):
+    leaders = {}
+    for n in w.members():
+        groups = ops(w, "GET", "ops/groups", node=n)["groups"]
+        families = [g["family"] for g in groups]
+        if families.count("root") != 1 or families.count("session") != 4:
+            return False
+        if not any(g["family"] == "tenant" and g["key"] == org for g in groups):
+            return False
+        for g in groups:
+            if g["role"] == "leader":
+                leaders[g["group"]] = leaders.get(g["group"], 0) + 1
+    return len(leaders) >= 6 and all(v == 1 for v in leaders.values())
+
+
+@case
 class BackupKeys(DeepCase):
     name = "backup-keys"
     area = "Ops"

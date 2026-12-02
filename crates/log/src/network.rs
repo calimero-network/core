@@ -5,7 +5,7 @@
     reason = "openraft's trait signatures fix these error types"
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -133,34 +133,34 @@ pub(crate) async fn join_all<T: Send + 'static>(
 pub const MAX_HEARTBEATS_PER_BATCH: usize = 1024;
 
 /// How long the first heartbeat for a peer waits for the others of the same
-/// tick before their batch goes out — but only during the brief coalescing
-/// window after the engine's ticker fires ([`HeartbeatPacing`]). openraft gives
+/// tick before their batch goes out; only a group's tick heartbeat waits, never a
+/// read-index confirm ([`HeartbeatPacing`]). openraft gives
 /// a heartbeat one `heartbeat_ms` (200 ms by default) to be answered, so this
 /// stays a small part of it.
 pub const HEARTBEAT_BATCH_WINDOW: Duration = Duration::from_millis(5);
 
-/// How long after the ticker fires its groups' heartbeats the batcher keeps
-/// waiting [`HEARTBEAT_BATCH_WINDOW`] for them, so the synchronized idle burst
-/// to a peer still travels in one message. It need only cover the gap from a
-/// tick to the heartbeats it triggers reaching the batcher; outside it a lone
-/// heartbeat — a read-index confirm on a hot group's write path
-/// ([the write path](https://calimero-network.github.io/core/protocol/write-path/))
-/// — is sent at once, not held for a batch it is the only member of.
-pub const TICK_COALESCE_GRACE: Duration = Duration::from_millis(10);
-
 type Waiter = oneshot::Sender<Result<RpcResponse, String>>;
 type Queued = (GroupId, AppendEntriesRequest<TypeConfig>, Waiter);
 
-/// Decides, for a heartbeat about to wait for a batch, whether to hold it for
-/// [`HEARTBEAT_BATCH_WINDOW`] (so the ticker's idle burst coalesces per peer) or
-/// send it at once. The engine's ticker marks each firing ([`Self::mark_tick`]);
-/// a heartbeat within [`TICK_COALESCE_GRACE`] of a mark is part of that burst and
-/// waits, any other — a read-index confirm between ticks — does not. The idle
-/// heartbeats that must stay batched at scale keep their window; the write path's
-/// confirm no longer pays it.
+/// The ticker's bursts: the engine's ticker opens one as it fires ([`Self::begin_burst`]),
+/// lasting until its next firing. Within it, a group's first empty
+/// append to a peer is the heartbeat the tick triggered, and waits up to
+/// [`HEARTBEAT_BATCH_WINDOW`] to travel with the others to that peer; any later one from the
+/// same group in the same burst, and any outside a burst, is a read-index confirm on a hot
+/// group's write path ([the write path](https://calimero-network.github.io/core/protocol/write-path/))
+/// and goes at once, never held for a batch (`Batcher::heartbeat`).
+///
+/// The burst runs the whole interval, not a grace after the tick: a trigger only queues a
+/// group's heartbeat, and its core sends it on its own task, so with thousands of groups
+/// they reach the batcher tens of milliseconds after the tick. A grace of 10 ms from the
+/// tick ended mid-burst and every heartbeat after it went alone (5,000 idle groups: 3,577
+/// messages a tick to one peer, now 15). Regressions:
+/// `a_groups_first_heartbeat_in_a_burst_waits_and_its_next_goes_at_once` and the
+/// `heartbeats` bench.
 pub struct HeartbeatPacing {
     epoch: Instant,
-    coalesce_until_ms: AtomicU64,
+    burst_until_ms: AtomicU64,
+    burst: AtomicU64,
 }
 
 impl HeartbeatPacing {
@@ -168,7 +168,8 @@ impl HeartbeatPacing {
     pub fn new() -> Self {
         Self {
             epoch: Instant::now(),
-            coalesce_until_ms: AtomicU64::new(0),
+            burst_until_ms: AtomicU64::new(0),
+            burst: AtomicU64::new(0),
         }
     }
 
@@ -176,30 +177,27 @@ impl HeartbeatPacing {
         self.epoch.elapsed().as_millis() as u64
     }
 
-    /// Called by the ticker as it fires, so the heartbeats its groups emit just
-    /// after coalesce within the batch window.
-    pub fn mark_tick(&self) {
-        self.mark_tick_at(self.now_ms());
+    /// Called by the ticker as it fires: a burst of `length` (the heartbeat interval) begins.
+    pub fn begin_burst(&self, length: Duration) {
+        self.begin_burst_at(self.now_ms(), length);
     }
 
-    fn mark_tick_at(&self, now_ms: u64) {
-        let until = now_ms + TICK_COALESCE_GRACE.as_millis() as u64;
-        self.coalesce_until_ms.store(until, Ordering::Relaxed);
+    fn begin_burst_at(&self, now_ms: u64, length: Duration) {
+        let length = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
+        let _prev = self.burst.fetch_add(1, Ordering::Relaxed);
+        self.burst_until_ms
+            .store(now_ms.saturating_add(length), Ordering::Relaxed);
     }
 
-    /// The window a heartbeat should wait before its batch goes out: the batch
-    /// window during the post-tick grace, else zero (send at once).
+    /// The burst running now, if one is.
     #[must_use]
-    pub fn window(&self) -> Duration {
-        self.window_at(self.now_ms())
+    pub fn burst(&self) -> Option<u64> {
+        self.burst_at(self.now_ms())
     }
 
-    fn window_at(&self, now_ms: u64) -> Duration {
-        if now_ms < self.coalesce_until_ms.load(Ordering::Relaxed) {
-            HEARTBEAT_BATCH_WINDOW
-        } else {
-            Duration::ZERO
-        }
+    fn burst_at(&self, now_ms: u64) -> Option<u64> {
+        (now_ms < self.burst_until_ms.load(Ordering::Relaxed))
+            .then(|| self.burst.load(Ordering::Relaxed))
     }
 }
 
@@ -209,13 +207,37 @@ impl Default for HeartbeatPacing {
     }
 }
 
+/// The heartbeats waiting for their batch, per peer, and which groups already sent one to
+/// which peer in the burst running ([`HeartbeatPacing`]).
+#[derive(Default)]
+struct Queues {
+    by_peer: HashMap<NodeId, Vec<Queued>>,
+    burst: u64,
+    sent: HashSet<(NodeId, GroupId)>,
+}
+
+impl Queues {
+    /// Whether `group`'s empty append to `target` is the tick's heartbeat and waits for its
+    /// batch: the first from that group to that peer in a burst. The set holds one burst.
+    fn holds(&mut self, burst: Option<u64>, target: NodeId, group: GroupId) -> bool {
+        let Some(burst) = burst else {
+            return false;
+        };
+        if self.burst != burst {
+            self.burst = burst;
+            self.sent.clear();
+        }
+        self.sent.insert((target, group))
+    }
+}
+
 /// One node's outbound heartbeats, gathered per peer: every group's empty
 /// append to a peer within a tick's [`HEARTBEAT_BATCH_WINDOW`] travels in one
 /// [`Transport::send_batch`]. Everything else goes on its own.
 pub struct Batcher {
     pub(crate) transport: Arc<dyn Transport>,
     pacing: Arc<HeartbeatPacing>,
-    queues: Mutex<HashMap<NodeId, Vec<Queued>>>,
+    queues: Mutex<Queues>,
 }
 
 impl Batcher {
@@ -223,11 +245,12 @@ impl Batcher {
         Self {
             transport,
             pacing,
-            queues: Mutex::new(HashMap::new()),
+            queues: Mutex::new(Queues::default()),
         }
     }
 
-    /// Queue one group's heartbeat for `target` and wait for its answer.
+    /// Send one group's empty append to `target` and wait for its answer: the tick's
+    /// heartbeat joins the peer's batch, any other goes at once ([`Queues::holds`]).
     async fn heartbeat(
         self: &Arc<Self>,
         target: NodeId,
@@ -236,41 +259,43 @@ impl Batcher {
         rpc: AppendEntriesRequest<TypeConfig>,
     ) -> Result<RpcResponse, String> {
         let (tx, rx) = oneshot::channel();
-        let (first, full) = {
+        let burst = self.pacing.burst();
+        let queued = {
             let mut queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
-            let queue = queues.entry(target).or_default();
-            queue.push((group, rpc, tx));
-            let first = queue.len() == 1;
-            let full = (queue.len() >= MAX_HEARTBEATS_PER_BATCH).then(|| std::mem::take(queue));
-            (first, full)
+            if queues.holds(burst, target, group) {
+                let queue = queues.by_peer.entry(target).or_default();
+                queue.push((group, rpc, tx));
+                let first = queue.len() == 1;
+                let full = (queue.len() >= MAX_HEARTBEATS_PER_BATCH).then(|| std::mem::take(queue));
+                Ok((first, full))
+            } else {
+                Err((group, rpc, tx))
+            }
         };
-        if let Some(items) = full {
-            drop(tokio::spawn(Arc::clone(self).send(
-                target,
-                addr.clone(),
-                items,
-            )));
-        } else if first {
-            let this = Arc::clone(self);
-            let addr = addr.clone();
-            drop(tokio::spawn(async move {
-                // Wait only to coalesce the ticker's idle burst; a read-index
-                // confirm between ticks sees a zero window and goes at once.
-                let window = this.pacing.window();
-                if !window.is_zero() {
-                    tokio::time::sleep(window).await;
-                }
-                let items = this
-                    .queues
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get_mut(&target)
-                    .map(std::mem::take)
-                    .unwrap_or_default();
-                if !items.is_empty() {
-                    this.send(target, addr, items).await;
-                }
-            }));
+        match queued {
+            // A read-index confirm: alone, now.
+            Err(item) => Arc::clone(self).send(target, addr, vec![item]).await,
+            Ok((_, Some(items))) => {
+                drop(tokio::spawn(Arc::clone(self).send(target, addr, items)));
+            }
+            Ok((true, None)) => {
+                let this = Arc::clone(self);
+                drop(tokio::spawn(async move {
+                    tokio::time::sleep(HEARTBEAT_BATCH_WINDOW).await;
+                    let items = this
+                        .queues
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .by_peer
+                        .get_mut(&target)
+                        .map(std::mem::take)
+                        .unwrap_or_default();
+                    if !items.is_empty() {
+                        this.send(target, addr, items).await;
+                    }
+                }));
+            }
+            Ok((false, None)) => {}
         }
         rx.await
             .unwrap_or_else(|_| Err("the heartbeat batch was dropped".to_owned()))
@@ -517,28 +542,41 @@ impl RaftNetworkV2<TypeConfig> for Connection {
 mod tests {
     use std::time::Duration;
 
-    use super::{HeartbeatPacing, HEARTBEAT_BATCH_WINDOW, TICK_COALESCE_GRACE};
+    use super::{HeartbeatPacing, Queues};
 
     #[test]
-    fn a_confirm_between_ticks_does_not_wait() {
+    fn a_confirm_between_bursts_does_not_wait() {
         let pacing = HeartbeatPacing::new();
+        let mut q = Queues::default();
         // No tick has fired: a lone heartbeat (a read-index confirm) sends at
         // once, so a write no longer pays the batch window.
-        assert_eq!(pacing.window_at(0), Duration::ZERO);
-        assert_eq!(pacing.window_at(1_000), Duration::ZERO);
+        assert_eq!(pacing.burst_at(0), None);
+        assert!(!q.holds(pacing.burst_at(1_000), 2, 7));
+        // A burst ended: at once again.
+        pacing.begin_burst_at(1_000, Duration::from_millis(100));
+        assert!(!q.holds(pacing.burst_at(1_100), 2, 7));
     }
 
+    /// The tick's heartbeats wait for their batch for the whole burst, long after the
+    /// 10 ms the batcher once allowed (thousands of groups' heartbeats take tens of ms to
+    /// arrive); a second empty append from a group already heard in the burst is a
+    /// confirm and goes at once; the next burst holds every group's first again.
     #[test]
-    fn the_tick_burst_still_coalesces_then_the_window_reopens() {
-        let grace = TICK_COALESCE_GRACE.as_millis() as u64;
+    fn a_groups_first_heartbeat_in_a_burst_waits_and_its_next_goes_at_once() {
         let pacing = HeartbeatPacing::new();
-        pacing.mark_tick_at(1_000);
-        // Within the grace, the ticker's burst waits the batch window, so idle
-        // heartbeats to a peer still travel in one message.
-        assert_eq!(pacing.window_at(1_000), HEARTBEAT_BATCH_WINDOW);
-        assert_eq!(pacing.window_at(1_000 + grace - 1), HEARTBEAT_BATCH_WINDOW);
-        // At and past the grace, heartbeats send at once again.
-        assert_eq!(pacing.window_at(1_000 + grace), Duration::ZERO);
-        assert_eq!(pacing.window_at(5_000), Duration::ZERO);
+        let mut q = Queues::default();
+        pacing.begin_burst_at(1_000, Duration::from_millis(100));
+        assert!(q.holds(pacing.burst_at(1_000), 2, 7));
+        assert!(
+            q.holds(pacing.burst_at(1_060), 2, 8),
+            "60 ms in, still the burst"
+        );
+        assert!(q.holds(pacing.burst_at(1_060), 3, 7), "another peer");
+        assert!(!q.holds(pacing.burst_at(1_061), 2, 7), "a confirm: at once");
+        pacing.begin_burst_at(1_200, Duration::from_millis(100));
+        assert!(
+            q.holds(pacing.burst_at(1_200), 2, 7),
+            "the next tick's heartbeat"
+        );
     }
 }

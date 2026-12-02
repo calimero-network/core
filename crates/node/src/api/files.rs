@@ -26,10 +26,16 @@ fn blob_json(id: &[u8; 32], size: u64) -> BlobView {
 }
 
 /// A file as the routes show it: its size and SHA-256.
-fn file_json(id: &[u8; 32], size: u64, sha256: &[u8; 32]) -> FileView {
+fn file_json(
+    id: &[u8; 32],
+    size: u64,
+    sha256: &[u8; 32],
+    types: &std::collections::BTreeMap<String, String>,
+) -> FileView {
     FileView {
         blob: blob_json(id, size),
         sha256: hex::encode(sha256),
+        content_type: types.get(&hex::encode(id)).cloned(),
     }
 }
 
@@ -44,10 +50,14 @@ pub(super) struct BlobView {
 
 /// A file of an app: its ids, size and SHA-256 (hex).
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct FileView {
     #[serde(flatten)]
     blob: BlobView,
     sha256: String,
+    /// The content type it was made or uploaded with; absent for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content_type: Option<String>,
 }
 
 /// A blob stored, and the index of the app's log entry that holds it.
@@ -81,7 +91,7 @@ pub(super) struct FileList {
 /// A change logged on the app: the index of its entry.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Logged {
-    index: u64,
+    pub(super) index: u64,
 }
 
 /// Refuses `raw` when it is one of the component `app`'s files: only its code reads
@@ -497,7 +507,15 @@ fn uploaded_json(up: &crate::node::Uploaded) -> Result<FileStored, ApiError> {
     let sha256 = <[u8; 32]>::try_from(up.mark.sha256.0.as_slice())
         .map_err(|_| ApiError::internal("bad file mark"))?;
     Ok(FileStored {
-        file: file_json(&parse_blob_id(&up.mark.id)?, up.mark.size, &sha256),
+        file: FileView {
+            content_type: up.mark.content_type.clone(),
+            ..file_json(
+                &parse_blob_id(&up.mark.id)?,
+                up.mark.size,
+                &sha256,
+                &std::collections::BTreeMap::new(),
+            )
+        },
         index: up.index,
     })
 }
@@ -511,8 +529,31 @@ async fn files_upload(
 ) -> ApiResult<Json<FileStored>> {
     let (app, account) = files_gate(&node, &headers, &app_id, true).await?;
     refuse_full_app(&node, &app, 0).await?;
-    let up = node.upload_file(&app, body, &account).await?;
+    let named = (headers.get(axum::http::header::CONTENT_TYPE))
+        .map(|v| v.to_str().map_err(|_| bad_content_type()))
+        .transpose()?;
+    // Every client sends a single upload as `application/octet-stream`: that names no type.
+    let content_type =
+        content_type_of(named.filter(|t| !t.eq_ignore_ascii_case("application/octet-stream")))?;
+    let up = node.upload_file(&app, body, &account, content_type).await?;
     Ok(Json(uploaded_json(&up)?))
+}
+
+/// A file's content type as a request names it: none for none, else 1 to
+/// [`calimero_app_host::MAX_CONTENT_TYPE_BYTES`] bytes of printable ASCII (`400 BAD_CONTENT_TYPE`).
+fn content_type_of(named: Option<&str>) -> Result<Option<String>, ApiError> {
+    match named {
+        None => Ok(None),
+        Some(t) if calimero_app_host::is_content_type(t) => Ok(Some(t.to_owned())),
+        Some(_) => Err(bad_content_type()),
+    }
+}
+
+fn bad_content_type() -> ApiError {
+    ApiError::bad_request(
+        "BAD_CONTENT_TYPE",
+        "a content type is 1 to 127 bytes of printable ASCII",
+    )
 }
 
 /// The app's files: size and plaintext SHA-256, never a key.
@@ -526,7 +567,7 @@ async fn files_list(
     let stats = node.storage_stats_strong(&app).await?;
     let files = (stats.files.iter())
         .filter(|(id, ..)| held.as_ref().is_none_or(|h| h.contains(id)))
-        .map(|(id, size, h)| file_json(id, *size, h))
+        .map(|(id, size, h)| file_json(id, *size, h, &stats.content_types))
         .collect();
     Ok(Json(FileList { files }))
 }
@@ -543,13 +584,16 @@ async fn file_info(
     let stats = node.storage_stats_strong(&app).await?;
     let (_, size, sha256) = (stats.files.iter().find(|(f, ..)| *f == raw))
         .ok_or_else(|| ApiError::not_found("no such file in this app"))?;
-    Ok(Json(file_json(&raw, *size, sha256)))
+    Ok(Json(file_json(&raw, *size, sha256, &stats.content_types)))
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct BeginUpload {
     size: u64,
+    /// The file's content type (printable ASCII, at most 127 bytes); none for none.
+    #[serde(default)]
+    content_type: Option<String>,
 }
 
 /// Begin an upload session for a file of `size` bytes.
@@ -561,7 +605,11 @@ async fn upload_begin(
 ) -> ApiResult {
     let (app, account) = files_gate(&node, &headers, &app_id, true).await?;
     refuse_full_app(&node, &app, 0).await?;
-    let op = crate::node::UploadOp::Begin { size: body.size };
+    let content_type = content_type_of(body.content_type.as_deref())?;
+    let op = crate::node::UploadOp::Begin {
+        size: body.size,
+        content_type,
+    };
     Ok(Json(node.upload_op(&app, &account, op).await?))
 }
 
@@ -717,7 +765,14 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             "/apps/{app}/files/uploads/{upload}/complete",
             post(upload_complete),
         )
+        .route("/apps/{app}/files/public", get(public_files::list))
         .route("/apps/{app}/files/{id}", get(file_info))
+        .route(
+            "/apps/{app}/files/{id}/public",
+            get(public_files::read)
+                .post(public_files::approve)
+                .delete(public_files::make_private),
+        )
         .route("/apps/{app}/files/{id}/export", post(exports::export))
         .route("/apps/{app}/files/{id}/segments/{k}", get(exports::segment))
         .route(

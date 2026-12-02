@@ -357,6 +357,11 @@ pub enum Feature {
     /// release cannot read them, nor honour a grant its runs make
     /// ([Export grants](https://calimero-network.github.io/core/protocol/blobs/#export-grants)).
     FileGrants,
+    /// `InstallPackage` of a release whose manifest declares `files.grants` `public`, an
+    /// upgrade class carrying `grantsPublicFiles`, `ImportHolder` bringing such a release, and
+    /// an app's public requests and approvals: an earlier release cannot read them, nor serve
+    /// a public file ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
+    PublicFiles,
     /// `at` on `DeleteOrg`: the deleted organization still counts against its owner's
     /// `maxOrgsPerAccount` while every node drops its tenant group
     /// (`SystemState::held_deleted_orgs`). An earlier release drops the field and would
@@ -461,6 +466,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::SecretStreams,
     Feature::PipelinesOnly,
     Feature::FileGrants,
+    Feature::PublicFiles,
     Feature::HeldDeletedOrgs,
     Feature::PlacedSystemGroups,
     Feature::MeteredRuns,
@@ -549,6 +555,7 @@ impl Feature {
             Self::SecretStreams => "secretStreams",
             Self::PipelinesOnly => "pipelinesOnly",
             Self::FileGrants => "fileGrants",
+            Self::PublicFiles => "publicFiles",
             Self::HeldDeletedOrgs => "heldDeletedOrgs",
             Self::PlacedSystemGroups => "placedSystemGroups",
             Self::MeteredRuns => "meteredRuns",
@@ -668,7 +675,8 @@ impl Feature {
             | Self::PlacedSystemGroups
             | Self::MeteredRuns
             | Self::IndexedSessions
-            | Self::FileGrants => "1.0.0-rc.41",
+            | Self::FileGrants
+            | Self::PublicFiles => "1.0.0-rc.41",
         }
     }
 }
@@ -911,7 +919,25 @@ fn brings_file_grants(slice: &super::HolderSlice) -> bool {
         .packages
         .values()
         .flat_map(|p| p.versions.values())
-        .any(|v| v.file_grants.is_some())
+        .any(|v| !v.file_grants.is_empty())
+}
+
+/// Whether `slice` brings a release declaring `files.grants` `public`
+/// ([`Feature::PublicFiles`]).
+fn brings_public_files(slice: &super::HolderSlice) -> bool {
+    slice
+        .packages
+        .values()
+        .flat_map(|p| p.versions.values())
+        .any(|v| v.file_grants.contains(&calimero_bundle::FileGrants::Public))
+}
+
+/// Whether `class` carries a `grantsPublicFiles` reason ([`Feature::PublicFiles`]).
+fn grants_public_files(class: &crate::types::UpgradeClass) -> bool {
+    class
+        .reasons
+        .iter()
+        .any(|r| matches!(r, calimero_bundle::update::Reason::GrantsPublicFiles { .. }))
 }
 
 /// Whether `class` carries a `grantsFileExports` reason ([`Feature::FileGrants`]).
@@ -990,6 +1016,9 @@ impl SystemCmd {
                 if class.as_ref().is_some_and(grants_file_exports) {
                     f.push(Feature::FileGrants);
                 }
+                if class.as_ref().is_some_and(grants_public_files) {
+                    f.push(Feature::PublicFiles);
+                }
                 if *auto {
                     f.push(Feature::AutoUpdates);
                 }
@@ -1015,6 +1044,9 @@ impl SystemCmd {
                 }
                 if grants_file_exports(class) {
                     f.push(Feature::FileGrants);
+                }
+                if grants_public_files(class) {
+                    f.push(Feature::PublicFiles);
                 }
                 f
             }
@@ -1149,6 +1181,9 @@ impl SystemCmd {
                 if brings_file_grants(slice) {
                     f.push(Feature::FileGrants);
                 }
+                if brings_public_files(slice) {
+                    f.push(Feature::PublicFiles);
+                }
                 f
             }
             Self::SetBackupKey { .. } => vec![Feature::BackupKeys],
@@ -1252,8 +1287,14 @@ impl SystemCmd {
                 if release.pipelines_only() {
                     f.push(Feature::PipelinesOnly);
                 }
-                if release.file_grants.is_some() {
+                if !release.file_grants.is_empty() {
                     f.push(Feature::FileGrants);
+                }
+                if release
+                    .file_grants
+                    .contains(&calimero_bundle::FileGrants::Public)
+                {
+                    f.push(Feature::PublicFiles);
                 }
                 f
             }
@@ -1843,6 +1884,7 @@ mod tests {
                 "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
             })),
             Feature::FileGrants => install(json!({ "fileGrants": "export" })),
+            Feature::PublicFiles => install(json!({ "fileGrants": ["public"] })),
             Feature::HeldDeletedOrgs => entry(json!({ "op": "deleteOrg", "args": { "org": "org",
                 "actor": "alice", "at": 1 } })),
             Feature::Pipelines => install(json!({
@@ -2237,6 +2279,8 @@ mod tests {
                 Feature::UnclassifiedUpdates => Feature::UpgradePolicies,
                 Feature::UndoToInstalledRelease => Feature::RestorePoints,
                 Feature::AutoUpdateMembersStay => Feature::AutoUpdates,
+                // A release declaring public files declares `files.grants`.
+                Feature::PublicFiles => Feature::FileGrants,
                 Feature::SiteGrants => Feature::AccessGrants,
                 Feature::SecretStreams => Feature::DeclaredSecrets,
                 _ => feature,
@@ -2589,9 +2633,14 @@ mod tests {
         );
         for &feature in &rc40 {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
+            // A release declaring public files declares `files.grants`, refused first.
+            let first = match feature {
+                Feature::PublicFiles => Feature::FileGrants,
+                _ => feature,
+            };
             assert_eq!(
                 (refused.feature, refused.active.as_deref()),
-                (feature, Some(RC39))
+                (first, Some(RC39))
             );
         }
         for n in &mut nodes {
@@ -2609,20 +2658,26 @@ mod tests {
         // organization held against its owner's quota), and its group leaders would move a
         // placed tenant or session group back onto the system voters and cannot decode
         // `DrainNode`, and it drops a release's `fileGrants`, so it cannot check the grants
-        // its runs make.
+        // its runs make, nor serve the public files it asks for.
         assert_eq!(
             rc41,
             [
                 Feature::FileGrants,
+                Feature::PublicFiles,
                 Feature::HeldDeletedOrgs,
                 Feature::PlacedSystemGroups
             ]
         );
         for &feature in &rc41 {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
+            // A release declaring public files declares `files.grants`.
+            let first = match feature {
+                Feature::PublicFiles => Feature::FileGrants,
+                _ => feature,
+            };
             assert_eq!(
                 (refused.feature, refused.active.as_deref()),
-                (feature, Some(RC40))
+                (first, Some(RC40))
             );
         }
         for n in &mut nodes {

@@ -6,24 +6,29 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
+from typing import Union
+
 T = TypeVar("T", bound="FileView")
 
 
 @_attrs_define
 class FileView:
-    """A file of an app: its ids, size and SHA-256 (hex).
+    """A file of an app: its ids, size, SHA-256 (hex) and content type (absent for none).
 
     Attributes:
         blob_id (str):
         id (str):
         size (int):
         sha256 (str):
+        content_type (Union[Unset, str]):
     """
 
     blob_id: str
     id: str
     size: int
     sha256: str
+    content_type: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -35,6 +40,8 @@ class FileView:
 
         sha256 = self.sha256
 
+        content_type = self.content_type
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -45,6 +52,8 @@ class FileView:
                 "sha256": sha256,
             }
         )
+        if content_type is not UNSET:
+            field_dict["contentType"] = content_type
 
         return field_dict
 
@@ -59,11 +68,14 @@ class FileView:
 
         sha256 = d.pop("sha256")
 
+        content_type = d.pop("contentType", UNSET)
+
         file_view = cls(
             blob_id=blob_id,
             id=id,
             size=size,
             sha256=sha256,
+            content_type=content_type,
         )
 
         file_view.additional_properties = d

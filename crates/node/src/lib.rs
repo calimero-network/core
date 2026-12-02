@@ -168,6 +168,12 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         &axum::middleware::from_fn_with_state(Arc::clone(&node), consent_page::layer),
         app,
     );
+    // Public files, in the clear and outside CORS: anyone reads one, a browser's `<img>`
+    // included ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
+    let app = tower::Layer::layer(
+        &axum::middleware::from_fn_with_state(Arc::clone(&node), api::public_files::layer),
+        app,
+    );
     // App frontends on their own origins, before anything of the node's.
     let app = tower::Layer::layer(
         &axum::middleware::from_fn_with_state(Arc::clone(&node), app_host::layer),
