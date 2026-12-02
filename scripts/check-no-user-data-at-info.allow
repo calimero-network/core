@@ -42,8 +42,8 @@ crates/node/src/rollback.rs | "--accept-rollback: starting on a store mero-kms h
 # --- calimero-node: cluster membership, attestation, peers ---------------------
 crates/node/src/api/internal.rs | "could not deliver the cluster key" | the sealed channel's attestation or transport error to a node's registered address; the peer's answer is reduced to its status
 crates/node/src/cluster_key.rs | "no cluster key yet" | cluster_key::ask: transport/attestation errors and the peer's status and error code (never its message)
-crates/node/src/node.rs | "could not attest a calling peer" | quote verification and transport errors for a node's registered address
-crates/node/src/node.rs | "could not attest a session issuer" | quote verification and transport errors for a node's registered address
+crates/node/src/node/peers.rs | "could not attest a calling peer" | quote verification and transport errors for a node's registered address
+crates/node/src/node/peers.rs | "could not attest a session issuer" | quote verification and transport errors for a node's registered address
 crates/node/src/node.rs | "{why}" | `why` is one of two literals; the error is attestation/transport to a registered node address
 crates/node/src/node.rs | "a registered node could not join yet" | openraft membership errors: node ids and addresses
 crates/node/src/node.rs | "could not promote learners to system voters yet" | openraft membership errors: node ids
