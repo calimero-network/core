@@ -5,8 +5,11 @@ use std::collections::HashMap;
 use std::io::SeekFrom;
 use std::time::Duration;
 
-use calimero_sealed::file::{file_id, SegmentReader, SEGMENT_BYTES};
+use calimero_sealed::file::{
+    file_id, SegmentReader, StreamReader, SEGMENT_BYTES, STREAM_CONTENT_TYPE,
+};
 use eyre::WrapErr;
+use futures_util::StreamExt;
 use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::Method;
 use serde_json::Value;
@@ -87,6 +90,14 @@ where
 pub struct ExportedFile {
     pub size: u64,
     /// SHA-256 of the plaintext.
+    pub sha256: [u8; 32],
+}
+
+/// What a streamed view delivered, as proven by its record and trailer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamedView {
+    pub size: u64,
+    /// SHA-256 of the bytes streamed.
     pub sha256: [u8; 32],
 }
 
@@ -286,6 +297,59 @@ impl Client {
             size: export.size,
             sha256,
         })
+    }
+
+    /// Calls the view `method` of component app `app`, which answers a stream of byte parts
+    /// (`app::stream`), and writes the bytes to `out` as they arrive over the sealed channel.
+    /// The answer's record, each whole segment against its hash, and the trailer's SHA-256 of
+    /// the bytes are checked; memory stays at one segment.
+    /// Until this returns `Ok`, `out` holds authentic bytes that may be a prefix of the answer.
+    /// With `min_index` the view is read on the node it reaches once that node has applied it,
+    /// else `503 NOT_CAUGHT_UP`.
+    ///
+    /// # Errors
+    /// The node's refusal (`403`, `404`, `422`, `503 BUSY`, ...), a view that answered a value,
+    /// an answer that does not check out or ends early, or a failed write to `out`.
+    pub async fn view_stream_to<W>(
+        &self,
+        app: &str,
+        method: &str,
+        args: &Value,
+        min_index: Option<u64>,
+        out: &mut W,
+    ) -> Result<StreamedView>
+    where
+        W: AsyncWrite + Unpin,
+    {
+        let mut body = serde_json::json!({ "method": method, "args": args });
+        if let Some(index) = min_index {
+            body["minIndex"] = index.into();
+            body["consistency"] = "stale".into();
+        }
+        let req =
+            Request::new(Method::POST, format!("apps/{}/views", route::segment(app))).json(body);
+        let resp = self.transport().send(req).await?;
+        let status = resp.status().as_u16();
+        if status >= 400 {
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            return Err(crate::transport::api_error(status, &v));
+        }
+        let streamed = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .is_some_and(|t| t.as_bytes() == STREAM_CONTENT_TYPE.as_bytes());
+        if !streamed {
+            return Err(eyre::eyre!("the view answered a value, not a stream").into());
+        }
+        let (mut reader, mut plaintext) = (StreamReader::new(), Vec::new());
+        let mut chunks = resp.bytes_stream();
+        while let Some(chunk) = chunks.next().await {
+            reader.push(&chunk.map_err(eyre::Report::from)?, &mut plaintext)?;
+            write_plaintext(out, &plaintext).await?;
+            plaintext.clear();
+        }
+        let (size, sha256) = reader.finish()?;
+        Ok(StreamedView { size, sha256 })
     }
 
     /// Upload a sealed file of `size` bytes for component app `app`; answers `{ blobId, id, size, sha256, index }`.
@@ -537,6 +601,7 @@ mod tests {
     enum Outcome {
         Say(u16, Value),
         Bytes(Vec<u8>),
+        Stream(Vec<u8>),
         Cut,
     }
 
@@ -554,6 +619,8 @@ mod tests {
         /// Where a new session starts: a node already ahead of the client.
         begin_next: u64,
         file: Option<Stored>,
+        /// What `views` answers: a streamed view, as bytes.
+        stream: Vec<u8>,
     }
 
     /// A file cut by the real writer, as the node would hold and answer it.
@@ -636,6 +703,7 @@ mod tests {
                         "index": 1,
                     }),
                 ),
+                ("POST", ["views"]) => Outcome::Stream(self.stream.clone()),
                 ("POST", [_, "export"]) => Outcome::Say(200, self.file.as_ref().unwrap().export()),
                 // The run `r` made the one file the node holds.
                 ("POST", ["pipeline-runs", "r", "export"]) => {
@@ -763,6 +831,14 @@ mod tests {
                 (StatusCode::from_u16(status).unwrap(), Json(v)).into_response()
             }
             Outcome::Bytes(bytes) => bytes.into_response(),
+            Outcome::Stream(bytes) => (
+                [(
+                    axum::http::header::CONTENT_TYPE,
+                    calimero_sealed::file::STREAM_CONTENT_TYPE,
+                )],
+                bytes,
+            )
+                .into_response(),
             Outcome::Cut => {
                 mock.cut.notify_waiters();
                 std::future::pending().await
@@ -1350,5 +1426,92 @@ mod tests {
             "an id not asked for"
         );
         assert!(!names_requested_file(&requested, &id, &[]), "no segments");
+    }
+
+    /// A streamed answer of the whole of `bytes` as one segment, as a node sends it.
+    fn streamed_answer(bytes: &[u8]) -> Vec<u8> {
+        let piece = calimero_sealed::file::StreamPiece {
+            segment: hex::encode(Sha256::digest(bytes)),
+            segment_len: bytes.len() as u64,
+            offset: 0,
+            len: bytes.len() as u64,
+        };
+        let record = calimero_sealed::file::StreamRecord {
+            size: piece.len,
+            pieces: vec![piece],
+        };
+        let mut wire = record.head().unwrap();
+        wire.extend_from_slice(bytes);
+        wire.extend_from_slice(&Sha256::digest(bytes));
+        wire
+    }
+
+    async fn view_stream(
+        mock: &Mock,
+        client: &Client,
+        wire: Vec<u8>,
+    ) -> (crate::Result<super::StreamedView>, Vec<u8>) {
+        mock.node.lock().unwrap().stream = wire;
+        let mut out = Vec::new();
+        let got = client
+            .view_stream_to("app", "m", &json!({}), None, &mut out)
+            .await;
+        (got, out)
+    }
+
+    #[tokio::test]
+    async fn a_streamed_view_is_written_checked_and_proven() {
+        let (client, mock) = rig().await;
+        let bytes = data(5000);
+        let (got, out) = view_stream(&mock, &client, streamed_answer(&bytes)).await;
+        let done = got.unwrap();
+        assert_eq!((out, done.size), (bytes.clone(), 5000));
+        assert_eq!(done.sha256.as_slice(), Sha256::digest(&bytes).as_slice());
+    }
+
+    #[tokio::test]
+    async fn a_corrupted_segment_and_a_truncated_stream_are_detected_and_nothing_unchecked_is_written(
+    ) {
+        let (client, mock) = rig().await;
+        let wire = streamed_answer(&data(5000));
+        let mut corrupt = wire.clone();
+        let at = wire.len() - 32 - 100;
+        corrupt[at] ^= 1;
+        let (got, out) = view_stream(&mock, &client, corrupt).await;
+        assert!(got
+            .unwrap_err()
+            .to_string()
+            .contains("not the one the stream lists"));
+        assert!(out.is_empty());
+        for cut in [10, wire.len() - 33, wire.len() - 1] {
+            let (got, out) = view_stream(&mock, &client, wire[..cut].to_vec()).await;
+            assert!(
+                got.unwrap_err().to_string().contains("before its trailer"),
+                "{cut}"
+            );
+            // A piece is written once checked, so a cut in the trailer leaves the authentic
+            // bytes, with the error that says they may not be all.
+            let checked = if cut == wire.len() - 1 { 5000 } else { 0 };
+            assert_eq!(out.len(), checked, "{cut}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_view_that_answers_a_value_or_is_refused_is_not_a_stream() {
+        let (client, mock) = rig().await;
+        let mut out = Vec::new();
+        for (status, want) in [(200, "a value, not a stream"), (403, "FORBIDDEN")] {
+            mock.fault(
+                "POST",
+                "views",
+                Reply::Say(status, json!({ "error": "FORBIDDEN", "message": "no" })),
+            );
+            let e = client
+                .view_stream_to("app", "m", &json!({}), None, &mut out)
+                .await
+                .unwrap_err();
+            assert!(format!("{e:?}").contains(want), "{e:?}");
+        }
+        assert!(out.is_empty());
     }
 }
