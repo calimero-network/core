@@ -68,12 +68,12 @@ extension CalimeroClient {
 
         /// Every replica's receipt-key attestation: `GET /apps/{app}/attestation` (`app_attestation`).
         ///
-        /// Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any other query parameter is ignored.
+        /// Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched through this node's sealed channel to each replica, which carries `hybrid=true` (asked of each replica when this request asks it) beyond reach of the path; still, only the quote binds `cluster` and `node`, so the documents' own fields count for nothing. Any other query parameter is ignored.
         ///
         /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
         @discardableResult
-        public func attestation(app: Swift.String, nonce: Swift.String) async throws -> Components.Schemas.AppAttestations {
-            let input = Operations.AppAttestation.Input(path: .init(app: app), query: .init(nonce: nonce))
+        public func attestation(app: Swift.String, nonce: Swift.String, hybrid: Swift.Bool? = nil) async throws -> Components.Schemas.AppAttestations {
+            let input = Operations.AppAttestation.Input(path: .init(app: app), query: .init(nonce: nonce, hybrid: hybrid))
             return try await client.perform { api in
                 try await api.appAttestation(input).ok.body.json
             }
@@ -2426,7 +2426,7 @@ extension CalimeroClient {
 
         /// Set the organization's recovery key: `POST /orgs/{org}/recovery` (`recovery_set`).
         ///
-        /// Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed).
+        /// Set or rotate it (`publicKey`: base64url Ed25519 public key, or a hybrid `ed25519+ml-dsa-65` one of 1984 bytes from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`; a hybrid key takes only hybrid `calimero.org-recovery.v2` signatures), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed).
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
@@ -2441,7 +2441,7 @@ extension CalimeroClient {
 
         /// Start an organization recovery: `POST /orgs/{org}/recovery/start` (`recovery_start`).
         ///
-        /// The recovery seed's signature handing the organization to the caller.
+        /// The recovery seed's signature handing the organization to the caller: Ed25519 over `calimero.org-recovery.v1`, or hybrid `ed25519+ml-dsa-65` over `calimero.org-recovery.v2` (from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`). An organization with a hybrid key takes only the hybrid one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend).
         @discardableResult
@@ -2696,7 +2696,7 @@ extension CalimeroClient {
 
         /// Upload a signed release: `POST /packages` (`package_upload`).
         ///
-        /// A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
+        /// A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer and its hybrid key, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
         ///
         /// **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
         @discardableResult
@@ -2730,12 +2730,12 @@ extension CalimeroClient {
 
         /// The node's attestation: `GET /attestation` (`attestation`).
         ///
-        /// In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
+        /// In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds; with either and `hybrid=true`, the key's hybrid Ed25519 + ML-DSA-65 form instead, which a node of an earlier release ignores) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
         ///
         /// **Who:** anyone.
         @discardableResult
-        public func attestation(nonce: Swift.String, app: Swift.String? = nil, appHash: Swift.String? = nil, purpose: Operations.Attestation.Input.Query.PurposePayload? = nil, form: Operations.Attestation.Input.Query.FormPayload? = nil) async throws -> Components.Schemas.AttestationDoc {
-            let input = Operations.Attestation.Input(query: .init(nonce: nonce, app: app, appHash: appHash, purpose: purpose, form: form))
+        public func attestation(nonce: Swift.String, app: Swift.String? = nil, appHash: Swift.String? = nil, purpose: Operations.Attestation.Input.Query.PurposePayload? = nil, hybrid: Swift.Bool? = nil, form: Operations.Attestation.Input.Query.FormPayload? = nil) async throws -> Components.Schemas.AttestationDoc {
+            let input = Operations.Attestation.Input(query: .init(nonce: nonce, app: app, appHash: appHash, purpose: purpose, hybrid: hybrid, form: form))
             return try await client.perform { api in
                 try await api.attestation(input).ok.body.json
             }
