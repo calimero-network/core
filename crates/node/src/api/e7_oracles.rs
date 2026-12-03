@@ -137,7 +137,7 @@ fn app_answers_answer_as_before() {
     }] }));
     for at in [Value::Null, json!(12)] {
         writes_as_before::<super::apps::AppStorage>(&json!({
-            "keys": 1, "bytes": 2, "blobs": 0, "blobBytes": 0, "lastWriteAt": at,
+            "keys": 1, "bytes": 2, "blobBytes": 0, "lastWriteAt": at,
         }));
     }
     writes_as_before::<super::apps::AppAbi>(&json!({ "bundle": "b", "abi": null }));
