@@ -16,11 +16,13 @@ class BytesEgressSwitchType0:
         on (bool):
         by (str):
         at_ms (int):
+        epoch (int):
     """
 
     on: bool
     by: str
     at_ms: int
+    epoch: int
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -30,6 +32,8 @@ class BytesEgressSwitchType0:
 
         at_ms = self.at_ms
 
+        epoch = self.epoch
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -37,6 +41,7 @@ class BytesEgressSwitchType0:
                 "on": on,
                 "by": by,
                 "atMs": at_ms,
+                "epoch": epoch,
             }
         )
 
@@ -51,10 +56,13 @@ class BytesEgressSwitchType0:
 
         at_ms = d.pop("atMs")
 
+        epoch = d.pop("epoch")
+
         bytes_egress_switch_type_0 = cls(
             on=on,
             by=by,
             at_ms=at_ms,
+            epoch=epoch,
         )
 
         bytes_egress_switch_type_0.additional_properties = d

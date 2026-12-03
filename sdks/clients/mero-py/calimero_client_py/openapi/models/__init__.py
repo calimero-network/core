@@ -130,6 +130,7 @@ from .bundle_stored import BundleStored
 from .bytes_egress import BytesEgress
 from .bytes_egress_log import BytesEgressLog
 from .bytes_egress_log_rows_item import BytesEgressLogRowsItem
+from .bytes_egress_log_totals import BytesEgressLogTotals
 from .bytes_egress_set_body import BytesEgressSetBody
 from .bytes_egress_switch_type_0 import BytesEgressSwitchType0
 from .capabilities_body import CapabilitiesBody
@@ -937,6 +938,7 @@ __all__ = (
     "BytesEgress",
     "BytesEgressLog",
     "BytesEgressLogRowsItem",
+    "BytesEgressLogTotals",
     "BytesEgressSetBody",
     "BytesEgressSwitchType0",
     "CapabilitiesBody",

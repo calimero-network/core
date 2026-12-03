@@ -139,7 +139,7 @@ A component app's runs can also make files: a file is written in a call, tick or
 A file is a blob of the app.
 It shares the blobs' ids and the `BlobRef` type, and `blobs.info` answers for it with an empty content type.
 It cannot be downloaded or granted, and no blob upload can claim its id.
-A call, timer, `init` or xcall delivery may create a file, any run may ask for a file's size and hash (`files.info`), and `bytes.open` (`files::open` in the Rust SDK) reads it in a call, a view or a timer, at most 1 MiB a read and 64 MiB a run (a larger read, or one past the run's bytes, answers an error); a compute run opens its inputs with `files.open`.
+A call, timer, `init` or xcall delivery may create a file, any run may ask for a file's size and hash (`files.info`), and `bytes.open` (`files::open` in the Rust SDK) reads it in a call, a view or a timer, at most 1 MiB a read and 64 MiB a run (a larger read, or one past the run's bytes, answers an error), and only while the release declares `bytes.egress` and the owner has it on ([Bytes egress](#bytes-egress)); a compute run opens its inputs with `files.open`.
 So a file's contents are read only by code of the app release the organization approved, and leave only through an export (to the owner, a member of the organization, or the holder of an [export grant](#export-grants)) or as a compute output published through a logged call.
 The node keeps a file's bytes as they are, with no key of its own: they rest on the TD's encrypted data disk, travel between nodes and to clients only over attested sealed channels, and are plaintext only in the TD's memory (see [Encryption](/protocol/encryption/)).
 A file is cut into segments of 16 MiB, each named by its SHA-256, and the file's id is the hash of that list, so a replica checks what a peer sends and the same bytes are always the same file.
@@ -242,25 +242,36 @@ A segment the node does not hold is asked of a replica for at most 5 seconds.
 
 ### Bytes egress
 
-The one rule core enforces about bytes leaving: a streamed view whose caller is neither the app's owner nor a member of its organization is an egress stream.
-An API key is judged by the account that owns it, and a caller with no account is outside.
-A member is judged as the file routes judge "owner and organization members only", on the state as of the request, so a removed member is outside at once.
-An egress stream is served only if two things hold.
+The one rule core enforces about bytes leaving: file content reaches a caller outside the app's owner and organization, or the app's own code, only through a declared egress the owner turned on.
+Two things have to hold.
 - **Declared by the release.** The signed manifest declares `bytes: { egress: true }`.
-  The consent page shows it at install, and an update that adds it is red (`bytesEgress`).
+  The release's capability card carries it, and an update that adds it is red (`bytesEgress`), so no update on its own installs it and the update's consent page says so.
 - **Turned on by the owner.** The switch is off on every new install, even when the release declares egress, and an upgrade never turns it on.
   The app's owner or an admin of its organization sets it with `POST /apps/{app}/egress/bytes { "on": bool }`, with a passkey both ways.
   Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
   `GET /apps/{app}/egress/bytes` reads whether the release declares it and the switch as last set.
+  A switch ends when the app moves to another organization (`POST /apps/{app}/move`), when a release that does not declare egress takes over, and on an undo or an operator restore, which bring back state with an older switch, so each needs a fresh turn-on.
 
-Otherwise the stream answers `404`.
+With egress off, no file content enters app code outside compute runs.
+`bytes.open` answers the soft error `EGRESS_OFF` in a call, a view and a timer, whoever the caller is, a member or the owner included, because a call could copy what it read into state a later view returns.
+`bytes.body` and `bytes.answer-stream` pass refs, not content, and work with egress off, as do `bytes.info` and `files.info`, which answer metadata.
+A compute run reads its inputs as before: it runs isolated from the app, and what it returns reaches the app as its result.
+With egress on, the app may read bytes in calls, views and timers, within the read bounds, and return them in ordinary answers.
+The egress log records streams only.
+
+A streamed view whose caller is neither the app's owner nor a member of its organization is an egress stream.
+An API key is judged by the account that owns it, and a caller with no account is outside.
+A member is judged as the file routes judge "owner and organization members only", on the state as of the request, so a removed member is outside at once; a node that cannot catch up to decide that answers `503`.
+An egress stream is served only while egress is declared and on, and is otherwise `404`.
 Streams to the owner and to members are never affected by the declaration or the switch, and are not logged.
-The check runs when the stream starts, after the view answered and before any byte is sent, and a stream under way is not stopped when the switch flips.
-The switch is read from the app's leader, so turning it off stops the next egress stream on every node.
+The check runs when the stream starts, after the view answered and before any byte is sent.
+A stream to a non-member asks again every 250 ms and ends without its trailer once the switch is off; a stream to a member is not cut.
+The switch is read from the app's leader, so turning it off stops the next egress stream, and the next read of a call or view, on every node.
+A call's reads are decided by its leader, and followers apply what the leader logged, so no node judges a read on its own.
 
 Core logs every egress stream when it starts, as a row of the app's own state that the app cannot write or drop: `seq`, `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`, as core authenticated the caller), `bytes` (what the stream sends) and `atMs`.
 A stream that could not be logged is not sent (`503`).
-The log keeps the last 1,000 rows.
+The log keeps the last 1,000 rows, and `totals` (`rows` and `bytes`) count every stream ever logged, so trimming drops no evidence of how much left.
 `GET /apps/{app}/egress/bytes/log` reads it, for the owner and organization admins only.
 `GET /apps/{app}/egress` is unrelated: it names where the app's unit may send data over the network.
 
@@ -399,6 +410,8 @@ A call whose arguments pass `MAX_ARGS_BYTES` (512 KiB) is refused where it arriv
 The switch (`EgressSwitch`) and the log (`EgressRow`, at most `MAX_EGRESS_LOG`) are hidden rows of the app's group in `rows::CBLOB`, set by the node's own `componentBytesEgress` and `componentEgressed` commands.
 Both are reserved host methods (`__bytes_egress`, `__egressed`), so no call, view or xcall reaches them.
 `PackageVersion::bytes_egress` records the declaration, and `Node::declares_bytes_egress` reads it for the release the app runs.
+`AppRecord::egress_epoch` counts the moves, undeclared releases, undos and restores, and the switch holds only under the count it was set under (`Node::egress_open`).
+The node gives each non-compute run `Files::bytes_readable` from that and the switch as the run's state holds it (`LoggedRun::egress_epoch`), and `HostCore::bytes_open` answers `EGRESS_OFF` when it is false.
 
 ### Blob routes and deletion
 
