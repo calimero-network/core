@@ -28,7 +28,7 @@ use crate::app::Status;
 use crate::error::ApiError;
 use crate::node::{CallRequest, Node};
 use crate::system::cluster_version::Feature;
-use crate::types::{AppRecord, Executor};
+use crate::types::AppRecord;
 
 /// Public reads one app's files may take from one node per minute.
 const MAX_PUBLIC_READS_PER_MINUTE: f64 = 600.0;
@@ -55,13 +55,7 @@ fn not_found() -> ApiError {
 async fn component_app(node: &Node, app_id: &str) -> Result<AppRecord, ApiError> {
     node.require_features(&[Feature::PublicFiles]).await?;
     let app = node.app(&node.canonical_app_id(app_id)).await?;
-    if app.executor != Executor::Component {
-        return Err(ApiError::new(
-            409,
-            "NOT_SUPPORTED",
-            "only a component app holds files",
-        ));
-    }
+    crate::types::require_files_app(&app)?;
     Ok(app)
 }
 

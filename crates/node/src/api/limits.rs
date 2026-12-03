@@ -11,6 +11,8 @@
 
 use super::{ExportLimits, SignUpLimit, UnknownApiKeys, VisitorLimits};
 
+pub(crate) const EGRESS_STARTS_PER_MINUTE: u32 = 120; // starts of bytes egress one caller may make on one app
+
 /// The API layer's limiters, one per kind of request they bound.
 pub(crate) struct ApiLimits {
     /// How many exports each account (and each app with a grant, and public
@@ -40,6 +42,12 @@ impl ApiLimits {
     /// Exports and public file reads, per bucket key.
     pub(crate) fn exports(&self) -> &ExportLimits {
         &self.exports
+    }
+
+    /// Takes one start of bytes egress by `by` on `app` from its budget of `per_minute`.
+    pub(crate) fn egress_start(&self, app: &str, by: &str, per_minute: u32) -> bool {
+        self.exports
+            .take(&format!("egress:{app}:{by}"), f64::from(per_minute))
     }
 
     /// Accounts created on this node.

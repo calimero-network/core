@@ -35,7 +35,7 @@ The Rust code builds for both components, and the pipeline passes
 | Uploaded with | `POST /apps/{app}/blobs` (`meroctl blob upload`) | `POST /apps/{app}/files`, or an upload session for a large one (`meroctl file upload`) |
 | Who may upload | a signed-in account the app's access admits | the app's owner and its organization's members |
 | Size | 47 MiB | 2 GiB per file, uploaded in 16 MiB parts |
-| App code reads the bytes | no (`BlobRef::info` only) | in a call, view or timer, 1 MiB a read and 64 MiB a run, or in a compute run (`files::open`) |
+| App code reads the bytes | no (`BlobRef::info` only) | in a call, view or timer once the release declares `bytes.egress` and the owner turned it on (`EGRESS_OFF` before), 1 MiB a read and 64 MiB a run, or in a compute run (`files::open`) |
 | Leaves the cluster | `GET .../blobs/{id}` with a session or a grant | only through an export, over the requester's attested sealed channel, or as a published compute output |
 
 For blobs, and `grant` links, see [Files and blobs](/build/guides/blobs/).
@@ -136,7 +136,7 @@ impl DocIndex {
   An uploaded file nothing refers to is forgotten an hour later
   (`BLOB_IDLE_MS`), and so is one whose last `BlobRef` the app removes.
   There is no delete call: drop the reference.
-- `files::open` works in a call, a view, a timer and a compute run.
+- `files::open` works in a compute run always, and in a call, a view and a timer only while egress is declared and on, else it fails with `EGRESS_OFF`.
   A read is at most 1 MiB and a run reads at most 64 MiB outside a compute run, else the read answers the `Files` error `read too large` or `run read too much`.
 - `app::stream(&[StreamPart { file, range }])` answers a view with byte ranges of files the app holds, which the node sends to the caller as a stream ([Byte streams of views](/protocol/blobs/#byte-streams-of-views)).
 

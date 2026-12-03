@@ -27,5 +27,6 @@ mod pending;
 mod support;
 mod unused;
 
+use crate::common::code;
+pub(super) use support::shared_app;
 use support::*;
-pub(super) use support::{code, shared_app};

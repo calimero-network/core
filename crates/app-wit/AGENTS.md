@@ -146,7 +146,7 @@ Each patch only adds; nothing existing changes.
 | 0.5.9 | `files.create-typed`, `runs.request-public`, `runs.make-private` |
 | 0.5.10 | `crypto.sign` and `crypto.verify`: an HMAC-SHA256 tag under a key derived from the cluster key and the app's id, so every node of the cluster checks a tag and no other cluster or app can make one; every run but a migration, never a compute run |
 | 0.5.11 | `bytes.body`: the ref of the byte body the call being run carried, none in every other run; not in the compute world |
-| 0.5.12 | `bytes.open` (`files.open` in a call, a view or a timer: a read of at most 1 MiB, at most 64 MiB a run) and `bytes.answer-stream` (a view answers with byte ranges of files the app holds, for the node to send) |
+| 0.5.12 | `bytes.open` (`files.open` in a call, a view or a timer: a read of at most 1 MiB, at most 64 MiB a run, while the node's file provider says the app's bytes egress is declared and on, else the soft error `EGRESS_OFF`) and `bytes.answer-stream` (a view answers with byte ranges of files the app holds, for the node to send) |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
 (`crates/app-host/src/types.rs`), which answers none by default.

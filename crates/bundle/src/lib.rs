@@ -51,7 +51,8 @@ pub use manifest::{
     RECIPES_DIR, RECIPE_EXTENSION,
 };
 pub use policy::{
-    file_grants, BundleFiles, FileGrants, GuestPolicy, InstanceOrg, Lineage, UpgradeAuthority,
+    file_grants, BundleBytes, BundleFiles, FileGrants, GuestPolicy, InstanceOrg, Lineage,
+    UpgradeAuthority,
 };
 pub use secrets::{
     is_forbidden_header, is_secret_body_field, is_secret_format, is_secret_header, is_secret_name,

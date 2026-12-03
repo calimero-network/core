@@ -107,6 +107,32 @@ fn moving_into_a_release_that_asks_for_public_files_is_red() {
     assert_eq!(again.class, Class::Green, "{again:?}");
 }
 
+/// Moving into a release declaring `bytes.egress` from one that does not is red: its views
+/// may then stream bytes to callers outside the organization, once the owner turns it on.
+#[test]
+fn moving_into_a_release_that_declares_bytes_egress_is_red() {
+    let declares = |mut u: Unit| {
+        u.app.bytes_egress = true;
+        u
+    };
+    let c = classify(&local_unit("1.0.0"), &declares(local_unit("1.1.0")));
+    assert_eq!(c.class, Class::Red);
+    assert_eq!(codes(&c), ["bytesEgress"]);
+    let mut member = local_unit("1.1.0");
+    member.members.get_mut("store").unwrap().bytes_egress = true;
+    assert_eq!(
+        codes(&classify(&local_unit("1.0.0"), &member)),
+        ["bytesEgress"]
+    );
+    let again = classify(
+        &declares(local_unit("1.0.0")),
+        &declares(local_unit("1.1.0")),
+    );
+    assert_eq!(again.class, Class::Green, "{again:?}");
+    let back = classify(&declares(local_unit("1.0.0")), &local_unit("1.1.0"));
+    assert_eq!(back.class, Class::Green, "{back:?}");
+}
+
 /// Moving into a release declaring `lineage: pinned` from one that does not is red: the
 /// instance stays on that package and signer from then on. Between pinning releases, or
 /// back to an unpinned one (the pin stays), nothing new is pinned.

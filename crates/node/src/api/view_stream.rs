@@ -16,13 +16,14 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::{debug, warn};
 
+use super::bytes_egress::EgressWatch;
 use super::files::sealed_file;
-use super::parse_blob_id;
+use super::{may_handle_files, parse_blob_id, Principal};
 use crate::component::blobs::FileSeal;
 use crate::error::ApiError;
 use crate::event_streams::{EventStreams, Full, StreamSlot};
-use crate::node::{Node, FORWARD_TIMEOUT};
-use crate::types::AppRecord;
+use crate::node::{require_caught_up, Node, FORWARD_TIMEOUT};
+use crate::types::{AppRecord, Caller};
 
 pub(crate) const MAX_CONCURRENT_STREAMS: usize = 16; // streams one node serves at once
 const MAX_STREAMS_PER_ACCOUNT: usize = 4; // one account's share of them
@@ -37,20 +38,6 @@ const LOAD_SLACK: u64 = 64 << 20; // what an answer may load beyond the bytes it
 const RECORD_READS: usize = 16; // file records asked of the leader at once
 const LOAD_BUDGET_MIB: u64 = 4096; // MiB an app's streams may load a minute beyond what they send
 const MIB: u64 = 1 << 20; // the unit loads are charged in
-
-/// What a test set in `testing::$hook` for `$node`, else `$default`.
-macro_rules! tuned {
-    ($node:expr, $hook:ident, $default:expr) => {{
-        #[cfg(feature = "testing")]
-        let set = crate::testing::$hook.get(&$node.config.data_dir);
-        #[cfg(not(feature = "testing"))]
-        let set = {
-            let _ = &$node;
-            None
-        };
-        set.unwrap_or($default)
-    }};
-}
 
 /// A part of the answer as the view named it: a file's id and its byte range, if any.
 pub(crate) type Part = (String, Option<(u64, u64)>);
@@ -232,6 +219,8 @@ struct Sending {
     hasher: Context,
     done: bool,
     last: Option<(String, Bytes)>,
+    /// A stream to a non-member: its check that egress is still on.
+    egress: Option<EgressWatch>,
     _slot: StreamSlot,
 }
 
@@ -260,6 +249,12 @@ async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
                 s.done = true;
                 return Some((Err(io::Error::other(why)), s));
             }
+        }
+    }
+    if let Some(watch) = s.egress.as_mut() {
+        if let Err(why) = watch.keep(&s.node).await {
+            s.done = true;
+            return Some((Err(io::Error::other(why)), s));
         }
     }
     let chunk = s.rest.split_to(SUB_CHUNK.min(s.rest.len()));
@@ -347,16 +342,49 @@ fn slot(node: &Node, account: Option<&str>, app: &str) -> Result<StreamSlot, Api
         })
 }
 
-/// The streamed answer for `parts` of `app` to `account`: refused before any byte if a ref is
-/// not held or a share of the node's streams is taken (`429 RATE_LIMITED`, `503 BUSY`).
-pub(crate) async fn serve(
+/// The files `parts` name, each once, as hex.
+fn refs_of(parts: &[Part]) -> Result<Vec<String>, ApiError> {
+    let mut refs = Vec::new();
+    for (id, _) in parts {
+        let hex = hex::encode(parse_blob_id(id)?);
+        if !refs.contains(&hex) {
+            refs.push(hex);
+        }
+    }
+    Ok(refs)
+}
+
+/// The streamed answer for the signed-in `p`. A session opened on the app's own page runs the
+/// release's code, so it is outside the organization whoever signed in.
+pub(super) async fn serve_session(
     node: &Arc<Node>,
     app: &AppRecord,
-    account: Option<&str>,
+    p: &Principal,
     parts: &[Part],
 ) -> Result<Response, ApiError> {
-    let slot = slot(node, account, &app.app_id)?;
+    answer(node, app, &p.caller, parts, p.bound_app().is_some()).await
+}
+
+/// The streamed answer for `parts` of `app` to `caller`: refused before any byte unless a non-member
+/// has open, logged egress ([Bytes egress](https://calimero-network.github.io/core/protocol/blobs/#bytes-egress)).
+async fn answer(
+    node: &Arc<Node>,
+    app: &AppRecord,
+    caller: &Caller,
+    parts: &[Part],
+    own_page: bool,
+) -> Result<Response, ApiError> {
+    let slot = slot(node, caller.account(), &app.app_id)?;
+    require_caught_up(node.org_fresh(&app.org).await)?;
+    let egress = own_page || !may_handle_files(node, app, caller.account());
+    if egress && !node.declares_bytes_egress(&app.app_id, &app.bundle) {
+        return Err(ApiError::not_found("no such stream"));
+    }
     let (record, scoped) = plan(node, app, parts).await?;
+    if egress {
+        node.egress_stream(app, caller, refs_of(parts)?, record.size)
+            .await?;
+    }
     let limits = time_limits(node, record.size);
     let head = record
         .head()
@@ -372,6 +400,7 @@ pub(crate) async fn serve(
         hasher: Context::new(&SHA256),
         done: false,
         last: None,
+        egress: egress.then(|| EgressWatch::new(app.clone())),
         _slot: slot,
     };
     let (tx, rx) = mpsc::channel(1);

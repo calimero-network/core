@@ -51,6 +51,19 @@ pub fn require_app_component(app: &AppRecord) -> Result<(), ApiError> {
     }
 }
 
+/// `409 NOT_SUPPORTED` unless the app is a component app, the only kind that holds files.
+pub fn require_files_app(app: &AppRecord) -> Result<(), ApiError> {
+    if app.executor == Executor::Component {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            409,
+            "NOT_SUPPORTED",
+            "only a component app holds files",
+        ))
+    }
+}
+
 /// The executor for `wasm`: a component (its header's layer field says so,
 /// `wasmparser::Parser::is_component`) runs on wasmtime; anything else is a
 /// core module, which nothing here runs (`400 UNSUPPORTED_BUNDLE`).

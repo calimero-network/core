@@ -646,6 +646,7 @@ impl Node {
                 file_grants: (manifest.files.as_ref())
                     .map(|f| f.grants.clone())
                     .unwrap_or_default(),
+                bytes_egress: manifest.bytes.is_some_and(|b| b.egress),
                 components: if only_compute {
                     Components::ComputeOnly
                 } else {

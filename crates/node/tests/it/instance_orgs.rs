@@ -69,6 +69,7 @@ fn release(package: &str, mode: Option<calimero_bundle::InstanceOrg>) -> Vec<u8>
         services: None,
         pipelines: Vec::new(),
         files: None,
+        bytes: None,
         recipes: Vec::new(),
         signature: None,
     };

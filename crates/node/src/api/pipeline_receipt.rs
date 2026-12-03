@@ -202,7 +202,7 @@ pub(super) async fn receipt(
     let app_id = node.canonical_app_id(&app_id);
     let app = super::pipelines::component_app(&node, &app_id).await?;
     let p = pipeline_gate(&node, &headers, &app, false).await?;
-    if !node.sys(|s| may_handle_files(s, &app, p.caller.account())) {
+    if !may_handle_files(&node, &app, p.caller.account()) {
         return Err(ApiError::forbidden(
             "only those who handle the app's files read a receipt",
         ));

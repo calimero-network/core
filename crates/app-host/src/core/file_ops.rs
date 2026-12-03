@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use super::HostCore;
 use crate::files::{
     is_content_type, FileError, FileInfo, FileRead, FileWrite, NewFile, PublicChange,
-    PublishedFile, ReadError, StreamPart, BAD_CONTENT_TYPE, FILE_CORRUPT, FILE_FAILED,
+    PublishedFile, ReadError, StreamPart, BAD_CONTENT_TYPE, EGRESS_OFF, FILE_CORRUPT, FILE_FAILED,
     FILE_FINISHED, FILE_TOO_LARGE, FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE,
     GRANT_NO_HOLDER, GRANT_TTL, MAX_COMPUTE_FILE_BYTES, MAX_EXPORT_GRANT_SECS, MAX_FILE_BYTES,
     MAX_NEW_FILES, MAX_OPEN_FILES, MAX_PUBLIC_CHANGES_PER_RUN, MAX_PUBLISHED_BYTES,
@@ -303,7 +303,12 @@ impl HostCore {
         ) {
             return Err(self.denied("bytes.open"));
         }
-        self.open_reader(id)
+        match self.provider.bytes_readable() {
+            Ok(true) => self.open_reader(id),
+            Ok(false) => Ok(Err(EGRESS_OFF.to_owned())),
+            Err(_) if self.is_logged_write() => Err(self.unavailable()),
+            Err(_) => Ok(Err(FILE_UNAVAILABLE.to_owned())),
+        }
     }
 
     /// Answers the view with the concatenation of `parts` instead of a value, for the node to
