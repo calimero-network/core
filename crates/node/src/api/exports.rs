@@ -46,6 +46,11 @@ impl ExportLimits {
     /// Takes a token from `key`'s bucket of `per_minute`; false when it is empty or the node
     /// tracks too many buckets.
     pub(super) fn take(&self, key: &str, per_minute: f64) -> bool {
+        self.take_many(key, per_minute, 1.0)
+    }
+
+    /// Takes `cost` tokens, at most `per_minute`, from `key`'s bucket, or none.
+    pub(super) fn take_many(&self, key: &str, per_minute: f64, cost: f64) -> bool {
         let now = Instant::now();
         let mut buckets = self
             .0
@@ -62,11 +67,11 @@ impl ExportLimits {
         }
         let bucket = buckets.entry(key.to_owned()).or_insert((per_minute, now));
         let tokens = refill(bucket);
-        if tokens < 1.0 {
+        if tokens < cost {
             *bucket = (tokens, now);
             return false;
         }
-        *bucket = (tokens - 1.0, now);
+        *bucket = (tokens - cost, now);
         true
     }
 }

@@ -167,6 +167,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `action_streams.rs` (an action's live answer, in memory),
   `node/component/{files,uploads,compute}.rs`, `node/component/compute/` (driving compute
   and pipeline runs), `compile.rs`.
+  A view that answers `bytes.answer-stream` is served by `api/view_stream.rs` (a record, the segments, a trailer;
+  at most `MAX_CONCURRENT_STREAMS` at once, a share each for an account, an app and callers without an account, sent in 256 KiB chunks, a stalled or too slow reader dropped); `Node::view` refuses such an answer, `Node::view_streamed` passes it on.
 - **HTTP API**: `api.rs` (router, `principal`, `gate`, shared helpers), `api/<area>.rs` (one per
   area, each with its `routes()`), `api/openapi.rs` (`docs/public/openapi.json`),
   `api/limits.rs` (`ApiLimits`: the node-local export, sign-up, visitor and unknown-API-key

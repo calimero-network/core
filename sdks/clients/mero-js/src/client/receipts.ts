@@ -10,7 +10,7 @@
 import { HYBRID_PUBLIC_KEY_BYTES, HYBRID_SIGNATURE_BYTES, verifyHybrid } from '../crypto/hybrid-signature.js';
 import { concat, fromHex, hex, verifyStrict } from '../crypto/internal.js';
 import { governanceCanonical, hybridReceiptKeyBinding, receiptKeyBinding } from '../recovery/backup-files.js';
-import { jcs } from '../package/pack.js';
+import { jcs, type Json } from '../package/pack.js';
 import { verifyQuoteBinding, type AttestationDoc, type NodePolicy } from '../runtime/attestation.js';
 import type { AppsRoutes } from '../generated/methods.js';
 import type { Governance } from './approvals.js';
@@ -79,7 +79,11 @@ export interface JobEvidence {
 }
 
 /** A job node's `purpose=jobs` attestation: the quote binds its transport key, job key, release, cluster, node and cluster identity. */
-export type JobAttestationDoc = AttestationDoc & { jobKey?: string; clusterIdentity?: string };
+/**
+ * A job node's attestation. `scratch` names where it keeps its runs' files (`kms-disk`, `memory` or
+ * `sealed`); when present the quote binds it with `kms` ({@link jobScratchBinding}).
+ */
+export type JobAttestationDoc = AttestationDoc & { jobKey?: string; clusterIdentity?: string; scratch?: string; kms?: Json };
 
 /** A run answered from the step cache: it ran nothing, so it has no proof. */
 export interface CachedRun {
@@ -368,6 +372,7 @@ export async function verifyReceiptSignature(answer: ReceiptAnswer, key: Uint8Ar
 const JOB_REPORT_DOMAIN = 'calimero.compute.report.v1\0';
 const JOB_REPORT_LOG_DOMAIN = 'calimero.compute.report.log.v1\0';
 const JOB_KEY_DOMAIN = 'calimero.tee-attest.job-key.v1';
+const JOB_SCRATCH_DOMAIN = 'calimero.tee-attest.job-scratch.v1';
 const RECEIPT_VERSION_JOBS = 2;
 const JOB_FAIL_REASONS = ['fuel', 'memory', 'trap', 'app-error', 'integrity', 'cancelled'];
 const LEADER_FAIL_REASONS = ['lost', 'refused', 'timeout', 'quota', 'not-granted', 'too-large'];
@@ -469,6 +474,16 @@ export async function jobKeyBinding(
       concat(utf8(JOB_KEY_DOMAIN), transportKey, jobKey, prefixed(release), prefixed(cluster), u64be(node), clusterIdentity ?? new Uint8Array(0)),
     ),
   );
+}
+
+/**
+ * What a job-node attestation's quote binds after the nonce when the doc names its `scratch` (core's
+ * `job_scratch_binding`): SHA-256 over the domain, the {@link jobKeyBinding} (`inner`, hex), the
+ * length-prefixed scratch kind and the SHA-256 of `kms`'s RFC 8785 JSON (`{}` when none). Hex.
+ */
+export async function jobScratchBinding(inner: string, scratch: string, kms?: Json): Promise<string> {
+  const kmsDigest = await sha256(utf8(jcs(kms ?? {})));
+  return hex(await sha256(concat(utf8(JOB_SCRATCH_DOMAIN), fromHex(inner, 'binding', 32), prefixed(scratch), kmsDigest)));
 }
 
 /** The reason a job signed for `outcome`: `{ reason }` (`null` when done), or `null` for an end only the leader gives. */
@@ -591,7 +606,9 @@ async function verifyJobAttestation(receipt: PipelineReceipt, cluster: string, k
     doc.node,
     strictHex(doc.clusterIdentity, 'the cluster identity', 32),
   );
-  await verifyQuoteBinding(doc, nonce, fromHex(binding, 'binding', 32), policy, 'job key');
+  if (doc.scratch != null && typeof doc.scratch !== 'string') throw new Error("its attestation's scratch is not a string");
+  const bound = doc.scratch == null ? binding : await jobScratchBinding(binding, doc.scratch, doc.kms ?? undefined);
+  await verifyQuoteBinding(doc, nonce, fromHex(bound, 'binding', 32), policy, 'job key');
 }
 
 /**

@@ -400,6 +400,11 @@ impl HostCore {
             status
         };
         let ok = status == Status::Ok;
+        let stream = if ok {
+            self.files.take_stream()
+        } else {
+            Vec::new()
+        };
         let (new_files, published, public_changes) = if ok {
             self.files.into_outputs()
         } else {
@@ -417,6 +422,7 @@ impl HostCore {
             new_files,
             published,
             public_changes,
+            stream,
             compute_starts: kept(ok, self.starts),
             compute_cancels: kept(ok, self.cancels),
             usage: Usage {

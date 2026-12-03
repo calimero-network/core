@@ -495,6 +495,70 @@
       "binding": "edf0b1f46ba4fd6a0e4909e382fc7fd291903f20016917db84c47a0ca2b93c3b"
     }
   ],
+  "jobScratchBindings": [
+    {
+      "inner": "f1c1ec76f99d6e48e02685d56aa93797da69ca0806d3cfd6d765e146d7eb0e7d",
+      "scratch": "memory",
+      "kms": null,
+      "binding": "a6b3a67fc2ae2227940ed2c423bdfe4c92c386775286aec9c6727998e7372fef"
+    },
+    {
+      "inner": "f1c1ec76f99d6e48e02685d56aa93797da69ca0806d3cfd6d765e146d7eb0e7d",
+      "scratch": "sealed",
+      "kms": {
+        "storage": {
+          "kmsHost": "kms.example:8443",
+          "release": "2.1.0",
+          "profile": "locked-read-only",
+          "mrtd": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "rtmr0": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+          "rtmr1": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+          "rtmr2": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "rtmr3": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "tcbStatus": "UpToDate",
+          "quoteSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "verifiedAt": 1796000000,
+          "mock": true
+        }
+      },
+      "binding": "2026730149acd305ef2e676b1c4d6fbc53b3a667e7b4b4cd1f80cf6439afc714"
+    },
+    {
+      "inner": "f1c1ec76f99d6e48e02685d56aa93797da69ca0806d3cfd6d765e146d7eb0e7d",
+      "scratch": "kms-disk",
+      "kms": {
+        "storage": {
+          "kmsHost": "kms.example:8443",
+          "release": "2.1.0",
+          "profile": "locked-read-only",
+          "mrtd": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "rtmr0": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+          "rtmr1": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+          "rtmr2": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "rtmr3": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "tcbStatus": "UpToDate",
+          "quoteSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "verifiedAt": 1796000000,
+          "mock": true
+        },
+        "disk": {
+          "kmsHost": "kms-b.example",
+          "release": "2.1.0",
+          "profile": "locked-read-only",
+          "mrtd": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "rtmr0": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+          "rtmr1": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+          "rtmr2": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "rtmr3": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "tcbStatus": "UpToDate",
+          "quoteSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "verifiedAt": 1796000000,
+          "mock": true
+        }
+      },
+      "binding": "9a69a4f3a6929989a6893db76309dcb3e7191e480f7329e33c4e07a5e38b8f91"
+    }
+  ],
   "jobReceipt": {
     "clusterIdentity": "2121212121212121212121212121212121212121212121212121212121212121",
     "jobNonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",

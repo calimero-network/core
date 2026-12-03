@@ -139,7 +139,7 @@ To diagnose a production app, reproduce the call on a development node.
 
 ## The world underneath
 
-An app is a component of the world `calimero:app@0.5.11`
+An app is a component of the world `calimero:app@0.5.12`
 (`crates/app-wit/wit/calimero-app.wit`). It exports one function,
 `handle(kind, method, args) -> result<list<u8>, app-error>`, which
 `#[app::logic]` generates, and imports the interfaces below. The node refuses at
@@ -155,8 +155,8 @@ system, a socket or the network except through these.
 | `blobs` | `BlobRef::info`, `BlobRef::grant` (`env::blob_info`, `env::blob_grant`) |
 | `search` | `Table::search` (`env::search_query`), views only |
 | `crypto` (0.5.10) | `env::sign`, `env::verify`: an HMAC-SHA256 tag of up to 64 KiB of data, valid on every node of the cluster and for this app only, in every run but a migration and a compute run |
-| `bytes` (0.5.11) | `files::body`: the ref of the byte body of the call being run, in a method marked `#[app::accepts_body]` |
-| `files` | `files::create`, `files::open`, `files::info` |
+| `bytes` (0.5.11) | `files::body`: the ref of the byte body of the call being run, in a method marked `#[app::accepts_body]`; `files::open` (0.5.12), in a call, a view or a timer, 1 MiB a read and 64 MiB a run; `app::stream` (0.5.12), a view answered with byte ranges of files the app holds, which the node sends to the caller |
+| `files` | `files::create`, `files::open` (a compute run), `files::info` |
 | `xcall` (`send`, `batch`; `call` and `view` for components built before 0.5.4) | `env::xcall`; `env::xcall_call`, `env::xcall_view` and typed clients, awaited, through `batch` |
 | `action` | `ActionCtx::key`, `view`, `call` inside an `#[app::action]` |
 | `runs` | `compute::start`, `cancel`, `publish`, `files::uploader`, `files::grant_export` (0.5.8), `files::request_public` and `files::make_private` (0.5.9) |

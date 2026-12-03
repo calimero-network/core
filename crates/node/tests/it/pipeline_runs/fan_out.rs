@@ -209,6 +209,7 @@ async fn a_pipeline_whose_definition_is_gone_fails() {
         final_steps: None,
         retention: None,
         run_scope: None,
+        own_uploads: false,
         ts_ms: 0,
     };
     let req = CallRequest::host(

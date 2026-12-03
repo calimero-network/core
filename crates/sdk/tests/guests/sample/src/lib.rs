@@ -337,7 +337,7 @@ impl Rooms {
         compute::publish(&id)
     }
 
-    /// Bytes in the file `id`, read to the end: only a compute run may, so a view traps.
+    /// Bytes in the file `id`, read to the end.
     #[app::view]
     pub fn file_len(&self, id: BlobRef) -> app::Result<u64> {
         let mut bytes = Vec::new();

@@ -4,11 +4,13 @@ use std::sync::Arc;
 
 use calimero_app_host::{
     BlobHost, BlobInfo, FileError, FileInfo, FileRead, FileWrite, Files, HostCore, HostDenied,
-    Invocation, InvocationKind, MemoryFiles, NewFile, ReadError, ReaderId, Status, TrapKind,
-    WriterId, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED, FILE_TOO_MANY_NEW,
-    FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_NEW_FILES, MAX_OPEN_FILES, MAX_PUBLISHED_BYTES,
-    MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
-    RUN_PUBLISHED_TOO_MUCH, RUN_WROTE_TOO_MUCH,
+    Invocation, InvocationKind, MemoryFiles, NewFile, ReadError, ReaderId, Status, StreamPart,
+    TrapKind, WriterId, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED,
+    FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_NEW_FILES, MAX_OPEN_FILES,
+    MAX_PUBLISHED_BYTES, MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES,
+    MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, NOT_A_RUN_OUTPUT, NO_SUCH_FILE, READ_TOO_LARGE,
+    RUN_PUBLISHED_TOO_MUCH, RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE,
+    STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE,
 };
 
 use crate::common::{blob_ref_to, compute_inv, compute_run, denied, empty_host, finish, inv};
@@ -1014,4 +1016,273 @@ fn a_publish_the_node_cannot_serve_aborts_the_logged_run_as_unavailable() {
             ..
         }
     ));
+}
+
+fn part(id: &str, range: Option<(u64, u64)>) -> StreamPart {
+    StreamPart {
+        id: id.to_owned(),
+        range,
+    }
+}
+
+fn view_host(files: &MemoryFiles) -> HostCore {
+    host(inv(InvocationKind::View), Arc::new(files.clone()))
+}
+
+#[test]
+fn a_view_streams_the_parts_it_names_and_only_an_ok_run_keeps_them() {
+    let files = MemoryFiles::default();
+    let (a, b) = (files.insert(b"hello"), files.insert(b"world!"));
+    let parts = vec![part(&a, None), part(&b, Some((1, 4)))];
+    let mut h = view_host(&files);
+    assert_eq!(h.bytes_stream(&parts).unwrap(), Ok(()));
+    assert_eq!(finish(h, Status::Ok).stream, parts);
+    let mut h = view_host(&files);
+    assert_eq!(h.bytes_stream(&parts).unwrap(), Ok(()));
+    let failed = Status::AppError {
+        code: "x".to_owned(),
+        message: String::new(),
+    };
+    assert!(finish(h, failed).stream.is_empty());
+}
+
+#[test]
+fn only_a_view_streams_and_only_once() {
+    let files = MemoryFiles::default();
+    let a = files.insert(b"hello");
+    for kind in [
+        InvocationKind::Call,
+        InvocationKind::Action,
+        InvocationKind::Init,
+        InvocationKind::XcallDeliver,
+    ] {
+        denied(host(inv(kind), Arc::new(files.clone())).bytes_stream(&[part(&a, None)]));
+    }
+    denied(
+        host(inv(InvocationKind::Timer), Arc::new(files.clone())).bytes_stream(&[part(&a, None)]),
+    );
+    let mut h = view_host(&files);
+    assert_eq!(h.bytes_stream(&[part(&a, None)]).unwrap(), Ok(()));
+    assert_eq!(
+        h.bytes_stream(&[part(&a, None)]).unwrap(),
+        Err(STREAM_TWICE.to_owned())
+    );
+}
+
+#[test]
+fn a_stream_of_no_parts_too_many_parts_a_ref_not_held_or_a_bad_range_is_a_soft_error() {
+    let files = MemoryFiles::default();
+    let a = files.insert(b"hello");
+    let soft = |parts: Vec<StreamPart>, want: &str| {
+        let mut h = view_host(&files);
+        assert_eq!(h.bytes_stream(&parts).unwrap(), Err(want.to_owned()));
+        assert!(finish(h, Status::Ok).stream.is_empty(), "{want}");
+    };
+    soft(Vec::new(), STREAM_NO_PARTS);
+    soft(
+        vec![part(&a, None); MAX_STREAM_PARTS + 1],
+        STREAM_TOO_MANY_PARTS,
+    );
+    soft(vec![part(&"0".repeat(64), None)], NO_SUCH_FILE);
+    soft(vec![part(&a, None), part("nonsense", None)], NO_SUCH_FILE);
+    soft(vec![part(&a, Some((3, 3)))], STREAM_BAD_RANGE);
+    soft(vec![part(&a, Some((4, 2)))], STREAM_BAD_RANGE);
+    soft(vec![part(&a, Some((0, 6)))], STREAM_BAD_RANGE);
+    soft(
+        vec![part(&a, Some((u64::MAX - 1, u64::MAX)))],
+        STREAM_BAD_RANGE,
+    );
+    let mut h = view_host(&files);
+    assert_eq!(
+        h.bytes_stream(&vec![part(&a, None); MAX_STREAM_PARTS])
+            .unwrap(),
+        Ok(())
+    );
+}
+
+#[test]
+fn bytes_open_reads_in_calls_views_and_timers_and_nowhere_else() {
+    let files = MemoryFiles::default();
+    let a = files.insert(b"hello");
+    for run in [
+        inv(InvocationKind::Call),
+        inv(InvocationKind::View),
+        inv(InvocationKind::Timer),
+    ] {
+        let mut h = host(run, Arc::new(files.clone()));
+        let r = h.bytes_open(&a).unwrap().unwrap();
+        assert_eq!(h.reader_read(r, 16).unwrap().unwrap(), b"hello");
+        assert!(h.reader_read(r, 16).unwrap().unwrap().is_empty());
+        assert_eq!(
+            h.bytes_open(&"0".repeat(64)).unwrap().unwrap_err(),
+            NO_SUCH_FILE
+        );
+    }
+    for kind in [
+        InvocationKind::Action,
+        InvocationKind::Init,
+        InvocationKind::XcallDeliver,
+        InvocationKind::Migrate,
+    ] {
+        denied(host(inv(kind), Arc::new(files.clone())).bytes_open(&a));
+    }
+}
+
+#[test]
+fn a_read_past_a_megabyte_or_a_run_past_its_cap_is_a_typed_error_in_an_app_run() {
+    let files = MemoryFiles::default();
+    let a = files.insert(&vec![1; MAX_READ_CHUNK as usize]);
+    let mut h = view_host(&files);
+    let r = h.bytes_open(&a).unwrap().unwrap();
+    assert_eq!(
+        h.reader_read(r, MAX_READ_CHUNK + 1).unwrap().unwrap_err(),
+        READ_TOO_LARGE
+    );
+    let mut h = view_host(&files);
+    let mut taken = 0;
+    while taken < MAX_RUN_READ_BYTES {
+        let r = h.bytes_open(&a).unwrap().unwrap();
+        taken += h.reader_read(r, MAX_READ_CHUNK).unwrap().unwrap().len() as u64;
+        h.reader_close(r);
+    }
+    let r = h.bytes_open(&a).unwrap().unwrap();
+    assert_eq!(
+        h.reader_read(r, MAX_READ_CHUNK).unwrap().unwrap_err(),
+        RUN_READ_TOO_MUCH
+    );
+}
+
+#[test]
+fn a_read_that_hits_an_unavailable_segment_aborts_a_logged_run_and_only_tells_a_view() {
+    for logged in [inv(InvocationKind::Call), inv(InvocationKind::Timer)] {
+        let kind = logged.kind;
+        let mut h = host(logged, Arc::new(FailingFiles(ReadError::Unavailable)));
+        let r = h.bytes_open("f").unwrap().unwrap();
+        assert_eq!(h.reader_read(r, 10).unwrap().unwrap(), b"ab");
+        assert_eq!(
+            h.reader_read(r, 10).unwrap_err(),
+            HostDenied(FILE_UNAVAILABLE.to_owned()),
+            "{kind:?}"
+        );
+        assert_unavailable(h);
+    }
+    let mut h = host(
+        inv(InvocationKind::View),
+        Arc::new(FailingFiles(ReadError::Unavailable)),
+    );
+    let r = h.bytes_open("f").unwrap().unwrap();
+    assert_eq!(h.reader_read(r, 10).unwrap().unwrap(), b"ab");
+    assert_eq!(h.reader_read(r, 10).unwrap().unwrap_err(), FILE_UNAVAILABLE);
+}
+
+const LOAD: u64 = 16 * 1024 * 1024; // what the loading reader below reports per first read
+
+struct Loading(bool);
+
+impl FileRead for Loading {
+    fn read(&mut self, _max: usize) -> Result<Vec<u8>, ReadError> {
+        self.0 = false;
+        Ok(vec![1])
+    }
+    fn next_load(&self) -> u64 {
+        if self.0 {
+            LOAD
+        } else {
+            0
+        }
+    }
+}
+
+struct LoadingFiles;
+
+impl Files for LoadingFiles {
+    fn open(&self, _id: &str) -> Result<Box<dyn FileRead>, FileError> {
+        Ok(Box::new(Loading(true)))
+    }
+    fn info(&self, _id: &str) -> Option<FileInfo> {
+        None
+    }
+    fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
+        Err(FileError::Failed(FILES_DISABLED.to_owned()))
+    }
+}
+
+#[test]
+fn open_read_one_byte_close_pays_for_the_segment_it_loaded() {
+    let mut h = host(inv(InvocationKind::View), Arc::new(LoadingFiles));
+    let mut done = 0;
+    loop {
+        let r = h.bytes_open("f").unwrap().unwrap();
+        match h.reader_read(r, 1).unwrap() {
+            Ok(_) => done += 1,
+            Err(e) => {
+                assert_eq!(e, RUN_READ_TOO_MUCH);
+                break;
+            }
+        }
+        h.reader_close(r);
+        assert!(done <= MAX_RUN_READ_BYTES / LOAD, "never refused");
+    }
+    assert!(done >= 1);
+    assert!(h.take_host_fuel() >= done * LOAD);
+}
+
+/// Loads one segment of `loads` per read, and counts the fetches.
+struct Segments(Vec<u64>, Arc<std::sync::atomic::AtomicUsize>);
+
+impl FileRead for Segments {
+    fn read(&mut self, _max: usize) -> Result<Vec<u8>, ReadError> {
+        let _loaded = self.0.pop();
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(vec![1])
+    }
+    fn next_load(&self) -> u64 {
+        self.0.last().copied().unwrap_or(0)
+    }
+}
+
+struct SegmentFiles(Vec<u64>, Arc<std::sync::atomic::AtomicUsize>);
+
+impl Files for SegmentFiles {
+    fn open(&self, _id: &str) -> Result<Box<dyn FileRead>, FileError> {
+        Ok(Box::new(Segments(self.0.clone(), self.1.clone())))
+    }
+    fn info(&self, _id: &str) -> Option<FileInfo> {
+        None
+    }
+    fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
+        Err(FileError::Failed(FILES_DISABLED.to_owned()))
+    }
+}
+
+#[test]
+fn a_sequential_read_just_under_the_budget_succeeds_and_a_segment_past_it_is_refused_unfetched() {
+    let mib = 1024 * 1024;
+    let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let loads = vec![mib, 16 * mib, 16 * mib, 16 * mib, 15 * mib];
+    let mut h = host(
+        inv(InvocationKind::View),
+        Arc::new(SegmentFiles(loads, fetches.clone())),
+    );
+    let r = h.bytes_open("f").unwrap().unwrap();
+    for _ in 0..4 {
+        assert_eq!(h.reader_read(r, 1).unwrap().unwrap(), [1]);
+    }
+    let fuel = h.take_host_fuel();
+    assert!(fuel >= 63 * mib, "{fuel}");
+    // The loop of the segment that no longer fits: refused before any fetch.
+    let before = fetches.load(std::sync::atomic::Ordering::SeqCst);
+    let mut h = host(
+        inv(InvocationKind::View),
+        Arc::new(SegmentFiles(vec![16 * mib; 5], fetches.clone())),
+    );
+    let r = h.bytes_open("f").unwrap().unwrap();
+    for _ in 0..4 {
+        h.reader_read(r, 1).unwrap().unwrap();
+    }
+    assert_eq!(h.reader_read(r, 1).unwrap().unwrap_err(), RUN_READ_TOO_MUCH);
+    assert_eq!(
+        fetches.load(std::sync::atomic::Ordering::SeqCst),
+        before + 4
+    );
 }

@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use calimero_client::attest::{
-    job_key_binding, receipt_key_binding, verify_job_key, verify_receipt_key, AttestationDoc,
-    Governance, Policy, Release, MOCK_QUOTE_HEADER,
+    job_key_binding, job_scratch_binding, receipt_key_binding, verify_job_key, verify_receipt_key,
+    AttestationDoc, Governance, KmsKeys, Policy, Release, MOCK_QUOTE_HEADER,
 };
 use calimero_client::receipt::{
     receipt_message, report_message, verify_job_reports, verify_pipeline_receipt, JobOutput,
@@ -369,6 +369,67 @@ fn job_binding_vectors() -> Vec<Value> {
         .collect()
 }
 
+/// What a jobs quote binds when the job node names where it keeps its runs' files: each scratch
+/// kind, with no KMS record, one key's and both keys' (mero-js's `jobScratchBinding`).
+fn job_scratch_vectors() -> Vec<Value> {
+    let inner = job_key_binding(
+        &[0x31; 32],
+        &public(0x41),
+        RELEASE,
+        CLUSTER,
+        4,
+        Some(&[0x21; 32]),
+    );
+    let evidence = |host: &str| {
+        json!({
+            "kmsHost": host,
+            "release": "2.1.0",
+            "profile": "locked-read-only",
+            "mrtd": "aa".repeat(48),
+            "rtmr0": "b0".repeat(48),
+            "rtmr1": "b1".repeat(48),
+            "rtmr2": "b2".repeat(48),
+            "rtmr3": "00".repeat(48),
+            "tcbStatus": "UpToDate",
+            "quoteSha256": "cc".repeat(32),
+            "verifiedAt": 1_796_000_000_u64,
+            "mock": true,
+        })
+    };
+    let cases = [
+        ("memory", None),
+        (
+            "sealed",
+            Some(json!({ "storage": evidence("kms.example:8443") })),
+        ),
+        (
+            "kms-disk",
+            Some(
+                json!({ "storage": evidence("kms.example:8443"), "disk": evidence("kms-b.example") }),
+            ),
+        ),
+    ];
+    cases
+        .into_iter()
+        .map(|(scratch, kms)| {
+            let keys: Option<KmsKeys> = kms.clone().map(|k| serde_json::from_value(k).unwrap());
+            if let (Some(keys), Some(kms)) = (&keys, &kms) {
+                assert_eq!(
+                    &serde_json::to_value(keys).unwrap(),
+                    kms,
+                    "the record round-trips"
+                );
+            }
+            json!({
+                "inner": hx(inner),
+                "scratch": scratch,
+                "kms": kms,
+                "binding": hx(job_scratch_binding(&inner, scratch, keys.as_ref())),
+            })
+        })
+        .collect()
+}
+
 fn job_doc(job: [u8; 32], identity: [u8; 32], node: u64) -> AttestationDoc {
     let transport = [0x31; 32];
     let binding = job_key_binding(&transport, &job, RELEASE, CLUSTER, node, Some(&identity));
@@ -529,6 +590,7 @@ async fn build() -> Value {
         "bigNumberAnswerText": big_text,
         "reportMessages": reports,
         "jobKeyBindings": job_binding_vectors(),
+        "jobScratchBindings": job_scratch_vectors(),
         "jobReceipt": {
             "clusterIdentity": hx([0x21; 32]),
             "jobNonce": hx(JOB_NONCE),

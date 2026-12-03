@@ -236,6 +236,8 @@ pub struct Outcome {
     /// Files the run asked to make public or made private, in order; empty unless the status
     /// is `Ok`.
     pub public_changes: Vec<crate::files::PublicChange>,
+    /// The parts a view answered as a stream; empty unless the status is `Ok`.
+    pub stream: Vec<crate::files::StreamPart>,
     /// The runs the run started and the active ones it asked to cancel; empty unless the status
     /// is `Ok`.
     pub compute_starts: Vec<StartedRun>,
@@ -259,6 +261,7 @@ impl fmt::Debug for Outcome {
             .field("new_files", &self.new_files)
             .field("published", &self.published)
             .field("public_changes", &self.public_changes)
+            .field("stream", &self.stream)
             .field("compute_starts", &self.compute_starts)
             .field("compute_cancels", &self.compute_cancels)
             .field("usage", &self.usage)
