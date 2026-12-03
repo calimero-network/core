@@ -28,9 +28,11 @@ answers, unsealed:
 | `release` | `{ version, profile }`: the mero-tee release and image profile the node says it runs |
 | `cluster`, `node`, `mock` | The cluster name, node id, and whether the quote is a mock |
 | `receiptKey`, `governance` | With `purpose=receipts` only: the node's receipt key and the cluster's governance |
+| `receiptKeyHybrid` | With `purpose=receipts` and `hybrid=true`: the receipt key's hybrid form, Ed25519 (32 bytes) then ML-DSA-65 (1952), hex; the quote then binds it ([hybrid keys](#hybrid-keys)) |
 | `kms` | With `purpose=kms` only, and only when the node has a record: what it verified of the mero-kms replica each key came from (below) |
 | `jobKey` | With `purpose=jobs` only, on a job node: its Ed25519 job signing key |
 | `clusterIdentity` | With `purpose=jobs` (the identity a job node takes work from) or `purpose=orchestrator` (the identity a replica holds): the cluster identity public key, hex |
+| `clusterIdentityHybrid` | With `purpose=orchestrator` and `hybrid=true`: the cluster identity's hybrid form, hex; the quote then binds it |
 | `interval` | With `form=interval` and no `purpose`, from a node that has a current interval quote: `{ key, quoteNonce, issuedAt, signature }` ([Interval quotes](#interval-quotes)) |
 
 The quote's 64 bytes of report data bind the request to the key:
@@ -40,7 +42,30 @@ transport:  report_data = nonce ‖ SHA-256("calimero.tee-attest.transport-key.v
 receipts:   report_data = nonce ‖ SHA-256("calimero.tee-attest.receipt-key.v3" ‖ receipt_key ‖ SHA-256(governance JSON) ‖ u32_be(len(cluster)) ‖ cluster ‖ u64_be(node))
 kms:        report_data = nonce ‖ SHA-256("calimero.tee-attest.kms-evidence.v1" ‖ transport_binding ‖ SHA-256(JCS(kms)))
 orchestrator: report_data = nonce ‖ SHA-256("calimero.tee-attest.orchestrator.v1" ‖ transport_key ‖ cluster_identity)
+receipts, hybrid=true:     report_data = nonce ‖ SHA-256("calimero.tee-attest.receipt-key.v4" ‖ hybrid_receipt_key ‖ SHA-256(governance JSON) ‖ u32_be(len(cluster)) ‖ cluster ‖ u64_be(node))
+orchestrator, hybrid=true: report_data = nonce ‖ SHA-256("calimero.tee-attest.orchestrator.v2" ‖ transport_key ‖ hybrid_cluster_identity)
 ```
+
+### Hybrid keys
+
+The receipt key and the cluster identity are each also a hybrid
+`ed25519+ml-dsa-65` key
+([design](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#hybrid-signature-ed25519ml-dsa-65)):
+the 32-byte seed the node already keeps is the Ed25519 key and, through HKDF,
+the ML-DSA-65 key, so the Ed25519 half is the key the node always had. A node
+names and binds the hybrid form only when the caller asks with `hybrid=true`
+(`calimero_client::attest::HYBRID_QUERY`): a reader of an earlier release
+refuses a document field it does not know, and a node of an earlier release
+ignores the parameter and answers the v3 / v1 form, which a verifier then
+reads as Ed25519 only (`verify_receipt_keys`, `verify_orchestrator_keys`).
+`GET /apps/{app}/attestation?hybrid=true` asks every replica so.
+
+A receipt-key's hybrid form signs what the Ed25519 key signs, beside it, when
+the request asks with `x-calimero-signatures: ed25519+ml-dsa-65`
+(`attest::SIGNATURES_HEADER`): a call's or view's `receipt.hybridSignature`, a
+pipeline receipt's `hybridSignature`, an account proof's `hybridSignature`. A
+verifier that holds a replica's hybrid key requires that signature, both
+halves, from it (`verify_pipeline_receipt`, `Receipt::verify_hybrid`).
 
 `governance JSON` is `Governance::canonical`: its fields in declaration
 order, `deployments` and `deployers` only when not the defaults
@@ -336,6 +361,7 @@ Clients never need it.
 The 32 bytes after the nonce are `SHA-256("calimero.tee-attest.orchestrator.v1" ‖ transportKey ‖ clusterIdentity)`, both keys as their raw 32 bytes.
 A job node holds no cluster key and answers `404 NOT_FOUND`, as it does for every purpose but `jobs`.
 `calimero_client::attest::verify_orchestrator(doc, nonce, cluster_identity, policy)` checks it with the same quote and measurement policy as every other attestation, refuses a document that names another identity, and answers the transport key.
+With `hybrid=true` a replica names `clusterIdentityHybrid` and binds `SHA-256("calimero.tee-attest.orchestrator.v2" ‖ transportKey ‖ hybridClusterIdentity)` instead; `verify_orchestrator_keys` answers the hybrid identity beside the transport key, and requires its Ed25519 half to be the identity asked for.
 
 ## Verifying the whole app cluster
 

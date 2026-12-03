@@ -50,6 +50,7 @@ mod file_grants;
 mod fixtures;
 mod generated_routes;
 mod guests;
+mod hybrid_signatures;
 mod instance_orgs;
 mod job_nodes;
 mod job_runs;

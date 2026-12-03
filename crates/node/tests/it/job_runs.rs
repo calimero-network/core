@@ -1614,3 +1614,93 @@ async fn a_job_node_keeps_no_log_even_when_a_leader_asks_for_one() {
         assert_eq!(status, 404, "{route}");
     }
 }
+
+/// A job node started with the cluster's hybrid identity takes an assignment or
+/// a component only with both halves' signature: the Ed25519 one alone, or a
+/// hybrid one over other bytes, is `403 BAD_SIGNATURE`. One started with the
+/// Ed25519 identity takes the Ed25519 signature alone, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_job_node_given_the_hybrid_identity_refuses_ed25519_only_work() {
+    use calimero_node::job_wire::HYBRID_SIGNATURE_HEADER;
+    let rig = Rig::start().await;
+    let hybrid = rig.leader().cluster_identity_hybrid().clone();
+    let job = rig
+        .c
+        .start_job_node(JOB_A, |cfg| {
+            cfg.cluster_identity_hybrid = Some(hybrid.clone())
+        })
+        .await;
+    rig.c.register_job_node(JOB_A, &job.url).await;
+    let client = rig.attest(JOB_A, &job.url).await;
+    let code = |r: (u16, Vec<u8>)| {
+        let body: Value = serde_json::from_slice(&r.1).unwrap_or(Value::Null);
+        (r.0, body["error"].as_str().unwrap_or("").to_owned())
+    };
+
+    let hash = sha256_hex(&rig.bundle);
+    let ed = rig.leader().sign_bundle(&hash).unwrap();
+    let both = rig.leader().sign_bundle_hybrid(&hash).unwrap();
+    let other = rig.leader().sign_bundle_hybrid(&"00".repeat(32)).unwrap();
+    let path = format!("job/bundles/{hash}");
+    let put = |h: Option<String>| {
+        let (client, path, ed, body) = (&client, &path, &ed, rig.bundle.clone());
+        async move {
+            client
+                .request_with(
+                    Method::PUT,
+                    path,
+                    &[
+                        (BUNDLE_SIGNATURE_HEADER, Some(ed.as_str())),
+                        (HYBRID_SIGNATURE_HEADER, h.as_deref()),
+                    ],
+                    body,
+                )
+                .await
+        }
+    };
+    for bad in [None, Some("zz".to_owned()), Some(other)] {
+        assert_eq!(
+            code(put(bad.clone()).await),
+            (403, "BAD_SIGNATURE".into()),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(put(Some(both)).await.0, 200);
+
+    let a = rig.assignment(
+        &client,
+        "hybrid",
+        1,
+        "burn",
+        RunBudget {
+            fuel: 1_000_000,
+            memory_mib: 64,
+            wall_secs: 30,
+        },
+        &[],
+    );
+    let post = |h: Option<String>| {
+        let (client, body) = (&client, serde_json::to_vec(&a).unwrap());
+        async move {
+            client
+                .request_with(
+                    Method::POST,
+                    "job/runs",
+                    &[
+                        ("content-type", Some("application/json")),
+                        (HYBRID_SIGNATURE_HEADER, h.as_deref()),
+                    ],
+                    body,
+                )
+                .await
+        }
+    };
+    assert_eq!(code(post(None).await), (403, "BAD_SIGNATURE".into()));
+    let hybrid_sig = rig.leader().sign_assignment_hybrid(&a).unwrap();
+    assert_eq!(code(post(Some(hybrid_sig)).await).0, 200);
+
+    // The Ed25519 identity, as a job node of an earlier release has: the
+    // Ed25519 signature alone is enough.
+    let (_b, classic) = rig.job(JOB_B).await;
+    assert_eq!(rig.push(&classic).await.0, 200);
+}

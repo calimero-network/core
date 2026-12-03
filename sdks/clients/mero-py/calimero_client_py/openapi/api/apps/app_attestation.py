@@ -9,18 +9,23 @@ from ... import errors
 
 from ...models.app_attestations import AppAttestations
 from ...models.error import Error
+from ...types import UNSET, Unset
 from typing import cast
+from typing import Union
 
 
 def _get_kwargs(
     app: str,
     *,
     nonce: str,
+    hybrid: Union[Unset, bool] = UNSET,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
 
     params["nonce"] = nonce
+
+    params["hybrid"] = hybrid
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -75,19 +80,21 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     nonce: str,
+    hybrid: Union[Unset, bool] = UNSET,
 ) -> Response[Union[AppAttestations, Error]]:
     """Every replica's receipt-key attestation
 
      Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be
     had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the
-    documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any
-    other query parameter is ignored.
+    documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing.
+    `hybrid=true` asks each replica with `hybrid=true` too. Any other query parameter is ignored.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
     Args:
         app (str):
         nonce (str):
+        hybrid (Union[Unset, bool]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -100,6 +107,7 @@ def sync_detailed(
     kwargs = _get_kwargs(
         app=app,
         nonce=nonce,
+        hybrid=hybrid,
     )
 
     response = client.get_httpx_client().request(
@@ -114,19 +122,21 @@ def sync(
     *,
     client: AuthenticatedClient,
     nonce: str,
+    hybrid: Union[Unset, bool] = UNSET,
 ) -> Optional[Union[AppAttestations, Error]]:
     """Every replica's receipt-key attestation
 
      Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be
     had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the
-    documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any
-    other query parameter is ignored.
+    documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing.
+    `hybrid=true` asks each replica with `hybrid=true` too. Any other query parameter is ignored.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
     Args:
         app (str):
         nonce (str):
+        hybrid (Union[Unset, bool]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -140,6 +150,7 @@ def sync(
         app=app,
         client=client,
         nonce=nonce,
+        hybrid=hybrid,
     ).parsed
 
 
@@ -148,19 +159,21 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     nonce: str,
+    hybrid: Union[Unset, bool] = UNSET,
 ) -> Response[Union[AppAttestations, Error]]:
     """Every replica's receipt-key attestation
 
      Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be
     had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the
-    documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any
-    other query parameter is ignored.
+    documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing.
+    `hybrid=true` asks each replica with `hybrid=true` too. Any other query parameter is ignored.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
     Args:
         app (str):
         nonce (str):
+        hybrid (Union[Unset, bool]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -173,6 +186,7 @@ async def asyncio_detailed(
     kwargs = _get_kwargs(
         app=app,
         nonce=nonce,
+        hybrid=hybrid,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -185,19 +199,21 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     nonce: str,
+    hybrid: Union[Unset, bool] = UNSET,
 ) -> Optional[Union[AppAttestations, Error]]:
     """Every replica's receipt-key attestation
 
      Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be
     had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the
-    documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any
-    other query parameter is ignored.
+    documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing.
+    `hybrid=true` asks each replica with `hybrid=true` too. Any other query parameter is ignored.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
     Args:
         app (str):
         nonce (str):
+        hybrid (Union[Unset, bool]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -212,5 +228,6 @@ async def asyncio(
             app=app,
             client=client,
             nonce=nonce,
+            hybrid=hybrid,
         )
     ).parsed

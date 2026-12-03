@@ -40,9 +40,10 @@ abi-codegen/                 # calimero-abi-codegen: DEPRECATED, use `meroctl ap
 ```
 
 `recovery.py` opens the recovery disk's files in Python alone (the `recovery` extra, `cryptography>=47`):
-format 1 (X25519) and format 2 (X-Wing, its decapsulation written over `cryptography`'s ML-KEM-768 and
-X25519), and makes X-Wing key pairs by default. Its fixtures `tests/fixtures/recovery-rust.json`,
-`recovery-v2-rust.json` and `x-wing-vectors.json` are copies of core's `crates/client/tests/fixtures/`
+format 1 (X25519), format 2 (X-Wing, its decapsulation written over `cryptography`'s ML-KEM-768 and
+X25519) and format 3 (format 2 signed by the hybrid receipt key, checked with `cryptography`'s Ed25519 and
+ML-DSA-65), and makes X-Wing key pairs by default. Its fixtures `tests/fixtures/recovery-rust.json`,
+`recovery-v2-rust.json`, `recovery-v3-rust.json` and `x-wing-vectors.json` are copies of core's `crates/client/tests/fixtures/`
 files, written by core's `UPDATE_RECOVERY_VECTORS=1 cargo test -p calimero-client --lib recovery::tests`.
 
 The organization recovery seed (`src/client/org_recovery.rs`) makes the Ed25519 key and v1

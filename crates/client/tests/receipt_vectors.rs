@@ -93,10 +93,12 @@ fn receipt_doc(binding: [u8; 32]) -> AttestationDoc {
         node: 1,
         mock: true,
         receipt_key: Some(hx(public(NODE_1_SEED))),
+        receipt_key_hybrid: None,
         governance: Some(governances()[1].clone()),
         kms: None,
         job_key: None,
         cluster_identity: None,
+        cluster_identity_hybrid: None,
         interval: None,
         scratch: None,
     }
@@ -141,6 +143,7 @@ fn sign(receipt: &Value, node: u64, seed: u8) -> ReceiptAnswer {
         receipt: receipt.clone(),
         node,
         signature: hx(signature.to_bytes()),
+        hybrid_signature: None,
     }
 }
 
@@ -379,10 +382,12 @@ fn job_doc(job: [u8; 32], identity: [u8; 32], node: u64) -> AttestationDoc {
         node,
         mock: true,
         receipt_key: None,
+        receipt_key_hybrid: None,
         governance: None,
         kms: None,
         job_key: Some(hx(job)),
         cluster_identity: Some(hx(identity)),
+        cluster_identity_hybrid: None,
         interval: None,
         scratch: None,
     }
@@ -484,8 +489,8 @@ async fn build() -> Value {
         1,
         NODE_1_SEED,
     );
-    verify_pipeline_receipt(&answer, &node1).unwrap();
-    assert!(verify_pipeline_receipt(&answer, &public(NODE_2_SEED)).is_err());
+    verify_pipeline_receipt(&answer, &node1, None).unwrap();
+    assert!(verify_pipeline_receipt(&answer, &public(NODE_2_SEED), None).is_err());
 
     let float_text = answer_text(
         r#"{"a":0.1,"b":1e+21,"c":-0.0,"d":5e-324,"e":1.5,"f":1.7976931348623157e+308,"g":[1e-7,123456789.125,100.0,1e+22]}"#,
@@ -495,14 +500,14 @@ async fn build() -> Value {
     );
     for text in [&float_text, &big_text] {
         let a: ReceiptAnswer = serde_json::from_str(text).unwrap();
-        verify_pipeline_receipt(&a, &node1).unwrap();
+        verify_pipeline_receipt(&a, &node1, None).unwrap();
     }
 
     let reports: Vec<Value> = reports().iter().map(Report::vector).collect();
 
     let receipt = job_receipt();
     let job_answer = sign(&receipt, 1, NODE_1_SEED);
-    let parsed = verify_pipeline_receipt(&job_answer, &node1).unwrap();
+    let parsed = verify_pipeline_receipt(&job_answer, &node1, None).unwrap();
     let keys = verify_job_reports(&parsed).unwrap();
     let job_key = hx(public(0x41));
     assert_eq!(keys.get(&job_key), Some(&4));

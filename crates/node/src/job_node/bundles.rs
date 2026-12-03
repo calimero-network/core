@@ -14,7 +14,7 @@ use tracing::info;
 use super::admission::admit_bundle;
 use super::{locked, JobNode};
 use crate::error::ApiError;
-use crate::job_wire::{is_hash, BUNDLE_SIGNATURE_HEADER};
+use crate::job_wire::{is_hash, BUNDLE_SIGNATURE_HEADER, HYBRID_SIGNATURE_HEADER};
 use crate::node::MAX_BLOB_BYTES;
 
 pub(super) const MAX_JOB_BUNDLES: usize = 8; // prepared components kept; the least recently used goes first
@@ -77,7 +77,10 @@ pub(super) async fn put_bundle(
         .get(BUNDLE_SIGNATURE_HEADER)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
-    admit_bundle(&job.config, &hash, signature)?;
+    let hybrid = headers
+        .get(HYBRID_SIGNATURE_HEADER)
+        .and_then(|v| v.to_str().ok());
+    admit_bundle(&job.config, &hash, signature, hybrid)?;
     if body.len() > MAX_BLOB_BYTES {
         return Err(ApiError::new(413, "TOO_LARGE", "the bundle is too large"));
     }

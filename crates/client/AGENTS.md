@@ -59,6 +59,20 @@ form; `verify_unbound_receipt_key` checks it for `calimero-node` alone, while
 its cluster still runs such a node, and a client never takes it
 (`an_unbound_receipt_key_quote_is_not_a_bound_one`).
 
+Hybrid keys ([design](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#hybrid-signature-ed25519ml-dsa-65)):
+asked with `hybrid=true` (`HYBRID_QUERY`), a node names `receiptKeyHybrid` and
+its quote binds `receipt-key.v4` (`hybrid_receipt_key_binding`: the whole
+1984-byte hybrid key in place of the Ed25519 one); `verify_receipt_keys` takes
+either form and answers `ReceiptKeys { ed25519, hybrid, governance }`, the
+Ed25519 half of a hybrid key required to be the receipt key.
+`verify_app_cluster` asks every replica so and keeps `AttestedCluster::hybrid`;
+`pipeline_receipt` sends `x-calimero-signatures: ed25519+ml-dsa-65`
+(`SIGNATURES_HEADER`), and `verify_pipeline_receipt` requires the
+`hybridSignature` from a replica that named a hybrid key. `Receipt` and
+`AccountProof` carry an optional `hybrid_signature` (`verify_hybrid`).
+`verify_orchestrator_keys` does the same for `orchestrator.v2`
+(`hybrid_orchestrator_binding`, `clusterIdentityHybrid`).
+
 `verify_job_key` (`purpose=jobs`, a job node's attestation, `AttestationDoc::job_key`,
 absent from every other document) shares `verify_report`: report data =
 `nonce || SHA-256("calimero.tee-attest.job-key.v1" || x25519 transport key || ed25519 job key || release || cluster || node id)`
@@ -173,14 +187,16 @@ CI's `clients` job copies it over mero-js's and fails on any difference, so refr
 `recovery.rs` is the recovery disk's holder side: making a backup key pair (`new_keypair(KeyKind)`, X-Wing by
 default), checking a file's header (`verify_header`, `verify_attestation`) and opening its data key (`open_key`).
 A file sealed to an X25519 key is format 1 (the `hpke` crate, DHKEM(X25519)); one sealed to an X-Wing key
-(`x-wing`, X25519 + ML-KEM-768) is format 2, HPKE base mode under `kem_id` 0x647a through
+(`x-wing`, X25519 + ML-KEM-768) is format 2, or format 3 once the cluster signs hybrid (sealed as format 2,
+signed by the receipt key's `ed25519+ml-dsa-65` form named in `signingKeyHybrid`), HPKE base mode under `kem_id` 0x647a through
 `recovery/hpke_base.rs`, the RFC 9180 key schedule written out and tested on RFC 9180's DHKEM(X25519) vectors
 ([Recovery files](https://calimero-network.github.io/core/protocol/storage/#recovery-files)). mero-js
-`src/recovery/backup-files.ts` and calimero-client-py `calimero_client_py/recovery.py` read both; change all
+`src/recovery/backup-files.ts` and calimero-client-py `calimero_client_py/recovery.py` read all three; change all
 three or none. `recovery/tests.rs` builds `tests/fixtures/recovery-v2.json` (a format-2 header from fixed
-inputs, the interop vector) and checks it, `recovery-v1.json` (a format-1 file, which must keep opening) and
+inputs, the interop vector) and `recovery-v3.json` (that header in format 3; ML-DSA signs hedged, so only an
+update rewrites its signature) and checks them, `recovery-v1.json` (a format-1 file, which must keep opening) and
 `x-wing-draft-06.json` (the X-Wing draft's vectors) against the SDKs' copies;
-`UPDATE_RECOVERY_VECTORS=1 cargo test -p calimero-client --lib recovery::tests` rewrites the vector and every copy.
+`UPDATE_RECOVERY_VECTORS=1 cargo test -p calimero-client --lib recovery::tests` rewrites the vectors and every copy.
 
 `pipeline_events.rs` holds the typed, metadata-only events of `GET /apps/{app}/pipeline-runs/{run}/events` (`RunEvent`, `StepEvent`, `Snapshot`, `PipelineEvent`) and `RunProgress`, which reads the run view's JSON into only those fields and diffs two views; the node sends them and `Client::pipeline_run_events` (`meroctl cloud compute pipeline watch`) reads them. A key set test pins each event's fields, so a new record field never reaches a stream.
 

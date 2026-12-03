@@ -109,6 +109,8 @@ pub fn on_disk(row: &calimero_log::PortableRow) -> bool {
 pub(crate) struct RecoveryWriter {
     /// The receipt key's attestation every file carries.
     attestation: OnceLock<Value>,
+    /// Its `hybrid=true` form (`receipt-key.v4`), which format-3 files carry.
+    attestation_hybrid: OnceLock<Value>,
     /// The SHA-256 of the last `holder` or `system` body written, by
     /// subject, so an unchanged one is not written again.
     last: Mutex<HashMap<String, String>>,
@@ -126,21 +128,37 @@ pub struct RecoveryPass {
 
 impl Node {
     /// The attestation of this node's receipt key that its recovery files
-    /// carry (`purpose=receipts` over [`disk::attestation_nonce`]).
-    async fn recovery_attestation(&self) -> EyreResult<Value> {
-        if let Some(v) = self.recovery.attestation.get() {
+    /// carry (`purpose=receipts` over [`disk::attestation_nonce`]); with
+    /// `hybrid`, as `hybrid=true` answers it, binding the hybrid key
+    /// (`receipt-key.v4`), which format-3 files carry.
+    async fn recovery_attestation(&self, hybrid: bool) -> EyreResult<Value> {
+        let cached = if hybrid {
+            &self.recovery.attestation_hybrid
+        } else {
+            &self.recovery.attestation
+        };
+        if let Some(v) = cached.get() {
             return Ok(v.clone());
         }
         let nonce = disk::attestation_nonce(&self.config.cluster, self.config.node_id);
         let governance = self.sys(SystemState::governance);
         let mut report = [0; 64];
         report[..32].copy_from_slice(&nonce);
-        report[32..].copy_from_slice(&calimero_client::attest::receipt_key_binding(
-            &self.receipt_public(),
-            &governance,
-            &self.config.cluster,
-            self.config.node_id,
-        ));
+        report[32..].copy_from_slice(&if hybrid {
+            calimero_client::attest::hybrid_receipt_key_binding(
+                self.receipt_hybrid_public(),
+                &governance,
+                &self.config.cluster,
+                self.config.node_id,
+            )
+        } else {
+            calimero_client::attest::receipt_key_binding(
+                &self.receipt_public(),
+                &governance,
+                &self.config.cluster,
+                self.config.node_id,
+            )
+        });
         let quote = self
             .quoter
             .quote_in(crate::attest::Lane::Peer, report)
@@ -155,15 +173,18 @@ impl Node {
             node: self.config.node_id,
             mock: self.config.attestation == crate::attest::Mode::Mock,
             receipt_key: Some(hex::encode(self.receipt_public())),
+            receipt_key_hybrid: hybrid
+                .then(|| hex::encode(self.receipt_hybrid_public().as_bytes())),
             governance: Some(governance),
             kms: None,
             job_key: None,
             cluster_identity: None,
+            cluster_identity_hybrid: None,
             interval: None,
             scratch: None,
         };
         let v = serde_json::to_value(doc)?;
-        let _set = self.recovery.attestation.set(v.clone());
+        let _set = cached.set(v.clone());
         Ok(v)
     }
 
@@ -198,12 +219,24 @@ impl Node {
             pass.without_key = self.apps.read().map(|a| a.len()).unwrap_or_default();
             return Ok(pass);
         }
-        let attestation = self.recovery_attestation().await?;
+        let attestation = self.recovery_attestation(false).await?;
+        // Once the cluster signs hybrid, files to an X-Wing key are format 3:
+        // a node of an earlier release, which reads format 2 at most, no
+        // longer shares the cluster.
+        let attestation_hybrid = if self.signs_hybrid() {
+            Some(self.recovery_attestation(true).await?)
+        } else {
+            None
+        };
         let signer = NodeSigner {
             key: &self.receipt_key,
             attestation: &attestation,
+            hybrid: attestation_hybrid
+                .as_ref()
+                .map(|a| (&self.receipt_hybrid, a)),
         };
-        // Each key parsed once: X25519 (format 1) or X-Wing (format 2).
+        // Each key parsed once: X25519 (format 1) or X-Wing (format 2, or 3
+        // signed hybrid).
         let recipients: HashMap<String, disk::Recipient> = keys
             .iter()
             .filter_map(|(name, key)| {

@@ -829,11 +829,14 @@ pub struct CapabilityCard {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/cluster`: the cluster's name and identity key, which a job node is started with.
+/// `GET /ops/cluster`: the cluster's name and identity key, which a job node is started with, and, once the cluster version brings `hybridSignatures`, its hybrid key (Ed25519 + ML-DSA-65, hex), with which a job node requires both halves' signature.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClusterIdentity {
     pub cluster: String,
     pub identity: String,
+    #[serde(rename = "identityHybrid")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_hybrid: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1725,11 +1728,14 @@ pub struct PublicLinks {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, the release it attested (`null`: unknown) and when.
+/// `GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, its hybrid key when the node attested one (`keyHybrid`, Ed25519 + ML-DSA-65, hex), the release it attested (`null`: unknown) and when.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReceiptKey {
     pub node: u64,
     pub key: String,
+    #[serde(rename = "keyHybrid")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_hybrid: Option<String>,
     pub release: Option<String>,
     #[serde(rename = "attestedAt")]
     pub attested_at: u64,
@@ -1928,13 +1934,16 @@ pub struct ServedOrigins {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it.
+/// `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it, and its hybrid key's (`hybridSignature`, hex) when the request asks with `x-calimero-signatures: ed25519+ml-dsa-65`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SignedPipelineReceipt {
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     pub receipt: Value,
     pub node: u64,
     pub signature: String,
+    #[serde(rename = "hybridSignature")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_signature: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5833,12 +5842,15 @@ pub struct Run {
     pub extra: Map<String, Value>,
 }
 
-/// A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds).
+/// A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds); with `x-calimero-signatures: ed25519+ml-dsa-65` on the request, also its hybrid key's signature (`hybridSignature`, hex).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccountProof {
     pub statement: AccountStatement,
     pub key: String,
     pub signature: String,
+    #[serde(rename = "hybridSignature")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_signature: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

@@ -513,6 +513,7 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
     // Without that record and outside memory, the job node seals each of them under a key it
     // holds only in memory (`JobConfig::seal_scratch`), so it starts on any image.
     std::fs::create_dir_all(&data_dir)?;
+    let (cluster_identity, cluster_identity_hybrid) = NodeArgs::parse_cluster_identity(identity)?;
     let config = calimero_node::JobConfig {
         node_id,
         listen: args.listen.unwrap_or_else(|| ([0, 0, 0, 0], 2528).into()),
@@ -523,7 +524,8 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
         release: calimero_node::RELEASE_VERSION.to_owned(),
         tee_release: args.tee_release.clone(),
         tee_profile: args.tee_profile.clone(),
-        cluster_identity: NodeArgs::parse_cluster_identity(identity)?,
+        cluster_identity,
+        cluster_identity_hybrid,
         slots: args.job_slots.unwrap_or(calimero_node::RUNS_PER_JOB_NODE),
         disk,
         seal_scratch: true,

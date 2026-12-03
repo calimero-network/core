@@ -181,6 +181,14 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   (`identify_peer`) and attest session issuers (`session_issuer`, `warm_issuers`).
 - **Keys and attestation**: `kms.rs` (K_r), `cluster_key.rs` (K_c), `signing_key.rs` (receipt
   key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs`.
+  The receipt key's seed and the cluster identity's are each also a hybrid `ed25519+ml-dsa-65`
+  key (`Node::receipt_hybrid`, `backup::cluster_identity_hybrid`); once the cluster brings
+  `hybridSignatures` (`Node::signs_hybrid`) the node issues v3 session tokens, refuses a peer
+  attestation without a hybrid key, and names `identityHybrid` in `GET /ops/cluster`. Receipts and
+  account proofs carry the hybrid signature only when the request asks (`api::asks_hybrid`); the
+  leader always sends `x-cluster-hybrid-signature` to job nodes, and a job node given the hybrid
+  `--cluster-identity` requires it. Verified session tokens are held in `Node::verified_sessions`.
+  Design: [Hybrid session tokens](https://calimero-network.github.io/core/protocol/identities/#hybrid-session-tokens).
 - **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
   `node/segments.rs`, `node/disk.rs`, `backup.rs`, `node/restore.rs`, `recovery_disk.rs` and
   `node/recovery_disk.rs`, `node/digests.rs`.

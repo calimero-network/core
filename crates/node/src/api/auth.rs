@@ -1917,7 +1917,8 @@ async fn run_follow_ups(
             }
         };
         let (log_index, result) = answer.map_err(|e| follow_up_failed(index, f, &e))?;
-        let receipt = node.receipt(&f.app, log_index, &result);
+        // A follow-up's answer goes to the key's record, read by any client: Ed25519 alone.
+        let receipt = node.receipt(&f.app, log_index, &result, false);
         results.push(json!({ "index": index, "result": result, "receipt": receipt }));
     }
     Ok(results)

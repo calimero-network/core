@@ -410,6 +410,14 @@ pub enum Feature {
     /// would keep the old key, or no recovery, where a later one holds the new. Apply also
     /// reads the logged version, so an entry before it replays as it applied.
     HybridRecoveryKeys,
+    /// Every node signs hybrid (Ed25519 + ML-DSA-65) and checks hybrid signatures: a node issues
+    /// session tokens of version 3 only from this version, when every node verifies them
+    /// ([Sessions](https://calimero-network.github.io/core/protocol/identities/#sessions)); a
+    /// peer's receipt-key attestation must name its hybrid key; and `GET /ops/cluster` names the
+    /// cluster identity's hybrid key, which a job node started with requires every leader to sign
+    /// with ([The job node](https://calimero-network.github.io/core/protocol/compute-actions/#the-job-node)).
+    /// No entry names it.
+    HybridSignatures,
 }
 
 /// Every feature, oldest first.
@@ -500,6 +508,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::HybridBackupKeys,
     Feature::HybridPublisherKeys,
     Feature::HybridRecoveryKeys,
+    Feature::HybridSignatures,
 ];
 
 impl Feature {
@@ -593,6 +602,7 @@ impl Feature {
             Self::HybridBackupKeys => "hybridBackupKeys",
             Self::HybridPublisherKeys => "hybridPublisherKeys",
             Self::HybridRecoveryKeys => "hybridRecoveryKeys",
+            Self::HybridSignatures => "hybridSignatures",
         }
     }
 
@@ -601,7 +611,8 @@ impl Feature {
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
     /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles` and
     /// `MeteredRuns` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
-    /// Raft message a node sends by the logged version), which the node writes by the logged version:
+    /// Raft message a node sends by the logged version, `HybridSignatures` what a node signs with by the
+    /// logged version), which the node writes by the logged version:
     /// no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
@@ -623,6 +634,7 @@ impl Feature {
                 | Self::MeteredRuns
                 | Self::IndexedSessions
                 | Self::QuietGroups
+                | Self::HybridSignatures
         )
     }
 
@@ -715,7 +727,8 @@ impl Feature {
             | Self::QuietGroups
             | Self::HybridBackupKeys
             | Self::HybridPublisherKeys
-            | Self::HybridRecoveryKeys => "1.0.0-rc.41",
+            | Self::HybridRecoveryKeys
+            | Self::HybridSignatures => "1.0.0-rc.41",
         }
     }
 }
@@ -2025,7 +2038,8 @@ mod tests {
             | Feature::RunScopedFiles
             | Feature::MeteredRuns
             | Feature::IndexedSessions
-            | Feature::QuietGroups => unreachable!("no system entry names {feature:?}"),
+            | Feature::QuietGroups
+            | Feature::HybridSignatures => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "args": { "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big" }

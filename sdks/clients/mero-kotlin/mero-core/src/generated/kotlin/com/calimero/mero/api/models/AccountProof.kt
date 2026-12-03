@@ -30,11 +30,12 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds).
+ * A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds); with `x-calimero-signatures: ed25519+ml-dsa-65` on the request, also its hybrid key's signature (`hybridSignature`, hex).
  *
  * @param statement 
  * @param key 
  * @param signature 
+ * @param hybridSignature 
  */
 @Serializable
 
@@ -47,7 +48,10 @@ data class AccountProof (
     val key: kotlin.String,
 
     @SerialName(value = "signature")
-    val signature: kotlin.String
+    val signature: kotlin.String,
+
+    @SerialName(value = "hybridSignature")
+    val hybridSignature: kotlin.String? = null
 
 ) {
 

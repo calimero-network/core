@@ -25,6 +25,8 @@ export interface MethodOptions {
   operatorProof?: OperatorProofCallback;
   /** Aborts the request (and a step-up's prompt, when `confirm` reads it). */
   signal?: AbortSignal;
+  /** Request headers to send (only `x-calimero-signatures` reaches the node; see `transportFetch`). */
+  headers?: Record<string, string>;
 }
 
 /** A raw request body: the bytes as they are, sent with `contentType`. */
@@ -110,6 +112,7 @@ export async function route(
   if (options.operatorProof) middleware.push(operatorSignature(options.operatorProof));
   if (middleware.length) init.middleware = middleware;
   if (options.signal) init.signal = options.signal;
+  if (options.headers) init.headers = { ...(init.headers as Record<string, string> | undefined), ...options.headers };
   // The shape was written from the same document as `api`'s types; the
   // generated method's own signature carries them.
   const send = api.request as unknown as (method: string, path: string, init: unknown) => ReturnType<RouteClient['GET']>;

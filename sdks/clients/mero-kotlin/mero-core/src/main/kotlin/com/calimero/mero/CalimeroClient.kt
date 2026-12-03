@@ -17,6 +17,7 @@ import com.calimero.mero.api.models.RecoveryStartBody
 import com.calimero.mero.api.models.ViewsRequest
 import com.calimero.mero.crypto.DeviceSigner
 import com.calimero.mero.crypto.Hex
+import com.calimero.mero.crypto.HybridSignature
 import com.calimero.mero.crypto.fromBase64
 import com.calimero.mero.crypto.randomBytes
 import com.calimero.mero.http.MeroCallFactory
@@ -407,11 +408,13 @@ class CalimeroClient(
         path: String,
         body: Body?,
         stream: Boolean,
+        headers: Map<String, String> = emptyMap(),
     ): Response =
         withContext(Dispatchers.IO) {
             source?.let { if (it.options.now() >= it.due) reread() }
             val url = nodeUrl
             val builder = Request.Builder().url("$url/$path")
+            headers.forEach { (name, value) -> builder.header(name, value) }
             (visitor?.bearer() ?: credential)?.let { builder.header("authorization", "Bearer $it") }
             val payload = body?.let { it.bytes.toRequestBody(it.contentType.toMediaType()) }
             when (method) {
@@ -461,13 +464,14 @@ class CalimeroClient(
         path: String,
         body: Body? = null,
         stream: Boolean = false,
+        headers: Map<String, String> = emptyMap(),
     ): Response {
         var refreshed = false
         var moved = false
         while (true) {
             val token = credential
             val from = nodeUrl
-            val response = request(method, path, body, stream)
+            val response = request(method, path, body, stream, headers)
             if (response.isSuccessful) return response
             val error = refusal(response)
             if (error is WrongNode && !moved) {
@@ -1180,7 +1184,8 @@ class CalimeroClient(
 
     // ---------------------------------------------------------------- pipeline receipts
 
-    private val replicaAttestation: suspend (String, String) -> JsonElement = { app, nonce -> raw(defaultApi.apps.appAttestationRequestConfig(app, nonce)) }
+    // With each replica's hybrid receipt key, which a replica of a release before it leaves out.
+    private val replicaAttestation: suspend (String, String) -> JsonElement = { app, nonce -> raw(defaultApi.apps.appAttestationRequestConfig(app, nonce, true)) }
 
     /**
      * Verify every replica of [app] under this client's policy: each one's quote binds its receipt
@@ -1192,12 +1197,21 @@ class CalimeroClient(
     /**
      * The signed receipt of an ended pipeline run, version 2 (`apps.pipelineReceiptReceipt`): with
      * each job's report evidence and job node attestation, as JSON (`{ receipt, node, signature }`)
-     * for [verifyPipelineReceipt]. A version 1 answer does not verify.
+     * for [verifyPipelineReceipt]. A version 1 answer does not verify. It asks for the hybrid
+     * signature too (`x-calimero-signatures`), which a node with a hybrid receipt key adds as
+     * `hybridSignature`.
      */
     suspend fun pipelineReceipt(
         app: String,
         run: String,
-    ): JsonObject = raw(defaultApi.apps.pipelineReceiptReceiptRequestConfig(app, run, 2)) as? JsonObject ?: JsonObject(emptyMap())
+    ): JsonObject =
+        parse(
+            exchange(
+                "GET",
+                configPath(defaultApi.apps.pipelineReceiptReceiptRequestConfig(app, run, 2)),
+                headers = mapOf(SIGNATURES_HEADER to HybridSignature.SCHEME),
+            ),
+        ) as? JsonObject ?: JsonObject(emptyMap())
 
     /**
      * Verify the receipt of a pipeline run ([pipelineReceipt]): signed by the key an attested
@@ -1673,6 +1687,8 @@ class CalimeroClient(
             return next
         }
 
+        // The request header that asks a node to sign a receipt with its hybrid receipt key too (core's `attest::SIGNATURES_HEADER`).
+        private const val SIGNATURES_HEADER = "x-calimero-signatures"
         private const val JSON = "application/json"
 
         /** The bytes a generated binary upload's config is made with when [binary] sends its own. */

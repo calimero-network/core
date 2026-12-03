@@ -15,21 +15,37 @@ machines, short session tokens any node verifies, and step-up consent challenges
   there (`check_client_data`); `verify_consent`, `verify_sign_in` and
   `signed_by` do not read those fields. Test:
   `refuses_a_ceremony_made_in_a_cross_origin_frame`.
-- Session tokens: `v2.<claims b64url>.<Ed25519 b64url>` (`mint_session`,
-  `verify_session`), signed by the issuing node's attested receipt key over
-  `"calimero.session.v2\0" || claims`; the claims name the node and its key.
-  Which issuer may vouch for an account is the node's to judge. `app` binds
-  a session to a package's frontend; `origin` names the registered web origin
-  that opened it (the node ends it when the origin is removed). Test:
-  `node_signed_session_tokens`.
+- Session tokens: `v2.<claims b64url>.<Ed25519 b64url>` (`mint_session`)
+  over `"calimero.session.v2\0" || claims`, and `v3.<claims b64url>.<hybrid
+  b64url>` (`mint_session_v3`, a `hybrid::HybridKeyPair`) over
+  `"calimero.session.v3\0" || claims`, signed by the issuing node's attested
+  receipt key; the claims name the node and its key. `verify_session` takes
+  `IssuerKeys { ed25519, hybrid }` and reads both versions; a v3 token needs
+  the hybrid key, whose Ed25519 half must be `ed25519`, and both halves to
+  verify. `session_version` tells them apart; a token past
+  `MAX_SESSION_TOKEN_BYTES` (8 KiB; a v3 token is about 4.8 KB) is refused
+  unread. Which issuer may vouch for an account, and which version it may
+  send, is the node's to judge. `app` binds a session to a package's
+  frontend; `origin` names the registered web origin that opened it (the node
+  ends it when the origin is removed). Tests: `node_signed_session_tokens`,
+  `a_v3_token_needs_both_halves_of_the_issuers_hybrid_key`.
+- `cache.rs`: `VerifiedSessions`, tokens that verified, by SHA-256, until
+  they expire, at most `MAX_VERIFIED_SESSIONS` (16384; expired ones go first,
+  then the soonest to expire). Test:
+  `a_verified_token_is_held_until_it_expires_and_the_cache_stays_bounded`.
+  `cargo bench -p calimero-identity --bench sessions` measures v2 verify, v3
+  verify and a v3 hit (about 52 µs, 107 µs and 4 µs on the 4-vCPU dev host).
 - `hybrid.rs`: the hybrid signature `ed25519+ml-dsa-65`
   ([design](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#hybrid-signature-ed25519ml-dsa-65)):
   one 32-byte secret `S` is the Ed25519 seed and, through HKDF-SHA256, the
   ML-DSA-65 seed (aws-lc-rs); public key 1984 bytes, signature 3373, and
   `HybridPublicKey::verify` requires both halves. The cross-language vector is
   `tests/fixtures/hybrid-signature-v1.json` (S = 0x07 × 32), checked by
-  `tests/hybrid_vector.rs` (`UPDATE_HYBRID_VECTOR=1` rewrites it); every SDK
-  that signs or verifies hybrid repeats it.
+  `tests/hybrid_vector.rs` (`UPDATE_HYBRID_VECTOR=1` rewrites it and its
+  SDK copies, which the test holds equal: mero-js
+  `src/crypto/hybrid-signature-v1.json`, mero-kotlin
+  `mero-core/src/test/resources/fixtures/hybrid-signature-v1.json`, mero-swift
+  `Tests/MeroKitTests/Fixtures/hybrid/hybrid-signature-v1.json`).
 - `verify_consent`: the part of a step-up assertion every replica can check
   from the system state alone (credential, challenge, UP and UV, signature),
   so the node checks a logged consent where the command applies; origin, RP id

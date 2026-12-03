@@ -23,10 +23,11 @@ T = TypeVar("T", bound="AttestationDoc")
 @_attrs_define
 class AttestationDoc:
     """A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and
-    `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with
-    `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and
-    `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in
-    memory) only from a job node, never from this API.
+    `governance` with `purpose=receipts` (and `receiptKeyHybrid`, the hybrid Ed25519 + ML-DSA-65 key the quote then
+    binds, with `hybrid=true`), `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with
+    `purpose=orchestrator` (and `clusterIdentityHybrid` with `hybrid=true`), `interval` with `form=interval` (the quote
+    is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with
+    `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API.
 
         Attributes:
             quote (str):
@@ -38,6 +39,7 @@ class AttestationDoc:
             node (int):
             mock (bool):
             receipt_key (Union[Unset, str]):
+            receipt_key_hybrid (Union[Unset, str]):
             governance (Union[Unset, Governance]): Who decides what on this cluster: release approvals, app upgrades and
                 outbound approvals (`owner`: each app's owner; `operator`: the operator), and, left out at their defaults,
                 `deployments` (`open`), `deployers` (`operator`) and `signUp` (`open`).
@@ -45,6 +47,7 @@ class AttestationDoc:
                 key `merod` fetched, and the data disk's key the boot script fetched; each absent without a record.
             job_key (Union[Unset, str]):
             cluster_identity (Union[Unset, str]):
+            cluster_identity_hybrid (Union[Unset, str]):
             interval (Union[Unset, IntervalProof]): With `form=interval`: the node's interval key (Ed25519, hex) that its
                 quote binds, the quote's own nonce (hex) and when it was made (Unix seconds), and that key's signature (hex)
                 over the request's nonce, app hash and transport key.
@@ -60,10 +63,12 @@ class AttestationDoc:
     node: int
     mock: bool
     receipt_key: Union[Unset, str] = UNSET
+    receipt_key_hybrid: Union[Unset, str] = UNSET
     governance: Union[Unset, "Governance"] = UNSET
     kms: Union[Unset, "KmsKeys"] = UNSET
     job_key: Union[Unset, str] = UNSET
     cluster_identity: Union[Unset, str] = UNSET
+    cluster_identity_hybrid: Union[Unset, str] = UNSET
     interval: Union[Unset, "IntervalProof"] = UNSET
     scratch: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -92,6 +97,8 @@ class AttestationDoc:
 
         receipt_key = self.receipt_key
 
+        receipt_key_hybrid = self.receipt_key_hybrid
+
         governance: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.governance, Unset):
             governance = self.governance.to_dict()
@@ -103,6 +110,8 @@ class AttestationDoc:
         job_key = self.job_key
 
         cluster_identity = self.cluster_identity
+
+        cluster_identity_hybrid = self.cluster_identity_hybrid
 
         interval: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.interval, Unset):
@@ -126,6 +135,8 @@ class AttestationDoc:
         )
         if receipt_key is not UNSET:
             field_dict["receiptKey"] = receipt_key
+        if receipt_key_hybrid is not UNSET:
+            field_dict["receiptKeyHybrid"] = receipt_key_hybrid
         if governance is not UNSET:
             field_dict["governance"] = governance
         if kms is not UNSET:
@@ -134,6 +145,8 @@ class AttestationDoc:
             field_dict["jobKey"] = job_key
         if cluster_identity is not UNSET:
             field_dict["clusterIdentity"] = cluster_identity
+        if cluster_identity_hybrid is not UNSET:
+            field_dict["clusterIdentityHybrid"] = cluster_identity_hybrid
         if interval is not UNSET:
             field_dict["interval"] = interval
         if scratch is not UNSET:
@@ -167,6 +180,8 @@ class AttestationDoc:
 
         receipt_key = d.pop("receiptKey", UNSET)
 
+        receipt_key_hybrid = d.pop("receiptKeyHybrid", UNSET)
+
         _governance = d.pop("governance", UNSET)
         governance: Union[Unset, Governance]
         if isinstance(_governance, Unset):
@@ -184,6 +199,8 @@ class AttestationDoc:
         job_key = d.pop("jobKey", UNSET)
 
         cluster_identity = d.pop("clusterIdentity", UNSET)
+
+        cluster_identity_hybrid = d.pop("clusterIdentityHybrid", UNSET)
 
         _interval = d.pop("interval", UNSET)
         interval: Union[Unset, IntervalProof]
@@ -204,10 +221,12 @@ class AttestationDoc:
             node=node,
             mock=mock,
             receipt_key=receipt_key,
+            receipt_key_hybrid=receipt_key_hybrid,
             governance=governance,
             kms=kms,
             job_key=job_key,
             cluster_identity=cluster_identity,
+            cluster_identity_hybrid=cluster_identity_hybrid,
             interval=interval,
             scratch=scratch,
         )

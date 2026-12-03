@@ -444,6 +444,29 @@ pub(crate) async fn sign_up_redeemed(public_url: &str, name: &str) {
     }
 }
 
+/// Nodes that answer `hybrid=true` as a node of a release before hybrid keys does, by
+/// public URL.
+static WITHOUT_HYBRID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` ignore `hybrid=true` on `GET /attestation`, as a node of
+/// a release before hybrid keys does (or as an attacker dropping the parameter would
+/// make it), so a test sees what its peers make of an attestation without one.
+pub fn attest_without_hybrid(public_url: &str, without: bool) {
+    if let Ok(mut w) = WITHOUT_HYBRID.lock() {
+        w.retain(|u| u != public_url);
+        if without {
+            w.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`attest_without_hybrid`] holds for the node at `public_url`.
+pub(crate) fn attests_without_hybrid(public_url: &str) -> bool {
+    WITHOUT_HYBRID
+        .lock()
+        .is_ok_and(|w| w.iter().any(|u| u == public_url))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

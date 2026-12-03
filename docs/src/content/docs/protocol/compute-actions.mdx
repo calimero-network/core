@@ -161,6 +161,7 @@ The leader never offers one: it sends the run's pinned compute component, and th
 **Admission.** Every assignment and bundle upload carries a signature by the **cluster identity key**, an Ed25519 key every cluster node derives from the cluster key.
 The job node is configured with the public half (`--cluster-identity`, read with `GET /ops/cluster`) and refuses anything else.
 Only an attested TD of this cluster holds the cluster key, so a valid signature proves the sender is a node of the cluster, and a job node runs only its own cluster's work.
+The identity is also a hybrid `ed25519+ml-dsa-65` key (same seed, [hybrid identity](#the-hybrid-cluster-identity)): a job node started with the hybrid key requires both halves' signature.
 
 ## One run's life
 
@@ -624,6 +625,21 @@ The cluster identity is `backup::cluster_identity_key`, an Ed25519 key with seed
 A job node has no `--peers` and attests nothing about a sender.
 At start `check_cluster_identity` refuses a key that is not a curve point or is of small order, and signatures are checked strictly.
 The identity is bound into the job node's quote (`AttestationDoc::cluster_identity`, `job_key_binding`), so `attest_job` refuses a job node that serves another cluster.
+
+#### The hybrid cluster identity
+
+`backup::cluster_identity_hybrid` makes the hybrid key from the same seed, so its Ed25519 half is the identity above ([design](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#hybrid-signature-ed25519ml-dsa-65)).
+The leader signs every assignment and bundle upload with both: the Ed25519 signature where it always was, and the hybrid signature over the same bytes in `x-cluster-hybrid-signature` (`job_wire::HYBRID_SIGNATURE_HEADER`).
+A job node started with `--cluster-identity` set to the hybrid key (3968 hex digits, `merod::node_config::parse_cluster_identity`) requires both (`admission::hybrid_holds`, `403 BAD_SIGNATURE` otherwise); started with the 64-digit Ed25519 key it checks Ed25519 alone and ignores the header, as a job node of an earlier release does.
+The quote still binds the Ed25519 identity (`job_key_binding`), which is the hybrid key's first half.
+
+Rollout, so mixed releases keep working:
+
+1. The replicas move to the release. A replica of it always sends both signatures; a replica of the earlier release sends Ed25519 alone.
+2. `GET /ops/cluster` names `identityHybrid` only once the cluster version brings `hybridSignatures` (1.0.0-rc.41), so every replica, the leader whichever it is, already signs with it.
+3. The operator (mdma for a Cloud cluster) then restarts each job node, on the release, with `--cluster-identity` set to `identityHybrid`. A job node of the earlier release, or one still given the Ed25519 key, keeps taking work signed with Ed25519.
+
+A replica's orchestrator attestation asked with `hybrid=true` binds the hybrid identity (`orchestrator.v2`, [Orchestrator](/protocol/tee-attestation/#the-orchestrator)), so whoever configures job nodes reads it from an attested replica.
 
 `PUT /job/bundles/{hash}` needs `x-bundle-signature`, the identity's signature over `"calimero.compute.bundle.v1\0" || hash` (`403 BAD_SIGNATURE`).
 It checks the hash and prepares the component once on the compute engine, keeping `MAX_JOB_BUNDLES` (least recently used goes first).

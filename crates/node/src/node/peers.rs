@@ -43,6 +43,9 @@ pub struct PeerIdentity {
 #[derive(Clone, Debug)]
 pub struct Issuer {
     pub key: [u8; 32],
+    /// Its hybrid receipt key, when its attestation named one (`hybrid=true`,
+    /// a node of a release that has one): its `v3` tokens verify under it.
+    pub hybrid: Option<calimero_identity::hybrid::HybridPublicKey>,
     pub release: Option<String>,
     /// When it was attested (Unix seconds).
     pub at: u64,
@@ -643,6 +646,7 @@ impl Node {
         if id == self.config.node_id {
             return Some(Issuer {
                 key: self.receipt_public(),
+                hybrid: Some(self.receipt_hybrid_public().clone()),
                 release: Some(self.own_release()),
                 at: crate::types::now_secs(),
             });
@@ -681,7 +685,8 @@ impl Node {
         let _q = url
             .query_pairs_mut()
             .append_pair("nonce", &hex::encode(nonce))
-            .append_pair("purpose", "receipts");
+            .append_pair("purpose", "receipts")
+            .append_pair(crate::attest::HYBRID_QUERY, "true");
         let attested = tokio::time::timeout(ISSUER_ATTEST_WAIT, async {
             let doc: crate::attest::AttestationDoc = self
                 .http
@@ -698,33 +703,43 @@ impl Node {
             // answers in the clear, so another node's quote is refused.
             let policy = self.config.peer_policy();
             let bound =
-                crate::attest::verify_receipt_key(&doc, &nonce, &self.config.cluster, id, &policy)
+                crate::attest::verify_receipt_keys(&doc, &nonce, &self.config.cluster, id, &policy)
                     .await;
             let logged = self.sys(|s| s.cluster_version.clone());
             let attested = match bound {
-                Ok(attested) => Ok(attested),
+                Ok(attested) => Ok((attested.ed25519, attested.hybrid)),
                 // A peer still on an earlier release quotes the unbound form,
                 // taken only while the cluster runs that release too.
                 Err(bound) if takes_unbound_receipt_key(logged.as_deref()) => {
                     crate::attest::verify_unbound_receipt_key(&doc, &nonce, &policy)
                         .await
+                        .map(|(key, _governance)| (key, None))
                         .map_err(|unbound| eyre::eyre!("{bound:#}; unbound: {unbound:#}"))
                 }
                 Err(bound) => Err(bound),
             };
-            let (key, _governance) = attested
+            let (key, hybrid) = attested
+                .and_then(|(key, hybrid)| {
+                    // Once every node has a hybrid key, an answer without one
+                    // is a downgrade (`hybrid=true` dropped on the way).
+                    if hybrid.is_none() && self.signs_hybrid() {
+                        eyre::bail!("the peer attests no hybrid receipt key");
+                    }
+                    Ok((key, hybrid))
+                })
                 .map_err(|e| {
                     warn!(node = id, error = %format!("{e:#}"), "could not attest a session issuer");
                 })
                 .ok()?;
-            Some((key, doc.release.version))
+            Some(((key, hybrid), doc.release.version))
         })
         .await
         .ok()
         .flatten();
-        let (key, release) = attested?;
+        let ((key, hybrid), release) = attested?;
         let issuer = Issuer {
             key,
+            hybrid,
             release: Some(release),
             at: crate::types::now_secs(),
         };

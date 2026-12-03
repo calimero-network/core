@@ -6,7 +6,9 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
 from typing import cast
+from typing import Union
 
 if TYPE_CHECKING:
     from ..models.account_statement import AccountStatement
@@ -19,18 +21,21 @@ T = TypeVar("T", bound="AccountProof")
 class AccountProof:
     """A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after
     its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix
-    seconds).
+    seconds); with `x-calimero-signatures: ed25519+ml-dsa-65` on the request, also its hybrid key's signature
+    (`hybridSignature`, hex).
 
         Attributes:
             statement (AccountStatement): What an account proof states: the cluster and node, the account, the nonce and
                 audience it binds, and when it was issued and expires (Unix seconds).
             key (str):
             signature (str):
+            hybrid_signature (Union[Unset, str]):
     """
 
     statement: "AccountStatement"
     key: str
     signature: str
+    hybrid_signature: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -42,6 +47,8 @@ class AccountProof:
 
         signature = self.signature
 
+        hybrid_signature = self.hybrid_signature
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -51,6 +58,8 @@ class AccountProof:
                 "signature": signature,
             }
         )
+        if hybrid_signature is not UNSET:
+            field_dict["hybridSignature"] = hybrid_signature
 
         return field_dict
 
@@ -65,10 +74,13 @@ class AccountProof:
 
         signature = d.pop("signature")
 
+        hybrid_signature = d.pop("hybridSignature", UNSET)
+
         account_proof = cls(
             statement=statement,
             key=key,
             signature=signature,
+            hybrid_signature=hybrid_signature,
         )
 
         account_proof.additional_properties = d

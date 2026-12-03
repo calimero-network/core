@@ -883,8 +883,8 @@ fn components() -> Vec<Component> {
         .of::<super::packages::CapabilityCard>(),
         component(
             "ClusterIdentity",
-            "`GET /ops/cluster`: the cluster's name and identity key, which a job node is started with.",
-            "{ cluster: string, identity: string }",
+            "`GET /ops/cluster`: the cluster's name and identity key, which a job node is started with, and, once the cluster version brings `hybridSignatures`, its hybrid key (Ed25519 + ML-DSA-65, hex), with which a job node requires both halves' signature.",
+            "{ cluster: string, identity: string, identityHybrid?: string }",
         )
         .of::<super::ops::ClusterIdentity>(),
         component(
@@ -1099,8 +1099,8 @@ fn components() -> Vec<Component> {
         .of::<super::public_links::PublicLinks>(),
         component(
             "ReceiptKey",
-            "`GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, the release it attested (`null`: unknown) and when.",
-            "{ node: uint, key: string, release: string | null, attestedAt: uint }",
+            "`GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, its hybrid key when the node attested one (`keyHybrid`, Ed25519 + ML-DSA-65, hex), the release it attested (`null`: unknown) and when.",
+            "{ node: uint, key: string, keyHybrid?: string, release: string | null, attestedAt: uint }",
         )
         .of::<super::account_proof::ReceiptKey>(),
         component(
@@ -1189,8 +1189,8 @@ fn components() -> Vec<Component> {
         .of::<super::origins::ServedOrigins>(),
         component(
             "SignedPipelineReceipt",
-            "`GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it.",
-            "{ receipt: any, node: uint, signature: string }",
+            "`GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it, and its hybrid key's (`hybridSignature`, hex) when the request asks with `x-calimero-signatures: ed25519+ml-dsa-65`.",
+            "{ receipt: any, node: uint, signature: string, hybridSignature?: string }",
         )
         .of::<crate::node::SignedPipelineReceipt>(),
         component(
@@ -1935,8 +1935,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "Receipt",
-            "The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`.",
-            "{ app: string, index: uint, resultHash: string, node: uint, key: string, signature: string }",
+            "The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`, and its hybrid key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex) when the request asks with `x-calimero-signatures: ed25519+ml-dsa-65`.",
+            "{ app: string, index: uint, resultHash: string, node: uint, key: string, signature: string, hybridSignature?: string }",
         )
         .of::<calimero_client::attest::Receipt>(),
         component(
@@ -1991,8 +1991,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "AttestationDoc",
-            "A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API.",
-            "{ quote: string, transportKey: string, appHash: string, nonce: string, release: #Release, cluster: string, node: uint, mock: bool, receiptKey?: string, governance?: #Governance, kms?: #KmsKeys, jobKey?: string, clusterIdentity?: string, interval?: #IntervalProof, scratch?: string }",
+            "A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts` (and `receiptKeyHybrid`, the hybrid Ed25519 + ML-DSA-65 key the quote then binds, with `hybrid=true`), `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator` (and `clusterIdentityHybrid` with `hybrid=true`), `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API.",
+            "{ quote: string, transportKey: string, appHash: string, nonce: string, release: #Release, cluster: string, node: uint, mock: bool, receiptKey?: string, receiptKeyHybrid?: string, governance?: #Governance, kms?: #KmsKeys, jobKey?: string, clusterIdentity?: string, clusterIdentityHybrid?: string, interval?: #IntervalProof, scratch?: string }",
         )
         .of::<calimero_client::attest::AttestationDoc>(),
         component(
@@ -2129,8 +2129,8 @@ fn components() -> Vec<Component> {
         .of::<crate::node::RunView>(),
         component(
             "AccountProof",
-            "A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds).",
-            "{ statement: #AccountStatement, key: string, signature: string }",
+            "A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds); with `x-calimero-signatures: ed25519+ml-dsa-65` on the request, also its hybrid key's signature (`hybridSignature`, hex).",
+            "{ statement: #AccountStatement, key: string, signature: string, hybridSignature?: string }",
         )
         .of::<calimero_client::attest::AccountProof>(),
         component(
@@ -2417,8 +2417,8 @@ fn operations() -> Vec<Op> {
             .about("In the clear. The node's id, the system group's leader (`null`: none known), its `merod` release, the newest cluster version it supports (`clusterVersion`) and the cluster's rollback epoch (`null` on a node without a rollback counter).")
             .ok("#Health"),
         get("/attestation", "attestation", Anyone, "The node's attestation")
-            .about("In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.")
-            .query::<super::AttestQuery>(r#"{ nonce: string, app?: string, appHash?: string, purpose?: "receipts" | "kms" | "orchestrator", form?: "interval" }"#)
+            .about("In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds; with either and `hybrid=true`, the key's hybrid Ed25519 + ML-DSA-65 form instead, which a node of an earlier release ignores) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.")
+            .query::<super::AttestQuery>(r#"{ nonce: string, app?: string, appHash?: string, purpose?: "receipts" | "kms" | "orchestrator", hybrid?: bool, form?: "interval" }"#)
             .ok("#AttestationDoc")
             .errors(&[(400, "BAD_NONCE"), (400, "BAD_HASH"), (400, "BAD_FORM"), (404, "NOT_FOUND"), (503, "BUSY")]),
         get("/releases", "releases_public", Anyone, "The cluster's releases")
@@ -2680,8 +2680,8 @@ fn operations() -> Vec<Op> {
             .step_up_when("the method is a `confirm` method of the app's ABI")
             .retry_safe_with("idempotencyKey"),
         get("/apps/{app}/attestation", "app_attestation", AppAccess, "Every replica's receipt-key attestation")
-            .about("Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any other query parameter is ignored.")
-            .query::<super::AppAttestQuery>("{ nonce: string }")
+            .about("Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. `hybrid=true` asks each replica with `hybrid=true` too. Any other query parameter is ignored.")
+            .query::<super::AppAttestQuery>("{ nonce: string, hybrid?: bool }")
             .ok("#AppAttestations"),
         post("/apps/{app}/views", "views", AppAccess, "Read with a view method")
             .about("Read linearizably (`consistency: \"strong\"`, the default; any value but `\"stale\"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`\"stale\"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.")

@@ -51,6 +51,17 @@ pub fn cluster_identity_key(cluster_key: &[u8; 32]) -> ed25519_dalek::SigningKey
     ed25519_dalek::SigningKey::from_bytes(&tag(cluster_key, "calimero.cluster-identity.v1"))
 }
 
+/// The cluster identity as a hybrid key (Ed25519 + ML-DSA-65): the same seed as
+/// [`cluster_identity_key`], so its Ed25519 half is that key
+/// ([Hybrid signature](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#hybrid-signature-ed25519ml-dsa-65)).
+#[must_use]
+pub fn cluster_identity_hybrid(cluster_key: &[u8; 32]) -> calimero_identity::hybrid::HybridKeyPair {
+    calimero_identity::hybrid::HybridKeyPair::from_seed(&tag(
+        cluster_key,
+        "calimero.cluster-identity.v1",
+    ))
+}
+
 /// `HMAC-SHA256(key, label)`: every key this node derives from another is one.
 pub(crate) fn tag(key: &[u8; 32], label: impl AsRef<[u8]>) -> [u8; 32] {
     let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), label.as_ref());

@@ -102,12 +102,20 @@ impl Apps<'_> {
     /// Every replica's receipt-key attestation.
     ///
     /// `GET /apps/{app}/attestation` (`app_attestation`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
-    pub async fn attestation(self, app: &str, nonce: &str) -> Result<AppAttestations> {
+    pub async fn attestation(
+        self,
+        app: &str,
+        nonce: &str,
+        hybrid: Option<bool>,
+    ) -> Result<AppAttestations> {
         let mut req = Request::new(
             Method::GET,
             format!("apps/{}/attestation", route::segment(app)),
         );
         req = req.query("nonce", nonce);
+        if let Some(v) = hybrid {
+            req = req.query("hybrid", v.to_string());
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -4175,6 +4183,7 @@ impl Public<'_> {
         app: Option<&str>,
         app_hash: Option<&str>,
         purpose: Option<AttestationPurpose>,
+        hybrid: Option<bool>,
         form: Option<AttestationForm>,
     ) -> Result<AttestationDoc> {
         let mut req = Request::new(Method::GET, "attestation");
@@ -4187,6 +4196,9 @@ impl Public<'_> {
         }
         if let Some(v) = purpose {
             req = req.query("purpose", v.as_str());
+        }
+        if let Some(v) = hybrid {
+            req = req.query("hybrid", v.to_string());
         }
         if let Some(v) = form {
             req = req.query("form", v.as_str());

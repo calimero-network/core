@@ -967,20 +967,23 @@ class Apps(Group):
             confirm=confirm,
         )
 
-    def attestation(self, *, app, nonce):
+    def attestation(self, *, app, nonce, hybrid=UNSET):
         """Every replica's receipt-key attestation (`GET /apps/{app}/attestation`, `app_attestation`).
 
-        Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any other query parameter is ignored.
+        Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. `hybrid=true` asks each replica with `hybrid=true` too. Any other query parameter is ignored.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
         Args:
             app: path
             nonce: query
+            hybrid: query
 
         Returns: AppAttestations
         """
-        return self._run(_APP_ATTESTATION, (app,), {"nonce": nonce}, None)
+        return self._run(
+            _APP_ATTESTATION, (app,), {"nonce": nonce, "hybrid": hybrid}, None
+        )
 
     def blob_delete(self, *, app, id):
         """Forget a blob (`DELETE /apps/{app}/blobs/{id}`, `blob_delete`).
@@ -6667,11 +6670,18 @@ class Public(Group):
     """`client.public`: the operations core's document groups as `public`."""
 
     def attestation(
-        self, *, nonce, app=UNSET, app_hash=UNSET, purpose=UNSET, form=UNSET
+        self,
+        *,
+        nonce,
+        app=UNSET,
+        app_hash=UNSET,
+        purpose=UNSET,
+        hybrid=UNSET,
+        form=UNSET,
     ):
         """The node's attestation (`GET /attestation`, `attestation`).
 
-        In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
+        In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds; with either and `hybrid=true`, the key's hybrid Ed25519 + ML-DSA-65 form instead, which a node of an earlier release ignores) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
 
         **Who:** anyone.
 
@@ -6680,6 +6690,7 @@ class Public(Group):
             app: query
             app_hash: query
             purpose: query
+            hybrid: query
             form: query
 
         Returns: AttestationDoc
@@ -6692,6 +6703,7 @@ class Public(Group):
                 "app": app,
                 "app_hash": app_hash,
                 "purpose": Operation.enum(AttestationPurpose, purpose),
+                "hybrid": hybrid,
                 "form": Operation.enum(AttestationForm, form),
             },
             None,

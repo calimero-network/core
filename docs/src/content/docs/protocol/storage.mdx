@@ -187,11 +187,17 @@ is not written again.
 
 An `.rbak` file (`calimero_client::recovery`) is in format 1 when it is sealed
 to an X25519 backup key and format 2 when it is sealed to an X-Wing key
-(X25519 + ML-KEM-768, draft-connolly-cfrg-xwing-kem); the holder's key picks
-it, and a reader opens both:
+(X25519 + ML-KEM-768, draft-connolly-cfrg-xwing-kem). Once the cluster brings
+`hybridSignatures` (1.0.0-rc.41), a file sealed to an X-Wing key is format 3:
+sealed as format 2, signed by the receipt key's hybrid `ed25519+ml-dsa-65`
+form, the key `v3` session tokens are signed with
+([Hybrid session tokens](/protocol/identities/#hybrid-session-tokens)); a file
+sealed to an X25519 key stays format 1. The holder's
+key and the cluster pick the format, and a reader opens all three:
 
-1. the first line: `calimero.recovery-backup.v1\n` (`MAGIC`) or
-   `calimero.recovery-backup.v2\n` (`MAGIC_V2`), which must name the header's
+1. the first line: `calimero.recovery-backup.v1\n` (`MAGIC`),
+   `calimero.recovery-backup.v2\n` (`MAGIC_V2`) or
+   `calimero.recovery-backup.v3\n` (`MAGIC_V3`), which must name the header's
    `format`;
 2. the header's length (u32, big-endian), then the header, JSON (camelCase,
    unknown fields refused, at most `MAX_HEADER_BYTES`, 1 MiB): `format`,
@@ -201,32 +207,44 @@ it, and a reader opens both:
    `enc` and `wrappedKey` (the body's data key, sealed with HPKE, RFC 9180,
    base mode, HKDF-SHA256, AES-256-GCM), `size` and `sha256` of the plaintext,
    `bodyBytes` and `bodySha256` of the ciphertext, `signingKey` (the node's
-   receipt key) and `attestation`; format 2 adds `kem: "x-wing"`;
-3. 64 bytes: the receipt key's Ed25519 signature over the format's label,
-   `calimero.recovery-backup.v1\0` or `calimero.recovery-backup.v2\0`,
-   followed by the header bytes;
+   receipt key) and `attestation`; format 2 adds `kem: "x-wing"`; format 3
+   adds `kem: "x-wing"` and `signingKeyHybrid` (the receipt key's hybrid form,
+   1984 bytes in hex, whose Ed25519 half is `signingKey`), which no earlier
+   format may carry;
+3. the signature over the format's label, `calimero.recovery-backup.v1\0`,
+   `calimero.recovery-backup.v2\0` or `calimero.recovery-backup.v3\0`,
+   followed by the header bytes: the receipt key's Ed25519 signature (64
+   bytes) in formats 1 and 2; in format 3 the hybrid one, 3373 bytes, the
+   Ed25519 signature then ML-DSA-65's (3309 bytes), both of which must hold;
 4. the body: the plaintext sealed under that data key in 64 KiB AES-256-GCM
    STREAM chunks.
 
-| | Format 1 | Format 2 |
+| | Format 1 | Formats 2 and 3 |
 | --- | --- | --- |
 | Backup key (`recipient`) | X25519, 32 bytes (64 hex) | X-Wing, 1216 bytes (2432 hex): ML-KEM-768's encapsulation key, then X25519's |
 | Private half the holder keeps | the X25519 key, 32 bytes | the X-Wing seed, 32 bytes |
 | HPKE KEM (`kem_id`) | DHKEM(X25519, HKDF-SHA256) (`0x0020`) | X-Wing (`0x647a`): `enc` is the 1120-byte ciphertext, the shared secret X-Wing's own |
 | HPKE `info` | `calimero.recovery-backup.v1` | `calimero.recovery-backup.v2` |
 | HPKE associated data | `calimero.recovery-backup.key.v1` | `calimero.recovery-backup.key.v2` |
+| Signature | Ed25519, 64 bytes | format 2: Ed25519, 64 bytes; format 3: `ed25519+ml-dsa-65`, 3373 bytes |
 
 `crates/client/tests/fixtures/recovery-v2.json` is a format-2 header sealed
 from fixed inputs (the seed, X-Wing's 64 bytes of encapsulation randomness, the
-data key); core, mero-js and calimero-client-py open it, and agree on the X-Wing
-draft's own test vectors (`x-wing-draft-06.json` beside it).
+data key), and `recovery-v3.json` the same header in format 3 signed by the
+node key's hybrid form (ML-DSA signs hedged, so the file pins the header bytes
+and holds one signature that must verify); core, mero-js and calimero-client-py
+open both, and agree on the X-Wing draft's own test vectors
+(`x-wing-draft-06.json` beside them).
 
 The `attestation` is the writing node's `purpose=receipts` quote over the nonce
 `SHA-256("calimero.recovery-backup.attest.v1\0" || u32 length || cluster ||
 u64 node)` and the receipt-key binding (`receipt-key.v3`: the key, the
-governance, the cluster and the node id). A reader checks the signature, that
-the attestation names the header's cluster and node and binds the signing
-key, and the quote under its own policy, before it opens a key; a node takes
+governance, the cluster and the node id); a format-3 file's is the
+`hybrid=true` form, `receipt-key.v4`, binding the whole hybrid key
+(`receiptKeyHybrid`, which must be the header's `signingKeyHybrid`), so its
+ML-DSA half counts only when attested hardware holds it. A reader checks the
+signature, that the attestation names the header's cluster and node and binds
+the signing key, and the quote under its own policy, before it opens a key; a node takes
 no recovery file whose attestation its peer policy refuses
 (`400 UNATTESTED_RECOVERY_FILE`). The holder opens the data key on its own
 device (`meroctl ops recovery-keygen` and `ops recover` for the operator,

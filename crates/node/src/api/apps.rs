@@ -6,11 +6,14 @@
 )]
 use super::*;
 
-/// `GET /apps/{app}/attestation`'s query: only the nonce, since the app is the path's and
-/// the purpose is always `receipts`. Other parameters are ignored, as they always were.
+/// `GET /apps/{app}/attestation`'s query: the nonce, since the app is the path's and the
+/// purpose is always `receipts`, and whether to ask each replica for its hybrid key. Other
+/// parameters are ignored, as they always were.
 #[derive(Deserialize)]
 pub(super) struct AppAttestQuery {
     nonce: String,
+    #[serde(default)]
+    hybrid: bool,
 }
 
 /// Every replica of an app attests its receipt key over `nonce`: what a user
@@ -33,10 +36,15 @@ async fn app_attestation(
         let doc: Result<Value, String> = async {
             let mut url: url::Url = addr.parse().map_err(|e| format!("{e}"))?;
             url = url.join("attestation").map_err(|e| format!("{e}"))?;
-            let _q = url
-                .query_pairs_mut()
-                .append_pair("nonce", &q.nonce)
-                .append_pair("purpose", "receipts");
+            {
+                let mut pairs = url.query_pairs_mut();
+                let _q = pairs
+                    .append_pair("nonce", &q.nonce)
+                    .append_pair("purpose", "receipts");
+                if q.hybrid {
+                    let _q = pairs.append_pair(crate::attest::HYBRID_QUERY, "true");
+                }
+            }
             node.http
                 .get(url)
                 .send()

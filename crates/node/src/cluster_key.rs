@@ -310,10 +310,12 @@ async fn waiting_attestation(
         node: w.node,
         mock: w.mode == crate::attest::Mode::Mock,
         receipt_key: None,
+        receipt_key_hybrid: None,
         governance: None,
         kms: None,
         job_key: None,
         cluster_identity: None,
+        cluster_identity_hybrid: None,
         interval: None,
         scratch: None,
     }))

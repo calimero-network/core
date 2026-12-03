@@ -65,6 +65,11 @@ pub struct JobConfig {
     pub tee_profile: Option<String>,
     /// The cluster's identity key (`GET /ops/cluster`): work and components it did not sign are refused.
     pub cluster_identity: [u8; 32],
+    /// The cluster identity's hybrid key (`GET /ops/cluster`'s `identityHybrid`), when the node
+    /// was started with it: its Ed25519 half is `cluster_identity`, and an assignment or a
+    /// component without both halves' signature is refused
+    /// ([The job node](https://calimero-network.github.io/core/protocol/compute-actions/#the-job-node)).
+    pub cluster_identity_hybrid: Option<calimero_identity::hybrid::HybridPublicKey>,
     /// How many compute runs this node takes at once.
     pub slots: usize,
     /// The record of the mero-kms key of the data disk `data_dir` is on (`--kms-disk-evidence`,
@@ -293,6 +298,11 @@ fn check_cluster_identity(identity: &[u8; 32]) -> eyre::Result<()> {
 /// Start a job node and serve until stopped.
 pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
     check_cluster_identity(&config.cluster_identity)?;
+    if let Some(hybrid) = &config.cluster_identity_hybrid {
+        if hybrid.ed25519() != config.cluster_identity {
+            eyre::bail!("the cluster identity's hybrid key is not that of its Ed25519 key");
+        }
+    }
     let scratch = config.data_dir.join(SCRATCH_DIR);
     // A restarted node knows no runs: what an earlier process left is no one's.
     if scratch.exists() {
@@ -508,10 +518,12 @@ async fn attestation(
         node: job.config.node_id,
         mock: job.config.attestation == Mode::Mock,
         receipt_key: None,
+        receipt_key_hybrid: None,
         governance: None,
         kms,
         job_key: Some(hex::encode(job_key)),
         cluster_identity: Some(hex::encode(job.config.cluster_identity)),
+        cluster_identity_hybrid: None,
         interval: None,
         scratch: scratch.map(str::to_owned),
     };

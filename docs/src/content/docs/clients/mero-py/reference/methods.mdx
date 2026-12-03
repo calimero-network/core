@@ -31,7 +31,7 @@ Generated from core's `docs/public/openapi.json`.
 | `abi(app)` | `GET /apps/{app}/abi` | An app's ABI |
 | `access(app, grants)` | `POST /apps/{app}/access` | Set who may reach an app |
 | `approve_upgrade(app, version, unit=…, confirm=None)` | `POST /apps/{app}/upgrade-approvals` | Approve a red update first, for a second approver to apply. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 APPROVAL_PENDING`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `409 NOT_INSTALLED`, `409 ONE_APPROVAL`, `409 OUTSIDE_DEPLOYMENT` |
-| `attestation(app, nonce)` | `GET /apps/{app}/attestation` | Every replica's receipt-key attestation |
+| `attestation(app, nonce, hybrid=…)` | `GET /apps/{app}/attestation` | Every replica's receipt-key attestation |
 | `blob_delete(app, id)` | `DELETE /apps/{app}/blobs/{id}` | Forget a blob |
 | `blob_download(app, id, grant=…)` | `GET /apps/{app}/blobs/{id}` | Download a blob |
 | `blob_info(app, id)` | `GET /apps/{app}/blobs/{id}/info` | A blob's size. *Refusals:* `409 NOT_SUPPORTED` |
@@ -308,7 +308,7 @@ Generated from core's `docs/public/openapi.json`.
 
 | Method | Route | What it does |
 | --- | --- | --- |
-| `attestation(nonce, app=…, app_hash=…, purpose=…, form=…)` | `GET /attestation` | The node's attestation. *Refusals:* `400 BAD_FORM`, `400 BAD_HASH`, `400 BAD_NONCE`, `503 BUSY` |
+| `attestation(nonce, app=…, app_hash=…, purpose=…, hybrid=…, form=…)` | `GET /attestation` | The node's attestation. *Refusals:* `400 BAD_FORM`, `400 BAD_HASH`, `400 BAD_NONCE`, `503 BUSY` |
 | `health()` | `GET /health` | Node health |
 | `publisher_binding(signer)` | `GET /publishers/{signer}` | Whether a signing key is bound |
 | `releases_public()` | `GET /releases` | The cluster's releases |

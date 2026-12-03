@@ -215,7 +215,7 @@ class HybridBackupKeys(DeepCase):
     area = "Ops"
     since = "1.0.0-rc.41"
     seeds = ("an organization's and an account's X-Wing backup key (2432 hex; the recovery disk seals their "
-             "apps' files to it in format 2)")
+             "apps' files to it in format 2, or 3 once the cluster signs hybrid)")
     verifies = ("each key as its holder reads it, or the same refusal where governance gives app upgrades "
                 "to the operator; how many apps each covers")
 

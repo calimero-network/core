@@ -188,9 +188,17 @@ is: on the cluster that wrote it, whatever release its nodes run.
 | Snapshot key | `HMAC-SHA256(K_c, "calimero.log.snapshot.v1")` | Sealing snapshot frames (streamed to followers as they are) |
 | Backup manifest key | `HMAC-SHA256(K_c, "calimero.backup.manifest.v1")` | Sealing a backup's manifest, bound to its app and file name |
 | App file key | `HMAC-SHA256(K_c, "calimero.files.v1\|" ‖ app)` | A compute run's seed and token; sealing the app's file segments on the recovery disk |
-| Cluster identity | Ed25519 seed `HMAC-SHA256(K_c, "calimero.cluster-identity.v1")` | Signing job nodes' assignments and bundles; named in `purpose=orchestrator` quotes |
+| Cluster identity | Seed `HMAC-SHA256(K_c, "calimero.cluster-identity.v1")`: the Ed25519 key, and through HKDF the ML-DSA-65 half of the hybrid `ed25519+ml-dsa-65` key | Signing job nodes' assignments and bundles (Ed25519, and hybrid beside it); named in `purpose=orchestrator` quotes (the hybrid key with `hybrid=true`) |
 | Backup code key | `HMAC-SHA256(K_c, "calimero.backup.code.v1")` | Sealing the code a system backup names |
 | Component cache key | `HMAC-SHA256(K_c, "calimero.components.v1")` (`component_cache_key`) | The MAC on compiled components in `<data-dir>/components` |
+
+Each node also keeps a key of its own, not derived from K_c: its **receipt
+key**, a 32-byte seed it makes on first start and keeps wrapped under K_r. The
+seed is the Ed25519 key it signs receipts, session tokens, account proofs and
+recovery-file headers with, and through HKDF the ML-DSA-65 half of its hybrid
+`ed25519+ml-dsa-65` key, which signs v3 session tokens and, when asked, receipts
+and account proofs beside the Ed25519 signature
+([Hybrid keys](/protocol/tee-attestation/#hybrid-keys)).
 
 Every node, of every release, derives the same keys, and nothing outside the
 cluster can. These derivations are the ones K_r fed before K_c existed, so a
@@ -312,7 +320,8 @@ the app's organization or owner account).
 - Each file's body is sealed under a fresh data key
   (64 KiB AES-256-GCM chunks), and the data key is sealed to the holder's key
   with HPKE (RFC 9180, base mode, HKDF-SHA256, AES-256-GCM): to an X-Wing key
-  with KEM X-Wing (format 2), so a file recorded today stays closed to whoever
+  with KEM X-Wing (format 2, or format 3 signed by the receipt key's hybrid
+  form once the cluster signs hybrid), so a file recorded today stays closed to whoever
   later breaks X25519 while ML-KEM holds ("harvest now, decrypt later"); to an
   X25519 key with DHKEM(X25519, HKDF-SHA256) (format 1, unchanged). The node's
   receipt key signs the header, which carries its

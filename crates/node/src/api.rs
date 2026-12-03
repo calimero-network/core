@@ -25,9 +25,11 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
+use calimero_identity::cache::Verified;
 use calimero_identity::{
-    b64url, confirm_challenge, peek_session, random, sha256, verify_assertion, verify_registration,
-    verify_session, Assertion, Registration, RelyingParty, SessionClaims,
+    b64url, confirm_challenge, peek_session, random, session_version, sha256, verify_assertion,
+    verify_registration, verify_session, Assertion, IssuerKeys, Registration, RelyingParty,
+    SessionClaims, TokenVersion,
 };
 use calimero_sealed::SealedSession;
 use futures_util::{Stream, StreamExt};
@@ -1145,6 +1147,14 @@ fn upgrade_key_only() -> ApiError {
     )
 }
 
+/// Whether the request asks for hybrid signatures beside the Ed25519 ones
+/// (`attest::SIGNATURES_HEADER`).
+pub(crate) fn asks_hybrid(headers: &HeaderMap) -> bool {
+    headers
+        .get(crate::attest::SIGNATURES_HEADER)
+        .is_some_and(|v| v.as_bytes() == calimero_identity::hybrid::SCHEME.as_bytes())
+}
+
 /// The bearer token of the `Authorization` header.
 fn bearer(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get("authorization").and_then(|v| v.to_str().ok())?;
@@ -1326,8 +1336,16 @@ fn origin_gone() -> ApiError {
 /// receipt key the token is signed and unexpired: what needs no fresh system
 /// state, so a token its issuer did not sign is refused before the read-index
 /// round. [`session_issuer_serves`] judges the issuer on the fresh state after.
+/// A `v3` token verifies under the issuer's hybrid key, a `v2` one under its
+/// Ed25519 key (once the cluster signs hybrid, only within
+/// [`Node::takes_v2_tokens`]'s window). A token verified before is
+/// answered from [`Node::verified_sessions`] while the issuer's attested key
+/// is still the one it verified under.
 async fn signed_session(node: &Node, token: &str) -> Result<(SessionClaims, Issuer), ApiError> {
+    let now = now_secs();
     let claims = peek_session(token).map_err(|_| ApiError::unauthenticated("malformed token"))?;
+    let version =
+        session_version(token).map_err(|_| ApiError::unauthenticated("malformed token"))?;
     let issuer_id = claims.node;
     // Answered from the key this node attested ahead of time: the issuer may
     // be stopped or frozen by now.
@@ -1336,16 +1354,47 @@ async fn signed_session(node: &Node, token: &str) -> Result<(SessionClaims, Issu
         .await
         .ok_or_else(unknown_issuer)?;
     let named = calimero_identity::from_b64url(&claims.key).ok();
-    if named.as_deref() != Some(issuer.key.as_slice()) {
-        // Signed under another key than the one attested here: the issuer's
-        // data directory may have been replaced since (a restart keeps it).
+    // Signed under another key than the one attested here: the issuer's data
+    // directory may have been replaced since (a restart keeps it). A `v3`
+    // token from an issuer attested without its hybrid key: it was attested
+    // on an earlier release, and has been upgraded since.
+    if named.as_deref() != Some(issuer.key.as_slice())
+        || (version == TokenVersion::V3 && issuer.hybrid.is_none())
+    {
         issuer = node
             .session_issuer(issuer_id, true)
             .await
             .ok_or_else(unknown_issuer)?;
     }
-    let claims = verify_session(&issuer.key, token, now_secs())
-        .map_err(|e| ApiError::unauthenticated(&e.to_string()))?;
+    // Whatever key the issuer was attested with: every node at the cluster
+    // version that brings the feature signs `v3`, so an issuer attested here
+    // without its hybrid key (an earlier attestation, or one stripped of
+    // `hybrid=true` on the way) does not keep `v2` tokens alive.
+    if version == TokenVersion::V2 && !node.takes_v2_tokens(now, SESSION_TTL) {
+        return Err(ApiError::unauthenticated(
+            "a v2 session token is no longer taken from this issuer; refresh the session",
+        ));
+    }
+    if let Some(held) = node.verified_sessions.get(token, now) {
+        if held.key == issuer.key && held.version == version {
+            return Ok((held.claims, issuer));
+        }
+    }
+    let keys = IssuerKeys {
+        ed25519: &issuer.key,
+        hybrid: issuer.hybrid.as_ref(),
+    };
+    let claims =
+        verify_session(keys, token, now).map_err(|e| ApiError::unauthenticated(&e.to_string()))?;
+    node.verified_sessions.insert(
+        token,
+        Verified {
+            claims: claims.clone(),
+            version,
+            key: issuer.key,
+        },
+        now,
+    );
     Ok((claims, issuer))
 }
 
@@ -1629,6 +1678,12 @@ struct AttestQuery {
     /// `orchestrator`: the transport key and the cluster identity this replica holds.
     #[serde(default)]
     purpose: Option<String>,
+    /// With `purpose=receipts` or `purpose=orchestrator`: also name the key's
+    /// hybrid form (Ed25519 + ML-DSA-65) and bind it instead of the Ed25519 key
+    /// alone. Only when asked, so a client that does not know the hybrid
+    /// binding keeps the report data it has always checked.
+    #[serde(default)]
+    hybrid: bool,
     /// `interval`: without a `purpose`, answer from the interval quote
     /// (`attest::IntervalQuotes`) rather than a quote over `nonce`.
     #[serde(default)]
@@ -1702,7 +1757,20 @@ async fn attestation(
     // them: bound with the receipt key, so a user proves both at once.
     let governance = node.sys(crate::system::SystemState::governance);
     let orchestrator = q.purpose.as_deref() == Some("orchestrator");
-    let report = if orchestrator {
+    #[cfg(feature = "testing")]
+    let hybrid_asked = q.hybrid && !crate::testing::attests_without_hybrid(&node.config.public_url);
+    #[cfg(not(feature = "testing"))]
+    let hybrid_asked = q.hybrid;
+    let hybrid = hybrid_asked && (receipts || orchestrator);
+    let report = if orchestrator && hybrid {
+        let mut r = [0; 64];
+        r[..32].copy_from_slice(&nonce);
+        r[32..].copy_from_slice(&calimero_client::attest::hybrid_orchestrator_binding(
+            &transport_key,
+            node.cluster_identity_hybrid(),
+        ));
+        r
+    } else if orchestrator {
         calimero_client::attest::orchestrator_report_data(
             &nonce,
             &transport_key,
@@ -1711,12 +1779,21 @@ async fn attestation(
     } else if receipts {
         let mut r = [0; 64];
         r[..32].copy_from_slice(&nonce);
-        r[32..].copy_from_slice(&calimero_client::attest::receipt_key_binding(
-            &node.receipt_public(),
-            &governance,
-            &node.config.cluster,
-            node.config.node_id,
-        ));
+        r[32..].copy_from_slice(&if hybrid {
+            calimero_client::attest::hybrid_receipt_key_binding(
+                node.receipt_hybrid_public(),
+                &governance,
+                &node.config.cluster,
+                node.config.node_id,
+            )
+        } else {
+            calimero_client::attest::receipt_key_binding(
+                &node.receipt_public(),
+                &governance,
+                &node.config.cluster,
+                node.config.node_id,
+            )
+        });
         r
     } else if let Some(kms) = &kms {
         kms_report_data(&nonce, &app_hash, &transport_key, kms)
@@ -1757,10 +1834,14 @@ async fn attestation(
         node: node.config.node_id,
         mock: node.config.attestation == crate::attest::Mode::Mock,
         receipt_key: receipts.then(|| hex::encode(node.receipt_public())),
+        receipt_key_hybrid: (receipts && hybrid)
+            .then(|| hex::encode(node.receipt_hybrid_public().as_bytes())),
         governance: receipts.then_some(governance),
         kms,
         job_key: None,
         cluster_identity: orchestrator.then(|| hex::encode(node.cluster_identity())),
+        cluster_identity_hybrid: (orchestrator && hybrid)
+            .then(|| hex::encode(node.cluster_identity_hybrid().as_bytes())),
         interval,
         scratch: None,
     };

@@ -18,11 +18,16 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 hex.workspace = true
 
 [features]
 # A software authenticator for tests in this and other crates.
 testing = []
+
+[[bench]]
+name = "sessions"
+harness = false
 
 [lints]
 workspace = true

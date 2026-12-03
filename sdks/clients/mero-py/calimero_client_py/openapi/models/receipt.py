@@ -6,20 +6,26 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
+from typing import Union
+
 T = TypeVar("T", bound="Receipt")
 
 
 @_attrs_define
 class Receipt:
-    """The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`.
+    """The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`, and its hybrid
+    key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex) when the request asks with `x-calimero-signatures: ed25519+ml-
+    dsa-65`.
 
-    Attributes:
-        app (str):
-        index (int):
-        result_hash (str):
-        node (int):
-        key (str):
-        signature (str):
+        Attributes:
+            app (str):
+            index (int):
+            result_hash (str):
+            node (int):
+            key (str):
+            signature (str):
+            hybrid_signature (Union[Unset, str]):
     """
 
     app: str
@@ -28,6 +34,7 @@ class Receipt:
     node: int
     key: str
     signature: str
+    hybrid_signature: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -43,6 +50,8 @@ class Receipt:
 
         signature = self.signature
 
+        hybrid_signature = self.hybrid_signature
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -55,6 +64,8 @@ class Receipt:
                 "signature": signature,
             }
         )
+        if hybrid_signature is not UNSET:
+            field_dict["hybridSignature"] = hybrid_signature
 
         return field_dict
 
@@ -73,6 +84,8 @@ class Receipt:
 
         signature = d.pop("signature")
 
+        hybrid_signature = d.pop("hybridSignature", UNSET)
+
         receipt = cls(
             app=app,
             index=index,
@@ -80,6 +93,7 @@ class Receipt:
             node=node,
             key=key,
             signature=signature,
+            hybrid_signature=hybrid_signature,
         )
 
         receipt.additional_properties = d

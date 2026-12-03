@@ -457,9 +457,10 @@ async fn recovery_files(
     let mut out = Vec::new();
     for f in listed.files {
         let name = f.name;
-        let signature: [u8; 64] = hex::decode(&f.signature)?
-            .try_into()
-            .map_err(|_| eyre::eyre!("{name}: the signature is not 64 bytes"))?;
+        // Ed25519's 64 bytes, or format 3's hybrid signature: `verify_header`
+        // holds the length to the header's format.
+        let signature = hex::decode(&f.signature)
+            .map_err(|_| eyre::eyre!("{name}: the signature is not hex"))?;
         let header = calimero_client::recovery::verify_header(f.header.as_bytes(), &signature)
             .map_err(|e| eyre::eyre!("{name}: {e}"))?;
         calimero_client::recovery::verify_attestation(&header, &env.trust.policy())

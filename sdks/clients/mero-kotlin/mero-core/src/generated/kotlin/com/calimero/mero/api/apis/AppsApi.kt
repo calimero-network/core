@@ -458,9 +458,10 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/attestation
      * Every replica&#39;s receipt-key attestation
-     * Each replica&#39;s &#x60;/attestation?purpose&#x3D;receipts&#x60; for &#x60;nonce&#x60; (32 bytes, hex), or why it could not be had (&#x60;error&#x60;), and &#x60;cluster&#x60;, the cluster id each quote binds (with the replica&#39;s &#x60;node&#x60;): the documents are fetched in the clear, so their own &#x60;cluster&#x60; and &#x60;node&#x60; fields count for nothing. Any other query parameter is ignored.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Each replica&#39;s &#x60;/attestation?purpose&#x3D;receipts&#x60; for &#x60;nonce&#x60; (32 bytes, hex), or why it could not be had (&#x60;error&#x60;), and &#x60;cluster&#x60;, the cluster id each quote binds (with the replica&#39;s &#x60;node&#x60;): the documents are fetched in the clear, so their own &#x60;cluster&#x60; and &#x60;node&#x60; fields count for nothing. &#x60;hybrid&#x3D;true&#x60; asks each replica with &#x60;hybrid&#x3D;true&#x60; too. Any other query parameter is ignored.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param nonce 
+     * @param hybrid  (optional)
      * @return AppAttestations
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -470,8 +471,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appAttestation(app: kotlin.String, nonce: kotlin.String) : AppAttestations = withContext(Dispatchers.IO) {
-        val localVarResponse = appAttestationWithHttpInfo(app = app, nonce = nonce)
+    suspend fun appAttestation(app: kotlin.String, nonce: kotlin.String, hybrid: kotlin.Boolean? = null) : AppAttestations = withContext(Dispatchers.IO) {
+        val localVarResponse = appAttestationWithHttpInfo(app = app, nonce = nonce, hybrid = hybrid)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as AppAttestations
@@ -491,17 +492,18 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/attestation
      * Every replica&#39;s receipt-key attestation
-     * Each replica&#39;s &#x60;/attestation?purpose&#x3D;receipts&#x60; for &#x60;nonce&#x60; (32 bytes, hex), or why it could not be had (&#x60;error&#x60;), and &#x60;cluster&#x60;, the cluster id each quote binds (with the replica&#39;s &#x60;node&#x60;): the documents are fetched in the clear, so their own &#x60;cluster&#x60; and &#x60;node&#x60; fields count for nothing. Any other query parameter is ignored.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Each replica&#39;s &#x60;/attestation?purpose&#x3D;receipts&#x60; for &#x60;nonce&#x60; (32 bytes, hex), or why it could not be had (&#x60;error&#x60;), and &#x60;cluster&#x60;, the cluster id each quote binds (with the replica&#39;s &#x60;node&#x60;): the documents are fetched in the clear, so their own &#x60;cluster&#x60; and &#x60;node&#x60; fields count for nothing. &#x60;hybrid&#x3D;true&#x60; asks each replica with &#x60;hybrid&#x3D;true&#x60; too. Any other query parameter is ignored.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param nonce 
+     * @param hybrid  (optional)
      * @return ApiResponse<AppAttestations?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appAttestationWithHttpInfo(app: kotlin.String, nonce: kotlin.String) : ApiResponse<AppAttestations?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appAttestationRequestConfig(app = app, nonce = nonce)
+    suspend fun appAttestationWithHttpInfo(app: kotlin.String, nonce: kotlin.String, hybrid: kotlin.Boolean?) : ApiResponse<AppAttestations?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appAttestationRequestConfig(app = app, nonce = nonce, hybrid = hybrid)
 
         return@withContext request<Unit, AppAttestations>(
             localVariableConfig
@@ -513,13 +515,17 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      *
      * @param app 
      * @param nonce 
+     * @param hybrid  (optional)
      * @return RequestConfig
      */
-    fun appAttestationRequestConfig(app: kotlin.String, nonce: kotlin.String) : RequestConfig<Unit> {
+    fun appAttestationRequestConfig(app: kotlin.String, nonce: kotlin.String, hybrid: kotlin.Boolean?) : RequestConfig<Unit> {
         val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
             .apply {
                 put("nonce", listOf(nonce.toString()))
+                if (hybrid != null) {
+                    put("hybrid", listOf(hybrid.toString()))
+                }
             }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"

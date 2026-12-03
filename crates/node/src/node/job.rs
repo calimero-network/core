@@ -352,6 +352,31 @@ impl Node {
             .to_bytes()
     }
 
+    /// The cluster identity's hybrid key (Ed25519 + ML-DSA-65 public), whose Ed25519 half is
+    /// [`Self::cluster_identity`].
+    #[must_use]
+    pub fn cluster_identity_hybrid(&self) -> &calimero_identity::hybrid::HybridPublicKey {
+        self.cluster_identity_pair.public_key()
+    }
+
+    /// The cluster identity's hybrid signature (hex) over `assignment`
+    /// ([`job_wire::HYBRID_SIGNATURE_HEADER`]).
+    pub fn sign_assignment_hybrid(&self, assignment: &Assignment) -> eyre::Result<String> {
+        Ok(hex::encode(
+            self.cluster_identity_pair
+                .sign(&job_wire::assignment_message(assignment)?),
+        ))
+    }
+
+    /// The cluster identity's hybrid signature (hex) that lets a job node take the component
+    /// `hash` ([`job_wire::HYBRID_SIGNATURE_HEADER`]).
+    pub fn sign_bundle_hybrid(&self, hash: &str) -> eyre::Result<String> {
+        Ok(hex::encode(
+            self.cluster_identity_pair
+                .sign(&job_wire::bundle_message(hash)?),
+        ))
+    }
+
     /// The cluster identity's signature (hex) over `assignment`.
     pub fn sign_assignment(&self, assignment: &Assignment) -> eyre::Result<String> {
         job_wire::sign_assignment(
