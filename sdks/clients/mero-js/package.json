@@ -25,6 +25,7 @@
   "sideEffects": false,
   "dependencies": {
     "@noble/hashes": "2.4.0",
+    "@noble/post-quantum": "0.7.1",
     "@phala/dcap-qvl": "0.5.3",
     "openapi-fetch": "0.17.0"
   },
