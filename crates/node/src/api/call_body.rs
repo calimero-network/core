@@ -56,6 +56,7 @@ pub(super) fn body_call(headers: &HeaderMap) -> Result<MethodBody, ApiError> {
         confirm: None,
         consistency: None,
         min_index: 0,
+        max_usage: None,
     })
 }
 
