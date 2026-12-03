@@ -144,6 +144,11 @@ impl Abi {
 }
 
 fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
+    if name.starts_with("__") {
+        return Err(bad(format!(
+            "{name}: names starting with `__` belong to the node"
+        )));
+    }
     let fields = object(json, name)?;
     let kind = match fields.get("kind").and_then(Value::as_str) {
         Some("init") => MethodKind::Init,

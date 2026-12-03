@@ -107,8 +107,11 @@ def sync_detailed(
     sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer
     carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options:
     nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and
-    is cut when the owner turns egress off. At most 600 reads a minute per app and 6,000 per node (`429
-    TOO_MANY_READS`). Any other method is `405`; `Range` is not supported.
+    is cut when the owner turns egress off. A read that reaches a marked method takes from 600 a minute
+    per app and 6,000 per node, and every request from 1,200 a minute per client address (`429
+    TOO_MANY_READS`). A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row.
+    Anything short of a declaring app, a marked method and the switch on is the same `404`, before
+    `args` is read. Any other method is `405`; `Range` is not supported.
 
     **Who:** anyone.
 
@@ -159,8 +162,11 @@ def sync(
     sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer
     carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options:
     nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and
-    is cut when the owner turns egress off. At most 600 reads a minute per app and 6,000 per node (`429
-    TOO_MANY_READS`). Any other method is `405`; `Range` is not supported.
+    is cut when the owner turns egress off. A read that reaches a marked method takes from 600 a minute
+    per app and 6,000 per node, and every request from 1,200 a minute per client address (`429
+    TOO_MANY_READS`). A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row.
+    Anything short of a declaring app, a marked method and the switch on is the same `404`, before
+    `args` is read. Any other method is `405`; `Range` is not supported.
 
     **Who:** anyone.
 
@@ -206,8 +212,11 @@ async def asyncio_detailed(
     sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer
     carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options:
     nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and
-    is cut when the owner turns egress off. At most 600 reads a minute per app and 6,000 per node (`429
-    TOO_MANY_READS`). Any other method is `405`; `Range` is not supported.
+    is cut when the owner turns egress off. A read that reaches a marked method takes from 600 a minute
+    per app and 6,000 per node, and every request from 1,200 a minute per client address (`429
+    TOO_MANY_READS`). A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row.
+    Anything short of a declaring app, a marked method and the switch on is the same `404`, before
+    `args` is read. Any other method is `405`; `Range` is not supported.
 
     **Who:** anyone.
 
@@ -256,8 +265,11 @@ async def asyncio(
     sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer
     carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options:
     nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and
-    is cut when the owner turns egress off. At most 600 reads a minute per app and 6,000 per node (`429
-    TOO_MANY_READS`). Any other method is `405`; `Range` is not supported.
+    is cut when the owner turns egress off. A read that reaches a marked method takes from 600 a minute
+    per app and 6,000 per node, and every request from 1,200 a minute per client address (`429
+    TOO_MANY_READS`). A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row.
+    Anything short of a declaring app, a marked method and the switch on is the same `404`, before
+    `args` is read. Any other method is `405`; `Range` is not supported.
 
     **Who:** anyone.
 

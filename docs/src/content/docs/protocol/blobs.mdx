@@ -366,7 +366,9 @@ The consent page lists a release's public views (`publicViews` on its capability
 
 - **Egress.** Every public view answer, a value or a stream, is egress: it is served only while the release declares `bytes.egress` and the owner has the switch on, with the same epoch rule as [Bytes egress](#bytes-egress).
   Otherwise the answer is `404`, the same one a method that is not a public view gets, so it never says whether the method exists.
-  When the app's leader cannot say whether egress is on, the answer is `503`, never a guess.
+  Anything short of an app that declares `bytes.egress`, a method its release marks and the switch on is that same `404` (same body, same headers), before `args` is read.
+  A node-reserved name (`__secrets`, `__run`) is never a public view, and a release that declares one is refused at upload.
+  When the app's leader cannot say whether egress is on for a marked method, the answer is `503`, never a guess.
 - **The caller.** The view runs as the anonymous `public` caller of the WIT, with no account and no sealed channel.
   Only a request to this route reaches a public view as that caller; the node refuses an anonymous call of it anywhere else.
   With egress on, a public view may read bytes with `bytes.open` as any view may.
@@ -376,12 +378,17 @@ The consent page lists a release's public views (`publicViews` on its capability
   A stream is its bytes alone, with no record and no trailer, the first file's stored content type (`application/octet-stream` for none) and its length, so a browser's `<img>` or a download link works.
   `Range` is not supported: the whole answer is sent.
   Only `GET` and `HEAD` are served; any other method is `405`.
+  A `HEAD` of a stream answers the same headers from the stream's plan, with no body, no stream slot and no log row.
+  An app id or a method with a percent escape is `404` with the headers below.
 - **Where it is served.** In the clear, outside the sealed channel and with `Access-Control-Allow-Origin: *`, and also over the sealed channel.
   Every answer, an error too, carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, so a stored content type never makes the node's origin run the bytes as a page.
   A success may be cached for 60 seconds, so turning egress off reaches readers within that; an error is `no-store`.
   No credentials are sent or taken.
 - **Logged and cut.** A stream is logged in the egress log as `public`, like the stream of any caller outside the organization, and ends without its remaining bytes once the owner turns egress off.
-- **Rate.** A node serves at most 600 public reads a minute per app and 6,000 in all (`429 TOO_MANY_READS`), and an app takes at most 2 anonymous streams at once on a node, as for any caller without an account.
+  The JSON value answers of public views are not logged or counted.
+- **Rate.** A node serves at most 600 public reads a minute per app and 6,000 in all (`429 TOO_MANY_READS`); only a read that reached a declaring app and a marked method takes from them.
+  Every request of the route also takes from one bucket per client address, 1,200 a minute (a client on IPv6 is its /64), so a refused request is bounded too; the node trusts no forwarding header, so behind a proxy the client is the proxy.
+  An app takes at most 2 anonymous streams at once on a node and all apps together at most 8, as for any caller without an account.
 
 A file's content type comes from its upload: the `Content-Type` of a single upload (other than `application/octet-stream`) or the `contentType` of `POST /apps/{app}/files/uploads`, printable ASCII of at most 127 bytes (else `400 BAD_CONTENT_TYPE`).
 A run names it with `files.create-typed`.
