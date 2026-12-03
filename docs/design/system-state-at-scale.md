@@ -52,21 +52,21 @@ kept as rows beside the sessions, makes it read only that account's.
 
 ### 3. Only a group's replicas hold it
 
-Stop adding every system member to every tenant and session group as a learner: a tenant
-group lives on its three placed voters (plus a learner only while a move needs one), so a node
-holds and applies about `3/N` of the organizations.
+Designed in [an organization's group held only where it is used](organizations-on-their-replicas.md).
+Stop adding every system member to every tenant group as a learner: a tenant group lives on its
+three placed voters and on the nodes that host its apps (which read it on every run), so a node
+holds and applies about `3/N` of the organizations, not all of them (about 1.5 GB of Raft cores
+alone at 20,000 organizations).
 
-- A request about an organization that reaches a node outside its group goes to a member, as
-  an app's calls already go to the app's replicas. The access checks a request makes (`gate`,
-  `principal`) need the organization's members and roles: one round trip to a member, per
-  request.
-- Root's mirror of each tenant stays, so any node can route.
+- A node holding no copy asks the tenant's leader a typed question (a role, a standing, an
+  invite, the record) at a read index (`internal/org-read`), cached for the read lease; writes
+  are forwarded as now. Decided over forwarding the whole request: judgments stay where they
+  are made, only the facts move.
+- Root records each group's voters (`group_voters`), so any node knows whom to ask; root's
+  mirror stays.
 - mdma sends a client to a node that holds its organization where it can, so most requests
   need no hop.
-
-This is what makes the control plane horizontal, and the largest step: a design of its own
-comes before code. Open question: forward the whole request to a member, or fetch the records
-it needs at a read index and judge locally.
+- Turned on by the cluster version (`TenantsOnReplicas`).
 
 ### 4. Accounts in their own placed groups
 
