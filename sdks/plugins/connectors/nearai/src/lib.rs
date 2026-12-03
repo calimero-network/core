@@ -21,6 +21,9 @@ pub const ENDPOINT: &str = "https://cloud-api.near.ai/v1/chat/completions";
 const STREAM_HEADER: (&str, &str) = ("calimero-stream", "sse");
 /// The event that ends a completion's stream.
 const DONE: &str = "[DONE]";
+/// The usage units an answer reports, each followed by `:<model>`.
+const TOKENS_IN: &str = "tokens_in";
+const TOKENS_OUT: &str = "tokens_out";
 
 /// One chat message, as OpenAI-compatible APIs take it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, AbiType)]
@@ -191,7 +194,8 @@ impl From<Error> for AppError {
     }
 }
 
-/// Sends `request` to NEAR AI and parses its reply.
+/// Sends `request` to NEAR AI and parses its reply, reporting its tokens as the app's usage
+/// (`tokens_in:<model>`, `tokens_out:<model>`).
 ///
 /// # Errors
 ///
@@ -202,7 +206,7 @@ pub fn chat(ctx: &mut ActionCtx, request: &Prompt) -> Result<Answer, Error> {
         .map_err(|e| Error::NotSent {
             reason: fetch_reason(e),
         })?;
-    answer(response.status, &response.body)
+    answer(response.status, &response.body).inspect(|a| report(&request.model, &a.usage))
 }
 
 /// [`chat`], with the answer streamed: the node reads it as server-sent events, redacting
@@ -218,7 +222,25 @@ pub fn chat_streamed(ctx: &mut ActionCtx, request: &Prompt) -> Result<Answer, Er
         .map_err(|e| Error::NotSent {
             reason: fetch_reason(e),
         })?;
-    streamed_answer(response.status, &response.body)
+    streamed_answer(response.status, &response.body).inspect(|a| report(&request.model, &a.usage))
+}
+
+/// Reports an answer's tokens under the model the app asked for. A refused report (the app's
+/// 33rd unit, a node that meters none) leaves the answer, which NEAR AI has already billed.
+fn report(model: &str, usage: &Usage) {
+    let _in = env::usage(&unit(TOKENS_IN, model), u64::from(usage.prompt_tokens));
+    let _out = env::usage(&unit(TOKENS_OUT, model), u64::from(usage.completion_tokens));
+}
+
+/// `<what>:<model>` as a unit the node takes: lowercased, any other byte `_`, cut to fit.
+fn unit(what: &str, model: &str) -> String {
+    let model = model.chars().map(|c| match c.to_ascii_lowercase() {
+        c @ ('a'..='z' | '0'..='9' | '_' | ':' | '.' | '/' | '-') => c,
+        _ => '_',
+    });
+    let mut unit: String = what.chars().chain([':']).chain(model).collect();
+    unit.truncate(env::MAX_USAGE_UNIT_BYTES);
+    unit
 }
 
 /// The SDK's `Fetch` error carries its reason as `message`.
