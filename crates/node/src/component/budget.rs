@@ -4,8 +4,6 @@
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(test)]
-use super::runs::{FailedReason, FinalOutcome};
 use super::runs::{RunCaps, RunRecord};
 
 /// Fuel and wall time. Wall time is the total of the jobs' own (a job's cap is whole seconds),
@@ -87,31 +85,94 @@ impl Budget {
     /// What is left to grant.
     #[must_use]
     pub fn left(&self) -> Units {
-        Units::default()
+        self.max.minus(self.used).minus(self.held)
     }
 
+    /// `caps` cut to what is left, wall time in whole seconds; none when either figure is zero.
     #[must_use]
-    pub fn grant(&self, _caps: RunCaps) -> Option<RunCaps> {
-        None
+    pub fn grant(&self, caps: RunCaps) -> Option<RunCaps> {
+        let left = self.left();
+        let secs = u32::try_from(left.wall_ms / 1000).unwrap_or(u32::MAX);
+        let granted = RunCaps {
+            fuel: caps.fuel.min(left.fuel),
+            wall_secs: caps.wall_secs.min(secs),
+            ..caps
+        };
+        (granted.fuel > 0 && granted.wall_secs > 0).then_some(granted)
     }
 
+    /// Whether every grant in `caps` is something of both figures and their sum fits what is
+    /// left: apply's check of grants the leader computed.
     #[must_use]
-    pub fn admits<'a>(&self, _caps: impl IntoIterator<Item = &'a RunCaps>) -> bool {
-        true
+    pub fn admits<'a>(&self, caps: impl IntoIterator<Item = &'a RunCaps>) -> bool {
+        let mut sum = Units::default();
+        for c in caps {
+            if c.fuel == 0 || c.wall_secs == 0 {
+                return false;
+            }
+            sum = sum.plus(Units::of(*c));
+        }
+        self.left().covers(sum)
     }
 
-    pub fn hold(&mut self, _caps: RunCaps) {}
-
-    pub fn hold_retry(&mut self, _caps: RunCaps) -> bool {
-        true
+    /// An attempt granted `caps` started.
+    pub fn hold(&mut self, caps: RunCaps) {
+        self.held = self.held.plus(Units::of(caps));
     }
 
-    pub fn settle(&mut self, _record: &RunRecord) {}
+    /// Another attempt of a run granted `caps` holds one more grant; false, holding nothing, when
+    /// what is left does not cover it.
+    pub fn hold_retry(&mut self, caps: RunCaps) -> bool {
+        let fits = self.left().covers(Units::of(caps));
+        if fits {
+            self.hold(caps);
+        }
+        fits
+    }
+
+    /// The run of `record` ended: it gives back every grant its attempts held and is charged
+    /// [`charged_usage`].
+    pub fn settle(&mut self, record: &RunRecord) {
+        let held = Units::of(record.caps).times(grants_held(record));
+        self.held = self.held.minus(held);
+        self.used = self.used.plus(charged_usage(record));
+    }
 }
 
+/// How many grants a run holds: one for its first attempt and one more for each retry.
+fn grants_held(record: &RunRecord) -> u32 {
+    u32::try_from(record.attempts.len())
+        .unwrap_or(u32::MAX)
+        .max(1)
+}
+
+/// What a run that ended is charged, each attempt cut to its grant. Only a last attempt whose
+/// final carries its job node's signed report is charged what it used (wall time between the
+/// logged entries, as a report has no wall figure); every other attempt may have run to its caps
+/// on its job node, so it is charged its whole grant.
 #[must_use]
-pub fn charged_usage(_record: &RunRecord) -> Units {
-    Units::default()
+pub fn charged_usage(record: &RunRecord) -> Units {
+    let granted = Units::of(record.caps);
+    let Some(done) = &record.final_ else {
+        return granted.times(grants_held(record));
+    };
+    let Some((last, earlier)) = record.attempts.split_last() else {
+        // Never assigned: no job node ran it.
+        return Units::default();
+    };
+    let charged = granted.times(u32::try_from(earlier.len()).unwrap_or(u32::MAX));
+    if !done.carries_report() {
+        return charged.plus(granted);
+    }
+    let from = if earlier.is_empty() {
+        record.start_ts_ms.min(last.ts_ms)
+    } else {
+        last.ts_ms
+    };
+    charged.plus(Units {
+        fuel: done.usage.fuel.min(granted.fuel),
+        wall_ms: done.ts_ms.saturating_sub(from).min(granted.wall_ms),
+    })
 }
 
 #[cfg(test)]
@@ -119,7 +180,7 @@ mod tests {
     use calimero_log::Bytes;
 
     use super::*;
-    use crate::component::runs::{Attempt, Final};
+    use crate::component::runs::{Attempt, FailedReason, Final, FinalOutcome};
     use crate::job_wire::ReportUsage;
     use crate::types::Caller;
 
@@ -275,8 +336,8 @@ mod tests {
         assert_eq!(b.used.fuel, 120);
         assert_eq!(
             b.used.wall_ms,
-            4_000 + 8_000 + 1_000,
-            "from the attempt to the final"
+            5_000 + 9_000 + 2_000,
+            "from the run's start, so the wait for a job node counts"
         );
     }
 
