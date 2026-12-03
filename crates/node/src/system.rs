@@ -932,6 +932,11 @@ pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
     root.used_proofs.extend(group.used_proofs.iter());
 }
 
+/// The most voters root records for one tenant or session group (`NoteGroupVoters`): placement
+/// gives each three ([`crate::placement::FAMILY_VOTERS`]); a group founded on a larger system
+/// group's voters holds more until its leader trims them.
+pub const MAX_GROUP_VOTERS: usize = 16;
+
 /// How long a deleted organization still counts against its owner's
 /// `maxOrgsPerAccount` (`SystemState::held_deleted_orgs`), in seconds: well past
 /// the reconcile that drops its tenant group on every node that follows the
@@ -1060,6 +1065,13 @@ pub struct SystemState {
     /// groups of different memberships under one id; dropped once the group is formed.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub founding: TrackedMap<u64, Vec<u64>>,
+    /// Root-owned: the voters each formed system-family group (a tenant or session group) has
+    /// now, as its leader last recorded them (`NoteGroupVoters`, from `TenantsOnReplicas` on),
+    /// so a node that holds no copy of a group knows whom to ask
+    /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+    /// Dropped with its tenant's organization.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub group_voters: TrackedMap<u64, Vec<u64>>,
     /// Tenant-owned: apps this tenant let go to another organization
     /// (`ReleaseApp`), with that organization, so root's mirror re-homes them
     /// rather than deleting them (`tenant_sync`). Kept until the next one.
@@ -1524,6 +1536,7 @@ macro_rules! map_fields {
             tenant_groups,
             mirrored,
             founding,
+            group_voters,
             moved_out,
             invites,
             invite_org,
@@ -6183,6 +6196,7 @@ impl SystemCmd {
             Self::SyncTenantMarks { .. } => Area::Orgs,
             Self::SyncTenantRoot { .. } | Self::MirrorTenant { .. } => Area::Orgs,
             Self::MarkGroupsFormed { .. } | Self::FoundGroup { .. } => Area::Orgs,
+            Self::NoteGroupVoters { .. } => Area::Orgs,
             Self::BindInvite { .. } | Self::UnbindInvite { .. } => Area::Orgs,
             Self::SetOrgMetadata { .. } => Area::Orgs,
             Self::SetMemberMetadata { .. } => Area::Orgs,
@@ -8359,6 +8373,14 @@ pub enum SystemCmd {
     /// with (`SystemState::founding`). The first one logged for a group not yet formed
     /// holds; any later one changes nothing.
     FoundGroup {
+        group: u64,
+        voters: Vec<u64>,
+    },
+    /// Node-written, never from a client: the voters formed system-family group `group` (a
+    /// tenant or session group) has now, written by its leader when root's record differs
+    /// (`SystemState::group_voters`), so a node that holds no copy of the group knows whom
+    /// to ask ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+    NoteGroupVoters {
         group: u64,
         voters: Vec<u64>,
     },

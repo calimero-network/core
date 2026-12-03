@@ -613,6 +613,10 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             }
             return Ok(Value::Null);
         }
+        SystemCmd::NoteGroupVoters { group, voters } => {
+            note_group_voters(m, group, voters)?;
+            return Ok(Value::Null);
+        }
         SystemCmd::SyncTenantRoot {
             base,
             through,
@@ -945,6 +949,37 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
 /// passkeys so the tenant can verify that member's consent from the log alone
 /// (`Proofs::consent_of`), the identity the root account directory holds
 /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+/// Record the voters formed tenant or session group `group` has now (`NoteGroupVoters`), on
+/// root only: sorted, each once, at most [`super::MAX_GROUP_VOTERS`]. A group root does not
+/// know as formed, or a tenant group whose organization is gone, is refused, so a note
+/// computed before a deletion never puts the record back.
+fn note_group_voters(
+    m: &mut SystemMachine,
+    group: u64,
+    mut voters: Vec<u64>,
+) -> Result<(), Rejection> {
+    use crate::system::shard;
+    if m.role != shard::ShardId::Root {
+        return Err("group voters are recorded only on root".into());
+    }
+    voters.sort_unstable();
+    voters.dedup();
+    if voters.is_empty() || voters.len() > super::MAX_GROUP_VOTERS {
+        return Err(format!("a group's voters number 1 to {}", super::MAX_GROUP_VOTERS).into());
+    }
+    let s = &mut m.state;
+    let known = s.formed_groups.contains(&group)
+        && (shard::is_session_group(group)
+            || (shard::is_tenant_group(group) && s.tenant_groups.values().any(|g| *g == group)));
+    if !known {
+        return Err("no such formed tenant or session group".into());
+    }
+    if s.group_voters.get(&group) != Some(&voters) {
+        let _prev = s.group_voters.insert(group, voters);
+    }
+    Ok(())
+}
+
 fn seed_tenant(
     state: &mut SystemState,
     org: crate::types::Org,
@@ -1181,7 +1216,11 @@ fn delete_org(
     }
     // Drop the org's tenant-group binding; its id is never reused
     // (`next_tenant_group` stays monotonic), so no new group can alias it.
-    let _unbound = state.tenant_groups.remove(org);
+    // Root's record of where its group votes goes with the binding: a later
+    // `NoteGroupVoters` for it is refused (`note_group_voters`).
+    if let Some(group) = state.tenant_groups.remove(org) {
+        let _gone = state.group_voters.remove(&group);
+    }
     // Root's mirror of it ends with it: a mirror computed before the deletion
     // is refused for the binding gone (`tenant_sync::apply_mirror`).
     let _unmirrored = state.mirrored.remove(org);
