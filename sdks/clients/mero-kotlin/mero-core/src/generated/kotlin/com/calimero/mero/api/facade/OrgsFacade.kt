@@ -269,7 +269,7 @@ class OrgsFacade internal constructor(
     /**
      * Create an organization
      *
-     * `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`).
+     * `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`). A node started `--post-quantum-only` refuses an Ed25519 `recoveryKey` `400 POST_QUANTUM_REQUIRED`.
      *
      * **Who:** a passkey session (an API key is refused).
      *
@@ -520,7 +520,7 @@ class OrgsFacade internal constructor(
     /**
      * Set the organization's backup key
      *
-     * `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
+     * `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. A node started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -739,7 +739,7 @@ class OrgsFacade internal constructor(
     /**
      * Set the organization's recovery key
      *
-     * Set or rotate it (`publicKey`: base64url Ed25519 public key, or a hybrid `ed25519+ml-dsa-65` one of 1984 bytes from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`; a hybrid key takes only hybrid `calimero.org-recovery.v2` signatures), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed).
+     * Set or rotate it (`publicKey`: base64url Ed25519 public key, or a hybrid `ed25519+ml-dsa-65` one of 1984 bytes from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`; a hybrid key takes only hybrid `calimero.org-recovery.v2` signatures), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed). A node started `--post-quantum-only` refuses an Ed25519 key `400 POST_QUANTUM_REQUIRED`.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -759,7 +759,7 @@ class OrgsFacade internal constructor(
     /**
      * Start an organization recovery
      *
-     * The recovery seed's signature handing the organization to the caller: Ed25519 over `calimero.org-recovery.v1`, or hybrid `ed25519+ml-dsa-65` over `calimero.org-recovery.v2` (from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`). An organization with a hybrid key takes only the hybrid one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half.
+     * The recovery seed's signature handing the organization to the caller: Ed25519 over `calimero.org-recovery.v1`, or hybrid `ed25519+ml-dsa-65` over `calimero.org-recovery.v2` (from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`). An organization with a hybrid key takes only the hybrid one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half. A node started `--post-quantum-only` refuses an Ed25519 signature `400 POST_QUANTUM_REQUIRED`.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend).
      *

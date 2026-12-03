@@ -6,7 +6,9 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
 from typing import cast, Union
+from typing import Union
 
 T = TypeVar("T", bound="Health")
 
@@ -14,7 +16,8 @@ T = TypeVar("T", bound="Health")
 @_attrs_define
 class Health:
     """`GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest
-    cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter).
+    cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and
+    `postQuantumOnly: true` on a node started with `--post-quantum-only` (absent otherwise).
 
         Attributes:
             ok (bool):
@@ -23,6 +26,7 @@ class Health:
             release (str):
             cluster_version (str):
             rollback_epoch (Union[None, int]):
+            post_quantum_only (Union[Unset, bool]):
     """
 
     ok: bool
@@ -31,6 +35,7 @@ class Health:
     release: str
     cluster_version: str
     rollback_epoch: Union[None, int]
+    post_quantum_only: Union[Unset, bool] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -48,6 +53,8 @@ class Health:
         rollback_epoch: Union[None, int]
         rollback_epoch = self.rollback_epoch
 
+        post_quantum_only = self.post_quantum_only
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -60,6 +67,8 @@ class Health:
                 "rollbackEpoch": rollback_epoch,
             }
         )
+        if post_quantum_only is not UNSET:
+            field_dict["postQuantumOnly"] = post_quantum_only
 
         return field_dict
 
@@ -88,6 +97,8 @@ class Health:
 
         rollback_epoch = _parse_rollback_epoch(d.pop("rollbackEpoch"))
 
+        post_quantum_only = d.pop("postQuantumOnly", UNSET)
+
         health = cls(
             ok=ok,
             node=node,
@@ -95,6 +106,7 @@ class Health:
             release=release,
             cluster_version=cluster_version,
             rollback_epoch=rollback_epoch,
+            post_quantum_only=post_quantum_only,
         )
 
         health.additional_properties = d

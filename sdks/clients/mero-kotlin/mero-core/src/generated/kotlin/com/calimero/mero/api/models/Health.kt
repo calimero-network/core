@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter).
+ * `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and `postQuantumOnly: true` on a node started with `--post-quantum-only` (absent otherwise).
  *
  * @param ok 
  * @param node 
@@ -37,6 +37,7 @@ import kotlinx.serialization.Contextual
  * @param release 
  * @param clusterVersion 
  * @param rollbackEpoch 
+ * @param postQuantumOnly 
  */
 @Serializable
 
@@ -58,7 +59,10 @@ data class Health (
     val clusterVersion: kotlin.String,
 
     @SerialName(value = "rollbackEpoch")
-    val rollbackEpoch: kotlin.Long?
+    val rollbackEpoch: kotlin.Long?,
+
+    @SerialName(value = "postQuantumOnly")
+    val postQuantumOnly: kotlin.Boolean? = null
 
 ) {
 

@@ -92,7 +92,8 @@ def sync_detailed(
      Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else
     `403`). `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409
     FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose
-    private half the operator keeps (never a node).
+    private half the operator keeps (never a node). A node started `--post-quantum-only` refuses an
+    X25519 key `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -130,7 +131,8 @@ def sync(
      Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else
     `403`). `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409
     FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose
-    private half the operator keeps (never a node).
+    private half the operator keeps (never a node). A node started `--post-quantum-only` refuses an
+    X25519 key `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -163,7 +165,8 @@ async def asyncio_detailed(
      Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else
     `403`). `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409
     FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose
-    private half the operator keeps (never a node).
+    private half the operator keeps (never a node). A node started `--post-quantum-only` refuses an
+    X25519 key `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -199,7 +202,8 @@ async def asyncio(
      Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else
     `403`). `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409
     FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose
-    private half the operator keeps (never a node).
+    private half the operator keeps (never a node). A node started `--post-quantum-only` refuses an
+    X25519 key `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its

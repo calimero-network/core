@@ -98,7 +98,8 @@ def sync_detailed(
     members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster
     version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's
     are those it creates here (or with a `standalone` instance) or is invited to; before, every account
-    also had a personal organization from sign-up (`personal` in `/auth/me`).
+    also had a personal organization from sign-up (`personal` in `/auth/me`). A node started `--post-
+    quantum-only` refuses an Ed25519 `recoveryKey` `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -135,7 +136,8 @@ def sync(
     members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster
     version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's
     are those it creates here (or with a `standalone` instance) or is invited to; before, every account
-    also had a personal organization from sign-up (`personal` in `/auth/me`).
+    also had a personal organization from sign-up (`personal` in `/auth/me`). A node started `--post-
+    quantum-only` refuses an Ed25519 `recoveryKey` `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -167,7 +169,8 @@ async def asyncio_detailed(
     members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster
     version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's
     are those it creates here (or with a `standalone` instance) or is invited to; before, every account
-    also had a personal organization from sign-up (`personal` in `/auth/me`).
+    also had a personal organization from sign-up (`personal` in `/auth/me`). A node started `--post-
+    quantum-only` refuses an Ed25519 `recoveryKey` `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -202,7 +205,8 @@ async def asyncio(
     members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster
     version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's
     are those it creates here (or with a `standalone` instance) or is invited to; before, every account
-    also had a personal organization from sign-up (`personal` in `/auth/me`).
+    also had a personal organization from sign-up (`personal` in `/auth/me`). A node started `--post-
+    quantum-only` refuses an Ed25519 `recoveryKey` `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** a passkey session (an API key is refused).
 

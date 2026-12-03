@@ -2873,7 +2873,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/backup-key
      * Set the operator&#39;s backup key
-     * Signed over &#x60;operator / __set_backup_key / { publicKey }&#x60;, where the operator upgrades apps (else &#x60;403&#x60;). &#x60;publicKey&#x60;: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the operator keeps (never a node).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Signed over &#x60;operator / __set_backup_key / { publicKey }&#x60;, where the operator upgrades apps (else &#x60;403&#x60;). &#x60;publicKey&#x60;: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the operator keeps (never a node). A node started &#x60;--post-quantum-only&#x60; refuses an X25519 key &#x60;400 POST_QUANTUM_REQUIRED&#x60;.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param opsSetBackupKeyRequest 
      * @return BackupKeyAnswer
      * @throws IllegalStateException If the request is not correctly configured
@@ -2905,7 +2905,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/backup-key
      * Set the operator&#39;s backup key
-     * Signed over &#x60;operator / __set_backup_key / { publicKey }&#x60;, where the operator upgrades apps (else &#x60;403&#x60;). &#x60;publicKey&#x60;: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the operator keeps (never a node).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Signed over &#x60;operator / __set_backup_key / { publicKey }&#x60;, where the operator upgrades apps (else &#x60;403&#x60;). &#x60;publicKey&#x60;: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the operator keeps (never a node). A node started &#x60;--post-quantum-only&#x60; refuses an X25519 key &#x60;400 POST_QUANTUM_REQUIRED&#x60;.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param opsSetBackupKeyRequest 
      * @return ApiResponse<BackupKeyAnswer?>
      * @throws IllegalStateException If the request is not correctly configured

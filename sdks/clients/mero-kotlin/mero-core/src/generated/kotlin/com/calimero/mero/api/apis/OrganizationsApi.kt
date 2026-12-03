@@ -1120,7 +1120,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs
      * Create an organization
-     * &#x60;recoveryKey&#x60; is the public half of an organization recovery key. &#x60;capabilities&#x60; (bits) is what members can do unless set for them, in place of the default; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account&#39;s are those it creates here (or with a &#x60;standalone&#x60; instance) or is invited to; before, every account also had a personal organization from sign-up (&#x60;personal&#x60; in &#x60;/auth/me&#x60;).  **Who:** a passkey session (an API key is refused).
+     * &#x60;recoveryKey&#x60; is the public half of an organization recovery key. &#x60;capabilities&#x60; (bits) is what members can do unless set for them, in place of the default; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account&#39;s are those it creates here (or with a &#x60;standalone&#x60; instance) or is invited to; before, every account also had a personal organization from sign-up (&#x60;personal&#x60; in &#x60;/auth/me&#x60;). A node started &#x60;--post-quantum-only&#x60; refuses an Ed25519 &#x60;recoveryKey&#x60; &#x60;400 POST_QUANTUM_REQUIRED&#x60;.  **Who:** a passkey session (an API key is refused).
      * @param orgBody 
      * @return OrgCreated
      * @throws IllegalStateException If the request is not correctly configured
@@ -1152,7 +1152,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs
      * Create an organization
-     * &#x60;recoveryKey&#x60; is the public half of an organization recovery key. &#x60;capabilities&#x60; (bits) is what members can do unless set for them, in place of the default; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account&#39;s are those it creates here (or with a &#x60;standalone&#x60; instance) or is invited to; before, every account also had a personal organization from sign-up (&#x60;personal&#x60; in &#x60;/auth/me&#x60;).  **Who:** a passkey session (an API key is refused).
+     * &#x60;recoveryKey&#x60; is the public half of an organization recovery key. &#x60;capabilities&#x60; (bits) is what members can do unless set for them, in place of the default; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account&#39;s are those it creates here (or with a &#x60;standalone&#x60; instance) or is invited to; before, every account also had a personal organization from sign-up (&#x60;personal&#x60; in &#x60;/auth/me&#x60;). A node started &#x60;--post-quantum-only&#x60; refuses an Ed25519 &#x60;recoveryKey&#x60; &#x60;400 POST_QUANTUM_REQUIRED&#x60;.  **Who:** a passkey session (an API key is refused).
      * @param orgBody 
      * @return ApiResponse<OrgCreated?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -2153,7 +2153,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/backup-key
      * Set the organization&#39;s backup key
-     * &#x60;publicKey&#x60;: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_APPLICATION&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * &#x60;publicKey&#x60;: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_APPLICATION&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first. A node started &#x60;--post-quantum-only&#x60; refuses an X25519 key &#x60;400 POST_QUANTUM_REQUIRED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param backupKeyBody 
      * @return BackupKeyAnswer
@@ -2186,7 +2186,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/backup-key
      * Set the organization&#39;s backup key
-     * &#x60;publicKey&#x60;: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_APPLICATION&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * &#x60;publicKey&#x60;: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_APPLICATION&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first. A node started &#x60;--post-quantum-only&#x60; refuses an X25519 key &#x60;400 POST_QUANTUM_REQUIRED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param backupKeyBody 
      * @return ApiResponse<BackupKeyAnswer?>
@@ -3005,7 +3005,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/recovery
      * Set the organization&#39;s recovery key
-     * Set or rotate it (&#x60;publicKey&#x60;: base64url Ed25519 public key, or a hybrid &#x60;ed25519+ml-dsa-65&#x60; one of 1984 bytes from cluster version 1.0.0-rc.41, else &#x60;409 FEATURE_NOT_ACTIVE&#x60;; a hybrid key takes only hybrid &#x60;calimero.org-recovery.v2&#x60; signatures), or remove it (&#x60;publicKey: null&#x60;; an absent &#x60;publicKey&#x60; removes it too); the owner; cancels a recovery under way. &#x60;412&#x60; first. An organization that owns a deployment keeps its key: removing it is &#x60;409 RECOVERY_KEY_REQUIRED&#x60; before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Set or rotate it (&#x60;publicKey&#x60;: base64url Ed25519 public key, or a hybrid &#x60;ed25519+ml-dsa-65&#x60; one of 1984 bytes from cluster version 1.0.0-rc.41, else &#x60;409 FEATURE_NOT_ACTIVE&#x60;; a hybrid key takes only hybrid &#x60;calimero.org-recovery.v2&#x60; signatures), or remove it (&#x60;publicKey: null&#x60;; an absent &#x60;publicKey&#x60; removes it too); the owner; cancels a recovery under way. &#x60;412&#x60; first. An organization that owns a deployment keeps its key: removing it is &#x60;409 RECOVERY_KEY_REQUIRED&#x60; before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed). A node started &#x60;--post-quantum-only&#x60; refuses an Ed25519 key &#x60;400 POST_QUANTUM_REQUIRED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param recoveryKeyBody 
      * @return kotlinx.serialization.json.JsonObject
@@ -3038,7 +3038,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/recovery
      * Set the organization&#39;s recovery key
-     * Set or rotate it (&#x60;publicKey&#x60;: base64url Ed25519 public key, or a hybrid &#x60;ed25519+ml-dsa-65&#x60; one of 1984 bytes from cluster version 1.0.0-rc.41, else &#x60;409 FEATURE_NOT_ACTIVE&#x60;; a hybrid key takes only hybrid &#x60;calimero.org-recovery.v2&#x60; signatures), or remove it (&#x60;publicKey: null&#x60;; an absent &#x60;publicKey&#x60; removes it too); the owner; cancels a recovery under way. &#x60;412&#x60; first. An organization that owns a deployment keeps its key: removing it is &#x60;409 RECOVERY_KEY_REQUIRED&#x60; before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Set or rotate it (&#x60;publicKey&#x60;: base64url Ed25519 public key, or a hybrid &#x60;ed25519+ml-dsa-65&#x60; one of 1984 bytes from cluster version 1.0.0-rc.41, else &#x60;409 FEATURE_NOT_ACTIVE&#x60;; a hybrid key takes only hybrid &#x60;calimero.org-recovery.v2&#x60; signatures), or remove it (&#x60;publicKey: null&#x60;; an absent &#x60;publicKey&#x60; removes it too); the owner; cancels a recovery under way. &#x60;412&#x60; first. An organization that owns a deployment keeps its key: removing it is &#x60;409 RECOVERY_KEY_REQUIRED&#x60; before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed). A node started &#x60;--post-quantum-only&#x60; refuses an Ed25519 key &#x60;400 POST_QUANTUM_REQUIRED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param recoveryKeyBody 
      * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
@@ -3082,7 +3082,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/recovery/start
      * Start an organization recovery
-     * The recovery seed&#39;s signature handing the organization to the caller: Ed25519 over &#x60;calimero.org-recovery.v1&#x60;, or hybrid &#x60;ed25519+ml-dsa-65&#x60; over &#x60;calimero.org-recovery.v2&#x60; (from cluster version 1.0.0-rc.41, else &#x60;409 FEATURE_NOT_ACTIVE&#x60;). An organization with a hybrid key takes only the hybrid one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * The recovery seed&#39;s signature handing the organization to the caller: Ed25519 over &#x60;calimero.org-recovery.v1&#x60;, or hybrid &#x60;ed25519+ml-dsa-65&#x60; over &#x60;calimero.org-recovery.v2&#x60; (from cluster version 1.0.0-rc.41, else &#x60;409 FEATURE_NOT_ACTIVE&#x60;). An organization with a hybrid key takes only the hybrid one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half. A node started &#x60;--post-quantum-only&#x60; refuses an Ed25519 signature &#x60;400 POST_QUANTUM_REQUIRED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param org 
      * @param recoveryStartBody 
      * @return RecoveryStarted
@@ -3115,7 +3115,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/recovery/start
      * Start an organization recovery
-     * The recovery seed&#39;s signature handing the organization to the caller: Ed25519 over &#x60;calimero.org-recovery.v1&#x60;, or hybrid &#x60;ed25519+ml-dsa-65&#x60; over &#x60;calimero.org-recovery.v2&#x60; (from cluster version 1.0.0-rc.41, else &#x60;409 FEATURE_NOT_ACTIVE&#x60;). An organization with a hybrid key takes only the hybrid one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * The recovery seed&#39;s signature handing the organization to the caller: Ed25519 over &#x60;calimero.org-recovery.v1&#x60;, or hybrid &#x60;ed25519+ml-dsa-65&#x60; over &#x60;calimero.org-recovery.v2&#x60; (from cluster version 1.0.0-rc.41, else &#x60;409 FEATURE_NOT_ACTIVE&#x60;). An organization with a hybrid key takes only the hybrid one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half. A node started &#x60;--post-quantum-only&#x60; refuses an Ed25519 signature &#x60;400 POST_QUANTUM_REQUIRED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param org 
      * @param recoveryStartBody 
      * @return ApiResponse<RecoveryStarted?>
