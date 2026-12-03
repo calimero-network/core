@@ -664,6 +664,7 @@ async fn app_method(
         }
     };
     not_reserved(&method)?;
+    let _judged = stated_budget(body.max_usage.as_ref())?;
     let app = node.app(&node.canonical_app_id(&app_id)).await?;
     let view = bytes.is_none()
         && app.executor == crate::types::Executor::Component

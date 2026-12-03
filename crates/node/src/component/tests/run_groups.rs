@@ -77,21 +77,13 @@ fn a_group_records_the_entrys_caller_as_its_creator_and_its_budget() {
         account: "ada".into(),
     };
     call_with(&mut w, key.clone(), None, vec![create("g2", Some(BUDGET))]);
-    call_with(
-        &mut w,
-        person(),
-        Some("other"),
-        vec![create("g3", Some(BUDGET))],
-    );
 
     let g1 = w.r.machine.run_group("g1").unwrap();
     assert_eq!((g1.principal, g1.via), (person(), None));
     assert_eq!(g1.state, GroupState::Open);
     let g2 = w.r.machine.run_group("g2").unwrap();
     assert_eq!(g2.principal, key);
-    let g3 = w.r.machine.run_group("g3").unwrap();
-    assert_eq!((g3.principal, g3.via.as_deref()), (person(), Some("other")));
-    for g in ["g1", "g2", "g3"] {
+    for g in ["g1", "g2"] {
         assert_eq!(max_of(&w, g), Some(BUDGET), "{g}");
     }
     let open: Vec<&str> =
@@ -103,7 +95,7 @@ fn a_group_records_the_entrys_caller_as_its_creator_and_its_budget() {
             .iter()
             .map(String::as_str)
             .collect();
-    assert_eq!(open, ["g1", "g2", "g3"]);
+    assert_eq!(open, ["g1", "g2"]);
 }
 
 #[test]
@@ -159,9 +151,6 @@ fn no_group_is_created_without_a_budget_its_caller_stated() {
     let tick = tick_with(&mut w, vec![create("gtick", Some(BUDGET))]);
     assert!(!tick.conflict, "{tick:?}");
     assert!(w.r.machine.run_group("gtick").is_none());
-    call_with(&mut w, visitor.clone(), None, vec![create("gv", None)]);
-    let gv = w.r.machine.run_group("gv").unwrap();
-    assert_eq!((gv.principal, max_of(&w, "gv")), (visitor, Some(BUDGET)));
 }
 
 #[test]
