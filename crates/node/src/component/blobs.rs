@@ -156,19 +156,15 @@ pub struct BlobRecord {
     /// When it became unreferenced (its upload, or its last reference going); meaningless
     /// while `refs > 0`.
     pub idle_since_ms: u64,
-    /// Set for a sealed file: what opening it needs beyond the ciphertext.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<FileSeal>,
+    /// What opening the file needs beyond the ciphertext.
+    pub file: FileSeal,
 }
 
 /// Whether recording a ref that names `sources` would give the file in `records` more origins
 /// than [`MAX_REF_SOURCES`].
 #[must_use]
 pub fn sources_overflow(records: &Blobs, id: &[u8; 32], sources: &[String]) -> bool {
-    let held = records
-        .get(id)
-        .and_then(|r| r.file.as_ref())
-        .map_or(&[][..], |f| &f.sources[..]);
+    let held = records.get(id).map_or(&[][..], |r| &r.file.sources[..]);
     held.iter().chain(sources).collect::<BTreeSet<_>>().len() > MAX_REF_SOURCES
 }
 
@@ -185,7 +181,7 @@ pub fn taint_of(
     for input in inputs {
         let seal = parse_hex32(&input.id)
             .and_then(|id| records.get(&id))
-            .and_then(|r| r.file.as_ref())?;
+            .map(|r| &r.file)?;
         taint.extend(seal.sources.iter().cloned());
     }
     let taint: Vec<String> = taint.into_iter().collect();
@@ -209,7 +205,7 @@ impl BlobRecord {
     /// The mark of the sealed file this record names as `id`, as an xcall carries it.
     #[must_use]
     pub fn mark(&self, id: &[u8; 32]) -> Option<FileMark> {
-        let seal = self.file.as_ref()?;
+        let seal = &self.file;
         Some(FileMark {
             id: hex::encode(id),
             size: self.size,
@@ -231,7 +227,7 @@ impl BlobRecord {
             mime: mark.content_type.clone().unwrap_or_default(),
             refs: 0,
             idle_since_ms: ts_ms,
-            file: Some(FileSeal {
+            file: FileSeal {
                 sha256: mark.sha256.clone(),
                 segments: mark.segments.clone(),
                 output: false,
@@ -242,7 +238,7 @@ impl BlobRecord {
                 content_type: mark.content_type.clone(),
                 scope: mark.scope.clone(),
                 sources: Vec::new(),
-            }),
+            },
         };
         Some((id, record))
     }
@@ -273,8 +269,8 @@ pub struct FileSeal {
     /// file may still leave: a run's final output is not hidden by another run's use of it.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub final_refs: u32,
-    /// The account that uploaded the file, as the authenticated upload route saw it; none for a
-    /// file a call or a run made.
+    /// The account whose call body the file is, as the call's route authenticated it; none for
+    /// a file a run made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uploader: Option<String>,
     /// The pipeline run the file goes with: no backup, restore point or recovery file carries
@@ -394,10 +390,7 @@ impl BlobTable {
     /// Whether `id` is a file that goes with a pipeline run.
     #[must_use]
     pub fn is_scoped(&self, id: &[u8; 32]) -> bool {
-        self.records
-            .get(id)
-            .and_then(|r| r.file.as_ref())
-            .is_some_and(|f| f.scope.is_some())
+        self.records.get(id).is_some_and(|r| r.file.scope.is_some())
     }
 
     /// Whether a sealed file of the app lists segment `hash`.
@@ -415,16 +408,16 @@ impl BlobTable {
     }
 
     fn index_segments(&mut self, record: &BlobRecord) {
-        for hash in record.file.iter().flat_map(|f| &f.segments) {
+        for hash in &record.file.segments {
             *self.segments.entry(hash.clone()).or_default() += 1;
         }
     }
 
     fn unindex_segments(&mut self, id: &[u8; 32]) {
-        let Some(file) = self.records.get(id).and_then(|r| r.file.as_ref()) else {
+        let Some(record) = self.records.get(id) else {
             return;
         };
-        for hash in &file.segments {
+        for hash in &record.file.segments {
             if let Some(n) = self.segments.get_mut(hash) {
                 *n -= 1;
                 if *n == 0 {
@@ -465,10 +458,7 @@ impl BlobTable {
             track(&mut self.unreferenced, None, Some(record));
         }
         self.segments = HashMap::new();
-        for hash in records
-            .values()
-            .flat_map(|r| r.file.iter().flat_map(|f| &f.segments))
-        {
+        for hash in records.values().flat_map(|r| &r.file.segments) {
             *self.segments.entry(hash.clone()).or_default() += 1;
         }
         self.records = Arc::new(records);
@@ -549,10 +539,10 @@ impl BlobTable {
         let Some(mut record) = self.records.get(id).cloned() else {
             return;
         };
-        match record.file.as_mut() {
-            Some(seal) if !seal.held => seal.held = true,
-            _ => return,
+        if record.file.held {
+            return;
         }
+        record.file.held = true;
         self.put(tx, *id, record);
     }
 
@@ -562,9 +552,7 @@ impl BlobTable {
         let Some(mut record) = self.records.get(id).cloned() else {
             return false;
         };
-        let Some(seal) = record.file.as_mut() else {
-            return false;
-        };
+        let seal = &mut record.file;
         let was = seal.final_refs;
         let next = i64::from(was)
             .saturating_add(delta)
@@ -600,8 +588,8 @@ impl BlobTable {
         let Some((id, mut record)) = BlobRecord::sealed(mark, ts_ms) else {
             return;
         };
-        if let (false, Some(file)) = (keep_scope, record.file.as_mut()) {
-            file.scope = None;
+        if !keep_scope {
+            record.file.scope = None;
         }
         let sources: Vec<String> = sources
             .iter()
@@ -613,19 +601,16 @@ impl BlobTable {
             // A file is named by its content: a file the app holds is this one. Its references
             // and its first uploader stay; an output or log mark adds to it, and an unreferenced
             // file is held again from this mark, so whoever made it has the idle time to keep it.
-            let Some(mut kept) = prev.file.is_some().then(|| prev.clone()) else {
-                return;
-            };
-            if let Some(seal) = kept.file.as_mut() {
-                let first = seal.uploader.take();
-                tag(seal);
-                seal.uploader = first.or(seal.uploader.take());
-                add_sources(seal, &sources);
-                // The same bytes marked outside a run's scope (an upload, a final output) are
-                // the app's own from now on: a file stays run-scoped only while every mark is.
-                if record.file.as_ref().is_none_or(|f| f.scope.is_none()) {
-                    seal.scope = None;
-                }
+            let mut kept = prev.clone();
+            let seal = &mut kept.file;
+            let first = seal.uploader.take();
+            tag(seal);
+            seal.uploader = first.or(seal.uploader.take());
+            add_sources(seal, &sources);
+            // The same bytes marked outside a run's scope (an upload, a final output) are
+            // the app's own from now on: a file stays run-scoped only while every mark is.
+            if record.file.scope.is_none() {
+                seal.scope = None;
             }
             if kept.refs == 0 && kept.idle_since_ms < ts_ms {
                 let _was = self.idle.remove(&(kept.idle_since_ms, id));
@@ -638,10 +623,8 @@ impl BlobTable {
             }
             return;
         }
-        if let Some(seal) = record.file.as_mut() {
-            tag(seal);
-            seal.sources = sources;
-        }
+        tag(&mut record.file);
+        record.file.sources = sources;
         let _new = self.idle.insert((ts_ms, id));
         self.put(tx, id, record);
     }
@@ -711,19 +694,12 @@ impl BlobTable {
         let Some(mut record) = self.records.get(id).cloned() else {
             return false;
         };
-        match record.file.as_mut() {
-            Some(f)
-                if record.refs == 0
-                    && f.scope.is_none()
-                    && !f.log
-                    && !f.output
-                    && !f.held
-                    && f.final_refs == 0 =>
-            {
-                f.scope = Some(scope.to_owned());
-            }
-            _ => return false,
+        let f = &mut record.file;
+        if record.refs != 0 || f.scope.is_some() || f.log || f.output || f.held || f.final_refs != 0
+        {
+            return false;
         }
+        f.scope = Some(scope.to_owned());
         self.put(tx, *id, record);
         true
     }
@@ -734,9 +710,7 @@ impl BlobTable {
             Err(e) => tx.fail(e),
         }
         let visible = self.records.get(&id).is_none_or(|p| {
-            p.size != record.size
-                || p.mime != record.mime
-                || p.file.as_ref().map(|f| &f.sha256) != record.file.as_ref().map(|f| &f.sha256)
+            p.size != record.size || p.mime != record.mime || p.file.sha256 != record.file.sha256
         });
         if visible {
             self.visible_changes = self.visible_changes.wrapping_add(1);
@@ -750,10 +724,7 @@ impl BlobTable {
 
 /// Moves the count of unreferenced records by their sender from `old` to `new`.
 fn track(count: &mut HashMap<String, usize>, old: Option<&BlobRecord>, new: Option<&BlobRecord>) {
-    let sender = |r: &BlobRecord| {
-        let seal = r.file.as_ref().filter(|_| r.refs == 0)?;
-        seal.uploader.clone()
-    };
+    let sender = |r: &BlobRecord| (r.refs == 0).then(|| r.file.uploader.clone())?;
     if let Some(from) = old.and_then(sender) {
         if let Some(n) = count.get_mut(&from) {
             *n -= 1;

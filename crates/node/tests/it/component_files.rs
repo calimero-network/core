@@ -160,8 +160,7 @@ impl Fixture {
         let found = (0..self.c.nodes.len())
             .filter(|i| self.c.nodes[*i].is_some())
             .find_map(|i| self.mark(i, id))
-            .and_then(|r| r.file)
-            .map(|f| f.segments);
+            .map(|r| r.file.segments);
         let mut seen = self.seen.lock().unwrap();
         match found {
             Some(segments) => {
@@ -377,7 +376,7 @@ async fn a_file_is_stored_as_its_content_addressed_segments() {
         // The TD's disk is encrypted, so a segment is the file's own bytes.
         assert!(f.stored(i, &id) == plain, "node {i}");
         let record = f.mark(i, &id).unwrap();
-        let mark = record.file.as_ref().unwrap();
+        let mark = &record.file;
         assert_eq!(record.size, LEN as u64);
         assert_eq!(hex::encode(&mark.sha256.0), sha);
     }
@@ -1203,7 +1202,6 @@ async fn a_snapshot_install_carries_the_marks() {
         .mark(lagging, &id)
         .expect("the mark came with the snapshot");
     assert_eq!(mark.size, 70_000);
-    assert!(mark.file.is_some());
     assert_eq!(f.mark(leader, &id), Some(mark));
     // The bytes were pushed while it was down: it fetches them.
     let read = f.read_on(lagging, &id, index).await.unwrap();
@@ -1342,11 +1340,7 @@ impl Fixture {
         (0..3)
             .map(|i| {
                 let g = self.node(i).hosted(&self.app).unwrap();
-                g.read_local(|m, _| {
-                    (m.state.component.blobs.records.values())
-                        .filter(|r| r.file.is_some())
-                        .count()
-                })
+                g.read_local(|m, _| m.state.component.blobs.records.len())
             })
             .sum()
     }
@@ -1616,7 +1610,6 @@ async fn a_deleted_apps_sealed_files_leave_every_replica_and_the_quota() {
     assert_eq!(f.charged().await, 0);
 }
 
-/// The upload session routes, as a client calls them through node `via`.
 impl Fixture {
     async fn until_leader_is_not(&self, old: usize) -> usize {
         crate::harness::poll::found(crate::harness::poll::EVENTUALLY, "a new leader", || {

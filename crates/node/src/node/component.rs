@@ -1937,15 +1937,13 @@ impl Node {
                         .is_some_and(|m| matches!(m.kind, MethodKind::Action { .. }));
                     // A body held already is charged already: its entry only makes it the app's.
                     let body_held = req.body.as_ref().is_some_and(|b| {
-                        parse_hex32(&b.mark.id)
-                            .is_some_and(|id| state.1.get(&id).is_some_and(|r| r.file.is_some()))
+                        parse_hex32(&b.mark.id).is_some_and(|id| state.1.contains_key(&id))
                     });
                     // Refs held already are charged already: its entry only adds their sources.
                     let received: Vec<CallBody> = (req.refs.iter())
                         .map(|b| CallBody {
-                            known: parse_hex32(&b.mark.id).is_some_and(|id| {
-                                state.1.get(&id).is_some_and(|r| r.file.is_some())
-                            }),
+                            known: parse_hex32(&b.mark.id)
+                                .is_some_and(|id| state.1.contains_key(&id)),
                             ..b.clone()
                         })
                         .collect();

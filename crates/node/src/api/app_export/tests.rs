@@ -11,7 +11,7 @@ fn blob_row(seal: serde_json::Value) -> PortableRow {
         mime: String::new(),
         refs: 1,
         idle_since_ms: 0,
-        file: Some(file),
+        file,
     };
     PortableRow::Hidden {
         tag: rows::CBLOB,
@@ -62,14 +62,8 @@ fn a_file_that_may_leave_is_exported_and_a_log_a_held_or_a_scoped_one_is_not() {
 }
 
 #[test]
-fn a_blob_record_without_a_file_fails_the_export() {
-    let record = BlobRecord {
-        size: 5,
-        mime: String::new(),
-        refs: 1,
-        idle_since_ms: 0,
-        file: None,
-    };
+fn a_blob_record_without_a_file_does_not_read() {
+    let record = json!({ "size": 5, "mime": "", "refs": 1, "idleSinceMs": 0 });
     let row = PortableRow::Hidden {
         tag: rows::CBLOB,
         key: vec![7; 32],

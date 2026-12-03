@@ -482,7 +482,7 @@ fn a_valid_job_final_marks_the_outputs_records_the_usage_and_applies_the_result(
     assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
     assert_eq!(w.files(), [out(1).id]);
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-    let seal = record.file.as_ref().expect("an output is a sealed file");
+    let seal = &record.file;
     assert_eq!(
         (record.size, record.refs, &seal.sha256),
         (out(1).size, 0, &out(1).sha256)
@@ -1081,7 +1081,7 @@ fn an_output_the_app_holds_is_that_file_and_one_listed_twice_is_refused() {
     let a = w.finish(entry);
     assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-    assert!(record.file.as_ref().is_some_and(|f| f.output));
+    assert!(record.file.output);
 
     let mut w = World::new();
     w.start("r1");
@@ -1844,7 +1844,6 @@ fn a_result_method_that_stores_an_output_keeps_it_past_the_idle_time() {
     let entry = final_storing(&mut w, Some("kept"));
     assert!(!w.finish(entry).conflict);
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-    assert!(record.file.is_some());
     assert_eq!(record.refs, 1, "counted in the entry that registered it");
     assert!(!touch(&mut w, 10 + 3 * BLOB_IDLE_MS, store_ref("later", 2)).conflict);
     assert!(
@@ -1881,7 +1880,7 @@ fn the_result_method_sees_the_outputs_as_sealed_files_of_the_app() {
         .is_none());
     let view = w.r.machine.blob_view_with_outputs(&[out(1)], &[], 10);
     let record = &view[&FileMark::fixture_id(1)];
-    assert_eq!((record.size, record.file.is_some()), (out(1).size, true));
+    assert_eq!(record.size, out(1).size);
     assert!(
         w.r.machine
             .blob_view()
@@ -1904,12 +1903,7 @@ fn done_reading(w: &mut World, run: &str, sources: &[&str]) {
 
 fn origins_of_output(w: &World) -> Vec<String> {
     let records = &w.r.machine.state.component.blobs.records;
-    records[&FileMark::fixture_id(1)]
-        .file
-        .as_ref()
-        .unwrap()
-        .sources
-        .clone()
+    records[&FileMark::fixture_id(1)].file.sources.clone()
 }
 
 #[test]
@@ -1935,7 +1929,7 @@ fn a_file_the_result_method_makes_takes_the_origins_of_the_run() {
     let a = w.finish(entry);
     assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
     let records = &w.r.machine.state.component.blobs.records;
-    let made = records[&FileMark::fixture_id(7)].file.as_ref().unwrap();
+    let made = &records[&FileMark::fixture_id(7)].file;
     assert_eq!(made.sources, ["a"]);
 }
 
@@ -1945,14 +1939,8 @@ fn the_result_method_sees_the_outputs_with_the_origins_of_what_the_run_read() {
     w.start("r1");
     let taint = vec!["a".to_owned()];
     let view = w.r.machine.blob_view_with_outputs(&[out(1)], &taint, 10);
-    let sources = |v: &crate::component::blobs::Blobs| {
-        v[&FileMark::fixture_id(1)]
-            .file
-            .as_ref()
-            .unwrap()
-            .sources
-            .clone()
-    };
+    let sources =
+        |v: &crate::component::blobs::Blobs| v[&FileMark::fixture_id(1)].file.sources.clone();
     assert_eq!(sources(&view), taint);
 
     done_reading(&mut w, "r2", &["b"]);
@@ -2062,7 +2050,7 @@ fn a_log_a_final_stores_takes_the_origins_of_the_run() {
     let mut entry = logged_final(&w, "r1", &k, &log);
     entry.origins.sources = vec!["a".to_owned()];
     assert!(!w.finish(entry).conflict);
-    assert_eq!(log_blob(&w).unwrap().file.unwrap().sources, ["a"]);
+    assert_eq!(log_blob(&w).unwrap().file.sources, ["a"]);
 }
 
 /// A final an earlier leader logged with a run log still replays: the log is kept as a sealed file
@@ -2079,7 +2067,7 @@ fn a_final_stores_its_log_as_a_sealed_file_that_is_not_an_output_or_an_input() {
     assert_eq!(rec.state, RunState::Done);
     let held = rec.log.as_ref().unwrap();
     assert_eq!((held.id.as_str(), held.size), (log.id.as_str(), 20));
-    let seal = log_blob(&w).unwrap().file.unwrap();
+    let seal = log_blob(&w).unwrap().file;
     assert!(seal.log && !seal.output);
 
     let mut input = started("r2");
@@ -2231,7 +2219,7 @@ fn a_log_that_cannot_be_a_new_file_is_dropped_and_the_run_still_ends() {
                 .blobs
                 .records
                 .get(&parse_hex32(&log.id).unwrap());
-        assert!(seal.is_none_or(|r| !r.file.as_ref().unwrap().log), "{name}");
+        assert!(seal.is_none_or(|r| !r.file.log), "{name}");
         assert!(held(&w.r).len() >= held_before.len(), "{name}");
     }
 }

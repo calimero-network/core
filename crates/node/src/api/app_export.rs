@@ -364,10 +364,7 @@ fn classify(row: &PortableRow) -> eyre::Result<Row> {
     }
     let record = stored::read::<BlobRecord>(value)
         .map_err(|e| eyre::eyre!("blob record {} does not read: {e}", hex::encode(key)))?;
-    let Some(f) = record.file else {
-        eyre::bail!("blob record {} holds no file", hex::encode(key));
-    };
-    Ok(match f {
+    Ok(match record.file {
         f if !exportable(&f) => Row::Skip,
         f => Row::File(ExportRef {
             id: hex::encode(key),

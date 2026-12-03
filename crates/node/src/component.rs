@@ -732,7 +732,7 @@ pub enum ComponentCmd {
         base_index: u64,
     },
     /// An uploaded file (its ciphertext is on the replicas already): the app holds it, idle
-    /// until a value refers to it ([`blobs`]). The node's own command, built by the upload route.
+    /// until a value refers to it ([`blobs`]). The node's own command, built when a call's body is kept.
     #[serde(rename = "componentFile")]
     File {
         mark: FileMark,
@@ -1869,11 +1869,7 @@ impl AppMachine {
             }) => {
                 let c = &mut self.state.component;
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                // A file the app holds already is this one (a file is named by its bytes); any
-                // other record of the id refuses it.
-                let raw = parse_hex32(&mark.id)
-                    .filter(|id| c.blobs.records.get(id).is_none_or(|r| r.file.is_some()));
-                let a = if raw.is_some() {
+                let a = if parse_hex32(&mark.id).is_some() {
                     c.blobs.add_uploaded(tx, &mark, ts_ms, uploader);
                     c.head.note_write(ts_ms);
                     Applied {
@@ -3388,7 +3384,7 @@ mod tests {
         assert_eq!(up.result["mark"]["id"], json!(fid(1)));
         assert_eq!(held(&r), [fid(1)]);
         let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-        assert!((record.file.is_some(), record.refs, record.idle_since_ms) == (true, 0, 5));
+        assert!((record.refs, record.idle_since_ms) == (0, 5));
         // Its answer is what a retry under the key gets back.
         let kept = r
             .machine
@@ -3436,7 +3432,7 @@ mod tests {
             3,
             &file_call(2, BLOB_IDLE_MS + 2, Status::Ok, vec![], vec![]),
         );
-        // A plain blob queued for collection is no file's quota.
+        // A queued id that is no file's is no file's quota.
         r.machine.state.component.head.collect.push(fid(9));
         let a = r.apply(4, &collected(&[fid(9)]));
         assert_eq!(a.result["freed"], json!(0));
@@ -3505,7 +3501,7 @@ mod tests {
         );
         calimero_log::Machine::restore(&mut r.machine, &[]).unwrap();
         let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-        let seal = record.file.as_ref().expect("the seal is kept");
+        let seal = &record.file;
         assert_eq!(seal.sha256, mark(1).sha256);
         assert_eq!((record.size, record.refs), (5, 1));
     }

@@ -420,12 +420,7 @@ impl AppMachine {
     /// Whether `id` is one of a component app's sealed files, which only its code reads.
     #[must_use]
     pub fn is_sealed_file(&self, id: &[u8; 32]) -> bool {
-        self.state
-            .component
-            .blobs
-            .records
-            .get(id)
-            .is_some_and(|r| r.file.is_some())
+        self.state.component.blobs.records.contains_key(id)
     }
 
     /// The app's bytes egress switch and, with `log`, its egress log, oldest first.
@@ -453,7 +448,7 @@ impl AppMachine {
     #[must_use]
     pub fn file_record(&self, id: &[u8; 32]) -> Option<(u64, crate::component::blobs::FileSeal)> {
         let record = self.state.component.blobs.records.get(id)?;
-        Some((record.size, record.file.clone()?))
+        Some((record.size, record.file.clone()))
     }
 
     /// The app's blobs and what its storage holds besides. A component's storage
@@ -472,7 +467,7 @@ impl AppMachine {
             files: blobs
                 .iter()
                 .filter_map(|(id, r)| {
-                    let seal = r.file.as_ref().filter(|f| !f.log && f.leaves())?;
+                    let seal = Some(&r.file).filter(|f| !f.log && f.leaves())?;
                     let sha256 = <[u8; 32]>::try_from(seal.sha256.0.as_slice());
                     Some((*id, r.size, sha256.ok()?))
                 })
@@ -480,13 +475,13 @@ impl AppMachine {
             content_types: blobs
                 .iter()
                 .filter_map(|(id, r)| {
-                    let t = r.file.as_ref()?.content_type.clone()?;
+                    let t = r.file.content_type.clone()?;
                     Some((hex::encode(id), t))
                 })
                 .collect(),
             hidden_files: blobs
                 .values()
-                .filter(|r| r.file.as_ref().is_some_and(|f| !f.log && !f.leaves()))
+                .filter(|r| !r.file.log && !r.file.leaves())
                 .count() as u64,
             blob_bytes: blobs.values().map(|r| r.size).sum(),
         }

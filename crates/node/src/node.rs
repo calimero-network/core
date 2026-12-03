@@ -672,11 +672,11 @@ pub struct Node {
     push_bytes: Arc<tokio::sync::Semaphore>,
     /// The ciphertext of new files that runs hold until their entries are proposed.
     pending_file_bytes: Arc<tokio::sync::Semaphore>,
-    /// Segments upload sessions and pending entries hold, which no sweep or delete may take.
+    /// Segments body sessions and pending entries hold, which no sweep or delete may take.
     pinned_segments: segments::Pinned,
     /// What the segment sweep saw at its earlier runs.
     segment_sweep: Mutex<segments::Sweep>,
-    /// The upload sessions this node holds as an app leader.
+    /// The body sessions this node holds as an app leader.
     uploads: component::Uploads,
     /// Pins on blobs an entry stored but did not commit, and deletions in flight.
     pub(crate) blob_guards: Arc<blob_guards::BlobGuards>,
@@ -5161,8 +5161,7 @@ impl Node {
     fn drop_deleted_files(&self, g: &Group<AppMachine>) {
         let segments: Vec<String> = g.read_local(|m, _| {
             (m.state.component.blobs.records.values())
-                .filter_map(|r| r.file.as_ref())
-                .flat_map(|f| f.segments.clone())
+                .flat_map(|r| r.file.segments.clone())
                 .collect()
         });
         self.delete_unheld_segments(segments.iter().map(String::as_str));
@@ -5207,8 +5206,7 @@ impl Node {
         // One segment in memory at a time: an app may hold many large ones.
         let segments: Vec<String> = g.read_local(|m, _| {
             (m.state.component.blobs.records.values())
-                .filter_map(|r| r.file.as_ref())
-                .flat_map(|f| f.segments.clone())
+                .flat_map(|r| r.file.segments.clone())
                 .collect()
         });
         for hash in segments {

@@ -211,7 +211,7 @@ impl World {
     }
 
     fn holds(&self, i: usize, app: &str, id: &str) -> bool {
-        self.record(i, app, id).is_some_and(|r| r.file.is_some())
+        self.record(i, app, id).is_some()
     }
 
     /// Waits until every node holds `id` as `app`'s.
@@ -381,10 +381,7 @@ async fn an_app_sends_a_ref_to_an_app_it_uses_and_the_receiver_holds_it_as_its_o
 
     // The receiver names the sending app, and every node stores the bytes once.
     let record = w.record(0, &w.peer, &w.id).unwrap();
-    assert_eq!(
-        record.file.unwrap().uploader,
-        Some(format!("app:{}", w.sender))
-    );
+    assert_eq!(record.file.uploader, Some(format!("app:{}", w.sender)));
     // Each holder is counted: the receiver is charged its own copy once.
     assert_eq!(w.charged().await, 2 * LEN as u64);
 
@@ -992,7 +989,7 @@ async fn collecting_the_senders_file_keeps_the_segments_the_receiver_holds() {
         .unwrap();
     let alone = id_of(&put.result);
     w.until_held(&sender, &alone).await;
-    let segments = |file: &str| w.record(0, &sender, file).unwrap().file.unwrap().segments;
+    let segments = |file: &str| w.record(0, &sender, file).unwrap().file.segments;
     let (shared, own) = (segments(&id), segments(&alone));
     for file in [&id, &alone] {
         let forgot = json!({ "id": file });
@@ -1067,7 +1064,7 @@ impl World {
     /// The apps the peer's file `id` was received from, on the app's leader.
     fn origins(&self, app: &str, id: &str) -> Vec<String> {
         let leader = self.c.app_leader(app).unwrap();
-        self.record(leader, app, id).unwrap().file.unwrap().sources
+        self.record(leader, app, id).unwrap().file.sources
     }
 
     /// What `who` receives streaming the whole of `id` of `app` through `streamOne`.

@@ -2393,7 +2393,7 @@ fn a_fan_out_failed_between_waves_for_unreadable_items_ends_the_run() {
 
 fn held(w: &World, n: u8) -> bool {
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
-    record.file.as_ref().expect("a sealed file").held
+    record.file.held
 }
 
 fn begin_final(w: &mut World, id: &str, steps: &[&str], names: &[&str]) -> Applied {
@@ -2419,7 +2419,7 @@ fn a_run_with_final_steps_holds_its_inputs_and_the_outputs_of_every_other_step()
     let blobs = &w.r.machine.state.component.blobs;
     let can_leave = |n: u8| {
         let record = &blobs.records[&FileMark::fixture_id(n)];
-        record.file.as_ref().unwrap().leaves()
+        record.file.leaves()
     };
     assert!(!can_leave(1), "a held output does not leave");
     assert!(can_leave(2));
@@ -2474,7 +2474,7 @@ fn a_cache_hit_of_a_final_step_is_not_held() {
 
 fn leaves(w: &World, n: u8) -> bool {
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
-    record.file.as_ref().expect("a sealed file").leaves()
+    record.file.leaves()
 }
 
 /// Pipeline `id` runs the keyed step `a` to done, with output `n`, under final steps `names`.
@@ -2586,7 +2586,7 @@ const DAY: u64 = 24 * HOUR;
 
 fn final_refs(w: &World, n: u8) -> u32 {
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
-    record.file.as_ref().expect("a sealed file").final_refs
+    record.file.final_refs
 }
 
 fn has_file(w: &World, n: u8) -> bool {
@@ -2910,7 +2910,6 @@ fn an_upload_a_run_also_made_stays_its_uploaders_to_name_with_own_uploads() {
         w.r.machine.state.component.blobs.records[&FileMark::fixture_id(7)]
             .file
             .clone()
-            .unwrap()
     };
     assert!(seal(&w).output, "the upload is also the step's output");
     assert_eq!(seal(&w).uploader.as_deref(), Some("alice"));
@@ -3010,10 +3009,7 @@ fn re_applying_a_file_keeps_its_hold_and_its_final_count() {
     hit_under(&mut w, "p1", &["other"]);
     let id = FileMark::fixture_id(1);
     let before = w.r.machine.state.component.blobs.records[&id].clone();
-    assert!(before
-        .file
-        .as_ref()
-        .is_some_and(|f| f.held && f.final_refs == 1));
+    assert!(before.file.held && before.file.final_refs == 1);
     let state = w.r.engine.group_state(5);
     let mut tx = calimero_log::StateTx::new(&state);
     w.r.machine
@@ -3205,10 +3201,7 @@ fn granted_start(
 
 fn scope_of(w: &World, n: u8) -> Option<String> {
     let blobs = &w.r.machine.state.component.blobs.records;
-    blobs[&FileMark::fixture_id(n)]
-        .file
-        .as_ref()
-        .and_then(|f| f.scope.clone())
+    blobs[&FileMark::fixture_id(n)].file.scope.clone()
 }
 
 #[test]

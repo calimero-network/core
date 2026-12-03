@@ -237,7 +237,7 @@ impl Rig {
     /// The segments of file `id` as the leader records them, or as a test saw them before the
     /// record was forgotten; none for a plain blob.
     fn segments(&self, id: &str) -> Vec<String> {
-        let found = self.blob(id).and_then(|r| r.file).map(|f| f.segments);
+        let found = self.blob(id).map(|r| r.file.segments);
         let mut seen = self.seen.lock().unwrap();
         match found {
             Some(segments) => {
@@ -1451,7 +1451,6 @@ async fn an_output_the_result_method_stores_is_kept_past_the_idle_time_and_a_run
     assert_eq!(outcome["status"], "done", "{outcome}");
     let output = rig.record(&run).final_.unwrap().outputs[0].id.clone();
     let record = rig.blob(&output).expect("the final registered the output");
-    assert!(record.file.is_some(), "a sealed file");
     assert_eq!(record.refs, 1, "the result method stored its reference");
 
     rig.pass_the_idle_time().await;

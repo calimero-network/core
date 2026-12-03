@@ -408,7 +408,7 @@ impl NodeFiles {
     pub(super) fn with_body(mut self, body: Option<CallBody>) -> Self {
         self.body = body.and_then(|b| {
             let (id, mut record) = BlobRecord::sealed(&b.mark, 0)?;
-            record.file.as_mut()?.uploader = Some(b.uploader);
+            record.file.uploader = Some(b.uploader);
             Some((id, record))
         });
         self
@@ -419,9 +419,8 @@ impl NodeFiles {
         self.received = (refs.iter())
             .filter_map(|b| {
                 let (id, mut record) = BlobRecord::sealed(&b.mark, 0)?;
-                let seal = record.file.as_mut()?;
-                seal.uploader = Some(b.uploader.clone());
-                seal.sources.clone_from(&b.sources);
+                record.file.uploader = Some(b.uploader.clone());
+                record.file.sources.clone_from(&b.sources);
                 Some((id, record))
             })
             .collect();
@@ -473,10 +472,7 @@ impl NodeFiles {
         let raw = parse_blob_id(id)?;
         let pending = (self.body.iter().chain(&self.received)).find(|(b, _)| *b == raw);
         let record = self.blobs.get(&raw).or(pending.map(|(_, r)| r))?;
-        Some((
-            record,
-            record.file.as_ref().filter(|f| !f.log && f.leaves())?,
-        ))
+        Some((record, Some(&record.file).filter(|f| !f.log && f.leaves())?))
     }
 
     /// Records that the run opens file `id`; a run past [`MAX_OPENED_FILES`] distinct ones opens no more.
@@ -1561,7 +1557,7 @@ mod tests {
     fn files_with(held: bool, final_refs: u32) -> (NodeFiles, String) {
         let (_segments, mark) = sealed(b"plain");
         let (id, mut record) = BlobRecord::sealed(&mark, 0).unwrap();
-        let seal = record.file.as_mut().unwrap();
+        let seal = &mut record.file;
         (seal.output, seal.held, seal.final_refs) = (true, held, final_refs);
         let files = NodeFiles {
             node: Weak::new(),
@@ -1635,7 +1631,7 @@ mod tests {
         let raw = parse_blob_id(&id).unwrap();
         fn seal<'a>(files: &'a mut NodeFiles, raw: &[u8; 32]) -> &'a mut FileSeal {
             let records = Arc::make_mut(&mut files.blobs);
-            records.get_mut(raw).and_then(|r| r.file.as_mut()).unwrap()
+            &mut records.get_mut(raw).unwrap().file
         }
         seal(&mut files, &raw).scope = Some("run-1".to_owned());
         assert_eq!(
