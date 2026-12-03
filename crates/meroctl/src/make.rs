@@ -485,6 +485,9 @@ pub fn inspect(mpk: &Path) -> eyre::Result<Value> {
     Ok(json!({
         "verified": true,
         "signerId": bundle.signer_id(),
+        // Both halves verified when it is there; a node that saw this signer sign hybrid
+        // refuses a later release without it.
+        "hybridSigned": bundle.hybrid_key().is_some(),
         "bundleHash": format_bundle_hash(&bundle.manifest_hash()),
         "manifest": bundle.manifest(),
     }))

@@ -1,11 +1,19 @@
 //! Manifest signature helpers: JCS canonicalization, domain-tagged signing payload,
-//! Ed25519 verification and did:key signerId derivation.
+//! Ed25519 verification and did:key signerId derivation, and the hybrid
+//! (`ed25519+ml-dsa-65`) signature beside the Ed25519 one.
+//!
+//! Spec: [Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures).
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
 use eyre::{bail, ensure, Context, Result};
 use sha2::{Digest, Sha256};
+
+use crate::hybrid::{
+    hybrid_ed25519_half, verify_hybrid, HybridSigner, HYBRID_ALGORITHM, HYBRID_PUBLIC_KEY_BYTES,
+    HYBRID_SIGNATURE_BYTES,
+};
 
 /// Multicodec indicator for ed25519-pub (0xed01, varint encoded).
 const ED25519_PUB_MULTICODEC: [u8; 2] = [0xed, 0x01];
@@ -20,6 +28,9 @@ pub struct ManifestVerification {
     pub signer_id: String,
     /// The bundle hash (SHA-256 of canonical manifest bytes).
     pub bundle_hash: [u8; 32],
+    /// The hybrid public key (base64url, 1984 bytes) of a manifest whose
+    /// `signature.hybrid` verified; `None` for an Ed25519-only manifest.
+    pub hybrid_key: Option<String>,
 }
 
 /// did:key of an Ed25519 key: base58btc ('z' multibase) of the 0xed01 multicodec prefix and the
@@ -60,6 +71,19 @@ pub fn compute_bundle_hash(canonical_bytes: &[u8]) -> [u8; 32] {
 /// Prefixed to the canonical bytes before signing so a manifest signature cannot be replayed
 /// as a signature over another message; bump the version when the signed bytes change.
 pub const MANIFEST_SIGNING_DOMAIN: &[u8] = b"calimero.bundle.manifest.v1\0";
+
+/// The hybrid signature's domain: `MANIFEST_SIGNING_DOMAIN` with its version raised, so
+/// neither half of a hybrid signature is an Ed25519 manifest signature.
+pub const MANIFEST_HYBRID_SIGNING_DOMAIN: &[u8] = b"calimero.bundle.manifest.v2\0";
+
+/// `sha256(MANIFEST_HYBRID_SIGNING_DOMAIN || canonical_bytes)`, the digest both halves of a
+/// manifest's hybrid signature sign.
+pub fn compute_hybrid_signing_payload(canonical_bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(MANIFEST_HYBRID_SIGNING_DOMAIN);
+    hasher.update(canonical_bytes);
+    hasher.finalize().into()
+}
 
 /// `sha256(MANIFEST_SIGNING_DOMAIN || canonical_bytes)`, the digest Ed25519 signs.
 /// The bundle hash stays plain SHA-256 so a bundle's identity does not depend on the tag.
@@ -178,12 +202,81 @@ pub fn verify_manifest_signature(
         );
     }
 
+    let hybrid_key = match signature_obj.get("hybrid") {
+        None => None,
+        Some(hybrid) => Some(verify_hybrid_part(
+            hybrid,
+            &public_key_bytes,
+            &canonical_bytes,
+        )?),
+    };
+
     let bundle_hash = compute_bundle_hash(&canonical_bytes);
 
     Ok(ManifestVerification {
         signer_id: derived_signer_id,
         bundle_hash,
+        hybrid_key,
     })
+}
+
+/// Unpadded base64url of exactly `bytes` bytes.
+fn decode_exact(encoded: &str, bytes: usize, what: &str) -> Result<Vec<u8>> {
+    // Bounded before decoding: base64url of `bytes` is at most this many characters.
+    ensure!(
+        encoded.len() <= bytes.div_ceil(3) * 4,
+        "invalid {what} length"
+    );
+    let decoded = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .with_context(|| format!("invalid base64url encoding for {what}"))?;
+    ensure!(
+        decoded.len() == bytes,
+        "invalid {what} length: expected {bytes} bytes, got {}",
+        decoded.len()
+    );
+    Ok(decoded)
+}
+
+/// A manifest's `signature.hybrid`: `ed25519+ml-dsa-65`, a key whose Ed25519 half is the
+/// manifest's Ed25519 key, both halves verifying over [`compute_hybrid_signing_payload`].
+/// Answers the key, base64url.
+fn verify_hybrid_part(
+    hybrid: &serde_json::Value,
+    ed25519_public_key: &[u8; 32],
+    canonical_bytes: &[u8],
+) -> Result<String> {
+    let field = |name: &str| {
+        hybrid
+            .get(name)
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| eyre::eyre!("hybrid signature missing '{name}' field"))
+    };
+    let algorithm = field("algorithm")?;
+    ensure!(
+        algorithm == HYBRID_ALGORITHM,
+        "unsupported hybrid signature algorithm: '{algorithm}', expected '{HYBRID_ALGORITHM}'"
+    );
+    let public_key = decode_exact(
+        field("publicKey")?,
+        HYBRID_PUBLIC_KEY_BYTES,
+        "hybrid public key",
+    )?;
+    let signature = decode_exact(
+        field("signature")?,
+        HYBRID_SIGNATURE_BYTES,
+        "hybrid signature",
+    )?;
+    ensure!(
+        hybrid_ed25519_half(&public_key)? == *ed25519_public_key,
+        "the hybrid key's Ed25519 half is not the manifest's signing key"
+    );
+    verify_hybrid(
+        &public_key,
+        &compute_hybrid_signing_payload(canonical_bytes),
+        &signature,
+    )?;
+    Ok(URL_SAFE_NO_PAD.encode(&public_key))
 }
 
 /// Formats a bundle hash as a lowercase hex string.
@@ -191,10 +284,28 @@ pub fn format_bundle_hash(hash: &[u8; 32]) -> String {
     hex::encode(hash)
 }
 
-/// Signs the manifest in place and returns the signerId.
+/// Signs the manifest in place, Ed25519 and hybrid (`signature.hybrid`, from the same
+/// seed), and returns the signerId.
 pub fn sign_manifest_json(
     manifest_json: &mut serde_json::Value,
     signing_key: &ed25519_dalek::SigningKey,
+) -> Result<String> {
+    sign_manifest(manifest_json, signing_key, true)
+}
+
+/// Signs the manifest in place with Ed25519 alone, as a release before hybrid signatures
+/// did, and returns the signerId.
+pub fn sign_manifest_json_ed25519(
+    manifest_json: &mut serde_json::Value,
+    signing_key: &ed25519_dalek::SigningKey,
+) -> Result<String> {
+    sign_manifest(manifest_json, signing_key, false)
+}
+
+fn sign_manifest(
+    manifest_json: &mut serde_json::Value,
+    signing_key: &ed25519_dalek::SigningKey,
+    hybrid: bool,
 ) -> Result<String> {
     use ed25519_dalek::Signer;
 
@@ -215,18 +326,23 @@ pub fn sign_manifest_json(
 
     let signature = signing_key.sign(&signing_payload);
 
-    let public_key_b64 = URL_SAFE_NO_PAD.encode(verifying_key.as_bytes());
-    let signature_b64 = URL_SAFE_NO_PAD.encode(signature.to_bytes());
+    let mut signature_obj = serde_json::json!({
+        "algorithm": "ed25519",
+        "publicKey": URL_SAFE_NO_PAD.encode(verifying_key.as_bytes()),
+        "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+    });
+    if hybrid {
+        let signer = HybridSigner::from_seed(&signing_key.to_bytes());
+        let hybrid_sig = signer.sign(&compute_hybrid_signing_payload(&canonical_bytes));
+        signature_obj["hybrid"] = serde_json::json!({
+            "algorithm": HYBRID_ALGORITHM,
+            "publicKey": URL_SAFE_NO_PAD.encode(signer.public_key()),
+            "signature": URL_SAFE_NO_PAD.encode(hybrid_sig),
+        });
+    }
 
     if let Some(obj) = manifest_json.as_object_mut() {
-        obj.insert(
-            "signature".to_string(),
-            serde_json::json!({
-                "algorithm": "ed25519",
-                "publicKey": public_key_b64,
-                "signature": signature_b64
-            }),
-        );
+        obj.insert("signature".to_string(), signature_obj);
     }
 
     Ok(signer_id)
@@ -604,5 +720,113 @@ mod tests {
         assert_eq!(formatted.len(), 64);
         assert!(formatted.chars().all(|c| c.is_ascii_hexdigit()));
         assert!(formatted.chars().all(|c| !c.is_uppercase()));
+    }
+
+    #[test]
+    fn a_hybrid_signature_verifies_beside_the_ed25519_one() {
+        let key = SigningKey::from_bytes(&[9; 32]);
+        let mut manifest = create_test_manifest("com.example.app", "1.0.0", None);
+        let signer_id = sign_manifest_json(&mut manifest, &key).unwrap();
+        let verified = verify_manifest_signature(&manifest).unwrap();
+        assert_eq!(verified.signer_id, signer_id);
+        let hybrid = &manifest["signature"]["hybrid"];
+        assert_eq!(hybrid["algorithm"], HYBRID_ALGORITHM);
+        assert_eq!(
+            verified.hybrid_key.as_deref(),
+            hybrid["publicKey"].as_str(),
+            "the verified hybrid key is the manifest's"
+        );
+
+        // Stripped, the Ed25519 signature still verifies: only a pin catches the downgrade.
+        let mut stripped = manifest.clone();
+        let _ = stripped["signature"]
+            .as_object_mut()
+            .unwrap()
+            .remove("hybrid");
+        assert_eq!(
+            verify_manifest_signature(&stripped).unwrap().hybrid_key,
+            None
+        );
+    }
+
+    #[test]
+    fn a_hybrid_signature_that_does_not_verify_refuses_the_manifest() {
+        let key = SigningKey::from_bytes(&[9; 32]);
+        let mut manifest = create_test_manifest("com.example.app", "1.0.0", None);
+        let _ = sign_manifest_json(&mut manifest, &key).unwrap();
+        let sig = URL_SAFE_NO_PAD
+            .decode(
+                manifest["signature"]["hybrid"]["signature"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+
+        // The ML-DSA half spoiled.
+        let mut bad = sig.clone();
+        bad[100] ^= 1;
+        let mut m = manifest.clone();
+        m["signature"]["hybrid"]["signature"] = URL_SAFE_NO_PAD.encode(&bad).into();
+        assert!(verify_manifest_signature(&m).is_err());
+
+        // Another seed's hybrid key and signature beside this key's Ed25519 signature.
+        let mut other = create_test_manifest("com.example.app", "1.0.0", None);
+        let _ = sign_manifest_json(&mut other, &SigningKey::from_bytes(&[8; 32])).unwrap();
+        let mut m = manifest.clone();
+        m["signature"]["hybrid"] = other["signature"]["hybrid"].clone();
+        let err = verify_manifest_signature(&m).unwrap_err().to_string();
+        assert!(err.contains("Ed25519 half"), "{err}");
+
+        // An algorithm it does not know.
+        let mut m = manifest;
+        m["signature"]["hybrid"]["algorithm"] = "ed25519+ml-dsa-87".into();
+        assert!(verify_manifest_signature(&m).is_err());
+    }
+
+    /// A hybrid-signed manifest every other verifier (mero-js, the registry) repeats:
+    /// `crates/bundle/tests/fixtures/hybrid-manifest-v1.json`, signed by the seed `[7; 32]`.
+    /// `UPDATE_HYBRID_MANIFEST=1 cargo test -p calimero-bundle --lib hybrid_manifest_vector`
+    /// writes it anew.
+    #[test]
+    fn the_hybrid_manifest_vector_verifies() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/hybrid-manifest-v1.json"
+        );
+        let key = SigningKey::from_bytes(&[7; 32]);
+        if std::env::var_os("UPDATE_HYBRID_MANIFEST").is_some() {
+            let mut manifest = create_test_manifest("com.example.app", "1.0.0", None);
+            let _ = sign_manifest_json(&mut manifest, &key).unwrap();
+            std::fs::write(
+                path,
+                serde_json::to_string_pretty(&manifest).unwrap() + "\n",
+            )
+            .unwrap();
+        }
+        let text = std::fs::read_to_string(path).unwrap();
+        // mero-js's copy (`src/package/fixtures/`), which its tests verify.
+        let copy = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../sdks/clients/mero-js/src/package/fixtures/hybrid-manifest-v1.json"
+        );
+        if std::env::var_os("UPDATE_HYBRID_MANIFEST").is_some() {
+            std::fs::write(copy, &text).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(copy).unwrap(),
+            text,
+            "mero-js's copy is not core's vector"
+        );
+        let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let canonical = canonicalize_manifest(&manifest).unwrap();
+        assert_eq!(
+            hex::encode(compute_hybrid_signing_payload(&canonical)),
+            "f520b3857a16643295d347b02d3544d1e91f21b6180bfd31882273d09d9cec68"
+        );
+        let verified = verify_manifest_signature(&manifest).unwrap();
+        assert_eq!(
+            verified.hybrid_key,
+            Some(URL_SAFE_NO_PAD.encode(crate::hybrid_public_key(&[7; 32])))
+        );
     }
 }
