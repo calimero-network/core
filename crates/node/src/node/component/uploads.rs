@@ -40,7 +40,7 @@ const MAX_CALLER_BODIES: usize = 2;
 /// Plaintext bytes of the bodies one account may have in flight on an app's leader.
 const MAX_CALLER_BODY_BYTES: u64 = 2 * PART_BYTES as u64;
 /// Bytes of one account's bodies, per app, that no file kept in the window: beyond it, no body begins.
-const MAX_UNUSED_BODY_BYTES: u64 = 256 << 20;
+pub(super) const MAX_UNUSED_BODY_BYTES: u64 = 256 << 20;
 /// How long an unused body counts: the sweep frees its disk after the same time.
 const UNUSED_BODY_WINDOW_MS: u64 = crate::node::segments::SEGMENT_GRACE.as_millis() as u64;
 /// Sessions one node holds at once.
@@ -61,7 +61,7 @@ pub(super) const COMPLETE_WAIT: Duration = Duration::from_secs(20);
 const PUSH_RETRY_FIRST: Duration = Duration::from_millis(200);
 const PUSH_RETRY_MAX: Duration = Duration::from_secs(5);
 /// The longest a follower waits for the leader's answer to a forwarded upload request.
-const PART_FORWARD_TIMEOUT: Duration = Duration::from_secs(25);
+pub(super) const PART_FORWARD_TIMEOUT: Duration = Duration::from_secs(25);
 /// Characters of an upload id: 16 random bytes in unpadded base64url.
 const UPLOAD_ID_LEN: usize = 22;
 /// The code of an answer about a session that does not exist.
@@ -107,8 +107,8 @@ fn key_room(files: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
 }
 
 /// `429` when `unused` bytes no call kept, the `in_flight` bodies and this `size` pass the cap.
-fn unused_room(unused: u64, in_flight: u64, size: u64) -> Result<(), ApiError> {
-    if unused.saturating_add(in_flight).saturating_add(size) > MAX_UNUSED_BODY_BYTES {
+fn unused_room(cap: u64, unused: u64, in_flight: u64, size: u64) -> Result<(), ApiError> {
+    if unused.saturating_add(in_flight).saturating_add(size) > cap {
         return Err(ApiError::new(
             429,
             "TOO_MANY_UNUSED_BODIES",
@@ -433,7 +433,7 @@ impl Node {
         op: UploadOp,
     ) -> Result<Value, ApiError> {
         op.checked()?;
-        let deadline = Instant::now() + PART_FORWARD_TIMEOUT;
+        let deadline = Instant::now() + self.upload_op_wait();
         let mut last = ApiError::unavailable("no replica of the app answered");
         let mut leader: Option<String> = None;
         while Instant::now() < deadline {
@@ -775,7 +775,7 @@ impl Node {
             let (bodies, bytes) = mine.fold((0, 0), |(n, b), s| (n + 1, b + s.size));
             body_room(bodies, bytes, size)?;
             let key = (app.app_id.clone(), owner_of(account).to_owned());
-            unused_room(self.unused_now(&key, now), bytes, size)?;
+            unused_room(self.unused_cap(), self.unused_now(&key, now), bytes, size)?;
         }
         let declared: u64 = (open.values())
             .filter(|s| s.payer == payer)
@@ -862,6 +862,17 @@ impl Node {
     }
 
     #[cfg(feature = "testing")]
+    fn unused_cap(&self) -> u64 {
+        self.probes.unused_body_cap.load(Ordering::Relaxed)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    fn unused_cap(&self) -> u64 {
+        MAX_UNUSED_BODY_BYTES
+    }
+
+    #[cfg(feature = "testing")]
     fn upload_window(&self) -> usize {
         self.probes.upload_window.load(Ordering::Relaxed)
     }
@@ -870,6 +881,17 @@ impl Node {
     #[allow(clippy::unused_self)]
     fn upload_window(&self) -> usize {
         UPLOAD_WINDOW
+    }
+
+    #[cfg(feature = "testing")]
+    fn upload_op_wait(&self) -> Duration {
+        *(self.probes.upload_op_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    fn upload_op_wait(&self) -> Duration {
+        PART_FORWARD_TIMEOUT
     }
 
     #[cfg(feature = "testing")]

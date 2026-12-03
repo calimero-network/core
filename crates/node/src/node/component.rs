@@ -665,6 +665,19 @@ impl Node {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = wait;
     }
 
+    /// Sets the bytes of unkept bodies an account may send in a day (default 256 MiB). Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_unused_body_cap(&self, cap: u64) {
+        self.probes.unused_body_cap.store(cap, Ordering::Relaxed);
+    }
+
+    /// Makes an upload request here retry on `503` for `wait` (default 25 s). Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_upload_op_wait(&self, wait: Duration) {
+        *(self.probes.upload_op_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            wait;
+    }
+
     /// Makes creating an app here wait `wait` for its `init` (default 30 s). Tests only.
     #[cfg(feature = "testing")]
     pub fn set_app_start_wait(&self, wait: Duration) {
