@@ -23,7 +23,7 @@ use ring::hmac;
 use serde::{Deserialize, Serialize};
 
 use crate::app::rows;
-use crate::component::{FileMark, RunInputRef};
+use crate::component::{parse_hex32, FileMark, RunInputRef};
 
 /// How long a blob nothing refers to is held: after its upload, or after the last value
 /// referring to it was overwritten or deleted.
@@ -197,29 +197,37 @@ pub fn sources_overflow(records: &Blobs, id: &[u8; 32], sources: &[String]) -> b
     held.iter().chain(sources).collect::<BTreeSet<_>>().len() > MAX_REF_SOURCES
 }
 
-/// How many of `records` an app holds unreferenced whose uploader is `uploader`.
-#[must_use]
-pub fn unreferenced_from(records: &Blobs, uploader: &str) -> usize {
-    (records.values())
-        .filter(|r| {
-            r.refs == 0
-                && r.file
-                    .as_ref()
-                    .is_some_and(|f| f.uploader.as_deref() == Some(uploader))
-        })
-        .count()
-}
-
-/// The apps the files `inputs` name were received from, sorted once each; none when a file
-/// `outputs` name would then have more origins than [`MAX_REF_SOURCES`].
+/// The apps the files `inputs` name were received from, sorted once each; none when one is no
+/// file the app holds, or a file `outputs` name would then have more origins than
+/// [`MAX_REF_SOURCES`].
 #[must_use]
 pub fn taint_of(
     records: &Blobs,
     inputs: &[RunInputRef],
     outputs: &[FileMark],
 ) -> Option<Vec<String>> {
-    let _ = (records, inputs, outputs);
-    Some(Vec::new())
+    let mut taint = BTreeSet::new();
+    for input in inputs {
+        let seal = parse_hex32(&input.id)
+            .and_then(|id| records.get(&id))
+            .and_then(|r| r.file.as_ref())?;
+        taint.extend(seal.sources.iter().cloned());
+    }
+    let taint: Vec<String> = taint.into_iter().collect();
+    let over = taint.len() > MAX_REF_SOURCES
+        || (outputs.iter().filter_map(|o| parse_hex32(&o.id)))
+            .any(|id| sources_overflow(records, &id, &taint));
+    (!over).then_some(taint)
+}
+
+/// `sources` added to the origins of the received bytes `seal` records; bytes that are the
+/// app's own stay so.
+pub(crate) fn add_sources(seal: &mut FileSeal, sources: &[String]) {
+    if !seal.sources.is_empty() {
+        seal.sources.extend_from_slice(sources);
+        seal.sources.sort();
+        seal.sources.dedup();
+    }
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -364,6 +372,8 @@ pub struct BlobTable {
     /// Above the epoch of every grantable blob forgotten so far: a record made again starts
     /// here, so a grant of a forgotten blob never holds for its successor.
     floor: u32,
+    /// The unreferenced records by the account that sent them: rebuilt from the records on load.
+    unreferenced: HashMap<String, usize>,
     /// The segments the files list, by hash, to how many times they are listed (a file is named
     /// by its content, so files may share a segment): rebuilt from the records on load.
     segments: HashMap<String, usize>,
@@ -388,7 +398,7 @@ impl BlobTable {
     /// How many of the app's records are unreferenced and were sent by `uploader`.
     #[must_use]
     pub fn unreferenced_from(&self, uploader: &str) -> usize {
-        unreferenced_from(&self.records, uploader)
+        self.unreferenced.get(uploader).copied().unwrap_or(0)
     }
 
     /// The `egress_epoch` the owner turned the app's bytes egress on under, while it is on.
@@ -490,6 +500,10 @@ impl BlobTable {
             .filter(|(_, r)| r.refs == 0)
             .map(|(id, r)| (r.idle_since_ms, *id))
             .collect();
+        self.unreferenced = HashMap::new();
+        for record in records.values() {
+            track(&mut self.unreferenced, None, Some(record));
+        }
         self.segments = HashMap::new();
         for hash in records
             .values()
@@ -558,9 +572,9 @@ impl BlobTable {
         tx: &mut StateTx<'_>,
         mark: &FileMark,
         ts_ms: u64,
-        _sources: &[String],
+        sources: &[String],
     ) {
-        self.add_sealed(tx, mark, ts_ms, false, &[], |_| {});
+        self.add_sealed(tx, mark, ts_ms, false, sources, |_| {});
     }
 
     /// [`Self::add_file`] for a file `uploader` uploaded.
@@ -571,7 +585,10 @@ impl BlobTable {
         ts_ms: u64,
         uploader: Option<String>,
     ) {
-        self.add_sealed(tx, mark, ts_ms, false, &[], |seal| seal.uploader = uploader);
+        self.add_sealed(tx, mark, ts_ms, false, &[], |seal| {
+            seal.uploader = uploader;
+            seal.sources.clear();
+        });
     }
 
     /// [`Self::add_file`] for a file an xcall delivered from `sources`, sent by `uploader`.
@@ -583,13 +600,7 @@ impl BlobTable {
         uploader: String,
         sources: &[String],
     ) {
-        let sources: Vec<String> = sources
-            .iter()
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        self.add_sealed(tx, mark, ts_ms, false, &sources, |seal| {
+        self.add_sealed(tx, mark, ts_ms, false, sources, |seal| {
             seal.uploader = Some(uploader);
         });
     }
@@ -600,9 +611,9 @@ impl BlobTable {
         tx: &mut StateTx<'_>,
         mark: &FileMark,
         ts_ms: u64,
-        _sources: &[String],
+        sources: &[String],
     ) {
-        self.add_sealed(tx, mark, ts_ms, true, &[], |seal| seal.output = true);
+        self.add_sealed(tx, mark, ts_ms, true, sources, |seal| seal.output = true);
     }
 
     /// Holds the unreferenced file `id` from `ts_ms` on, as a new mark of it would: an xcall
@@ -657,9 +668,9 @@ impl BlobTable {
         tx: &mut StateTx<'_>,
         mark: &FileMark,
         ts_ms: u64,
-        _sources: &[String],
+        sources: &[String],
     ) {
-        self.add_sealed(tx, mark, ts_ms, false, &[], |seal| seal.log = true);
+        self.add_sealed(tx, mark, ts_ms, false, sources, |seal| seal.log = true);
     }
 
     /// `keep_scope`: the mark's run scope is taken, which only a path that judged it may do.
@@ -678,6 +689,12 @@ impl BlobTable {
         if let (false, Some(file)) = (keep_scope, record.file.as_mut()) {
             file.scope = None;
         }
+        let sources: Vec<String> = sources
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         if let Some(prev) = self.records.get(&id) {
             // A file is named by its content: a file the app holds is this one. Its references
             // and its first uploader stay; an output or log mark adds to it, and an unreferenced
@@ -689,15 +706,7 @@ impl BlobTable {
                 let first = seal.uploader.take();
                 tag(seal);
                 seal.uploader = first.or(seal.uploader.take());
-                // Made here, the bytes are its own whichever came first; received, they add
-                // their sources to those of the bytes received before.
-                if sources.is_empty() {
-                    seal.sources.clear();
-                } else if !seal.sources.is_empty() {
-                    seal.sources.extend_from_slice(sources);
-                    seal.sources.sort();
-                    seal.sources.dedup();
-                }
+                add_sources(seal, &sources);
                 // The same bytes marked outside a run's scope (an upload, a final output) are
                 // the app's own from now on: a file stays run-scoped only while every mark is.
                 if record.file.as_ref().is_none_or(|f| f.scope.is_none()) {
@@ -717,7 +726,7 @@ impl BlobTable {
         }
         if let Some(seal) = record.file.as_mut() {
             tag(seal);
-            seal.sources = sources.to_vec();
+            seal.sources = sources;
         }
         let _new = self.idle.insert((ts_ms, id));
         self.put(tx, id, record);
@@ -729,9 +738,9 @@ impl BlobTable {
     pub fn is_output_of(&self, id: &[u8; 32], sha256: &[u8; 32], size: u64) -> bool {
         self.records.get(id).is_some_and(|r| {
             r.size == size
-                && r.file
-                    .as_ref()
-                    .is_some_and(|f| f.output && f.leaves() && f.sha256.0 == sha256)
+                && r.file.as_ref().is_some_and(|f| {
+                    f.output && f.leaves() && f.sources.is_empty() && f.sha256.0 == sha256
+                })
         })
     }
 
@@ -781,6 +790,7 @@ impl BlobTable {
             return false;
         };
         let _was = self.idle.remove(&(prev.idle_since_ms, *id));
+        track(&mut self.unreferenced, Some(&prev), None);
         self.visible_changes = self.visible_changes.wrapping_add(1);
         tx.delete_hidden(rows::CBLOB, id);
         let next = prev.epoch.checked_add(1).filter(|n| *n > self.floor);
@@ -881,7 +891,27 @@ impl BlobTable {
         }
         self.unindex_segments(&id);
         self.index_segments(&record);
+        track(&mut self.unreferenced, self.records.get(&id), Some(&record));
         let _prev = Arc::make_mut(&mut self.records).insert(id, record);
+    }
+}
+
+/// Moves the count of unreferenced records by their sender from `old` to `new`.
+fn track(count: &mut HashMap<String, usize>, old: Option<&BlobRecord>, new: Option<&BlobRecord>) {
+    let sender = |r: &BlobRecord| {
+        let seal = r.file.as_ref().filter(|_| r.refs == 0)?;
+        seal.uploader.clone()
+    };
+    if let Some(from) = old.and_then(sender) {
+        if let Some(n) = count.get_mut(&from) {
+            *n -= 1;
+            if *n == 0 {
+                let _gone = count.remove(&from);
+            }
+        }
+    }
+    if let Some(to) = new.and_then(sender) {
+        *count.entry(to).or_default() += 1;
     }
 }
 

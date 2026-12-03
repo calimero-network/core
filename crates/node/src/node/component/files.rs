@@ -40,6 +40,8 @@ const PUSH_WAIT: Duration = Duration::from_secs(4);
 /// The longest a logged entry waits for its new files to be charged to the quota: charge and
 /// push together stay inside one forward.
 const CHARGE_WAIT: Duration = Duration::from_millis(800);
+/// What a grant of a file received from another app answers.
+const GRANT_OF_RECEIVED: &str = "a file received from another app cannot be granted";
 /// The longest the removal of files' bytes runs in the background.
 const DELETE_WAIT: Duration = Duration::from_secs(30);
 /// How long a logged run waits for the node-wide open-bytes budget before it is aborted.
@@ -666,6 +668,12 @@ impl Files for NodeFiles {
     }
 
     fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {
+        if self
+            .sealed(id)
+            .is_some_and(|(_, seal)| !seal.sources.is_empty())
+        {
+            return Err(GRANT_OF_RECEIVED.to_owned());
+        }
         let node = self
             .node
             .upgrade()
@@ -692,7 +700,7 @@ impl Files for NodeFiles {
         let not_an_output = || FileError::Failed(NOT_A_RUN_OUTPUT.to_owned());
         let (record, seal) = self
             .sealed(id)
-            .filter(|(_, s)| s.output && s.leaves())
+            .filter(|(_, s)| s.output && s.leaves() && s.sources.is_empty())
             .ok_or_else(not_an_output)?;
         publishable(record.size)?;
         Ok(PublishedFile {

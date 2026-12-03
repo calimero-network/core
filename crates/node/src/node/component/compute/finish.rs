@@ -17,6 +17,10 @@ use crate::job_wire::{hash_bytes, FailReason, OutputRef, Report, ReportStatus};
 use crate::node::job::busy_here;
 use crate::node::{JobPeer, QUOTA_EXCEEDED, REJECTED};
 
+/// The `reason` of a done run whose result was withheld: it read files received from an app whose
+/// bytes egress is closed.
+const ORIGINS_CLOSED: &str = "origins-closed";
+
 /// What storing a report's outputs came to.
 enum Staging {
     Ready(Vec<FileMark>),
@@ -38,16 +42,17 @@ fn charge_may_have_landed(error: &crate::error::ApiError) -> bool {
 
 /// The arguments of the result method: the run's outcome as JSON, 64-bit integers as decimal
 /// strings.
-pub(super) fn result_args(rec: &RunRecord, plan: &FinalPlan) -> Vec<u8> {
+pub(super) fn result_args(rec: &RunRecord, plan: &FinalPlan, origins_closed: bool) -> Vec<u8> {
     let status = plan.outcome.state();
     let reason = match plan.outcome {
         FinalOutcome::Failed { reason } if reason != FailedReason::Cancelled => {
             serde_json::to_value(reason).unwrap_or(Value::Null)
         }
+        FinalOutcome::Done if origins_closed => json!(ORIGINS_CLOSED),
         _ => Value::Null,
     };
     let result = match (&plan.report, status) {
-        (Some(report), RunState::Done) => Some(STANDARD.encode(&report.result)),
+        (Some(report), RunState::Done) if !origins_closed => Some(STANDARD.encode(&report.result)),
         _ => None,
     };
     let outputs: Vec<Value> = plan

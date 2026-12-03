@@ -556,7 +556,10 @@ pub(crate) async fn head(
     parts: &[Part],
 ) -> Result<Response, ApiError> {
     require_caught_up(node.org_fresh(&app.org).await)?;
-    let (record, _, content_type, _) = plan(node, app, parts).await?;
+    let (record, _, content_type, sources) = plan(node, app, parts).await?;
+    if !node.sources_open(&sources).await? {
+        return Err(ApiError::not_found("no such stream"));
+    }
     Ok(raw_response(
         content_type.as_deref(),
         record.size,

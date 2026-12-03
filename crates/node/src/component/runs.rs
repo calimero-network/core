@@ -16,7 +16,7 @@ use calimero_app_host as host;
 use calimero_log::{Bytes, StateTx};
 use serde::{Deserialize, Serialize};
 
-use super::blobs::{BlobRecord, Blobs};
+use super::blobs::{add_sources, BlobRecord, Blobs};
 use super::tables::AppTables;
 use super::{host_answer, parse_hex32, Applied, FileMark, Outcome};
 use crate::app::AppMachine;
@@ -719,29 +719,28 @@ impl AppMachine {
         self.pin_inputs(tx, &record.inputs, -1, entry.ts_ms);
         // Registered before the result method's diff, so a `BlobRef` it stores is counted.
         // Only a signed done report carries outputs (`check_final`), so these are a done run's.
+        let taint = &entry.origins.sources;
         for output in &entry.outputs {
-            self.state
-                .component
-                .blobs
-                .add_output(tx, output, entry.ts_ms, &[]);
+            let blobs = &mut self.state.component.blobs;
+            blobs.add_output(tx, output, entry.ts_ms, taint);
         }
         if let (Some(log), Some(held)) = (log, &record.log) {
-            self.state
-                .component
-                .blobs
-                .add_log(tx, log, entry.ts_ms, &[]);
+            let blobs = &mut self.state.component.blobs;
+            blobs.add_log(tx, log, entry.ts_ms, taint);
             self.pin_inputs(tx, std::slice::from_ref(held), 1, entry.ts_ms);
         }
         let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
+        let result = if entry.origins.closed { &[] } else { result };
         Self::write_step_proof(&self.state.component.tables, &record, entry);
-        self.settle_step_run(tx, &record, &entry.outputs, result, false, entry.ts_ms);
+        let tainted = !taint.is_empty();
+        self.settle_step_run(tx, &record, &entry.outputs, (result, tainted), entry.ts_ms);
         self.apply_component_outcome(
             tx,
             index,
             entry.base_index,
             entry.ts_ms,
             &entry.result,
-            (&Caller::System, None, &[], &[]),
+            (&Caller::System, None, &[], taint),
         )
     }
 
@@ -751,11 +750,22 @@ impl AppMachine {
     pub fn blob_view_with_outputs(
         &self,
         outputs: &[FileMark],
-        _taint: &[String],
+        taint: &[String],
         ts_ms: u64,
     ) -> Blobs {
         let mut records = (*self.blob_view()).clone();
-        records.extend(outputs.iter().filter_map(|o| BlobRecord::sealed(o, ts_ms)));
+        for (id, mut record) in outputs.iter().filter_map(|o| BlobRecord::sealed(o, ts_ms)) {
+            match records.get_mut(&id).and_then(|r| r.file.as_mut()) {
+                Some(seal) => add_sources(seal, taint),
+                None => {
+                    record
+                        .file
+                        .iter_mut()
+                        .for_each(|f| f.sources = taint.to_vec());
+                    let _new = records.insert(id, record);
+                }
+            }
+        }
         Arc::new(records)
     }
 

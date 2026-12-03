@@ -1952,14 +1952,14 @@ fn the_result_method_sees_the_outputs_with_the_origins_of_what_the_run_read() {
 
 #[test]
 fn an_output_with_origins_is_not_one_a_run_may_publish() {
-    let mut w = World::new();
-    done_reading(&mut w, "r1", &[]);
-    let (id, sha) = (FileMark::fixture_id(1), [2u8; 32]);
-    let blobs = &w.r.machine.state.component.blobs;
-    assert!(blobs.is_output_of(&id, &sha, out(1).size), "its own");
-    done_reading(&mut w, "r2", &["a"]);
-    let blobs = &w.r.machine.state.component.blobs;
-    assert!(!blobs.is_output_of(&id, &sha, out(1).size), "received");
+    for (sources, publishable) in [(&[][..], true), (&["a"][..], false)] {
+        let mut w = World::new();
+        done_reading(&mut w, "r1", sources);
+        let (id, sha) = (FileMark::fixture_id(1), [2u8; 32]);
+        let blobs = &w.r.machine.state.component.blobs;
+        let got = blobs.is_output_of(&id, &sha, out(1).size);
+        assert_eq!(got, publishable, "origins {sources:?}");
+    }
 }
 
 #[test]

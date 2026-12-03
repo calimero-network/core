@@ -59,8 +59,8 @@ use crate::api::pipelines::{self, AppMethod};
 use crate::app::{AppMachine, Status};
 use crate::component::action::Admit;
 use crate::component::blobs::{
-    grant_key, sources_overflow, unreferenced_from, Blobs, RunBlobs, COLLECT_BATCH,
-    MAX_COMPONENT_BLOBS, MAX_REF_SOURCES, MAX_UNREFERENCED_PER_SOURCE,
+    grant_key, sources_overflow, Blobs, RunBlobs, COLLECT_BATCH, MAX_COMPONENT_BLOBS,
+    MAX_REF_SOURCES, MAX_UNREFERENCED_PER_SOURCE,
 };
 use crate::component::xcall::{
     backoff_ms, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
@@ -1561,6 +1561,7 @@ impl Node {
                     compute_component: m.state.component.head.compute_bundle.is_some(),
                     secrets: m.instance_secrets(),
                     egress_epoch: m.state.component.blobs.egress_epoch(),
+                    unreferenced: 0,
                 })
             })
             .await
@@ -1876,6 +1877,7 @@ impl Node {
                     compute_component: m.state.component.head.compute_bundle.is_some(),
                     secrets: m.instance_secrets(),
                     egress_epoch: m.state.component.blobs.egress_epoch(),
+                    unreferenced: 0,
                 }, previous_ms))
             })
             .await;
@@ -2035,6 +2037,7 @@ impl Node {
                         compute_component,
                         secrets,
                         egress_epoch,
+                        unreferenced,
                     } = run;
                     let starts_action = prepared
                         .abi
@@ -2057,7 +2060,6 @@ impl Node {
                         .collect();
                     let new = received.iter().filter(|b| !b.known).count();
                     let (max_blobs, backlog) = self.received_limits();
-                    let sender = (req.xcall.as_ref()).map(|from| format!("app:{}", from.source));
                     if new > 0 && over_blob_limit(max_blobs, state.1.len(), new) {
                         refused = Some(ApiError::new(
                             429,
@@ -2078,11 +2080,7 @@ impl Node {
                         ));
                         return Staged::Done(Proposal::Reply(Vec::new()));
                     }
-                    if new > 0
-                        && sender.as_deref().is_some_and(|by| {
-                            unreferenced_from(&state.1, by).saturating_add(new) > backlog
-                        })
-                    {
+                    if new > 0 && unreferenced.saturating_add(new) > backlog {
                         refused = Some(ApiError::new(
                             429,
                             "QUOTA_EXCEEDED",
@@ -2344,6 +2342,10 @@ impl Node {
                 compute_component: m.state.component.head.compute_bundle.is_some(),
                 secrets: m.instance_secrets(),
                 egress_epoch: m.state.component.blobs.egress_epoch(),
+                unreferenced: req.xcall.as_ref().map_or(0, |from| {
+                    let sender = format!("app:{}", from.source);
+                    m.state.component.blobs.unreferenced_from(&sender)
+                }),
             })
         };
         let proposed = if pipelined {
@@ -4203,6 +4205,8 @@ struct LoggedRun {
     compute_component: bool,
     secrets: crate::component::InstanceSecrets,
     egress_epoch: Option<u64>,
+    /// The refs the sender of the delivery being run left unreferenced in the app.
+    unreferenced: usize,
 }
 
 /// What a component run reaches besides its own state, by the kind of run.
