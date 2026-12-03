@@ -227,8 +227,9 @@ The node that got the request sends the body to the app's leader, which seals it
 Nothing is logged or charged yet: an account (its pipeline keys together) may have two bodies in flight on a leader (`429 TOO_MANY_BODIES`), and an app eight, apart from its upload sessions.
 A body stays counted against those bounds until its call returns, and a node holds at most 32 bodies and upload sessions at once across the apps it leads.
 It counts against the node's pending bytes only while the leader seals and stores it.
-Its segments are collected like an unfinished upload's if no entry records them, and what an account's unrecorded bodies add up to is bounded: once they reach 256 MiB in the last day (`SEGMENT_GRACE`) for an app, its next body is `429 TOO_MANY_UNUSED_BODIES` before any byte is stored, and a body a call recorded, or the app held already, does not count.
-Unrecorded bytes are bounded per account per app by that cap, which the bodies in flight count toward.
+Its segments are collected like an unfinished upload's if no entry records them, and what unrecorded bodies add up to is bounded: each counts as at least one segment (16 MiB), however short or empty, and once an account's reach 256 MiB in the last day (`SEGMENT_GRACE`) for an app, or all accounts' reach 4 GiB for that app, the next body is `429 TOO_MANY_UNUSED_BODIES` before any byte is stored.
+A body a call recorded, or the app held already, does not count.
+Both caps count the bodies in flight.
 They are held on a majority of replicas for up to the sweep grace, and a segment written again restarts its grace.
 The count is in memory on the app's leader, so it restarts when the app's leader changes.
 The leader runs the method, then proposes one call entry that carries the body's mark and uploader.

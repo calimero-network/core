@@ -13,9 +13,11 @@ use reqwest::Method;
 const BODY_MAX: usize = 16 * MIB;
 /// How long a leader that cannot reach a majority holds a body before it answers 503.
 const SHORT_WAIT: Duration = Duration::from_secs(2);
-/// A body that fails its call, and the unkept bytes a node lets an account send: sixteen bodies.
+/// A body that fails its call, what an unkept body counts as (a whole segment), and the unkept
+/// bytes a node lets an account send: sixteen bodies.
 const WASTED_BODY: usize = 256 << 10;
-const UNUSED_CAP: u64 = 16 * WASTED_BODY as u64;
+const COUNTED: u64 = calimero_node::files::PART_BYTES as u64;
+const UNUSED_CAP: u64 = 16 * COUNTED;
 
 impl Fixture {
     async fn body_call(
@@ -1018,7 +1020,7 @@ async fn an_account_whose_bodies_no_call_kept_reach_the_budget_is_refused_until_
             .await
             .unwrap_err();
         assert_eq!(code(&e), (422, "APP_ERROR".to_owned()), "{e}");
-        let counted = (round + 1) * WASTED_BODY as u64;
+        let counted = (round + 1) * COUNTED;
         f.until("the failed body is counted", || unused() == counted)
             .await;
     }
@@ -1126,7 +1128,7 @@ async fn bodies_in_flight_count_toward_the_unused_cap() {
             .await
             .unwrap_err();
         assert_eq!(code(&e), (422, "APP_ERROR".to_owned()), "{e}");
-        let counted = (round + 1) * WASTED_BODY as u64;
+        let counted = (round + 1) * COUNTED;
         f.until("the failed body is counted", || {
             node.unused_body_bytes(&f.app, &account) == counted
         })
@@ -1145,6 +1147,71 @@ async fn bodies_in_flight_count_toward_the_unused_cap() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn empty_and_tiny_bodies_no_call_kept_count_as_a_segment_each() {
+    let f = start().await;
+    let (leader, account) = (f.leader(), f.account().await);
+    let node = f.node(leader);
+    node.set_unused_body_cap(3 * COUNTED);
+    for (round, len) in [0, 1, BODY_MAX].into_iter().enumerate() {
+        let e = f
+            .body_call(1, "failBody", None, stream(len, 340))
+            .await
+            .unwrap_err();
+        assert_eq!(code(&e), (422, "APP_ERROR".to_owned()), "{e}");
+        let counted = (round as u64 + 1) * COUNTED;
+        f.until("the failed body is counted", || {
+            node.unused_body_bytes(&f.app, &account) == counted
+        })
+        .await;
+    }
+    let e = f
+        .body_call(1, "putBody", None, Vec::new())
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), (429, "TOO_MANY_UNUSED_BODIES".to_owned()), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_unused_bodies_of_many_accounts_reach_the_apps_ceiling() {
+    let f = start().await;
+    let node = f.node(f.leader());
+    // One body per account; the app takes sixteen accounts' worth.
+    node.set_unused_body_cap(COUNTED);
+    let app = node.sys(|s| s.apps[&f.app].clone());
+    let body = |seed| axum::body::Bytes::from(stream(1, seed));
+    for i in 0..15 {
+        let account = format!("account-{i}");
+        drop(
+            node.store_body(&app, body(i), &account, None)
+                .await
+                .unwrap(),
+        );
+        f.until("the dropped body is counted", || {
+            node.unused_body_bytes(&f.app, &account) == COUNTED
+        })
+        .await;
+    }
+    // The sixteenth is still in flight, and counts like the others.
+    let _last = node
+        .store_body(&app, body(15), "account-15", None)
+        .await
+        .unwrap();
+    let e = node
+        .store_body(&app, body(16), "account-16", None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(e.code, "TOO_MANY_UNUSED_BODIES", "{e}");
+
+    node.app_clock()
+        .advance(SEGMENT_GRACE.as_millis() as i64 + 1_000);
+    let _again = node
+        .store_body(&app, body(17), "account-16", None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_body_the_call_records_after_the_client_left_is_not_charged_as_unused() {
     let f = start().await;
     let follower = (f.leader() + 1) % 3;
@@ -1153,7 +1220,7 @@ async fn a_body_the_call_records_after_the_client_left_is_not_charged_as_unused(
     let unused = || node.unused_body_bytes(&f.app, &account);
     // The client disconnects: the hold ends while the leader has not yet run the call.
     drop(hold);
-    f.until("the ended hold counts the body", || unused() == 30_000)
+    f.until("the ended hold counts the body", || unused() == COUNTED)
         .await;
     f.node(follower)
         .call_component(&body_call_of(&f, "putBody", None, (mark, account.clone())))

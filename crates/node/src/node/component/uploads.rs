@@ -41,6 +41,10 @@ const MAX_CALLER_BODIES: usize = 2;
 const MAX_CALLER_BODY_BYTES: u64 = 2 * PART_BYTES as u64;
 /// Bytes of one account's bodies, per app, that no file kept in the window: beyond it, no body begins.
 pub(super) const MAX_UNUSED_BODY_BYTES: u64 = 256 << 20;
+/// An app's ceiling over all accounts, in account caps: sign-ups do not multiply it past this.
+const APP_UNUSED_BODY_CAPS: u64 = 16;
+/// The least a body counts toward that cap: it holds a segment and an entry, however short.
+const MIN_UNUSED_BODY_BYTES: u64 = PART_BYTES as u64;
 /// How long an unused body counts: the sweep frees its disk after the same time.
 const UNUSED_BODY_WINDOW_MS: u64 = crate::node::segments::SEGMENT_GRACE.as_millis() as u64;
 /// Sessions one node holds at once.
@@ -106,13 +110,18 @@ fn key_room(files: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
     )
 }
 
-/// `429` when `unused` bytes no call kept, the `in_flight` bodies and this `size` pass the cap.
+/// What a body of `size` bytes counts as toward the unused-body caps.
+fn unused_cost(size: u64) -> u64 {
+    size.max(MIN_UNUSED_BODY_BYTES)
+}
+
+/// `429` when `unused` bytes no call kept, the `in_flight` bodies and this `size` pass `cap`.
 fn unused_room(cap: u64, unused: u64, in_flight: u64, size: u64) -> Result<(), ApiError> {
     if unused.saturating_add(in_flight).saturating_add(size) > cap {
         return Err(ApiError::new(
             429,
             "TOO_MANY_UNUSED_BODIES",
-            "this account sent as many request bodies that no call kept as it may; wait or send fewer",
+            "this account or app has as many request bodies that no call kept as it may; wait or send fewer",
         ));
     }
     Ok(())
@@ -772,13 +781,23 @@ impl Node {
             key_room(files, bytes, size)?;
         }
         if body {
-            let mine = open.values().filter(|s| {
-                s.body && s.app_id == app.app_id && owner_of(&s.account) == owner_of(account)
-            });
-            let (bodies, bytes) = mine.fold((0, 0), |(n, b), s| (n + 1, b + s.size));
+            let mine = || {
+                open.values().filter(|s| {
+                    s.body && s.app_id == app.app_id && owner_of(&s.account) == owner_of(account)
+                })
+            };
+            let (bodies, bytes) = mine().fold((0, 0), |(n, b), s| (n + 1, b + s.size));
             body_room(bodies, bytes, size)?;
             let key = (app.app_id.clone(), owner_of(account).to_owned());
-            unused_room(self.unused_cap(), self.unused_now(&key, now), bytes, size)?;
+            let in_flight = mine().map(|s| unused_cost(s.size)).sum();
+            let (unused, app_unused) = self.unused_now(&key, now);
+            unused_room(self.unused_cap(), unused, in_flight, unused_cost(size))?;
+            let app_cap = self.unused_cap().saturating_mul(APP_UNUSED_BODY_CAPS);
+            let app_in_flight = (open.values())
+                .filter(|s| s.body && s.app_id == app.app_id)
+                .map(|s| unused_cost(s.size))
+                .sum();
+            unused_room(app_cap, app_unused, app_in_flight, unused_cost(size))?;
         }
         let declared: u64 = (open.values())
             .filter(|s| s.payer == payer)
@@ -1143,18 +1162,24 @@ impl Node {
         );
         let now = self.app_clock().now_ms();
         let mut unused = (self.uploads.1.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
-        unused.entry(key).or_default().push((now, session.size, id));
+        let cost = unused_cost(session.size);
+        unused.entry(key).or_default().push((now, cost, id));
     }
 
-    /// What `key`'s bodies no file kept add up to at `now`.
-    fn unused_now(&self, key: &(String, String), now: u64) -> u64 {
+    /// What the bodies no file kept add up to at `now`: `key`'s, and its whole app's.
+    fn unused_now(&self, key: &(String, String), now: u64) -> (u64, u64) {
         let g = self.hosted(&key.0);
         let held = |id: &[u8; 32]| {
             g.as_ref()
                 .is_some_and(|g| g.read_local(|m, _| m.holds_blob(id)))
         };
         let mut unused = (self.uploads.1.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
-        unused_bytes(&mut unused, key, now, held)
+        let mine = unused_bytes(&mut unused, key, now, held);
+        let keys: Vec<_> = (unused.keys().filter(|k| k.0 == key.0)).cloned().collect();
+        let app = (keys.iter())
+            .map(|k| unused_bytes(&mut unused, k, now, held))
+            .sum();
+        (mine, app)
     }
 
     /// Undoes the charge and the segments of a charged session whose mark did not commit; when
@@ -1172,7 +1197,7 @@ impl Node {
     #[cfg(feature = "testing")]
     pub fn unused_body_bytes(&self, app_id: &str, account: &str) -> u64 {
         let key = (app_id.to_owned(), owner_of(account).to_owned());
-        self.unused_now(&key, self.app_clock().now_ms())
+        self.unused_now(&key, self.app_clock().now_ms()).0
     }
 
     /// How many sessions this node holds (feature `testing`).
