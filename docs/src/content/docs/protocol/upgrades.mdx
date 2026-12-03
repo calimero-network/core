@@ -1025,7 +1025,7 @@ Code: `system/updates.rs`, `node/auto_updates.rs`, `node/restore_points.rs`, `ap
 4. A green move that drops a method is found from the leader's verdict (`api::upgrades::move_verdict`) and waits for a person.
 5. Failures before anything ran are kept in `node::auto_updates::AutoUpdateMemory` (at most `MAX_AUTO_UPDATE_MEMORY`), with the backoff and `NOT_GREEN_KEPT_SECS`.
 
-Passes take turns (`Node::auto_update_turn`), so a test's pass waits for the timed one.
+Passes take turns (`node::auto_updates::AutoUpdates::turn`), so a test's pass waits for the timed one.
 A pass that loses the system leadership stops before its next upgrade (`leads_system`).
 
 #### At apply

@@ -58,8 +58,9 @@ pub use component::ComputeLimits;
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
 pub use peers::{
-    takes_unbound_receipt_key, Issuer, PeerIdentity, ISSUER_ATTEST_WAIT, ISSUER_RETRY_SECS,
-    ISSUER_WARM_EVERY, MAX_CONCURRENT_ISSUER_ATTESTS, PEER_NODE_HEADER,
+    takes_unbound_receipt_key, Issuer, PeerIdentity, APPLIED_GROUP_HEADER, APPLIED_INDEX_HEADER,
+    ISSUER_ATTEST_WAIT, ISSUER_RETRY_SECS, ISSUER_WARM_EVERY, MAX_CONCURRENT_ISSUER_ATTESTS,
+    PEER_NODE_HEADER,
 };
 
 use component::NoOutbound;
@@ -728,16 +729,9 @@ pub struct Node {
     /// The system leader's bookkeeping for the cluster version
     /// ([`Node::raise_cluster_version`]).
     cluster_version: Mutex<cluster_version::Raising>,
-    /// When the system leader's next pass of updates that apply on their own is due
-    /// ([`Node::auto_update`]), and whether one runs.
-    auto_update_due: Mutex<Option<tokio::time::Instant>>,
-    auto_updating: std::sync::atomic::AtomicBool,
-    /// What the system leader's passes remember between them: backoffs and verdicts
-    /// (in memory only, [`auto_updates::AutoUpdateMemory`]).
-    auto_update_memory: Mutex<auto_updates::AutoUpdateMemory>,
-    /// Held by each automatic-update pass while it runs ([`Node::auto_update_once`]), so
-    /// passes on this node never overlap.
-    auto_update_turn: tokio::sync::Mutex<()>,
+    /// The system leader's passes of updates that apply on their own: when the next is
+    /// due, whether one runs, their turn and what they remember (`node/auto_updates.rs`).
+    auto_updates: auto_updates::AutoUpdates,
     /// Serializes starting app groups (reconcile and the RPC factory race otherwise).
     starting: tokio::sync::Mutex<()>,
     /// Full-text search over the apps hosted here.
@@ -1322,10 +1316,7 @@ impl Node {
             api_key_turns: Mutex::default(),
             promoting: std::sync::atomic::AtomicBool::new(false),
             cluster_version: Mutex::default(),
-            auto_update_due: Mutex::default(),
-            auto_updating: std::sync::atomic::AtomicBool::new(false),
-            auto_update_memory: Mutex::default(),
-            auto_update_turn: tokio::sync::Mutex::new(()),
+            auto_updates: auto_updates::AutoUpdates::default(),
             peer_runtimes: Mutex::default(),
             jobs: job::JobNodes::default(),
             compute: component::ComputeState::default(),
@@ -2141,6 +2132,17 @@ impl Node {
             .collect()
     }
 
+    /// Test hook: the group id of every session group this node hosts, with whether this node
+    /// leads it now.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn session_leads(&self) -> Vec<(GroupId, bool)> {
+        self.hosted_sessions_by_shard()
+            .into_iter()
+            .map(|(k, g)| (crate::system::shard::session_group(k), g.status().is_leader))
+            .collect()
+    }
+
     /// Record each system-family group's state size for `/metrics`
     /// (`calimero_system_state_bytes`, `calimero_system_family_state_bytes`): the bytes of
     /// its latest snapshot here, which carries every row of its state
@@ -2510,7 +2512,7 @@ impl Node {
         // (`refresh::sign_out_everywhere_is_not_answered_while_a_session_group_has_not_taken_it`).
         if let Some(cmd) = lag {
             let _synced =
-                Box::pin(self.sys_propose_until(&with_session(cmd, k), true, deadline)).await;
+                Box::pin(self.sys_propose_until(&with_session(cmd, k), true, deadline, true)).await;
         }
         loop {
             let (base, through, records) = g.read_local(|m, _| {
@@ -2532,7 +2534,7 @@ impl Node {
                 records,
                 session: Some(k),
             };
-            if Box::pin(self.sys_propose_until(&cmd, true, deadline))
+            if Box::pin(self.sys_propose_until(&cmd, true, deadline, true))
                 .await
                 .is_ok()
             {
@@ -2653,7 +2655,7 @@ impl Node {
         self.sys(|s| s.check_state_caps(cmd)).map_err(rejected)?;
         // The prejudge brought the routed group's replica of root in step
         // already: the propose does not again.
-        let out = self.sys_propose_until(cmd, !synced, deadline).await?;
+        let out = self.sys_propose_until(cmd, !synced, deadline, true).await?;
         // A sign-in applied on its session group: root takes its account's half.
         if let SystemCmd::CreateRefresh { record, .. } = cmd {
             let _noted = Box::pin(self.sys_propose(&SystemCmd::NoteSignIn {
@@ -2796,9 +2798,45 @@ impl Node {
         self.sys(|s| cmd.shard_in(s))
     }
 
+    /// Wait, until `deadline`, for this node's replica of `shard` to apply what a forwarded
+    /// write's leader answered it committed at (`applied`: its group and index). A replica that
+    /// does not apply it in time is answered all the same: the write did commit. An index of
+    /// another group than this node routes the shard to (the leader hosts the organization's
+    /// tenant group, this node not yet) is not waited for.
+    async fn await_forwarded(
+        &self,
+        shard: &crate::system::shard::ShardId,
+        applied: Option<(GroupId, u64)>,
+        deadline: tokio::time::Instant,
+    ) {
+        let Some((group, index)) = applied else {
+            return;
+        };
+        let g = self.system_shard(shard);
+        if g.id() != group {
+            return;
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if !g.wait_applied(index, left).await {
+            debug!(
+                group,
+                index, "a forwarded system write had not applied here by its deadline"
+            );
+        }
+    }
+
     pub(crate) async fn sys_propose(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
         let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
-        self.sys_propose_until(cmd, true, deadline).await
+        self.sys_propose_until(cmd, true, deadline, true).await
+    }
+
+    /// [`Node::sys_propose`] answered as soon as the write committed, also when this node
+    /// forwarded it: for a write made on behalf of another (a tenant leader mirroring a
+    /// forwarded command to root), whose caller catches up itself. Waiting here would hold the
+    /// forwarding node's request past its own deadline while this replica lags.
+    async fn sys_propose_committed(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
+        let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
+        self.sys_propose_until(cmd, true, deadline, false).await
     }
 
     /// [`Node::sys_propose`], bringing the routed tenant or session group's
@@ -2806,12 +2844,15 @@ impl Node {
     /// by `deadline`: long enough to ride out a system leader election, and never longer
     /// than the caller's `SYSTEM_WRITE_TIMEOUT` in all, syncs included. Bounded by the
     /// deadline, not by a count of tries, which a leaderless group used up in about 7.5 s
-    /// (`a_system_write_waits_for_a_leader_until_its_deadline`).
+    /// (`a_system_write_waits_for_a_leader_until_its_deadline`). A write forwarded to another
+    /// node's leader is answered once this node's replica applied it too, when `read_here`
+    /// ([`Node::await_forwarded`]).
     async fn sys_propose_until(
         &self,
         cmd: &SystemCmd,
         sync: bool,
         deadline: tokio::time::Instant,
+        read_here: bool,
     ) -> Result<Value, ApiError> {
         let bytes =
             crate::system::encode_cmd(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
@@ -2863,7 +2904,7 @@ impl Node {
                     // gives up, long after the group elected another: stop waiting once this
                     // node sees one and send it there, within the write's deadline.
                     let body = serde_json::to_value(cmd).unwrap_or_default();
-                    let forward = self.peer_post(&addr, "internal/system", &body);
+                    let forward = self.peer_post_applied(&addr, "internal/system", &body);
                     let moved = async {
                         while self.system_shard(&shard).status().leader == Some(id) {
                             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -2880,7 +2921,14 @@ impl Node {
                         None => {
                             debug!(attempt, leader = id, "system leader moved during a forward")
                         }
-                        Some(Ok(v)) => {
+                        Some(Ok((v, applied))) => {
+                            // Read-your-writes: this node answers once its own replica of the
+                            // group applied the write, as it would had it led
+                            // (<https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>).
+                            // A leader of an earlier release names no index: answered at once.
+                            if read_here {
+                                self.await_forwarded(&shard, applied, deadline).await;
+                            }
                             // The leader mirrored a tenant's change to root
                             // before answering: read it here too.
                             if matches!(shard, crate::system::shard::ShardId::Tenant(_))
@@ -4307,7 +4355,7 @@ impl Node {
                     through,
                     records: chunk,
                 };
-                if Box::pin(self.sys_propose(&cmd)).await.is_err() {
+                if Box::pin(self.sys_propose_committed(&cmd)).await.is_err() {
                     mirrored = false;
                     break;
                 }

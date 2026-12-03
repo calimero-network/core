@@ -28,7 +28,7 @@ Private entry points are reached through `fuzz_api` modules compiled only under 
 Seeds, where a target has them, live in `fuzz/seeds/<target>/`; a target that guards a fixed finding includes its reproduction input.
 
 CI (`.github/workflows/fuzz.yml`) runs `scripts/fuzz-ci.sh <target> 60` for each target whose sources a pull request changes, except `system_apply`, whose build of all of `calimero-node` takes about half an hour: it runs once a change to its sources reaches master. Every target fuzzes for 30 minutes nightly, with its corpus cached between runs.
-The nightly run on master also saves each target's sanitized build (rust-cache, one entry per target), which a pull request's smoke job restores; the post-merge `system_apply` run saves its own.
+The sanitized builds are not cached: `system_apply`'s is about 2.5 GB compressed, a quarter of the repository's cache space, and the light targets build in a minute or two. What makes `system_apply`'s build short is moving the control plane out of `calimero-node` ([#5759](https://github.com/calimero-network/core/issues/5759)).
 `scripts/fuzz-ci.sh` is `scripts/fuzz.sh` with the fuzzer's output kept out of the job log, which is public.
 A crash fails the run and prints only the target and the failing input's SHA-256; the input is neither shown nor uploaded, and nothing opens an issue, since it can be a working exploit.
 To get the input, fuzz that target locally with `scripts/fuzz.sh`; the hash tells whether a local find is the same one.
