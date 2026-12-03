@@ -743,6 +743,7 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
         m.state.operator_secrets["API_KEY"].grants.is_empty(),
         "an operator secret granted to the previous owner's instance"
     );
+    assert_eq!(*m.state.operator_secrets_version, 1, "the drop moved it");
     let o = &m.state.orgs["org"];
     assert_eq!(o.role("carol"), Some(OrgRole::Owner));
     assert_eq!(o.role("alice"), None, "the previous owner left");
