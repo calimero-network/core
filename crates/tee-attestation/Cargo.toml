@@ -34,6 +34,7 @@ serde_json.workspace = true
 # `attest_transport_binding`, shared by the attest endpoint and the clients that
 # check it, and `KmsEvidence::quote_sha256`.
 sha2.workspace = true
+thiserror.workspace = true
 
 # Quote verification dependencies (cross-platform)
 dcap-qvl.workspace = true
@@ -41,8 +42,6 @@ reqwest.workspace = true
 tdx-quote.workspace = true
 # Reads collateral `nextUpdate` (RFC 3339) to refuse superseded collateral.
 time.workspace = true
-
-# Server primitives for Quote type
 
 # Only for the `cli` feature's binary: `verify_attestation` is async and the
 # library itself needs no runtime.
