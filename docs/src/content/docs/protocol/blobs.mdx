@@ -374,7 +374,7 @@ The consent page lists a release's public views (`publicViews` on its capability
   With egress on, a public view may read bytes with `bytes.open` as any view may.
 - **The query.** `args` is the view's arguments as URL-encoded JSON and `minIndex` an entry the view waits for, as the `minIndex` of `POST /apps/{app}/views` (`503 NOT_CAUGHT_UP`).
   The whole query is at most 16 KiB, and anything but JSON `args`, `minIndex` or a repeated name is `400 BAD_QUERY`.
-- **The answer.** A value is its JSON.
+- **The answer.** A value is its JSON, at most 64 KiB (`413 TOO_LARGE` over it, with the headers below).
   A stream is its bytes alone, with no record and no trailer, the first file's stored content type (`application/octet-stream` for none) and its length, so a browser's `<img>` or a download link works.
   `Range` is not supported: the whole answer is sent.
   Only `GET` and `HEAD` are served; any other method is `405`.
@@ -387,7 +387,8 @@ The consent page lists a release's public views (`publicViews` on its capability
 - **Logged and cut.** A stream is logged in the egress log as `public`, like the stream of any caller outside the organization, and ends without its remaining bytes once the owner turns egress off.
   The JSON value answers of public views are not logged or counted.
 - **Rate.** A node serves at most 600 public reads a minute per app and 6,000 in all (`429 TOO_MANY_READS`); only a read that reached a declaring app and a marked method takes from them.
-  Every request of the route also takes from one bucket per client address, 1,200 a minute (a client on IPv6 is its /64), so a refused request is bounded too; the node trusts no forwarding header, so behind a proxy the client is the proxy.
+  The node limits public reads per app and per node only: behind the TLS front every client has the front's address and the node trusts no forwarding header, so it cannot tell clients apart.
+  The operator must rate-limit `/apps/*/public/*` per client at the front.
   An app takes at most 2 anonymous streams at once on a node and all apps together at most 8, as for any caller without an account.
 
 A file's content type comes from its upload: the `Content-Type` of a single upload (other than `application/octet-stream`) or the `contentType` of `POST /apps/{app}/files/uploads`, printable ASCII of at most 127 bytes (else `400 BAD_CONTENT_TYPE`).
