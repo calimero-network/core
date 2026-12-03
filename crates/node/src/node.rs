@@ -545,7 +545,7 @@ pub struct ViewAnswer {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub timeout: bool,
     /// The parts (a file's hex id and its byte range, if any) the view answered as a stream in
-    /// place of `result`: only [`Node::view_streamed`] passes them on.
+    /// place of `result`: only `Node::view_streamed` passes them on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stream: Vec<(String, Option<(u64, u64)>)>,
 }
@@ -6040,7 +6040,7 @@ impl Node {
     }
 
     /// Run a read-only method. Its writes, if any, are discarded. A view that answers a stream
-    /// is refused: only the routes that serve one ask for it ([`Node::view_streamed`]).
+    /// is refused: only the routes that serve one ask for it (`Node::view_streamed`).
     pub async fn view(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
         self.view_searching(req, None).await
     }
