@@ -68,6 +68,8 @@ struct Attrs {
     compute_result: bool,
     /// `accepts_body`: the call may carry a byte body, read with `bytes::body()`.
     accepts_body: bool,
+    /// `public_view`: the view is served to anyone at `GET /apps/{app}/public/{method}`.
+    public_view: bool,
 }
 
 struct Method {
@@ -274,6 +276,7 @@ fn parse_attrs(f: &mut ImplItemFn) -> syn::Result<Attrs> {
             }
             "confirm" => attrs.confirm = true,
             "accepts_body" => attrs.accepts_body = true,
+            "public_view" => attrs.public_view = true,
             "public" => {
                 attrs.public = true;
                 if matches!(attr.meta, syn::Meta::List(_)) {
@@ -350,6 +353,7 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
             || attrs.action
             || attrs.action_only
             || attrs.accepts_body
+            || attrs.public_view
             || attrs.compute.is_some();
         if any || attrs.allow_system || !attrs.allow_apps.is_empty() {
             return Err(syn::Error::new_spanned(
@@ -431,6 +435,9 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
     }
     if attrs.accepts_body && attrs.confirm {
         return fail("`accepts_body` does not go on a `confirm` method: the body would be lost across the step-up");
+    }
+    if attrs.public_view && (kind != Kind::View || attrs.confirm) {
+        return fail("`public_view` goes on a view");
     }
     if attrs.compute_result && attrs.public {
         return fail("a `compute_result` method is not public: only the node runs it");
@@ -541,6 +548,9 @@ fn abi_entry(m: &Method) -> Value {
     }
     if m.attrs.accepts_body {
         let _ = entry.insert("acceptsBody".into(), true.into());
+    }
+    if m.attrs.public_view {
+        let _ = entry.insert("publicView".into(), true.into());
     }
     if let Some(wall_secs) = m.attrs.action_wall_secs {
         let _ = entry.insert("action".into(), json!({ "wallSecs": wall_secs }));
@@ -834,7 +844,8 @@ fn dispatch(state: &Type, methods: &[&Method]) -> TokenStream {
             Kind::Action => quote!(Action),
             Kind::Compute => quote!(Compute),
         };
-        let public = m.attrs.public;
+        // The node admits the anonymous caller to a public view only through its own route.
+        let public = m.attrs.public || m.attrs.public_view;
         let allow_system = m.attrs.allow_system;
         let apps = &m.attrs.allow_apps;
         quote! {
@@ -1151,6 +1162,42 @@ mod tests {
             impl S { #[app::view] #[app::accepts_body] pub fn m(&self) -> Result<()> { Ok(()) } }
         });
         assert!(msg.contains("accepts_body"), "{msg}");
+    }
+
+    #[test]
+    fn public_view_lands_in_the_abi_and_goes_on_views_only() {
+        let item: ItemImpl = parse_quote! {
+            impl S {
+                #[app::view]
+                #[app::public_view]
+                pub fn shown(&self) -> Result<()> { Ok(()) }
+                #[app::view]
+                pub fn hidden(&self) -> Result<()> { Ok(()) }
+            }
+        };
+        let out = expand(item).unwrap().to_string().replace(r#"\""#, "\"");
+        assert!(out.contains(r#""publicView":true"#), "{out}");
+        assert_eq!(out.matches("publicView").count(), 1, "{out}");
+        for (name, item) in [
+            (
+                "call",
+                parse_quote! { impl S { #[app::public_view] pub fn m(&mut self) -> Result<()> { Ok(()) } } },
+            ),
+            (
+                "timer",
+                parse_quote! { impl S { #[app::every("1h")] #[app::public_view] pub fn m(&mut self) -> Result<()> { Ok(()) } } },
+            ),
+            (
+                "private",
+                parse_quote! { impl S { #[app::view] #[app::public_view] fn m(&self) -> Result<()> { Ok(()) } } },
+            ),
+        ] {
+            let msg = refused(item);
+            assert!(
+                msg.contains("public_view") || msg.contains("pub"),
+                "{name}: {msg}"
+            );
+        }
     }
 
     #[test]

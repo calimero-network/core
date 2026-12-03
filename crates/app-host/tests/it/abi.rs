@@ -393,3 +393,32 @@ fn a_confirm_method_cannot_accept_a_body() {
     .unwrap_err();
     assert!(err.to_string().contains("`confirm`"), "{err}");
 }
+
+/// `publicView` marks a view served to anyone; the ABI refuses it on any other kind and beside `confirm`.
+#[test]
+fn only_a_view_is_public() {
+    let abi = Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "shown": { "kind": "view", "publicView": true },
+            "plain": { "kind": "view" }
+        }
+    }))
+    .unwrap();
+    assert!(abi.methods["shown"].public_view);
+    assert!(!abi.methods["plain"].public_view);
+    for kind in ["call", "init", "action"] {
+        let err = Abi::from_json(&json!({
+            "abiVersion": 1,
+            "methods": { "x": { "kind": kind, "publicView": true } }
+        }))
+        .unwrap_err();
+        assert!(err.to_string().contains("only for views"), "{kind}: {err}");
+    }
+    let err = Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": { "x": { "kind": "view", "confirm": true, "publicView": true } }
+    }))
+    .unwrap_err();
+    assert!(err.to_string().contains("`confirm`"), "{err}");
+}
