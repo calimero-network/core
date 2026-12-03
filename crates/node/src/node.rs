@@ -4483,11 +4483,27 @@ impl Node {
     /// (`DELETE /ops/nodes/{id}`, which drains it first). A leader that voted itself out leads
     /// until the group elects another; removed before then, its messages would be refused and
     /// the group would wait an election timeout for a leader, its writes failing meanwhile.
+    ///
+    /// A replica here that has no voters yet (the group was founded elsewhere and has not
+    /// added this node as a learner) cannot say: it counts by the voters root recorded for the
+    /// group while it is founded (`SystemState::founding`), and as voting on `id` once it is
+    /// formed, until this node learns its membership. Read as "no voters", it would let a node
+    /// go while a group just placed on it still votes on it.
     pub(crate) fn family_groups_voting_on(&self, id: NodeId) -> Vec<GroupId> {
-        self.family_groups()
+        let groups = self.family_groups();
+        let founding = self.sys(|s| {
+            groups
+                .iter()
+                .filter_map(|g| s.founding.get(&g.id()).map(|v| (g.id(), v.clone())))
+                .collect::<BTreeMap<GroupId, Vec<NodeId>>>()
+        });
+        groups
             .iter()
             .filter(|g| {
                 let st = g.status();
+                if st.voters.is_empty() {
+                    return founding.get(&g.id()).is_none_or(|v| v.contains(&id));
+                }
                 st.voters.contains(&id) || st.leader == Some(id)
             })
             .map(|g| g.id())
