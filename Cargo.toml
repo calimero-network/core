@@ -156,6 +156,11 @@ wasmparser = "0.263"
 wat = "1.263.0"
 wit-bindgen = "0.63.0"
 wit-parser = "0.263.0"
+# X-Wing (X25519 + ML-KEM-768), draft-connolly-cfrg-xwing-kem-06: the recovery disk's
+# format 2 seals data keys to a holder's X-Wing key.
+x-wing = { version = "0.1.1", features = ["zeroize"] }
+# The one x25519-dalek x-wing uses; calimero-client's tests run RFC 9180's DHKEM vectors on it.
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets"] }
 zeroize = "1.8"
 
 
