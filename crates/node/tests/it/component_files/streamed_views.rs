@@ -253,11 +253,15 @@ async fn a_caller_who_may_not_call_the_view_gets_no_bytes() {
     }
 }
 
-/// Opens `parts` of `streamParts` on `client` and answers the response without reading its body.
-async fn open_stream(client: &Client, app: &str, parts: &Value) -> reqwest::Response {
+/// Opens `parts` of the view `method` on `client` and answers the response without reading its body.
+async fn open_view(client: &Client, app: &str, method: &str, parts: &Value) -> reqwest::Response {
     let req = Request::new(Method::POST, format!("apps/{app}/views"))
-        .json(json!({ "method": "streamParts", "args": { "parts": parts } }));
+        .json(json!({ "method": method, "args": { "parts": parts } }));
     client.transport().send(req).await.unwrap()
+}
+
+async fn open_stream(client: &Client, app: &str, parts: &Value) -> reqwest::Response {
+    open_view(client, app, "streamParts", parts).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -738,4 +742,44 @@ async fn repeated_sparse_answers_hit_the_apps_load_budget_and_dense_downloads_do
     assert!(out.is_empty());
     let (got, _) = streamed(&f.clients[1], &f.app, json!([whole(&big)]), None).await;
     got.expect("a dense download is still served");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn callers_without_an_account_share_two_streams_per_app_whatever_their_keys() {
+    let f = start().await;
+    let (id, index) = f.kept_body(BODY_MAX, 97).await;
+    f.node_applied(1, index).await;
+    let made = f.clients[0]
+        .apps()
+        .public_link_create(
+            &f.app,
+            Some("Streams"),
+            None,
+            Some(60),
+            Some(&mut *f.passkey.lock().await),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    let token = made["token"].as_str().unwrap().to_owned();
+    let parts = json!(vec![whole(&id); 3]);
+    let mut held = Vec::new();
+    for key in 1..=3u8 {
+        let visitor = f.c.client(1);
+        let who = calimero_client::visitor::Visitor::new(&token, [key; 32]);
+        visitor.use_visitor(who).await;
+        let resp = open_view(&visitor, &f.app, "publicStreamParts", &parts).await;
+        if key <= 2 {
+            assert_eq!(resp.status().as_u16(), 200, "visitor {key}");
+            held.push(resp);
+        } else {
+            assert_eq!(resp.status().as_u16(), 429, "a third visitor, a new key");
+            let body: Value = resp.json().await.unwrap();
+            assert_eq!(body["error"], "RATE_LIMITED");
+        }
+    }
+    let (got, out) = streamed(&f.clients[1], &f.app, json!([whole(&id)]), None).await;
+    got.unwrap();
+    assert_eq!(out.len(), BODY_MAX, "an account still gets a stream");
+    drop(held);
 }

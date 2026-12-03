@@ -236,6 +236,13 @@ impl Files {
         app::stream(&parts)
     }
 
+    /// `streamParts` for a public link's visitor, who has no account.
+    #[app::public]
+    #[app::view]
+    pub fn public_stream_parts(&self, parts: Vec<PartArg>) -> app::Result<()> {
+        self.stream_parts(parts)
+    }
+
     /// Reads `rounds` times `max` bytes of the file in a view, answering how many came back.
     #[app::view]
     pub fn read_sum(&self, id: BlobRef, max: u64, rounds: u64) -> app::Result<u64> {
