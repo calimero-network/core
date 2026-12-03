@@ -2561,14 +2561,15 @@ fn revoke_cmd(
 }
 
 /// What the operator signs for each change of its secrets, written out: the change (a value
-/// by its fingerprint), and the version it makes.
+/// by its SHA-256 and fingerprint), and the version it makes.
 #[test]
 fn the_operator_signs_each_change_of_its_secrets_as_written_here() {
     use crate::system::Grantee;
     let (mut m, _alice, _bob, _carol) = proven_cluster();
     let set = json!({
-        "name": "API_KEY", "fingerprint": "aa33996d60e89311", "packages": ["p"],
-        "signers": [SIGNER], "hosts": ["api.example.com"], "version": 1,
+        "name": "API_KEY", "fingerprint": "aa33996d60e89311",
+        "digest": "aa33996d60e89311b4d1a920dae03c6d7fa3ae1956c52662e273aad4683e577f",
+        "packages": ["p"], "signers": [SIGNER], "hosts": ["api.example.com"], "version": 1,
     });
     let set = signed("cluster", "__set_operator_secret", &set);
     let _ok = m.run(set_operator("API_KEY", "real", 1, set)).unwrap();
@@ -2617,7 +2618,13 @@ fn operator_secrets_carry_the_operators_signature() {
         }
         signed_change(&cmd)
     };
+    // Another value's digest under this value's fingerprint field.
+    let mut other_digest = crate::system::operator_secret_statement(&set("real")(Value::Null))
+        .unwrap()
+        .1;
+    other_digest["digest"] = json!(hex::encode(calimero_identity::sha256(b"other")));
     let refused = [
+        signed("cluster", "__set_operator_secret", &other_digest),
         rescoped("packages"),
         rescoped("signers"),
         rescoped("hosts"),
