@@ -11,6 +11,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::json;
 
+pub use calimero_app_wit::{MAX_USAGE_UNITS, MAX_USAGE_UNIT_BYTES};
+
 use crate::app::AppEvent;
 use crate::error::{AppError, Result};
 
@@ -343,6 +345,12 @@ pub fn start_action<T: Serialize + ?Sized>(method: &str, args: &T) -> Result<Str
         .map_err(|e| AppError::with_fields("StartAction", json!({ "message": e.to_string() })))?;
     backend::start_action(method, &args)
         .map_err(|message| AppError::host_soft("StartAction", message))
+}
+
+/// Adds `amount` to this app's counter of `unit` (1 to [`MAX_USAGE_UNIT_BYTES`] of `[a-z0-9_:./-]`, [`MAX_USAGE_UNITS`]
+/// per app) in the node's metrics, which operators read: name what was used, never a person. Actions only; else `Usage`.
+pub fn usage(unit: &str, amount: u64) -> Result<()> {
+    backend::action_usage(unit, amount).map_err(|message| AppError::host_soft("Usage", message))
 }
 
 pub(crate) fn backend_action_key() -> String {

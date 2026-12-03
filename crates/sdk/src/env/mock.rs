@@ -255,6 +255,10 @@ pub fn action_view(_method: &str, _args: &[u8]) -> std::result::Result<Vec<u8>, 
     Err(NO_ACTIONS.to_owned())
 }
 
+pub fn action_usage(_unit: &str, _amount: u64) -> std::result::Result<(), String> {
+    Err(NO_ACTIONS.to_owned())
+}
+
 pub fn action_call(_method: &str, _args: &[u8]) -> std::result::Result<Vec<u8>, String> {
     Err(NO_ACTIONS.to_owned())
 }

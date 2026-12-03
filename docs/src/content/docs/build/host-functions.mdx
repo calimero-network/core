@@ -139,7 +139,7 @@ To diagnose a production app, reproduce the call on a development node.
 
 ## The world underneath
 
-An app is a component of the world `calimero:app@0.5.12`
+An app is a component of the world `calimero:app@0.5.13`
 (`crates/app-wit/wit/calimero-app.wit`). It exports one function,
 `handle(kind, method, args) -> result<list<u8>, app-error>`, which
 `#[app::logic]` generates, and imports the interfaces below. The node refuses at
@@ -158,7 +158,7 @@ system, a socket or the network except through these.
 | `bytes` (0.5.11) | `files::body`: the ref of the byte body of the call being run, in a method marked `#[app::accepts_body]`; `files::open` (0.5.12), in a call, a view or a timer while the release declares `bytes.egress` and the owner has it on (else the error `EGRESS_OFF`), 1 MiB a read and 64 MiB a run; `app::stream` (0.5.12), a view answered with byte ranges of files the app holds, which the node sends to the caller |
 | `files` | `files::create`, `files::open` (a compute run), `files::info` |
 | `xcall` (`send`, `batch`; `call` and `view` for components built before 0.5.4) | `env::xcall`; `env::xcall_call`, `env::xcall_view` and typed clients, awaited, through `batch` |
-| `action` | `ActionCtx::key`, `view`, `call` inside an `#[app::action]` |
+| `action` | `ActionCtx::key`, `view`, `call` inside an `#[app::action]`; `env::usage` (0.5.13): add to the app's counter of a unit it names, for the node's [usage metrics](/operate/observability/#usage-an-app-reports), actions only |
 | `runs` | `compute::start`, `cancel`, `publish`, `files::uploader`, `files::grant_export` (0.5.8), `files::request_public` and `files::make_private` (0.5.9) |
 | `wasi:clocks`, `wasi:random` | `env::time_now`, `env::random_bytes` (and `std`'s clock and `HashMap` seed), served by the host so a logged run is deterministic |
 | `wasi:cli/stdout`, `stderr` | `env::log` |

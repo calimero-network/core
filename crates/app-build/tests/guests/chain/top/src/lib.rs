@@ -8,7 +8,7 @@ wit_bindgen::generate!({
 
 #[link_section = "calimero:abi"]
 #[used]
-static ABI: [u8; 70] = *b"{\"world\":\"calimero:app@0.5.12\",\"methods\":{\"top_only\":{\"kind\":\"call\"}}}";
+static ABI: [u8; 70] = *b"{\"world\":\"calimero:app@0.5.13\",\"methods\":{\"top_only\":{\"kind\":\"call\"}}}";
 
 struct App;
 
