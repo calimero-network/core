@@ -103,32 +103,8 @@ pub fn sync_xcall_key(
     }
     h.update(args_hash);
     h.update(occurrence.to_be_bytes());
-    let mut out = String::with_capacity(3 + 64);
-    out.push_str("xc:");
-    for b in h.finalize() {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
+    format!("xc:{}", hex::encode(h.finalize()))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sync_keys_differ_by_every_part() {
-        let a = sync_xcall_key("k", "app", "m", b"{}", 0);
-        assert_eq!(a, sync_xcall_key("k", "app", "m", b"{}", 0));
-        assert_ne!(a, sync_xcall_key("j", "app", "m", b"{}", 0));
-        assert_ne!(a, sync_xcall_key("k", "other", "m", b"{}", 0));
-        assert_ne!(a, sync_xcall_key("k", "app", "n", b"{}", 0));
-        assert_ne!(a, sync_xcall_key("k", "app", "m", b"{\"a\":1}", 0));
-        assert_ne!(a, sync_xcall_key("k", "app", "m", b"{}", 1));
-        // Length-prefixed: shifting bytes between parts makes another key.
-        assert_ne!(
-            sync_xcall_key("ka", "pp", "m", b"{}", 0),
-            sync_xcall_key("k", "app", "m", b"{}", 0)
-        );
-        assert!(a.starts_with("xc:"));
-    }
-}
+mod tests;

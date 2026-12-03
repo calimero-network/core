@@ -1,6 +1,12 @@
-//! How a failed run becomes one `TrapKind`.
+//! How a failed run becomes one `TrapKind`, and the errors the engine raises itself.
+//!
+//! Every detail is a fixed text or a trap code, never guest data.
+//!
+//! Spec: [One run](https://calimero-network.github.io/core/protocol/execution/#one-run).
 
-use calimero_app_host::{HostDenied, TrapKind};
+use std::fmt::Display;
+
+use calimero_app_host::{HostDenied, PrepareError, TrapKind};
 use thiserror::Error;
 use wasmtime::component::ResourceTableError;
 use wasmtime::Error;
@@ -8,10 +14,17 @@ use wasmtime::PoolConcurrencyLimitError;
 use wasmtime::Trap;
 use wasmtime_wasi::I32Exit;
 
+/// The detail of a run that used its whole wall-clock budget (the host core's, which a host
+/// call that ends past the deadline answers too).
+pub use calimero_app_host::WALL_CLOCK_EXCEEDED;
+/// The detail of a run ended by its interrupt flag.
+pub const CANCELLED: &str = "cancelled";
 /// The detail of a run refused because the node has no instance slot free.
 pub(crate) const POOL_EXHAUSTED: &str = "instance pool exhausted";
 /// The detail of a run refused because the node could not allocate its instance.
 pub(crate) const ALLOCATION_FAILED: &str = "instance allocation failed";
+/// The detail of a memory growth the operating system refused.
+pub(crate) const MEMORY_UNAVAILABLE: &str = "memory allocation failed";
 /// What wasmtime says when a store's instance, memory or table count is exceeded.
 const COUNT_LIMIT_PREFIX: &str = "resource limit exceeded";
 
@@ -21,24 +34,16 @@ const COUNT_LIMIT_PREFIX: &str = "resource limit exceeded";
 #[error("memory or table limit reached")]
 pub(crate) struct GrowRefused;
 
-/// The detail of a run that used its whole wall-clock budget (the host core's, which a host
-/// call that ends past the deadline answers too).
-pub use calimero_app_host::WALL_CLOCK_EXCEEDED;
-/// The detail of a memory growth the operating system refused.
-pub(crate) const MEMORY_UNAVAILABLE: &str = "memory allocation failed";
-/// The detail of a run ended by its interrupt flag.
-pub const CANCELLED: &str = "cancelled";
-
-/// The interrupt flag of a run was set; raised from the epoch callback.
-#[derive(Debug, Error)]
-#[error("cancelled")]
-pub(crate) struct Cancelled;
-
 /// A memory growth the limiter allowed but the operating system refused: the node's problem,
 /// not the guest's.
 #[derive(Debug, Error)]
 #[error("memory allocation failed")]
 pub(crate) struct GrowFailed;
+
+/// The interrupt flag of a run was set; raised from the epoch callback.
+#[derive(Debug, Error)]
+#[error("cancelled")]
+pub(crate) struct Cancelled;
 
 /// A panic in host code, caught at the engine boundary: it ends the run as `Fault`,
 /// never the node.
@@ -56,6 +61,16 @@ pub(crate) enum Phase {
 /// Wraps a policy refusal so it travels through wasmtime as the trap's root cause.
 pub(crate) fn denied(refusal: HostDenied) -> Error {
     Error::new(refusal)
+}
+
+/// A component that cannot be parsed, compiled or linked.
+pub(crate) fn compile_error(error: impl Display) -> PrepareError {
+    PrepareError::Compile(error.to_string())
+}
+
+/// `wasmtime::Error` is not a `std::error::Error`, so `?` can't lift it into eyre.
+pub(crate) fn report(error: Error) -> eyre::Report {
+    eyre::eyre!("{error:#}")
 }
 
 /// Classifies a failed run. The detail never carries guest arguments, results or
@@ -114,39 +129,4 @@ pub(crate) fn classify(err: &Error, phase: Phase) -> (TrapKind, String) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn kind(err: Error, phase: Phase) -> (TrapKind, String) {
-        classify(&err, phase)
-    }
-
-    #[test]
-    fn node_side_failures_are_unavailable_and_the_guests_own_are_not() {
-        assert_eq!(
-            kind(Error::new(GrowFailed), Phase::Call),
-            (TrapKind::Unavailable, MEMORY_UNAVAILABLE.to_owned())
-        );
-        assert_eq!(
-            kind(Error::new(GrowRefused), Phase::Call),
-            (TrapKind::OutOfMemory, GrowRefused.to_string())
-        );
-        let io = Error::new(std::io::Error::other("mmap"));
-        assert_eq!(
-            kind(io, Phase::Instantiate),
-            (TrapKind::Unavailable, ALLOCATION_FAILED.to_owned())
-        );
-    }
-
-    #[test]
-    fn cancel_and_wall_clock_are_distinct() {
-        assert_eq!(
-            kind(Error::new(Cancelled), Phase::Call),
-            (TrapKind::Cancelled, CANCELLED.to_owned())
-        );
-        assert_eq!(
-            kind(Error::new(Trap::Interrupt), Phase::Call),
-            (TrapKind::Timeout, WALL_CLOCK_EXCEEDED.to_owned())
-        );
-    }
-}
+mod tests;

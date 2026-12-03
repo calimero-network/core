@@ -424,7 +424,7 @@ jobs:
             target/tmp
             target/app-components
             target/tests/trybuild
-          key: test-apps-v3-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-sdk/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
+          key: test-apps-v3-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
           restore-keys: test-apps-v3-
 
       # target/tmp and target/tests/trybuild are cargo target dirs, which cargo judges
@@ -545,13 +545,12 @@ jobs:
             target/tmp
             target/app-components
             target/tests/trybuild
-          key: test-apps-v3-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-sdk/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
+          key: test-apps-v3-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
 
 
   # Apps on the component SDK are workspaces of their own, so the workspace tests
   # never reach their harness tests. Each is found by its calimero-sdk dependency
-  # (or calimero-app-sdk, the SDK's old name, while apps move over) and taken by
-  # one of three shards, every third in sorted order.
+  # and taken by one of three shards, every third in sorted order.
   # Only when the change reaches an app: apps/ or the SDK crates they build against
   # (scripts/ci-scope.py, `standalone_apps`). A push to master runs it to save its cache.
   rust-apps:

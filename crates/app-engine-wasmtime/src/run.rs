@@ -1,5 +1,7 @@
 //! One compute run on a compute engine, and its measurement: the setup a job node and the
 //! local runner share, so the two never drift. Only the file provider differs.
+//!
+//! Spec: [One run's life](https://calimero-network.github.io/core/protocol/compute-actions/#one-runs-life).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;

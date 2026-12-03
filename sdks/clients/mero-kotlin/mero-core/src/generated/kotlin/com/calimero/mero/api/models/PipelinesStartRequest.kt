@@ -23,6 +23,7 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.PipelinesStartRequestMaxUsage
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -33,7 +34,7 @@ import kotlinx.serialization.Contextual
  *
  * @param inputs 
  * @param params 
- * @param maxCost 
+ * @param maxUsage 
  * @param idempotencyKey 
  */
 @Serializable
@@ -46,8 +47,8 @@ data class PipelinesStartRequest (
     @Contextual @SerialName(value = "params")
     val params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement>? = null,
 
-    @SerialName(value = "maxCost")
-    val maxCost: kotlin.String? = null,
+    @SerialName(value = "maxUsage")
+    val maxUsage: PipelinesStartRequestMaxUsage? = null,
 
     @SerialName(value = "idempotencyKey")
     val idempotencyKey: kotlin.String? = null

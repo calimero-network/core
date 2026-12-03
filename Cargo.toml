@@ -23,13 +23,13 @@ members = [
     "./crates/app-engine-wasmtime",
     "./crates/app-abi",
     "./crates/app-host",
-    "./crates/app-sdk",
     "./crates/sdk",
     "./crates/sdk-macros",
     "./crates/app-wit",
     "./crates/build-utils",
     "./crates/bundle",
     "./crates/cbor",
+    "./crates/collections",
     "./crates/git-hooks",
     "./crates/primitives",
     "./crates/search",
@@ -117,7 +117,6 @@ reqwest = { version = "0.12.2", default-features = false, features = ["rustls-tl
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 ring = "0.17.8"
 rocksdb = { version = "0.25.0", default-features = false, features = ["bindgen-runtime", "lz4", "zstd"] }
-rustc_version = "0.4"
 semver = "1.0.22"
 serde = "1.0.196"
 serde_json = "1.0.113"
@@ -175,12 +174,12 @@ calimero-app-build = { path = "./crates/app-build" }
 calimero-app-engine-wasmtime = { path = "./crates/app-engine-wasmtime" }
 calimero-app-abi = { path = "./crates/app-abi" }
 calimero-app-host = { path = "./crates/app-host" }
-calimero-app-sdk = { path = "./crates/app-sdk" }
 calimero-sdk = { path = "./crates/sdk" }
 calimero-sdk-macros = { path = "./crates/sdk-macros" }
 calimero-build-utils = { path = "./crates/build-utils" }
 calimero-bundle = { path = "./crates/bundle" }
 calimero-cbor = { path = "./crates/cbor" }
+calimero-collections = { path = "./crates/collections" }
 calimero-outbound = { path = "./crates/outbound" }
 calimero-pipeline = { path = "./crates/pipeline" }
 calimero-primitives = { path = "./crates/primitives" }

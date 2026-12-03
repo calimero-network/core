@@ -389,6 +389,16 @@ pub enum Feature {
     /// the quiet, wake and alive notices are Raft messages an earlier release cannot decode,
     /// so a node sends them only from this version (`Node::reconcile`). No entry names it.
     QuietGroups,
+    /// `NoteGroupVoters`: root records each formed tenant and session group's voters, so a node
+    /// that holds no copy of a group knows whom to ask; an earlier release cannot decode it
+    /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+    TenantsOnReplicas,
+    /// `usage` on a `pipelineStart` in an app's log: a pipeline run's jobs are held to a budget of
+    /// fuel and wall time, each granted what is left of it
+    /// ([Usage budget](https://calimero-network.github.io/core/protocol/compute-actions/#usage-budget)).
+    /// An earlier release ignores the field and would run the jobs unbudgeted. An app's entry, not
+    /// a system one: the leader writes it from the logged version.
+    PipelineUsageBudget,
     /// `SetBackupKey` and `ImportHolder` naming an X-Wing backup key (2432 hex): the recovery
     /// disk seals to it in format 2
     /// ([Recovery files](https://calimero-network.github.io/core/protocol/storage/#recovery-files)).
@@ -505,6 +515,8 @@ pub const FEATURES: &[Feature] = &[
     Feature::MeteredRuns,
     Feature::IndexedSessions,
     Feature::QuietGroups,
+    Feature::TenantsOnReplicas,
+    Feature::PipelineUsageBudget,
     Feature::HybridBackupKeys,
     Feature::HybridPublisherKeys,
     Feature::HybridRecoveryKeys,
@@ -599,6 +611,8 @@ impl Feature {
             Self::MeteredRuns => "meteredRuns",
             Self::IndexedSessions => "indexedSessions",
             Self::QuietGroups => "quietGroups",
+            Self::TenantsOnReplicas => "tenantsOnReplicas",
+            Self::PipelineUsageBudget => "pipelineUsageBudget",
             Self::HybridBackupKeys => "hybridBackupKeys",
             Self::HybridPublisherKeys => "hybridPublisherKeys",
             Self::HybridRecoveryKeys => "hybridRecoveryKeys",
@@ -610,7 +624,7 @@ impl Feature {
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
     /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles` and
-    /// `MeteredRuns` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
+    /// `MeteredRuns` and `PipelineUsageBudget` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
     /// Raft message a node sends by the logged version, `HybridSignatures` what a node signs with by the
     /// logged version), which the node writes by the logged version:
     /// no system entry names them.
@@ -634,6 +648,7 @@ impl Feature {
                 | Self::MeteredRuns
                 | Self::IndexedSessions
                 | Self::QuietGroups
+                | Self::PipelineUsageBudget
                 | Self::HybridSignatures
         )
     }
@@ -722,9 +737,11 @@ impl Feature {
             | Self::PlacedSystemGroups
             | Self::MeteredRuns
             | Self::IndexedSessions
+            | Self::PipelineUsageBudget
             | Self::FileGrants
             | Self::PublicFiles
             | Self::QuietGroups
+            | Self::TenantsOnReplicas
             | Self::HybridBackupKeys
             | Self::HybridPublisherKeys
             | Self::HybridRecoveryKeys
@@ -1038,6 +1055,7 @@ impl SystemCmd {
         match self {
             Self::SetClusterVersion { .. } => vec![Feature::ClusterVersion],
             Self::DrainNode { .. } => vec![Feature::PlacedSystemGroups],
+            Self::NoteGroupVoters { .. } => vec![Feature::TenantsOnReplicas],
             Self::StartUpgradeRun {
                 by_release,
                 run,
@@ -1894,6 +1912,10 @@ mod tests {
                 id: 2,
                 proof: Value::Null,
             },
+            Feature::TenantsOnReplicas => SystemCmd::NoteGroupVoters {
+                group: 7,
+                voters: vec![1, 2, 3],
+            },
             Feature::TeamCloseDropsBelow => SystemCmd::UpdateTeam {
                 org: "org".into(),
                 team: "team".into(),
@@ -2039,6 +2061,7 @@ mod tests {
             | Feature::MeteredRuns
             | Feature::IndexedSessions
             | Feature::QuietGroups
+            | Feature::PipelineUsageBudget
             | Feature::HybridSignatures => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "args": { "app": "app", "run": "r", "payer": "p", "fuel": 1,
@@ -2794,6 +2817,7 @@ mod tests {
                 Feature::PublicFiles,
                 Feature::HeldDeletedOrgs,
                 Feature::PlacedSystemGroups,
+                Feature::TenantsOnReplicas,
                 Feature::HybridBackupKeys,
                 Feature::HybridPublisherKeys,
                 Feature::HybridRecoveryKeys,

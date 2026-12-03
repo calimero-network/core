@@ -379,25 +379,41 @@ This holds for a compute-only app too, whose collected files give their quota ba
 
 Below the pipeline a step run is already retried by the run driver: a lost job node, or an attempt that is refused or fails attestation, gets up to three attempts, and the lost ones are unbilled.
 A fuel, memory, trap or app-error failure is final for that run and is never retried automatically.
-`POST /apps/{app}/pipeline-runs/{run}/retry { limits?, maxCost? }` starts a new pipeline run from an ended one: the same pipeline at the same release version, hash and compute component (even if the app upgraded since), the same inputs and params, `retryOf` set, and the given per-step limits replacing the pipeline's own for those fields.
+`POST /apps/{app}/pipeline-runs/{run}/retry { limits?, maxUsage? }` starts a new pipeline run from an ended one: the same pipeline at the same release version, hash and compute component (even if the app upgraded since), the same inputs and params, `retryOf` set, and the given per-step limits replacing the pipeline's own for those fields.
 An override above the method's cap is `400 LIMIT_EXCEEDS_CAP` and a step the pipeline lacks is `400 BAD_LIMITS`; a run that is still running is `409 STILL_RUNNING`.
 Steps and items that succeeded before and made final outputs are step cache hits and cost nothing; a step whose outputs are intermediates runs again, because those files go with the retried run ([run-scoped files](/protocol/blobs/#run-scoped-files)) and no other run reads them.
 The cache key leaves caps out so that raising a limit does not miss a final output that is already cached.
 The inputs are held for at least [24 hours](#file-retention) after the run ended; a retry of a run whose record is gone, or whose input was forgotten, answers `410 INPUT_EXPIRED`.
 
-### Cost cap
+### Usage budget
 
-`maxCost` (a decimal string of micro-units) on a start caps what the run may owe.
-A person may leave it out. A start or retry by an [API key](/protocol/identities/#pipeline-keys) or by [an app](#runs-an-app-starts) must give it (`400 MAX_COST_REQUIRED`), so a cluster with no price table takes starts from people alone.
-The cap is the caller's own ceiling on one run: the node sets no limit on it, so it is not a budget over a key's or an app's runs.
-It needs the operator's price table (`409 NO_PRICE_TABLE` without one) and is priced by it: the node copies the table onto the run, with the pipeline's `worstCase` under it, which the start answers, so apply never reads system state.
-The cap stops admission and does not refuse the plan: a run whose `worstCase` is above `maxCost` still starts.
-Before every `start` or `more` decision the leader counts what the run may owe: the priced usage of its finished runs (never above `runCost` of their caps) plus the worst case of every active run, and starts only the runs that fit.
-When the next run does not fit, the step is failed with `COST_CAP`: the runs already going finish and are paid for, no more start, dependents are `upstreamFailed` and the run ends `failed`.
-Whether it fits depends on the wave: a small pool starts fewer runs at once, and the ones that finished count at what they used, so a fan-out can finish under a cap on a small pool that fails it with `COST_CAP` on a large one.
-Apply judges the same sum again from the record alone and refuses a decision that would pass the cap.
+`maxUsage { fuel, wallMs }` (each a decimal string above zero, else `400 BAD_MAX_USAGE`) on a start or retry is a budget for the whole run, counted in the resources the jobs use.
+`wallMs` is the total of the jobs' own wall time, a resource like fuel, and not the clock's elapsed time; a job's wall cap is whole seconds, so the budget is spent in whole seconds of it.
+A person may leave it out. A start or retry by an [API key](/protocol/identities/#pipeline-keys) or by [an app](#runs-an-app-starts) must give it (`400 MAX_USAGE_REQUIRED`).
+The budget is the caller's own ceiling on one run: the node sets no limit on it, so it is not a budget over a key's or an app's runs.
+It waits for the cluster version that brings `pipelineUsageBudget` (`409 FEATURE_NOT_ACTIVE`), and the start answers the pipeline's `worstCase { fuel, wallMs }` at its caps.
+The budget stops admission and does not refuse the plan: a run whose `worstCase` is above `maxUsage` still starts.
+
+The budget is enforced inside each job.
+What is left of it is the budget, less what the jobs that ended used, less what the jobs still running were granted.
+A job starts with `fuel = min(its cap, fuel left)` and `wall = min(its cap, wall left)`, so parallel jobs can never jointly exceed the budget.
+Its granted caps are held while it runs and, when it ends, it gives back what it did not use.
+A job charges every attempt it made, each cut to that attempt's grant.
+An attempt's wall time is the time the logged entries put between its start and its end: the first attempt starts at the grant, so it counts the wait for a job node, which errs on the safe side.
+A report has no wall figure, and the CPU time it does carry is not what a waiting job holds.
+Its fuel is what the last attempt's report says it used, and the granted fuel for an attempt that ended in a retry or left no report (lost, out of time, or stopped by the leader's cancel).
+A retry holds one more grant while it runs: when the budget has none to hold, the retry is refused and the job ends `timeout`.
+When the run ends, what its jobs still hold is freed, and a job that ends after that still counts what it used.
+A job that would get no fuel or less than a second of wall time is not started.
+While running jobs hold part of the budget a step waits for them to end; when nothing is left and nothing is held, the step is failed with `BUDGET_EXHAUSTED`: the jobs already going finish, no more start, dependents are `upstreamFailed` and the run ends `failed`.
+A job that reaches its wall cap ends `Failed{timeout}`.
 Cached runs cost nothing.
-The view shows `cost` (`maxCost`, `priceVersion`, `table`, `worstCase`), `costSoFar` and each step's `cost`.
+Apply judges the same sums from the record alone and refuses a decision that grants more than is left.
+The usage a job's report signs is trusted from an attested job node: the budget only checks it from above (never more than the grant) and does not meter a job node that reports less than it used.
+Wall time is charged from the timestamps the leader logs, so a leader whose clock steps back charges less wall time than passed; the grant bounds each attempt's charge, so a run still never holds more than its grant per attempt.
+The budget is per run: a ceiling per API key, account or organization is for the operator's tooling to keep, not for the node.
+The view shows `usage` (`maxUsage`, `worstCase`) and `usageSoFar`.
+A run that started before the cluster brought the feature keeps its `maxCost`, `cost` and `costSoFar` and the rules it started under.
 
 ### Runs an app starts
 
@@ -406,7 +422,7 @@ An app uses another app's pipelines as it uses its methods: a [synchronous cross
 
 | Method | Kind | Arguments | Answer |
 | --- | --- | --- | --- |
-| `pipeline.start` | call | `{ pipeline, start: { inputs?, params?, maxCost?, idempotencyKey? } }` | `{ run, worstCase? }`, as the start route |
+| `pipeline.start` | call | `{ pipeline, start: { inputs?, params?, maxUsage?, idempotencyKey? } }` | `{ run, worstCase? }`, as the start route |
 | `pipeline.get` | view | `{ run }` | the run, as `GET /apps/{app}/pipeline-runs/{run}` shows it to those who handle the app's files |
 | `pipeline.cancel` | call | `{ run }` | `null` |
 
@@ -417,7 +433,7 @@ The run's `caller` is `{ "kind": "app", "app": <the calling app> }`.
 The app reads and cancels only the runs it started; any other run is `404`, as an unknown one.
 It sees its run's results and file hashes, since it chose the run's inputs and the owner linked it to do so.
 It may use any file the pipeline app holds whose id it knows, and no file of its own: another id is `410 INPUT_EXPIRED`.
-The pipeline app's payer pays, `maxCost` is [required](#cost-cap) (a ceiling the calling app chooses, not a budget the node sets), and the app counts against the pipeline app's 8 running runs.
+The pipeline app's payer pays, `maxUsage` is [required](#usage-budget) (a ceiling the calling app chooses, not a budget the node sets), and the app counts against the pipeline app's 8 running runs.
 
 An `idempotencyKey` is the calling app's own: the same string from a person or another app starts another run.
 Without one, the node uses the call's own key, derived from the calling run's, so a re-run of the calling method answers the run it already started.
@@ -948,12 +964,13 @@ The only caches are of immutable data: `Node::pipeline_by_hash` and `caps_of_com
 - The view adds evidence only when asked (`evidence: true`), so an API node on the previous release still reads the answer.
 - The client checks it with `calimero_client::receipt::verify_job_reports` and `Client::verify_receipt`.
 
-#### Cost cap
+#### Usage budget
 
-`PipelineRun::cost` is a `CostCap { maxCost, priceVersion, table, worstCase }`, copied from `sys_fresh`'s price table by the start route.
-`PipelineRun::committed_cost` sums each step's `StepState::cost` (`priced_cost` of finished runs, added in `settle_step_run`) and, for a running step, its active runs times `StepState::run_cost`.
-`plan` cuts each wave with `Budget::afford` and adds `Failed{COST_CAP}` for the step in the same round when the cap kept runs out.
-Apply refuses a `Start` or `More` whose worst case would pass the cap, and takes `Failed{COST_CAP}` on a running step as `StepState::capped`.
+`PipelineRun::usage` is a `UsageCap { maxUsage, worstCase }` (each a `Units { fuel, wallMs }`), written by the start route once `Feature::PipelineUsageBudget` is logged; the leader refuses a start entry that names one before.
+`PipelineRun::usage_so_far` sums what ended jobs charged (`charged_usage`, added in `settle_step_run`) and `usage_held` what running jobs hold: a grant when apply starts a wave, one more for each retry (`hold_retry`, refused with `BUDGET_EXHAUSTED` when the budget has none), all released in `settle_step_run` and zeroed when the run ends (`settle_pipeline`).
+`plan` cuts each wave with `Budget::afford`, then `Budget::spend` cuts each run's caps to what is left, and `Failed{BUDGET_EXHAUSTED}` is added for the step only when nothing is left and nothing is held.
+Apply refuses a `Start` or `More` whose granted caps pass what is left and takes `Failed{BUDGET_EXHAUSTED}` on a running step as `StepState::capped`.
+A run that started with a `CostCap` (`PipelineRun::cost`) keeps the rules it started under.
 
 #### Step cache
 

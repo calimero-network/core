@@ -229,10 +229,10 @@ own on another group. That mirror, which a tenant leader proposes while it answe
 command, is answered once it commits (`Node::sys_propose_committed`): the node that forwarded the
 command catches up itself, and a tenant leader whose root replica lags would otherwise hold that
 node's request past its deadline
-(`component_cluster::an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_replica`).
+(`component_cluster::events::an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_replica`).
 The headers are optional: a leader of an earlier release sends none, and the
 forwarding node answers at once, as before; an earlier forwarding node ignores them. Test:
-`cluster::a_forwarded_sign_in_refreshes_at_once_on_the_node_it_went_through`.
+`cluster::sessions::a_forwarded_sign_in_refreshes_at_once_on_the_node_it_went_through`.
 
 An app call answers its entry's `index` in the body instead, and the forwarding node does not wait
 for it: a client reads its own write by passing it as `minIndex` (above).

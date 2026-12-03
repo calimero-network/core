@@ -21,6 +21,8 @@ if TYPE_CHECKING:
     from ..models.pipeline_caller_type_1 import PipelineCallerType1
     from ..models.pipeline_run_view_steps import PipelineRunViewSteps
     from ..models.pipeline_caller_type_0 import PipelineCallerType0
+    from ..models.pipeline_usage import PipelineUsage
+    from ..models.pipeline_run_budget import PipelineRunBudget
     from ..models.pipeline_caller_type_4 import PipelineCallerType4
     from ..models.pipeline_run_view_limits import PipelineRunViewLimits
     from ..models.pipeline_run_view_input_files import PipelineRunViewInputFiles
@@ -36,7 +38,7 @@ class PipelineRunView:
     """A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the
     reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is
     declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a
-    cost cap.
+    cost cap of a run that started before usage budgets. `usage` and `usageSoFar` are under a usage budget.
 
         Attributes:
             id (str):
@@ -59,9 +61,13 @@ class PipelineRunView:
             end_ts_ms (Union[None, int]):
             modules (Union[Unset, PipelineRunViewModules]):
             input_files (Union[Unset, PipelineRunViewInputFiles]):
-            cost (Union[Unset, PipelineRunCost]): The cost cap of a pipeline run and the price table it was admitted under;
-                the figures that can pass 2^53 are decimal strings.
+            cost (Union[Unset, PipelineRunCost]): The cost cap of a pipeline run that started before usage budgets, and the
+                price table it was admitted under; the figures that can pass 2^53 are decimal strings.
             cost_so_far (Union[Unset, str]): an unsigned 64-bit integer as a decimal string, exact past 2^53
+            usage (Union[Unset, PipelineRunBudget]): The usage budget of a pipeline run: the most all its jobs may use
+                together, and what the pipeline could use at its caps.
+            usage_so_far (Union[Unset, PipelineUsage]): An amount of fuel and wall time, both decimal strings; `wallMs` is
+                the total of the jobs' own wall time, not the clock's.
             retry_of (Union[Unset, str]):
             limits (Union[Unset, PipelineRunViewLimits]):
             secret_params (Union[Unset, list[str]]):
@@ -95,6 +101,8 @@ class PipelineRunView:
     input_files: Union[Unset, "PipelineRunViewInputFiles"] = UNSET
     cost: Union[Unset, "PipelineRunCost"] = UNSET
     cost_so_far: Union[Unset, str] = UNSET
+    usage: Union[Unset, "PipelineRunBudget"] = UNSET
+    usage_so_far: Union[Unset, "PipelineUsage"] = UNSET
     retry_of: Union[Unset, str] = UNSET
     limits: Union[Unset, "PipelineRunViewLimits"] = UNSET
     secret_params: Union[Unset, list[str]] = UNSET
@@ -109,6 +117,8 @@ class PipelineRunView:
         from ..models.pipeline_caller_type_1 import PipelineCallerType1
         from ..models.pipeline_run_view_steps import PipelineRunViewSteps
         from ..models.pipeline_caller_type_0 import PipelineCallerType0
+        from ..models.pipeline_usage import PipelineUsage
+        from ..models.pipeline_run_budget import PipelineRunBudget
         from ..models.pipeline_caller_type_4 import PipelineCallerType4
         from ..models.pipeline_run_view_limits import PipelineRunViewLimits
         from ..models.pipeline_run_view_input_files import PipelineRunViewInputFiles
@@ -176,6 +186,14 @@ class PipelineRunView:
 
         cost_so_far = self.cost_so_far
 
+        usage: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.usage, Unset):
+            usage = self.usage.to_dict()
+
+        usage_so_far: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.usage_so_far, Unset):
+            usage_so_far = self.usage_so_far.to_dict()
+
         retry_of = self.retry_of
 
         limits: Union[Unset, dict[str, Any]] = UNSET
@@ -217,6 +235,10 @@ class PipelineRunView:
             field_dict["cost"] = cost
         if cost_so_far is not UNSET:
             field_dict["costSoFar"] = cost_so_far
+        if usage is not UNSET:
+            field_dict["usage"] = usage
+        if usage_so_far is not UNSET:
+            field_dict["usageSoFar"] = usage_so_far
         if retry_of is not UNSET:
             field_dict["retryOf"] = retry_of
         if limits is not UNSET:
@@ -236,6 +258,8 @@ class PipelineRunView:
         from ..models.pipeline_caller_type_1 import PipelineCallerType1
         from ..models.pipeline_run_view_steps import PipelineRunViewSteps
         from ..models.pipeline_caller_type_0 import PipelineCallerType0
+        from ..models.pipeline_usage import PipelineUsage
+        from ..models.pipeline_run_budget import PipelineRunBudget
         from ..models.pipeline_caller_type_4 import PipelineCallerType4
         from ..models.pipeline_run_view_limits import PipelineRunViewLimits
         from ..models.pipeline_run_view_input_files import PipelineRunViewInputFiles
@@ -373,6 +397,20 @@ class PipelineRunView:
 
         cost_so_far = d.pop("costSoFar", UNSET)
 
+        _usage = d.pop("usage", UNSET)
+        usage: Union[Unset, PipelineRunBudget]
+        if isinstance(_usage, Unset):
+            usage = UNSET
+        else:
+            usage = PipelineRunBudget.from_dict(_usage)
+
+        _usage_so_far = d.pop("usageSoFar", UNSET)
+        usage_so_far: Union[Unset, PipelineUsage]
+        if isinstance(_usage_so_far, Unset):
+            usage_so_far = UNSET
+        else:
+            usage_so_far = PipelineUsage.from_dict(_usage_so_far)
+
         retry_of = d.pop("retryOf", UNSET)
 
         _limits = d.pop("limits", UNSET)
@@ -406,6 +444,8 @@ class PipelineRunView:
             input_files=input_files,
             cost=cost,
             cost_so_far=cost_so_far,
+            usage=usage,
+            usage_so_far=usage_so_far,
             retry_of=retry_of,
             limits=limits,
             secret_params=secret_params,

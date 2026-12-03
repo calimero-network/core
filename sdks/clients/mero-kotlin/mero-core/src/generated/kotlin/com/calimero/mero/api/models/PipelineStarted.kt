@@ -23,13 +23,14 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.PipelineUsage
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * What a pipeline run's start (and retry) answers: its id, its worst-case cost under a cap, and the run it retries.
+ * What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries.
  *
  * @param run 
  * @param worstCase 
@@ -43,7 +44,7 @@ data class PipelineStarted (
     val run: kotlin.String,
 
     @SerialName(value = "worstCase")
-    val worstCase: kotlin.String? = null,
+    val worstCase: PipelineUsage? = null,
 
     @SerialName(value = "retryOf")
     val retryOf: kotlin.String? = null

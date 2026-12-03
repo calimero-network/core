@@ -752,13 +752,13 @@ impl Apps<'_> {
         app: &str,
         run: &str,
         limits: Option<BTreeMap<String, PipelinesRetryRequestLimitsValue>>,
-        max_cost: Option<&str>,
+        max_usage: Option<PipelinesRetryRequestMaxUsage>,
         idempotency_key: Option<&str>,
     ) -> Result<PipelineStarted> {
         let idempotency_key = Some(idempotency_key.map_or_else(route::new_key, str::to_owned));
         let mut fields = Map::new();
         route::put_some(&mut fields, "limits", limits)?;
-        route::put_some(&mut fields, "maxCost", max_cost)?;
+        route::put_some(&mut fields, "maxUsage", max_usage)?;
         route::put_some(&mut fields, "idempotencyKey", idempotency_key)?;
         let body = Value::Object(fields);
         let req = Request::new(
@@ -784,14 +784,14 @@ impl Apps<'_> {
         name: &str,
         inputs: Option<BTreeMap<String, Vec<String>>>,
         params: Option<Map<String, Value>>,
-        max_cost: Option<&str>,
+        max_usage: Option<PipelinesStartRequestMaxUsage>,
         idempotency_key: Option<&str>,
     ) -> Result<PipelineStarted> {
         let idempotency_key = Some(idempotency_key.map_or_else(route::new_key, str::to_owned));
         let mut fields = Map::new();
         route::put_some(&mut fields, "inputs", inputs)?;
         route::put_some(&mut fields, "params", params)?;
-        route::put_some(&mut fields, "maxCost", max_cost)?;
+        route::put_some(&mut fields, "maxUsage", max_usage)?;
         route::put_some(&mut fields, "idempotencyKey", idempotency_key)?;
         let body = Value::Object(fields);
         let req = Request::new(

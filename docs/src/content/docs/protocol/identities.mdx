@@ -297,7 +297,7 @@ A backend that only starts pipeline runs gets a **pipeline key**: `POST /auth/ap
 
 - **What it does**: on those apps' [pipeline routes](/protocol/compute-actions/#pipeline-runs), it estimates, starts, retries, reads, lists, watches, reads the receipt of and cancels runs of the pipelines it names, as its account may.
   Any run of a named pipeline, whoever started it.
-  A start or retry [needs a `maxCost`](/protocol/compute-actions/#cost-cap), a ceiling the caller chooses: the node does not bound it, so it limits one run and no more.
+  A start or retry [needs a `maxUsage`](/protocol/compute-actions/#usage-budget), a budget the caller chooses: the node does not bound it, so it limits one run and no more.
 - **What it does not**: another pipeline is refused `403 FORBIDDEN` where the request names it, and a run of one is `404`, as an unknown run; the list leaves it out.
   An app method is refused `403 FORBIDDEN`, and every route that is neither a pipeline route nor gated on a method (the account, app records, packages, aliases and so on) `403 PIPELINE_KEY_ONLY`.
 - **Files**: a run's inputs are files the app holds.

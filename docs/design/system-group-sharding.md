@@ -1083,7 +1083,7 @@ the system voters; while they converge:
   longest election timeouts: its preferred founder is down) is founded by any of them,
   and openraft takes one membership initialized on several nodes as one group. The
   `MarkGroupsFormed` write is made again on every pass until it lands. Regression:
-  `cluster::a_new_organization_is_usable_while_the_voter_that_would_found_its_group_is_down`
+  `cluster::system_group::a_new_organization_is_usable_while_the_voter_that_would_found_its_group_is_down`
   (the organization's writes `503`ed until the founder came back, before).
 - A node that leads such a group keeps tending it even after it left the system
   voters, so it hands the group on before it goes.
@@ -1099,7 +1099,7 @@ the system voters; while they converge:
 - The reconcile tends every hosted tenant and session group at once (each
   group's new members join as learners together), so a replacement converges in
   about one learner catch-up rather than one per group:
-  `cluster::nodes_on_the_next_release_keep_the_data_of_the_ones_before`, which
+  `cluster::cluster_version::nodes_on_the_next_release_keep_the_data_of_the_ones_before`, which
   removes the three founders back to back, passes.
 - A command for a session group a system voter does not host yet (a cluster
   just started, before the reconcile opened it) opens the group first

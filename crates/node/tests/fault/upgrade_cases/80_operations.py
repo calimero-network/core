@@ -551,20 +551,20 @@ not_covered("Governance", "A release deadline that passes while a cluster rolls 
             "a deadline is judged at the command's own time, so the granted run sets a passed one on the old nodes' own "
             "release, which retires no node; one on the new release would stop placement on the old nodes before the roll "
             "and needs a deadline timed to the rollout. `a_release_deadline_stops_new_work_but_not_running_apps` "
-            "(`cluster.rs`) covers retired nodes on one build")
+            "(`cluster/release_approvals.rs`) covers retired nodes on one build")
 
 not_covered("Operations", "Peers' quotes queued apart from anonymous `/attestation` requests (`attest::Lane::Peer`, "
             "`x-calimero-peer-attest`)",
             "it stores nothing and changes no answer: a node of an earlier release sends no header and is queued with "
             "anyone, as before, so a roll has no data to carry. `a_flood_of_attestations_does_not_keep_peers_from_attesting` "
-            "(`cluster.rs`) and `a_peer_passes_a_full_anonymous_queue` (`attest.rs`) cover it on one build")
+            "(`cluster/attestation.rs`) and `a_peer_passes_a_full_anonymous_queue` (`attest.rs`) cover it on one build")
 
 not_covered("Operations", "Interval quotes (`GET /attestation?form=interval`, `attest::IntervalQuotes`, `IntervalProof`)",
             "it stores nothing: the interval key and its quote live in memory and are made again at every start, so a "
             "roll has no data to carry. While a cluster rolls, the new nodes ask the old ones for the form, which they "
             "ignore and answer with a quote over the nonce as before, and the old nodes ask the new ones for nothing "
             "new, so every roll in the upgrade path attests across both releases. "
-            "`new_clients_attest_and_sign_in_while_the_quote_queue_is_full` (`cluster.rs`) and "
+            "`new_clients_attest_and_sign_in_while_the_quote_queue_is_full` (`cluster/attestation.rs`) and "
             "`an_interval_answer_verifies_for_its_own_request_only` (`attest.rs`) cover it on one build")
 
 not_covered("Operations", "Peers attest each other with a quote over their own nonce (`Policy::require_fresh_quote`)",
@@ -572,7 +572,7 @@ not_covered("Operations", "Peers attest each other with a quote over their own n
             "an interval proof from them, and still answers `form=interval` to a node that asks for it, so a roll "
             "has no data to carry and attests across both releases. "
             "`a_peer_is_attested_with_a_quote_over_its_own_nonce` (`attest.rs`) and "
-            "`a_flood_of_attestations_does_not_keep_peers_from_attesting` (`cluster.rs`) cover it on one build")
+            "`a_flood_of_attestations_does_not_keep_peers_from_attesting` (`cluster/attestation.rs`) cover it on one build")
 
 not_covered("Operations", "Post-quantum only (`merod --post-quantum-only`, `Config::post_quantum_only`)",
             "it stores nothing and is for a new cluster only: each refusal is judged by the node that receives the "
@@ -580,5 +580,5 @@ not_covered("Operations", "Post-quantum only (`merod --post-quantum-only`, `Conf
             "release is the one it is not meant for. `a_post_quantum_only_cluster_refuses_classic_keys_and_signatures` "
             "and `a_post_quantum_only_node_writes_no_format_1_recovery_file` (`post_quantum_only.rs`), "
             "`a_post_quantum_only_node_mints_and_takes_v3_tokens_only` (`hybrid_signatures.rs`), "
-            "`a_post_quantum_only_node_installs_only_hybrid_signed_releases` (`cluster.rs`) and "
+            "`a_post_quantum_only_node_installs_only_hybrid_signed_releases` (`cluster/packages.rs`) and "
             "`a_post_quantum_only_node_opens_hybrid_sessions_only` (`crates/sealed/tests/roundtrip.rs`) cover it on one build")

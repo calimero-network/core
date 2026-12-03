@@ -1,0 +1,369 @@
+//! The system group: its rows, snapshots, leaderless and failed writes, and
+//! recovery from a stopped group.
+
+use super::*;
+
+/// A system write waits for a leader until its deadline (`SYSTEM_WRITE_TIMEOUT`), not
+/// for a fixed number of tries. The system leader and one more node stop, so the one
+/// left has no leader; a write sent there then commits once a stopped node is back,
+/// about 8 s later. Before, it gave up after 50 tries of 150 ms with `503 the system
+/// group has no leader`, which a client signing in right after a node died saw
+/// (calimero-client-py `test_keeps_serving_after_a_node_dies`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_system_write_waits_for_a_leader_until_its_deadline() {
+    let mut c = Cluster::start(3).await;
+    let (_alice, _pk) = signed_up(&c, 0, "alice").await;
+    let leader = (0..3)
+        .find(|i| c.nodes[*i].as_ref().unwrap().node.system.status().is_leader)
+        .expect("a system leader");
+    let survivor = (leader + 1) % 3;
+    let other = (leader + 2) % 3;
+    c.stop(leader).await;
+    c.stop(other).await;
+    let node = std::sync::Arc::clone(&c.nodes[survivor].as_ref().unwrap().node);
+    let started = std::time::Instant::now();
+    // A second genesis: refused when it applies, which proves it reached a leader.
+    let genesis = |node: std::sync::Arc<calimero_node::Node>| async move {
+        node.sys_write(&calimero_node::system::SystemCmd::Genesis {
+            session_proofs: true,
+            governance: calimero_node::system::Governance::default(),
+            release: None,
+            operator_key: None,
+            nodes: Vec::new(),
+        })
+        .await
+    };
+    let write = tokio::spawn(genesis(std::sync::Arc::clone(&node)));
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert!(
+        !write.is_finished(),
+        "the write gave up without a leader before its deadline"
+    );
+    c.restart(other).await;
+    let mut e = write
+        .await
+        .unwrap()
+        .expect_err("a second genesis is refused");
+    // The restarted node may not have rejoined and elected inside the first write's
+    // remaining 2 s on a loaded runner; a write sent now must still reach the leader.
+    if e.code == "UNAVAILABLE" {
+        e = genesis(node)
+            .await
+            .expect_err("a second genesis is refused");
+    }
+    assert_eq!(e.code, "REJECTED", "after {:?}: {e:?}", started.elapsed());
+}
+
+/// A restarted node reads its system state back from its system groups' rows, with
+/// no entry applied: every apply of root and of the session groups is held from the
+/// moment it starts, yet it holds the accounts, passkeys, used proofs and sessions it
+/// held before, at the index it had applied, and no checkpoint row
+/// ([The system group's tables](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restarted_node_reads_its_system_state_from_its_rows_without_replaying() {
+    use calimero_node::system::SystemState;
+    let mut c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (_bob, _pk) = signed_up(&c, 0, "bob").await;
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Every write so far has applied on node 1.
+    let leader_index = (0..3)
+        .filter_map(|i| c.nodes[i].as_ref())
+        .map(|r| r.node.system.status())
+        .find(|s| s.is_leader)
+        .and_then(|s| s.last_log)
+        .unwrap();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    for _ in 0..100 {
+        if node.system.applied() >= leader_index {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    type Seen = (bool, Vec<String>, usize, usize, usize);
+    let seen = |states: &[(String, SystemState)]| -> Seen {
+        let root = &states[0].1;
+        let sessions: usize = states
+            .iter()
+            .filter(|(name, _)| name.starts_with("session:"))
+            .map(|(_, s)| s.refresh.len())
+            .sum();
+        (
+            root.accounts.contains_key(&alice_id),
+            root.accounts.keys().collect(),
+            root.credentials.len(),
+            root.used_proofs.len(),
+            sessions,
+        )
+    };
+    let sessions = |states: &[(String, SystemState)]| {
+        states
+            .iter()
+            .filter(|(n, _)| n.starts_with("session:"))
+            .count()
+    };
+    let states = node.system_family_states();
+    let session_groups = sessions(&states);
+    let before = seen(&states);
+    let applied = node.system.applied();
+    let dir = node.config.data_dir.clone();
+    assert!(
+        before.0 && before.2 >= 2 && before.3 >= 2 && before.4 >= 2,
+        "{before:?}"
+    );
+
+    let held: Vec<u64> = std::iter::once(1)
+        .chain(calimero_node::Node::session_group_ids())
+        .collect();
+    for g in &held {
+        calimero_log::testing::hold_apply(&dir, *g);
+    }
+    c.restart(0).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    // The session groups open once the node is up.
+    let mut states = node.system_family_states();
+    for _ in 0..100 {
+        if sessions(&states) == session_groups {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        states = node.system_family_states();
+    }
+    let after = seen(&states);
+    let reopened = node.system.applied();
+    let checkpoint = node
+        .engine
+        .group_state(1)
+        .get(calimero_log::machine::CHECKPOINT_KEY);
+    for g in &held {
+        calimero_log::testing::release_apply(&dir, *g);
+    }
+    assert_eq!(after, before, "read back from the rows, nothing applied");
+    assert_eq!(reopened, applied, "resumed at the index it had applied");
+    assert!(checkpoint.is_none(), "no checkpoint row");
+}
+
+/// A system replica that was down while the others snapshotted and purged their logs
+/// catches up by installing a snapshot of root's rows, and then holds the same state, to
+/// the digest, as the replica it came from
+/// ([The system group's tables](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lagging_system_replica_installs_a_snapshot_of_roots_rows() {
+    let mut c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let leader = (0..3)
+        .find(|i| c.nodes[*i].as_ref().unwrap().node.system.status().is_leader)
+        .unwrap();
+    let lagging = (leader + 1) % 3;
+    let lagged_at = c.nodes[lagging].as_ref().unwrap().node.system.applied();
+    c.stop(lagging).await;
+
+    // While it is down: new accounts, then every other node snapshots root and
+    // purges its log, so only a snapshot brings the lagging node up.
+    let mut ids = Vec::new();
+    for name in ["bob", "carol", "dave"] {
+        let (cl, _pk) = signed_up(&c, leader, name).await;
+        ids.push(
+            cl.auth().me().await.map(wire).unwrap()["accountId"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        );
+    }
+    let _ = alice;
+    let target = c.nodes[leader].as_ref().unwrap().node.system.applied();
+    for i in (0..3).filter(|i| *i != lagging) {
+        let g = &c.nodes[i].as_ref().unwrap().node.system;
+        g.snapshot_through(target, Duration::from_secs(30))
+            .await
+            .unwrap();
+        g.purge_log_through(target, Duration::from_secs(30))
+            .await
+            .unwrap();
+    }
+
+    c.start_again(lagging).await;
+    let node = &c.nodes[lagging].as_ref().unwrap().node;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let installed = || {
+        node.engine
+            .snapshot_file(1)
+            .unwrap()
+            .map(|(index, _, _)| index)
+    };
+    while node.system.applied() < target || installed().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "node {lagging} did not catch up to {target}: applied {}, snapshot {:?}",
+            node.system.applied(),
+            installed()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        installed().is_some_and(|i| i > lagged_at),
+        "no snapshot installed past {lagged_at}: {:?}",
+        installed()
+    );
+    for id in &ids {
+        assert!(
+            node.sys(|s| s.accounts.contains_key(id)),
+            "the installed rows hold {id}"
+        );
+    }
+    // Same entries applied, same rows: the digests agree once both stand at one index.
+    let from = &c.nodes[leader].as_ref().unwrap().node.system;
+    let mut agreed = false;
+    for _ in 0..100 {
+        let (ours, theirs) = (from.digests().unwrap(), node.system.digests().unwrap());
+        if ours.applied.index == theirs.applied.index {
+            assert_eq!(
+                ours.applied.digest, theirs.applied.digest,
+                "at {}",
+                ours.applied.index
+            );
+            agreed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(agreed, "the two never stood at one index");
+}
+
+/// A system write the group cannot commit answers `503 UNAVAILABLE` in
+/// bounded time instead of waiting forever. eu-shared-2 (2026-10-30): its
+/// system group could not commit, and a sign-up and a node registration each
+/// waited until the proxy in front of merod cut them at 30 s, so the caller
+/// saw a dropped connection rather than why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_system_write_that_cannot_commit_answers_unavailable() {
+    let mut c = Cluster::start(3).await;
+    let leader = (0..3)
+        .find(|i| c.nodes[*i].as_ref().unwrap().node.system.status().is_leader)
+        .expect("a system leader");
+    // A first account, so the cluster is known to commit while it has its voters.
+    let _ = signed_up(&c, leader, "alice").await;
+    for i in (0..3).filter(|i| *i != leader) {
+        c.stop(i).await;
+    }
+
+    let bob = c.client(leader);
+    let mut pk = SoftAuthenticator::new("localhost", ORIGIN);
+    let started = std::time::Instant::now();
+    let answer = tokio::time::timeout(Duration::from_secs(60), bob.sign_up(&mut pk, "bob")).await;
+    let waited = started.elapsed();
+    let e = answer
+        .expect("the write must be answered, not left hanging past 60 s")
+        .expect_err("a write the system group cannot commit must fail");
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    assert!(
+        waited < Duration::from_secs(25),
+        "answered only after {waited:?}"
+    );
+}
+
+/// A node whose system-group core stopped on a write the disk
+/// refused (EIO, ENOSPC) stayed out of the cluster until the process restarted:
+/// openraft treats it as fatal, and nothing started the core again. Now the group
+/// reads its state again from the disk and restarts the core, waiting
+/// `calimero_log::RESTART_FIRST` first, and the node catches up and serves what
+/// the cluster wrote meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_whose_system_group_stopped_on_a_disk_error_rejoins_on_its_own() {
+    let c = Cluster::start(3).await;
+    let (_alice, _pk) = signed_up(&c, 0, "alice").await;
+    let leader = system_leader(&c).await;
+    let follower = (leader + 1) % 3;
+    let node = |i: usize| std::sync::Arc::clone(&c.nodes[i].as_ref().unwrap().node);
+    let accounts = |i: usize| node(i).sys(|s| s.accounts.len());
+    let before = accounts(leader);
+    calimero_log::testing::fail_applies(
+        c._dirs[follower].path(),
+        calimero_node::node::SYSTEM_GROUP,
+        1,
+    );
+    let (_bob, _pk) = signed_up(&c, leader, "bob").await;
+    let stopped = within(Duration::from_secs(10), || {
+        let n = node(follower);
+        n.system.stopped().is_some() || n.system.status().restarts > 0
+    })
+    .await;
+    assert!(
+        stopped,
+        "the injected disk error never reached the follower"
+    );
+    // The cluster goes on writing; the follower comes back and has it all.
+    let (_carol, _pk) = signed_up(&c, leader, "carol").await;
+    let caught_up = within(Duration::from_secs(30), || accounts(follower) >= before + 2).await;
+    assert!(
+        caught_up,
+        "the follower's system group stays stopped: {} accounts there, {} on the leader",
+        accounts(follower),
+        accounts(leader)
+    );
+    let status = node(follower).system.status();
+    assert_eq!(status.stopped, None, "{status:?}");
+    assert!(status.restarts >= 1, "{status:?}");
+}
+
+/// Whether `done` holds within `limit`, looking every 20 ms.
+async fn within(limit: Duration, done: impl Fn() -> bool) -> bool {
+    let deadline = tokio::time::Instant::now() + limit;
+    while tokio::time::Instant::now() < deadline {
+        if done() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    false
+}
+
+/// One system voter down does not stop organizations from being made and used: the voter
+/// that would found a new organization's tenant group first (`group % voters`) is stopped,
+/// and another voter founds it, with the membership root recorded for it, once the founder
+/// has not within the grace period. Before, only that voter could, and the organization's
+/// every write waited for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_organization_is_usable_while_the_voter_that_would_found_its_group_is_down() {
+    let mut c = Cluster::start(3).await;
+    let node = |c: &Cluster, i: usize| std::sync::Arc::clone(&c.nodes[i].as_ref().unwrap().node);
+    let n0 = node(&c, 0);
+    let gid = n0.sys(|s| s.next_tenant_group.max(1 << 32));
+    let mut voters = n0.system.status().voters;
+    voters.sort_unstable();
+    let founder_id = voters[usize::try_from(gid % 3).unwrap()];
+    let founder = (0..3)
+        .find(|i| node(&c, *i).config.node_id == founder_id)
+        .unwrap();
+    let other = (0..3).find(|i| *i != founder).unwrap();
+    let (alice, mut a) = signed_up(&c, other, "alice").await;
+    c.stop(founder).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let org = loop {
+        match alice.orgs().create("Acme", None, None).await {
+            Ok(o) => break wire(o)["orgId"].as_str().unwrap().to_owned(),
+            Err(e) => {
+                assert!(std::time::Instant::now() < deadline, "never made: {e}");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    };
+    let renamed = loop {
+        match alice.orgs().rename(&org, "Acme Two", Some(&mut a)).await {
+            Ok(r) => break r,
+            Err(e) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the organization's writes never went through: {e}"
+                );
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    };
+    let _ = renamed;
+    let n = node(&c, other);
+    assert_eq!(n.org_of(&org).map(|o| o.name), Some("Acme Two".to_owned()));
+}

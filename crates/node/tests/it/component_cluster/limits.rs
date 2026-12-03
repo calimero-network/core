@@ -1,0 +1,379 @@
+//! Limits: quotas the log enforces, and oversized entries and arguments.
+
+use super::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn quotas_are_enforced_by_the_log() {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let ops = c.client(1);
+    ops.use_api_key("ops-secret").await;
+    let mut quotas = ops.ops().quotas_get().await.map(wire).unwrap();
+    assert_eq!(quotas["maxAppsPerAccount"], json!(100));
+    quotas["maxAppsPerAccount"] = json!(1);
+    quotas["maxApiKeysPerAccount"] = json!(1);
+    let _ok = ops
+        .ops()
+        .quotas_set(typed(quotas), Some(&common::operator_sign))
+        .await
+        .unwrap();
+
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let _first = alice
+        .apps()
+        .create(typed(json!({ "name": "one", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let err = alice
+        .apps()
+        .create(typed(json!({ "name": "two", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap_err();
+    assert_eq!(err.code(), Some("QUOTA_EXCEEDED"), "{err}");
+
+    let _key = alice
+        .auth()
+        .apikey_create(typed(json!({})), Some(&mut pk))
+        .await
+        .map(|k| (k.key_id, k.key))
+        .unwrap();
+    let err = alice
+        .auth()
+        .apikey_create(typed(json!({})), Some(&mut pk))
+        .await
+        .map(|k| (k.key_id, k.key))
+        .unwrap_err();
+    assert_eq!(err.code(), Some("QUOTA_EXCEEDED"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn oversized_entry_is_host_denied() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let _r = alice
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "a", "value": "1" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    // 1,000 keys of 1,000 bytes, each with its event: within every per-run limit
+    // (writes, events, event size), but about 2 MB of diff and events. The write or event
+    // that would pass the run's 1 MiB is the typed `RunLimit` the app passes on, not a
+    // trap.
+    let e = alice
+        .apps()
+        .call(
+            &app,
+            "fill",
+            Some(json!({ "n": 1000, "size": 1000 })),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("APP_ERROR"), "{e}");
+    assert_eq!(e.details().unwrap()["code"], "RunLimit", "{e}");
+    assert_eq!(e.details().unwrap()["fields"]["limit"], "bytes", "{e}");
+    // One value of 900 KiB: within the run's 1 MiB, and its entry within the log's cap too,
+    // since the entry carries the bytes as they are (CBOR): it commits.
+    let _ok = alice
+        .apps()
+        .call(
+            &app,
+            "fillQuiet",
+            Some(json!({ "n": 1, "size": 900 * 1024 })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    // The write after the run's 10,000th: the typed `RunLimit` with its number.
+    let e = alice
+        .apps()
+        .call(
+            &app,
+            "fillQuiet",
+            Some(json!({ "n": 10_001, "size": 1 })),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("APP_ERROR"), "{e}");
+    assert_eq!(
+        e.details().unwrap()["fields"],
+        json!({ "limit": "writes", "max": "10000", "attempted": "10001" }),
+        "{e}"
+    );
+    let v = alice
+        .apps()
+        .view(
+            &app,
+            "len",
+            Some(json!({})),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap();
+    // "a" and the 900 KiB value.
+    assert_eq!(v.result, json!(2));
+    let _r = alice
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "b", "value": "2" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+}
+
+/// Args over 512 KiB are refused before anything runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn oversized_args_are_refused_before_running() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let first = id_parts(
+        &alice
+            .apps()
+            .call(&app, "newId", Some(json!({})), None, None)
+            .await
+            .unwrap()
+            .result,
+    );
+    let leader = c.app_leader(&app).unwrap();
+    let applied = || {
+        c.nodes[leader]
+            .as_ref()
+            .unwrap()
+            .node
+            .hosted(&app)
+            .unwrap()
+            .applied()
+    };
+    let at = applied();
+    let e = alice
+        .apps()
+        .call(
+            &app,
+            "put",
+            Some(json!({ "key": "big", "value": "x".repeat(600 * 1024) })),
+            Some("big-1"),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("ARGS_TOO_LARGE"), "{e}");
+    assert_eq!(applied(), at, "a refused call was logged");
+    // Nothing ran: the next execution takes the next id_seq.
+    let next = id_parts(
+        &alice
+            .apps()
+            .call(&app, "newId", Some(json!({})), None, None)
+            .await
+            .unwrap()
+            .result,
+    );
+    assert_eq!(
+        (next.0, next.1),
+        (first.0, first.1 + 1),
+        "{first:?} then {next:?}"
+    );
+}
+
+/// A view's args over 512 KiB are refused `413 ARGS_TOO_LARGE` before anything
+/// runs, as a call's are: by `/views` (strong and stale), by
+/// `/intents` and `/methods/{method}` naming a view, and by `Node::view` itself
+/// (the path forwarded views and synchronous xcall views take). No node counts a
+/// view run for any of them; a view within the limit still runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn oversized_view_args_are_refused_before_running() {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let big = json!({ "name": "x".repeat(calimero_node::node::MAX_ARGS_BYTES) });
+    let refused = |e: calimero_client::Error| {
+        assert_eq!(e.code(), Some("ARGS_TOO_LARGE"), "{e}");
+    };
+    for consistency in [
+        ViewsRequestConsistency::Strong,
+        ViewsRequestConsistency::Stale,
+    ] {
+        refused(
+            alice
+                .apps()
+                .view(&app, "linked", Some(big.clone()), Some(consistency), None)
+                .await
+                .unwrap_err(),
+        );
+    }
+    refused(
+        alice
+            .apps()
+            .call(&app, "linked", Some(big.clone()), None, None)
+            .await
+            .unwrap_err(),
+    );
+    refused(
+        alice
+            .apps()
+            .method(&app, "linked", typed(json!({ "args": big })), None)
+            .await
+            .unwrap_err(),
+    );
+    for r in c.nodes.iter().flatten() {
+        let e = r
+            .node
+            .view(&calimero_node::node::ViewRequest {
+                app_id: app.clone(),
+                method: "linked".to_owned(),
+                args: big.clone(),
+                caller: calimero_node::types::Caller::Account {
+                    account: alice_id.clone(),
+                },
+                strong: true,
+                min_index: 0,
+                via: None,
+                action: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!((e.status, e.code.as_str()), (413, "ARGS_TOO_LARGE"));
+    }
+    // Within the limit, the same view runs.
+    let ok = alice
+        .apps()
+        .view(&app, "linked", Some(json!({ "name": "x" })), None, None)
+        .await
+        .unwrap();
+    assert_eq!(ok.result, Value::Null);
+
+    // One view ran in all: the one within the limit.
+    let http = reqwest::Client::new();
+    let mut views = 0.0;
+    for r in c.nodes.iter().flatten() {
+        let text = http
+            .get(format!("http://{}/metrics", r.metrics_addr.unwrap()))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        views += text
+            .lines()
+            .filter(|l| {
+                l.starts_with("calimero_app_calls_total{")
+                    && l.contains(&format!("app=\"{app}\""))
+                    && l.contains("kind=\"view\"")
+            })
+            .map(|l| l.rsplit(' ').next().unwrap().parse::<f64>().unwrap())
+            .sum::<f64>();
+    }
+    assert_eq!(views, 1.0, "views ran with args over the limit");
+}
+
+/// Args within the limit whose writes push the entry over 1 MiB: the call is
+/// logged as `Trap(HostDenied)` "entry too large", and the log moves on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn large_args_whose_entry_overflows_are_host_denied() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let e = alice
+        .apps()
+        .call(
+            &app,
+            "put",
+            // The argument and the write it makes, each just under the 512 KiB arguments
+            // cap: within every limit, but together (with the entry's own fields) over its
+            // 1 MiB.
+            Some(json!({ "key": "big", "value": "x".repeat(524_200) })),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("TRAP"), "{e}");
+    assert_eq!(e.details().unwrap()["kind"], "HostDenied", "{e}");
+    assert_eq!(e.details().unwrap()["detail"], "entry too large", "{e}");
+    let _r = alice
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "a", "value": "1" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+}

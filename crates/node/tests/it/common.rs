@@ -5,10 +5,10 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
-use calimero_app_build::{build_components_cached, CachedApp};
+use calimero_app_build::{build_bytes_in_repo_cache, CachedApp};
 use calimero_client::{Client, Policy};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::attest::Mode;
@@ -39,14 +39,7 @@ fn build(dir: &Path) -> CachedApp {
     let _one_at_a_time = BUILDING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let sdk = root.join("crates/sdk");
-    let macros = root.join("crates/sdk-macros");
-    let alias = root.join("crates/app-sdk");
-    let wit = root.join("crates/app-wit");
-    let cache: PathBuf = root.join("target/app-components");
-    build_components_cached(&root.join(dir), &[&sdk, &macros, &alias, &wit], &cache)
-        .unwrap_or_else(|e| panic!("build {}: {e}", dir.display()))
+    build_bytes_in_repo_cache(dir).unwrap_or_else(|e| panic!("build {}: {e}", dir.display()))
 }
 
 pub const ORIGIN: &str = "http://localhost:3000";

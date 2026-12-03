@@ -504,7 +504,7 @@ fn outbound_approvals_of<'s>(
     (actor, judged): (&str, &BTreeMap<OrgId, Org>),
 ) -> Result<&'s mut BTreeMap<String, crate::types::OutboundApproval>, Rejection> {
     match scope {
-        ReleaseScope::Cluster => Ok(&mut state.operator_outbound),
+        ReleaseScope::Cluster => Ok(state.operator_outbound.all_mut()),
         ReleaseScope::Org { org } if state.orgs.get(org).is_some_and(|o| o.egress_off) => {
             Err(EGRESS_OFF)
         }

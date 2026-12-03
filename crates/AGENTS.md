@@ -39,7 +39,7 @@ list with more detail: [crate guide](../docs/src/content/docs/contribute/crate-g
 - [app-host](app-host/AGENTS.md) (`calimero-app-host`) - the host core of `calimero:app`.
 - [app-engine-wasmtime](app-engine-wasmtime/AGENTS.md) (`calimero-app-engine-wasmtime`) - the wasmtime engine for `calimero:app`.
 - [sdk](sdk/AGENTS.md) (`calimero-sdk`) - the Rust app SDK runtime for components.
-- [app-sdk](app-sdk/AGENTS.md) (`calimero-app-sdk`) - the SDK's old name: a re-export of `calimero-sdk`, kept while apps move over.
+- [collections](collections/AGENTS.md) (`calimero-collections`) - the SDK's storage half with no host bindings: the key and value encoding, the `Store` trait, tables with indexes and the nestable collections; `calimero-sdk` re-exports it on the host's store, and the node keeps its system state in it.
 - [sdk-macros](sdk-macros/AGENTS.md) (`calimero-sdk-macros`) - the `app` attributes.
 - [app-build](app-build/AGENTS.md) (`calimero-app-build`) - Rust guest to `calimero:app` component; behind `meroctl app build <crate-dir> --out <file>`, `meroctl app codegen` and `meroctl app abi diff`.
 - [app-abi](app-abi/AGENTS.md) (`calimero-app-abi`) - an app's ABI for clients: its OpenAPI document, typed TS/Python clients, breaking-change checks.
@@ -57,7 +57,7 @@ node refuses its bundles and answers `410 UNSUPPORTED_ENGINE` for an app it left
 
 ## Build and development
 
-- [build-utils](build-utils/AGENTS.md) (`calimero-build-utils`) - `build.rs` helpers: release version, git and rustc metadata.
+- [build-utils](build-utils/AGENTS.md) (`calimero-build-utils`) - `build.rs` helpers that stamp the release version and git source into a binary.
 - [git-hooks](git-hooks/AGENTS.md) (`calimero-git-hooks`) - installs `.githooks/pre-commit` on any build.
 - `utils/fs` (`calimero-utils-fs`) - writing an owner-only secret file on Unix and Windows; used by `merod`, `meroctl` and `crates/meroctl/sign`.
 - `utils/tls` (`calimero-utils-tls`) - the one TLS configuration every HTTPS client builds on: rustls on aws-lc-rs offering the hybrid `X25519MLKEM768` first; [utils](utils/AGENTS.md).

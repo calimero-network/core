@@ -14,6 +14,8 @@
 //!
 //! `wasi:sockets` and `wasi:random/insecure` are never linked, and `prepare` refuses any
 //! component importing them.
+//!
+//! Spec: [Time and randomness](https://calimero-network.github.io/core/protocol/execution/#time-and-randomness).
 
 use std::io;
 use std::pin::Pin;
@@ -25,8 +27,6 @@ use std::task::Poll;
 
 use bytes::Bytes;
 use calimero_app_host::{HostDenied, MAX_LOG_BYTES};
-
-use crate::MAX_RANDOM_BYTES_PER_CALL;
 use tokio::io::AsyncWrite;
 use wasmtime::component::HasData;
 use wasmtime::component::HasSelf;
@@ -51,7 +51,8 @@ use wasmtime_wasi::p2::Pollable;
 use wasmtime_wasi::p2::StreamResult;
 
 use crate::errors::denied;
-use crate::StoreData;
+use crate::store::StoreData;
+use crate::MAX_RANDOM_BYTES_PER_CALL;
 
 const NANOS_PER_MILLI: u64 = 1_000_000;
 const MILLIS_PER_SECOND: u64 = 1_000;
@@ -120,8 +121,9 @@ impl wall_clock::Host for StoreData {
     }
 }
 
-/// A pollable that is ready at once: the monotonic clock never moves inside an
-/// invocation, so a guest sleep ends immediately instead of holding a node thread.
+/// A pollable that is ready at once. Nothing a guest waits on ever blocks: the monotonic
+/// clock never moves inside an invocation (a sleep ends immediately) and every `wasi:http`
+/// value is complete when it is handed over, so no guest holds a node thread.
 struct Ready;
 
 #[async_trait::async_trait]
@@ -130,7 +132,8 @@ impl Pollable for Ready {
 }
 
 impl StoreData {
-    fn ready_pollable(&mut self) -> Result<Resource<DynPollable>> {
+    /// A new pollable that is ready at once.
+    pub(crate) fn ready_pollable(&mut self) -> Result<Resource<DynPollable>> {
         let ready = self.table.push(Ready)?;
         wasmtime_wasi::p2::subscribe(&mut self.table, ready)
     }
@@ -192,10 +195,17 @@ impl insecure_seed::Host for StoreData {
 /// the log and adds its marker).
 #[derive(Default)]
 pub(crate) struct LogBuffer {
+    /// Complete lines, in the order they were ended.
     lines: Vec<String>,
+    /// The unterminated tail of stdout and of stderr.
     partial: [Vec<u8>; 2],
+    /// Bytes accepted so far, up to just over `MAX_LOG_BYTES`.
     taken: usize,
 }
+
+/// The index of stdout and of stderr in [`LogBuffer::partial`].
+const STDOUT: usize = 0;
+const STDERR: usize = 1;
 
 impl LogBuffer {
     fn write(&mut self, stream: usize, bytes: &[u8]) {
@@ -214,7 +224,7 @@ impl LogBuffer {
     }
 
     /// Every line written, unterminated ones last.
-    pub(crate) fn drain(&mut self) -> Vec<String> {
+    fn drain(&mut self) -> Vec<String> {
         let mut lines = std::mem::take(&mut self.lines);
         for partial in &mut self.partial {
             if !partial.is_empty() {
@@ -225,9 +235,15 @@ impl LogBuffer {
     }
 }
 
+/// The log buffer one run's stdout and stderr share.
 pub(crate) type SharedLog = Arc<Mutex<LogBuffer>>;
 
-/// stdout (`stream` 0) or stderr (1) of one invocation.
+/// Every line `log` holds, unterminated ones last; the buffer is left empty.
+pub(crate) fn drain(log: &SharedLog) -> Vec<String> {
+    log.lock().unwrap_or_else(PoisonError::into_inner).drain()
+}
+
+/// stdout or stderr of one invocation.
 #[derive(Clone)]
 pub(crate) struct LogPipe {
     log: SharedLog,
@@ -238,14 +254,14 @@ impl LogPipe {
     pub(crate) fn stdout(log: &SharedLog) -> Self {
         Self {
             log: Arc::clone(log),
-            stream: 0,
+            stream: STDOUT,
         }
     }
 
     pub(crate) fn stderr(log: &SharedLog) -> Self {
         Self {
             log: Arc::clone(log),
-            stream: 1,
+            stream: STDERR,
         }
     }
 

@@ -653,7 +653,6 @@ dependencies = [
 name = "calimero-app-downloader"
 version = "0.0.0"
 dependencies = [
- "async-trait",
  "calimero-primitives",
  "calimero-utils-tls",
  "eyre",
@@ -661,7 +660,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "toml",
  "tracing",
  "url",
 ]
@@ -704,16 +702,10 @@ dependencies = [
  "hex",
  "rand 0.10.4",
  "rand_chacha 0.10.0",
+ "ring",
  "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "calimero-app-sdk"
-version = "0.0.0"
-dependencies = [
- "calimero-sdk",
 ]
 
 [[package]]
@@ -727,7 +719,6 @@ dependencies = [
 name = "calimero-build-utils"
 version = "0.0.0"
 dependencies = [
- "rustc_version",
  "tempfile",
  "toml",
 ]
@@ -807,6 +798,17 @@ dependencies = [
  "eyre",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "calimero-collections"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "calimero-cbor",
+ "serde",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -913,9 +915,11 @@ dependencies = [
  "calimero-app-downloader",
  "calimero-app-engine-wasmtime",
  "calimero-app-host",
+ "calimero-build-utils",
  "calimero-bundle",
  "calimero-cbor",
  "calimero-client",
+ "calimero-collections",
  "calimero-identity",
  "calimero-kms-client",
  "calimero-log",
@@ -1032,6 +1036,7 @@ dependencies = [
  "calimero-app-wit",
  "calimero-bundle",
  "calimero-cbor",
+ "calimero-collections",
  "calimero-primitives",
  "calimero-sdk",
  "calimero-sdk-macros",
@@ -1046,7 +1051,6 @@ dependencies = [
  "serde_path_to_error",
  "sha2 0.11.1",
  "tempfile",
- "thiserror 2.0.21",
  "trybuild",
  "wit-bindgen 0.63.0",
 ]

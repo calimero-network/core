@@ -20,7 +20,7 @@ path.
 | --- | --- | --- | --- |
 | Unit tests | `#[cfg(test)]` in each crate | One module's logic: config merging, key sources, quotas, presence rules, outbound gates | Milliseconds |
 | Raft engine | `crates/log` | Replication, failover, restart from disk, learner catch-up, snapshot streaming, no plaintext in snapshot files, the store-format migrations, the `log.redb` migration | Seconds |
-| Cluster | `crates/node/tests/it/cluster.rs` | The node end to end in one process: sign-up, installs, calls, views, events, orgs and teams, upgrades, blobs, governance, replica moves | Seconds to minutes |
+| Cluster | `crates/node/tests/it/cluster/` and `component_cluster/`, one module per feature | The node end to end in one process: sign-up, installs, calls, views, events, orgs and teams, upgrades, blobs, governance, replica moves | Seconds to minutes |
 | CLI | `crates/merod/tests/cli.rs`, `crates/meroctl/tests/cli.rs` | `merod init/config/run/inspect` through the binary; every `meroctl` command group against a local cluster | Seconds to minutes |
 | App logic | `TestApp` in `crates/sdk/src/testing` (`cargo test --manifest-path apps/<app>/Cargo.toml`) | An app's methods, events and errors on the real engine | Milliseconds to seconds |
 | Scenario files | `apps/*/scenarios/`, `workflows/**/scenarios/`, run by `crates/node/tests/scenarios.rs` | An app or a flow end to end on an in-process cluster, written as data: orgs, teams, invites, packages, upgrades, blobs, calls as several accounts | Seconds per file |
@@ -34,7 +34,7 @@ frozen leader behaves, and a green scenario does not localize a logic bug.
 ## Fixtures
 
 The cluster and CLI tests build the components they load on first use
-(`calimero_app_build::build_component_cached`, cached under
+(`calimero_app_build::build_bytes_in_repo_cache`, cached under
 `$CARGO_TARGET_DIR/app-components`; the `wasm32-wasip2` target, which
 `rust-toolchain.toml` lists): the kv fixture `apps/fixture-kv`, the other
 `apps/fixture-*`, `apps/team-space` and `apps/rooms`. No
@@ -45,7 +45,7 @@ component.
 
 ```bash
 cargo test -p calimero-node                 # the cluster tests
-cargo test -p calimero-node --test it component_cluster::teams_work_like_v1_subgroups -- --nocapture
+cargo test -p calimero-node --test it component_cluster::orgs::teams_work_like_v1_subgroups -- --nocapture
 cargo test -p merod -p meroctl                    # the CLI tests
 cargo test -p calimero-log
 cargo test -p calimero-client -p calimero-identity -p calimero-sealed
@@ -87,9 +87,12 @@ doctests it skips).
 
 ### Writing a cluster test
 
-`crates/node/tests/it/cluster.rs` builds clusters with the real `run`,
-mock attestation and a soft authenticator, and drives them only through
-`calimero-client`, as an SDK user would. Write a new test there when the
+`crates/node/tests/it/cluster.rs` (the kv fixture) and `component_cluster.rs`
+(the `apps/fixture-*` components) build clusters with the real `run`,
+mock attestation and a soft authenticator, and drive them only through
+`calimero-client`, as an SDK user would. Each declares one module per feature
+(`cluster/sessions.rs`, `component_cluster/xcalls.rs`) and keeps the helpers
+those modules share. Write a new test in its feature's module when the
 behaviour crosses the API: start the cluster, sign up, do the thing, assert on
 what the client sees. Name it for the behaviour
 (`teams_work_like_v1_subgroups`,
@@ -200,7 +203,7 @@ org: they sign up and join nothing, so the node refuses them. On the cluster an
 before it runs, so a mistyped name cannot become an outsider whose refusal
 passes. (The SDK's `TestApp` harness still treats an unknown name as an
 outsider.) On the cluster the runner builds the app (a component, with
-`calimero_app_build::build_component_cached`), signs every account up, creates the organization, invites
+`calimero_app_build::build_bytes_in_repo_cache`), signs every account up, creates the organization, invites
 each account with its role, creates the teams and adds their members, deploys
 the app in the organization and runs the steps: step `i` on node `i % 3`, as
 its `as` account's own client. `@name` is that account's id; a string that is
@@ -400,7 +403,7 @@ gates; latency gates nothing.
 
 ## The consent page in a browser
 
-`consent_page.rs` approves every kind of request with a software authenticator over plain HTTP, so it never sees the page itself: its script, its copy, a passkey prompt, a redirect back to the app.
+`crates/node/tests/it/consent_page/` approves every kind of request with a software authenticator over plain HTTP, so it never sees the page itself: its script, its copy, a passkey prompt, a redirect back to the app.
 `crates/node/tests/consent-page/` drives the page in Chromium (Playwright) against three real `merod run --dev` processes, and CI runs it.
 
 What it does:
@@ -439,11 +442,11 @@ Each step prints `PASS` or `FAIL`, and the exit code is 1 if any failed.
 
 ```bash
 scripts/pipeline-e2e.py --local                          # 3 replicas and a job node of this tree's merod
-CALIMERO_API_KEY=... scripts/pipeline-e2e.py --api https://node.example --max-cost 5000000
+CALIMERO_API_KEY=... scripts/pipeline-e2e.py --api https://node.example --max-fuel 50000000000 --max-wall-ms 600000
 ```
 
 Credentials are meroctl's: `CALIMERO_API_KEY` in the environment, or the session saved under `--home`.
-An API key's runs need `--max-cost`, and so a price table on the cluster.
+An API key's runs need `--max-fuel` and `--max-wall-ms`.
 The cluster needs a job node, and `--key` must be a publisher key it trusts.
 `--keep` leaves the app and the work directory; `--package-file` installs a built package.
 Binaries come from `RV2_BIN_DIR` as for the other process tests; its `meroctl` builds and packs the fixture.

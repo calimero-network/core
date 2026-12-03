@@ -14,10 +14,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use crate::abi::{AppAbi, EnumRepr, Field, Fields, Shape, TypeDef, VariantData};
-use crate::openapi::{all_events, pascal, Names};
+use crate::names::{pascal, Names};
 use crate::ty::{Int, Type};
 
-use super::ident::{lower_first, sanitize, Scope};
+use super::ident::{escaped, lower_first, payloads, quoted, sanitize, Payload, Scope};
 
 /// Swift's keywords: an identifier spelled like one is written in backticks.
 const KEYWORDS: &[&str] = &[
@@ -285,12 +285,8 @@ const WIRE: &str = r#"
     }
 "#;
 
-/// Whether the SDK's macros convert the type itself: `u64`, `i64` and `bytes` have a
-/// string form only here or directly inside an `Option`.
-fn converted(ty: &Type) -> bool {
-    matches!(ty, Type::Int(Int::U64 | Int::I64) | Type::Bytes)
-}
-
+/// The generator's state while it writes one Swift file: the names handed out and the types
+/// met so far, which the file declares after the client's methods.
 struct Sw<'a> {
     abi: &'a AppAbi,
     names: Names,
@@ -303,6 +299,20 @@ struct Sw<'a> {
     tuples: BTreeSet<usize>,
     /// Whether a declaration boxes a property that holds its own type (`Indirect`).
     indirect: bool,
+}
+
+impl<'a> Sw<'a> {
+    fn new(abi: &'a AppAbi, names: Names) -> Self {
+        Self {
+            abi,
+            names,
+            named: BTreeMap::new(),
+            described: BTreeMap::new(),
+            params: Vec::new(),
+            tuples: BTreeSet::new(),
+            indirect: false,
+        }
+    }
 }
 
 impl Sw<'_> {
@@ -334,7 +344,7 @@ impl Sw<'_> {
             Type::Char | Type::String => "String".into(),
             Type::Bytes if top => "Data".into(),
             Type::Bytes => "Base64URL".into(),
-            Type::Option(inner) => format!("{}?", self.ty(inner, top && converted(inner))),
+            Type::Option(inner) => format!("{}?", self.ty(inner, top && inner.has_string_form())),
             Type::List(inner) | Type::Set(inner) | Type::Array(inner, _) => {
                 format!("[{}]", self.ty(inner, false))
             }
@@ -375,7 +385,7 @@ fn to_wire(ty: &Type, expr: &str) -> String {
     match ty {
         Type::Int(Int::U64 | Int::I64) => format!("DecimalString({expr})"),
         Type::Bytes => format!("Base64URL({expr})"),
-        Type::Option(inner) if converted(inner) => {
+        Type::Option(inner) if inner.has_string_form() => {
             format!("{expr}.map {{ {} }}", to_wire(inner, "$0"))
         }
         _ => expr.to_owned(),
@@ -387,7 +397,7 @@ fn from_wire(ty: &Type, expr: &str) -> String {
     match ty {
         Type::Int(Int::U64 | Int::I64) => format!("{expr}.value"),
         Type::Bytes => format!("{expr}.data"),
-        Type::Option(inner) if converted(inner) => {
+        Type::Option(inner) if inner.has_string_form() => {
             let field = if **inner == Type::Bytes {
                 "data"
             } else {
@@ -401,57 +411,29 @@ fn from_wire(ty: &Type, expr: &str) -> String {
 
 /// An ABI name as a Swift identifier, in backticks when it is a keyword.
 fn ident(name: &str) -> String {
-    let name = sanitize(name);
-    if KEYWORDS.contains(&name.as_str()) {
-        return format!("`{name}`");
-    }
-    name
+    escaped(name, KEYWORDS)
 }
 
 fn string_literal(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+    quoted(s, &[])
 }
 
-/// One case of an event or error: its Swift name, ABI name and fields.
-struct Variant {
-    case: String,
-    wire: String,
-    fields: Vec<(String, String, Type)>,
-}
-
-fn variants(entries: &BTreeMap<String, Fields>, scope: &mut Scope) -> Vec<Variant> {
-    entries
-        .iter()
-        .map(|(wire, fields)| {
-            let mut field_scope = Scope::new(&[]);
-            Variant {
-                case: ident(&scope.take(lower_first(&sanitize(&pascal(wire))))),
-                wire: wire.clone(),
-                fields: fields
-                    .iter()
-                    .map(|(f, t)| (field_scope.take(ident(f)), f.clone(), t.clone()))
-                    .collect(),
-            }
-        })
-        .collect()
+/// The app's events or errors as the cases of one enum, named distinct in `scope`.
+fn variants(entries: &BTreeMap<String, Fields>, scope: &mut Scope) -> Vec<Payload> {
+    payloads(
+        entries,
+        scope,
+        |scope, wire| ident(&scope.take(lower_first(&sanitize(&pascal(wire))))),
+        ident,
+    )
 }
 
 impl Sw<'_> {
-    fn cases(&mut self, out: &mut String, what: &str, variants: &[Variant]) {
+    fn cases(&mut self, out: &mut String, what: &str, variants: &[Payload]) {
         for v in variants {
             let _ = writeln!(out, "        /// The {what} `{}`.", v.wire);
             if v.fields.is_empty() {
-                let _ = writeln!(out, "        case {}", v.case);
+                let _ = writeln!(out, "        case {}", v.name);
                 continue;
             }
             let fields: Vec<String> = v
@@ -459,14 +441,14 @@ impl Sw<'_> {
                 .iter()
                 .map(|(name, _, t)| format!("{name}: {}", self.ty(t, true)))
                 .collect();
-            let _ = writeln!(out, "        case {}({})", v.case, fields.join(", "));
+            let _ = writeln!(out, "        case {}({})", v.name, fields.join(", "));
         }
     }
 
     /// `try .case(a: fields.decode("a", W.self), ...)` or `.case`.
-    fn construct(&mut self, v: &Variant) -> String {
+    fn construct(&mut self, v: &Payload) -> String {
         if v.fields.is_empty() {
-            return format!(".{}", v.case);
+            return format!(".{}", v.name);
         }
         let args: Vec<String> = v
             .fields
@@ -480,7 +462,7 @@ impl Sw<'_> {
                 format!("{name}: {}", from_wire(t, &decoded))
             })
             .collect();
-        format!("try .{}({})", v.case, args.join(", "))
+        format!("try .{}({})", v.name, args.join(", "))
     }
 }
 
@@ -519,16 +501,6 @@ fn data_holds(data: &VariantData, entry: &str) -> bool {
     }
 }
 
-/// How many values a variant carries.
-fn arity(data: &VariantData) -> usize {
-    match data {
-        VariantData::Unit => 0,
-        VariantData::Newtype(_) => 1,
-        VariantData::Tuple(ts) => ts.len(),
-        VariantData::Record(fs) => fs.len(),
-    }
-}
-
 /// `(let v0, let v1)`, or nothing for a variant without values.
 fn pattern(n: usize) -> String {
     if n == 0 {
@@ -556,7 +528,7 @@ struct Case<'v> {
 impl Case<'_> {
     /// `(at: v0)`, `(v0, v1)` or nothing.
     fn args(&self) -> String {
-        let n = arity(self.data);
+        let n = self.data.arity();
         if n == 0 {
             return String::new();
         }
@@ -775,15 +747,6 @@ impl Sw<'_> {
             Shape::Enum { repr, variants } => {
                 self.enumeration(&mut out, name, entry, &generics, repr, variants);
             }
-            Shape::Record(fields) => {
-                self.structure(&mut out, name, entry, &generics, Stored::Record(fields))
-            }
-            Shape::Newtype(t) => {
-                self.structure(&mut out, name, entry, &generics, Stored::Newtype(t))
-            }
-            Shape::Tuple(items) => {
-                self.structure(&mut out, name, entry, &generics, Stored::Tuple(items))
-            }
             Shape::Unit => {
                 let _ = writeln!(
                     out,
@@ -804,6 +767,11 @@ impl Sw<'_> {
                     corrupted(&format!("{name}: expected null"))
                 );
             }
+            shape => {
+                if let Some(data) = shape.struct_data() {
+                    self.structure(&mut out, name, entry, &generics, &data);
+                }
+            }
         }
         self.params.clear();
         out
@@ -816,16 +784,11 @@ impl Sw<'_> {
         name: &str,
         entry: &str,
         generics: &str,
-        stored: Stored<'_>,
+        data: &VariantData,
     ) {
-        let data = match stored {
-            Stored::Record(fields) => VariantData::Record(fields.to_vec()),
-            Stored::Newtype(t) => VariantData::Newtype(t.clone()),
-            Stored::Tuple(items) => VariantData::Tuple(items.to_vec()),
-        };
         // (property, Swift type, whether the JSON may leave it out or it is an option, boxed).
         let mut props: Vec<(String, String, bool, bool)> = Vec::new();
-        match &data {
+        match data {
             VariantData::Record(fields) => {
                 let mut scope = Scope::new(&[]);
                 for f in fields {
@@ -888,7 +851,7 @@ impl Sw<'_> {
             }
             let _ = writeln!(out, "        }}");
         }
-        let (lines, _) = self.decode_data(&data, &At::Value, name);
+        let (lines, _) = self.decode_data(data, &At::Value, name);
         let _ = writeln!(
             out,
             "\n        public init(from decoder: Decoder) throws {{"
@@ -904,7 +867,7 @@ impl Sw<'_> {
             .iter()
             .map(|(prop, ..)| format!("self.{prop}"))
             .collect();
-        let lines = self.encode_data(&data, &At::Value, &values, name);
+        let lines = self.encode_data(data, &At::Value, &values, name);
         let _ = writeln!(
             out,
             "\n        public func encode(to encoder: Encoder) throws {{"
@@ -1096,7 +1059,7 @@ impl Sw<'_> {
         );
         let mut body: Vec<String> = vec!["switch self {".to_owned()];
         for c in &cases {
-            let n = arity(c.data);
+            let n = c.data.arity();
             let values: Vec<String> = (0..n).map(|i| format!("v{i}")).collect();
             body.push(format!("case .{}{}:", c.name, pattern(n)));
             let mut lines = Vec::new();
@@ -1206,13 +1169,6 @@ impl Sw<'_> {
     }
 }
 
-/// A struct shape's stored values.
-enum Stored<'s> {
-    Record(&'s [Field]),
-    Newtype(&'s Type),
-    Tuple(&'s [Type]),
-}
-
 /// Field `f` written to keyed `container`; an `option` is written as `null` when `nil`, a field
 /// the JSON may leave out is left out.
 fn field_encode(f: &Field, container: &str, value: &str) -> String {
@@ -1265,15 +1221,7 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
     names.reserve([class]);
     let tuple_names: Vec<String> = (1..=16).map(|n| format!("Tuple{n}")).collect();
     names.reserve(tuple_names.iter().map(String::as_str));
-    let mut sw = Sw {
-        abi,
-        names,
-        named: BTreeMap::new(),
-        described: BTreeMap::new(),
-        params: Vec::new(),
-        tuples: BTreeSet::new(),
-        indirect: false,
-    };
+    let mut sw = Sw::new(abi, names);
 
     let mut members = Scope::new(MEMBERS);
     let methods: Vec<_> = abi
@@ -1377,7 +1325,7 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
         }
     }
 
-    let events = all_events(abi);
+    let events = abi.all_events();
     let mut event_scope = Scope::new(&[]);
     let event_variants = variants(&events, &mut event_scope);
     let unknown_event = ident(&event_scope.take("unknown".into()));
@@ -1641,143 +1589,4 @@ fn tuple(out: &mut String, n: usize) {
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn sw() -> Sw<'static> {
-        let abi: &'static AppAbi = Box::leak(Box::new(
-            AppAbi::from_json(&json!({"abiVersion": 1, "methods": {}})).unwrap(),
-        ));
-        Sw {
-            abi,
-            names: Names::new(abi),
-            named: BTreeMap::new(),
-            described: BTreeMap::new(),
-            params: Vec::new(),
-            tuples: BTreeSet::new(),
-            indirect: false,
-        }
-    }
-
-    #[test]
-    fn types_at_the_top_and_on_the_wire() {
-        let mut sw = sw();
-        // ABI type, Swift type, wire type.
-        let cases = [
-            ("u64", "UInt64", "DecimalString<UInt64>"),
-            ("i64", "Int64", "DecimalString<Int64>"),
-            ("bytes", "Data", "Base64URL"),
-            ("option<u64>", "UInt64?", "DecimalString<UInt64>?"),
-            ("option<bytes>", "Data?", "Base64URL?"),
-            ("u32", "UInt32", "UInt32"),
-            ("[u8;32]", "[UInt8]", "[UInt8]"),
-            (
-                "list<u64>",
-                "[DecimalString<UInt64>]",
-                "[DecimalString<UInt64>]",
-            ),
-            (
-                "option<option<u64>>",
-                "DecimalString<UInt64>??",
-                "DecimalString<UInt64>??",
-            ),
-            (
-                "BTreeMap<String,u32>",
-                "[String: UInt32]",
-                "[String: UInt32]",
-            ),
-            (
-                "tuple<u32, string>",
-                "Tuple2<UInt32, String>",
-                "Tuple2<UInt32, String>",
-            ),
-            ("Item", "Item", "Item"),
-            ("Page<Item>", "Page_Item", "Page_Item"),
-            ("unit", "JSONValue", "JSONValue"),
-        ];
-        for (abi, native, wire) in cases {
-            let t = Type::parse(abi);
-            assert_eq!(sw.ty(&t, true), native, "{abi}");
-            assert_eq!(sw.wire(&t), wire, "{abi}");
-        }
-        assert_eq!(sw.tuples, BTreeSet::from([2]));
-    }
-
-    #[test]
-    fn conversions_between_swift_and_wire() {
-        let u64 = Type::parse("u64");
-        let opt = Type::parse("option<bytes>");
-        assert_eq!(to_wire(&u64, "big"), "DecimalString(big)");
-        assert_eq!(from_wire(&u64, "result"), "result.value");
-        assert_eq!(to_wire(&opt, "blob"), "blob.map { Base64URL($0) }");
-        assert_eq!(from_wire(&opt, "result"), "result?.data");
-        let list = Type::parse("list<string>");
-        assert_eq!(to_wire(&list, "names"), "names");
-    }
-
-    #[test]
-    fn identifiers() {
-        assert_eq!(ident("default"), "`default`");
-        assert_eq!(ident("0"), "_0");
-        assert_eq!(string_literal("a\"b\\"), "\"a\\\"b\\\\\"");
-    }
-
-    /// Errors and events become cases with typed fields, named clear of keywords and of the
-    /// fallback case; a method named `events` moves the stream to `appEvents`.
-    #[test]
-    fn errors_events_and_names() {
-        let abi = AppAbi::from_json(&serde_json::json!({
-            "abiVersion": 1,
-            "methods": { "events": { "kind": "call", "params": [["in", "string"]] } },
-            "errors": { "NotFound": { "id": "u64" }, "Rejected": { "0": "string" }, "Unknown": {} },
-            "events": { "Default": { "blob": "option<bytes>" } },
-        }))
-        .unwrap();
-        let out = module(&abi, "AppClient");
-        for expected in [
-            r#"        case notFound(id: UInt64)"#,
-            r#"        case rejected(_0: String)"#,
-            r#"        case `default`(blob: Data?)"#,
-            r#"        case unknown\n"#,
-            r#"        case unknown_(code: String, fields: [String: JSONValue])"#,
-            r#"case "Default": self = try .`default`(blob: fields.decode("blob", Base64URL?.self)?.data)"#,
-            r#"public func appEvents(from: Int = 0)"#,
-            r#"    public func events(\n        `in`: String,"#,
-        ] {
-            let expected = expected.replace("\\n", "\n");
-            assert!(out.contains(&expected), "{expected} not in\n{out}");
-        }
-    }
-
-    /// A described type is a nested Codable type (generic where the Rust type is, boxed where it
-    /// holds itself); a type without a shape stays `JSONValue`.
-    #[test]
-    fn described_types_are_nested_types() {
-        let abi = AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": { "get": { "kind": "view", "params": [["page", "Page<Node>"], ["raw", "Raw"]], "returns": "Shape" } },
-            "types": {
-                "Node": { "kind": "record", "fields": [["id", "u64"], ["next", "option<Node>", { "optional": true }]] },
-                "Page": { "kind": "record", "params": ["T"], "fields": [["items", "list<T>"]] },
-                "Shape": { "kind": "enum", "tag": "kind", "variants": [{ "name": "dot" }, { "name": "box", "fields": [["inner", "Shape"]] }] },
-            },
-        }))
-        .unwrap();
-        let out = module(&abi, "AppClient");
-        for expected in [
-            "    public typealias Raw = JSONValue",
-            "    public struct Node: Codable, Sendable, Equatable {\n        public var id: UInt64\n        @Indirect public var next: Node?",
-            "    public struct Page<T: Codable & Sendable & Equatable>: Codable, Sendable, Equatable {",
-            "    public indirect enum Shape: Codable, Sendable, Equatable {",
-            "        case box(inner: Shape)",
-            r#"let tag = try container.decode(String.self, forKey: Key("kind"))"#,
-            "        page: Page<Node>,",
-            "    public enum Indirect<Value: Sendable & Equatable>",
-        ] {
-            assert!(out.contains(expected), "{expected} not in\n{out}");
-        }
-        assert!(!out.contains("typealias Node"), "{out}");
-    }
-}
+mod tests;

@@ -881,7 +881,7 @@ export interface paths {
         };
         /**
          * One pipeline run
-         * @description Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+         * @description Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -993,7 +993,7 @@ export interface paths {
         put?: never;
         /**
          * Retry a pipeline run
-         * @description The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+         * @description The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -1065,7 +1065,7 @@ export interface paths {
         put?: never;
         /**
          * Start a pipeline run
-         * @description The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
+         * @description The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -5285,7 +5285,17 @@ export interface components {
             link: string;
             key: string;
         };
-        /** @description The cost cap of a pipeline run and the price table it was admitted under; the figures that can pass 2^53 are decimal strings. */
+        /** @description An amount of fuel and wall time, both decimal strings; `wallMs` is the total of the jobs' own wall time, not the clock's. */
+        PipelineUsage: {
+            fuel: string;
+            wallMs: string;
+        };
+        /** @description The usage budget of a pipeline run: the most all its jobs may use together, and what the pipeline could use at its caps. */
+        PipelineRunBudget: {
+            maxUsage: components["schemas"]["PipelineUsage"];
+            worstCase: components["schemas"]["PipelineUsage"];
+        };
+        /** @description The cost cap of a pipeline run that started before usage budgets, and the price table it was admitted under; the figures that can pass 2^53 are decimal strings. */
         PipelineRunCost: {
             /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             maxCost: string;
@@ -5317,7 +5327,7 @@ export interface components {
             size?: number;
             sha256?: string;
         };
-        /** @description One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap. */
+        /** @description One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap of a run that started before usage budgets. */
         PipelineRunStep: {
             /** @enum {string} */
             status: "pending" | "running" | "succeeded" | "failed" | "skipped" | "upstreamFailed" | "cancelled";
@@ -5356,7 +5366,7 @@ export interface components {
             result?: unknown;
             results?: unknown[] | null;
         };
-        /** @description A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap. */
+        /** @description A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap of a run that started before usage budgets. `usage` and `usageSoFar` are under a usage budget. */
         PipelineRunView: {
             id: string;
             pipeline: string;
@@ -5393,6 +5403,8 @@ export interface components {
             cost?: components["schemas"]["PipelineRunCost"];
             /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             costSoFar?: string;
+            usage?: components["schemas"]["PipelineRunBudget"];
+            usageSoFar?: components["schemas"]["PipelineUsage"];
             retryOf?: string;
             limits?: {
                 [key: string]: {
@@ -5406,10 +5418,10 @@ export interface components {
             };
             secretParams?: string[];
         };
-        /** @description What a pipeline run's start (and retry) answers: its id, its worst-case cost under a cap, and the run it retries. */
+        /** @description What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries. */
         PipelineStarted: {
             run: string;
-            worstCase?: string;
+            worstCase?: components["schemas"]["PipelineUsage"];
             retryOf?: string;
         };
         /** @description An app's group and replica nodes. */
@@ -11565,7 +11577,10 @@ export interface operations {
                             wallSecs?: number;
                         };
                     };
-                    maxCost?: string;
+                    maxUsage?: {
+                        fuel: string;
+                        wallMs: string;
+                    };
                     idempotencyKey?: string;
                 };
             };
@@ -11580,7 +11595,7 @@ export interface operations {
                     "application/json": components["schemas"]["PipelineStarted"];
                 };
             };
-            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_LIMITS`; `BAD_MAX_COST`; `LIMIT_EXCEEDS_CAP`; `MAX_COST_REQUIRED` */
+            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_LIMITS`; `BAD_MAX_USAGE`; `LIMIT_EXCEEDS_CAP`; `MAX_USAGE_REQUIRED` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11616,7 +11631,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CLUSTER_NOT_UPGRADED`; `IDEMPOTENCY_KEY_REUSED`; `NO_PRICE_TABLE`; `STILL_RUNNING` */
+            /** @description `CLUSTER_NOT_UPGRADED`; `FEATURE_NOT_ACTIVE`; `IDEMPOTENCY_KEY_REUSED`; `STILL_RUNNING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11915,7 +11930,10 @@ export interface operations {
                     params?: {
                         [key: string]: unknown;
                     };
-                    maxCost?: string;
+                    maxUsage?: {
+                        fuel: string;
+                        wallMs: string;
+                    };
                     idempotencyKey?: string;
                 };
             };
@@ -11930,7 +11948,7 @@ export interface operations {
                     "application/json": components["schemas"]["PipelineStarted"];
                 };
             };
-            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_INPUTS`; `BAD_MAX_COST`; `BAD_PARAMS`; `MAX_COST_REQUIRED` */
+            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_INPUTS`; `BAD_MAX_USAGE`; `BAD_PARAMS`; `MAX_USAGE_REQUIRED` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11966,7 +11984,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CLUSTER_NOT_UPGRADED`; `IDEMPOTENCY_KEY_REUSED`; `NO_PRICE_TABLE` */
+            /** @description `CLUSTER_NOT_UPGRADED`; `FEATURE_NOT_ACTIVE`; `IDEMPOTENCY_KEY_REUSED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
             409: {
                 headers: {
                     [name: string]: unknown;

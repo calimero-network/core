@@ -100,7 +100,7 @@ entry the machine applied. Blank entries (a new leader's first) and membership
 changes do not count: they change no app state, and counting them on one side
 only made the first call after every election conflict once. Regression:
 `the_first_call_after_a_leader_change_commits_without_a_rerun` in
-`crates/node/tests/it/cluster.rs`; `calimero_build_conflicts_total` in
+`crates/node/tests/it/cluster/calls.rs`; `calimero_build_conflicts_total` in
 `/ops/metrics` counts the conflicts a node's entries met. If they differ, other entries came in between (a new leader's,
 or a write that was not yet applied when the call ran) and the diff was computed
 against replaced state: the entry applies as a no-op with `conflict: true`,
@@ -198,7 +198,7 @@ same index hold the same digest exactly when they hold the same rows.
   release before digests answers `404` and is not compared.
 
 The system groups (root, the tenant groups, the session groups) are covered
-alike: their state is rows too ([The system group's rows](/protocol/storage/#the-system-groups-rows)).
+alike: their state is rows too ([The system group's tables](/protocol/storage/#the-system-groups-tables)).
 
 ## Timing
 
@@ -228,8 +228,8 @@ bounds, active runs, the last write's time). Each applied
 batch commits its writes and the applied index together, so a restarted node
 resumes from where it stopped instead of replaying the log.
 
-The system groups' machine keeps its state as rows too, the small fields of it
-decoded in memory as well ([The system group's rows](/protocol/storage/#the-system-groups-rows)),
+The system groups' machine keeps its state as rows too (tables, maps and cells), its
+settings and the maps that grow with organizations and apps decoded in memory as well ([The system group's tables](/protocol/storage/#the-system-groups-tables)),
 so a restarted node resumes them the same way.
 
 The commit index is written without a sync: a crash can lose it or leave an
@@ -260,7 +260,7 @@ logged, and `calimero_group_stopped` and `calimero_group_restarts_total` show it
 `a_fault_that_outlasts_a_restart_backs_off_and_shows_in_the_status` in
 `crates/log/tests/cluster.rs`;
 `a_node_whose_system_group_stopped_on_a_disk_error_rejoins_on_its_own` in
-`crates/node/tests/it/cluster.rs`.
+`crates/node/tests/it/cluster/system_group.rs`.
 
 A **snapshot** is a file of sealed frames under `<data-dir>/snapshots`, written
 from a consistent RocksDB view of the group's rows, never the whole state in
@@ -391,7 +391,7 @@ sequence.
 
 ## Upgrading the on-disk format
 
-The store names its format (`calimero_log::STORE_FORMAT`, 6) in a sealed node
+The store names its format (`calimero_log::STORE_FORMAT`, 7) in a sealed node
 row, settled when the engine opens it: an empty store takes it, any other
 format is refused ([Format versions](/protocol/storage/#format-versions)).
 No earlier store, and no `log.redb` store from before RocksDB, is read: a
@@ -461,6 +461,12 @@ Tenant and session groups are placed across the fleet once the cluster version b
   nodes join, one with more keeps three (the session groups, founded with the cluster on a larger
   system group). A voter that is down stays, as an app replica does. A leader that voted itself
   out changes nothing more. Every other system member is the group's learner.
+- **Recorded on root.** Once the cluster version brings `tenantsOnReplicas`, each group's leader
+  records its voters on root when root's record differs (`NoteGroupVoters`,
+  `SystemState::group_voters`, `Node::record_group_voters`), so a node that holds no copy of a
+  group knows whom to ask. Root refuses a group it does not know as formed, and drops a tenant
+  group's record with its organization
+  ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
 - **Removing a node** first drains it: while a tenant or session group still votes on the node or
   is led by it, `DELETE /ops/nodes/{id}` writes `DrainNode` on the removal's signature (unspent;
   refused, as the removal is, while an app keeps a replica there) and answers `503` naming the

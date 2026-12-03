@@ -131,7 +131,6 @@ JOBS: dict = {
         lambda: [
             "crates/sdk",
             "crates/sdk-macros",
-            "crates/app-sdk",
             "crates/app-wit",
             "crates/app-build",
             "crates/app-engine-wasmtime",

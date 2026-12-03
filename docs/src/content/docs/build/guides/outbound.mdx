@@ -445,11 +445,12 @@ scenario sees exactly what left the node. The node's cluster tests use it
 this way: `actions_run_on_the_leader_and_reach_only_declared_approved_hosts`
 (declared and approved prefixes, secrets, redaction) and
 `a_call_checks_a_turnstile_token_through_a_captcha_service` (a call's
-`env::fetch` through `apps/fixture-captcha`), both in
-`crates/node/tests/it/component_cluster.rs`:
+`env::fetch` through `apps/fixture-captcha`), in
+`crates/node/tests/it/component_cluster/outbound.rs` and
+`crates/node/tests/it/component_cluster/xcalls.rs`:
 
 ```bash
-cargo test -p calimero-node --test it component_cluster::actions_run_on_the_leader_and_reach_only_declared_approved_hosts
+cargo test -p calimero-node --test it component_cluster::outbound::actions_run_on_the_leader_and_reach_only_declared_approved_hosts
 ```
 
 ## Retries and actions
