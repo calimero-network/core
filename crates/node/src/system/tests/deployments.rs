@@ -2985,9 +2985,9 @@ fn an_instance_deleted_handed_on_or_moved_loses_its_operator_grant() {
 }
 
 /// A run gets the operator's value of a name its release declares only for a release of a
-/// listed package and signer, and only while the instance, or the organization it is in now,
-/// is granted. A `managed` binding never takes the instance's own value, so the operator's is
-/// the one sent.
+/// listed package and signer, bound to one of its hosts, and only while the instance, or the
+/// organization it is in now, is granted. A `managed` binding never takes the instance's own
+/// value, so the operator's is the one sent.
 #[test]
 fn an_operator_secret_reaches_only_the_instances_it_grants() {
     use crate::system::Grantee;
@@ -3044,6 +3044,14 @@ fn an_operator_secret_reaches_only_the_instances_it_grants() {
     assert!(
         reach(&m, "i1", "p", SIGNER, &BTreeMap::new()).is_empty(),
         "undeclared"
+    );
+    let elsewhere = BTreeMap::from([(
+        "API_KEY".to_owned(),
+        calimero_bundle::BundleSecret::header("other.example.com", &["/"], "x-api-key", None),
+    )]);
+    assert!(
+        reach(&m, "i1", "p", SIGNER, &elsewhere).is_empty(),
+        "bound to a host it is not for"
     );
     assert_eq!(
         reach(&m, "i3", "p", SIGNER, &declared),
