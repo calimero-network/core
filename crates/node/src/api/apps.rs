@@ -2126,24 +2126,26 @@ async fn app_secrets(
     // The names its deployment, or the operator through a grant, holds a value of: the
     // instance's owner learns only that one is set there, never its fingerprint nor who set it.
     let package = node.release_of_app(&app).map(|r| r.at.package);
-    let (from_deployment, from_operator): (BTreeSet<String>, BTreeSet<String>) = node.sys(|s| {
+    let (from_deployment, from_operator, managed) = node.sys(|s| {
         let Some(p) = package.as_deref() else {
             return Default::default();
         };
-        let deployment = s
+        let deployment: BTreeSet<String> = s
             .deployment_secrets_of(&app.app_id, p)
             .map(|h| h.keys().cloned().collect())
             .unwrap_or_default();
-        let operator = s
-            .packages
-            .get(p)
-            .map(|pkg| {
-                s.operator_secrets_for(&app.app_id, (p, pkg.signer_id.as_str()), &declared)
-                    .map(|(name, _)| name.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        (deployment, operator)
+        let Some(signer) = s.packages.get(p).map(|pkg| pkg.signer_id.as_str()) else {
+            return (deployment, BTreeSet::new(), BTreeSet::new());
+        };
+        let operator: BTreeSet<String> = s
+            .operator_secrets_for(&app.app_id, (p, signer), &declared)
+            .map(|(name, _)| name.clone())
+            .collect();
+        let managed: BTreeSet<String> = (declared.keys())
+            .filter(|name| s.operator_covers(name, (p, signer)))
+            .cloned()
+            .collect();
+        (deployment, operator, managed)
     });
     let secrets: BTreeMap<String, SecretView> = declared
         .into_iter()
@@ -2161,8 +2163,13 @@ async fn app_secrets(
                 fingerprint: None,
                 set_by: None,
                 set_at: None,
+                managed: managed.contains(&name),
             };
-            if let Some(o) = own.get(&name).filter(|o| o.is_object()) {
+            if row.managed {
+                if from_operator.contains(&name) {
+                    "operator".clone_into(&mut row.source);
+                }
+            } else if let Some(o) = own.get(&name).filter(|o| o.is_object()) {
                 "app".clone_into(&mut row.source);
                 row.fingerprint = o["fingerprint"].as_str().map(str::to_owned);
                 row.set_by = o["setBy"].as_str().map(str::to_owned);
@@ -2178,6 +2185,19 @@ async fn app_secrets(
     Ok(Json(json!(AppSecrets { secrets })))
 }
 
+/// Whether the operator's secret `name` covers the release `app` runs
+/// ([`crate::system::SystemState::operator_covers`]).
+fn operator_covers(node: &Node, app: &crate::types::AppRecord, name: &str) -> bool {
+    let Some(package) = node.release_of_app(app).map(|r| r.at.package) else {
+        return false;
+    };
+    node.sys(|s| {
+        s.packages
+            .get(&package)
+            .is_some_and(|p| s.operator_covers(name, (&package, &p.signer_id)))
+    })
+}
+
 /// Set the instance's own value of a secret its release declares, attached only where
 /// that secret's binding says and never shown again: the owner's (or whoever manages the
 /// organization's apps), with a step-up over `{ name, fingerprint }` (never the value).
@@ -2191,6 +2211,14 @@ async fn app_secret_set(
     if !declared.contains_key(&name) {
         return Err(ApiError::not_found(
             "the release this app runs declares no such secret",
+        ));
+    }
+    if operator_covers(&node, &app, &name) {
+        return Err(ApiError::new(
+            403,
+            "SECRET_MANAGED",
+            "the cluster operator's secret of this name covers the release this app runs: \
+             no value of the instance's own is used",
         ));
     }
     let value = crate::component::SecretValue(body.value);
@@ -2985,7 +3013,8 @@ pub(super) struct AppSecrets {
 }
 
 /// A declared secret: where it goes, and whose value it takes (`app`: the instance's own,
-/// with its fingerprint; `deployment`; `cluster`: the operator's).
+/// with its fingerprint; `deployment`; `operator`; `cluster`: the node's), and whether the
+/// operator's secret covers its release, so no own or deployment value of it is used.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SecretView {
@@ -3007,6 +3036,8 @@ pub(super) struct SecretView {
     set_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     set_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    managed: bool,
 }
 
 /// `PUT /apps/{app}/pipeline-settings`: how many days a pipeline run's final outputs are held.
