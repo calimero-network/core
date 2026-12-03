@@ -7487,6 +7487,17 @@ pub struct ProofOnly {
     pub operator_proof: Option<OperatorProof>,
 }
 
+/// A change of the operator's secrets that names nothing else: none at first, then the operator's proof and the `version` the `428` named (its `args.version`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorSecretChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    #[serde(rename = "operatorProof")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_proof: Option<OperatorProof>,
+}
+
 /// The body of a step-up that names nothing else: none (or `{}`) at first, the passkey assertion after the `412`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ConfirmOnly {
@@ -8606,6 +8617,17 @@ pub struct OpsRecoverRequestSystem {
 pub struct OpsRecoverRequestCodeItem {
     pub file: String,
     pub key: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpsSecretSetRequest {
+    pub value: String,
+    pub packages: Vec<String>,
+    pub signers: Vec<String>,
+    pub hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

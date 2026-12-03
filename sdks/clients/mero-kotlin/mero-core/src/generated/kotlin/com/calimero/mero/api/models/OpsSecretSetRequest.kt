@@ -36,6 +36,7 @@ import kotlinx.serialization.Contextual
  * @param packages 
  * @param signers 
  * @param hosts 
+ * @param version 
  * @param operatorProof 
  */
 @Serializable
@@ -53,6 +54,9 @@ data class OpsSecretSetRequest (
 
     @SerialName(value = "hosts")
     val hosts: kotlin.collections.List<kotlin.String>,
+
+    @SerialName(value = "version")
+    val version: kotlin.Long? = null,
 
     @SerialName(value = "operatorProof")
     val operatorProof: OperatorProof? = null

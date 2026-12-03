@@ -25,6 +25,7 @@ class OpsSecretSetBody:
         packages (list[str]):
         signers (list[str]):
         hosts (list[str]):
+        version (Union[Unset, int]):
         operator_proof (Union[Unset, OperatorProof]): The operator key's Ed25519 signature (hex) over the statement a
             `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce.
     """
@@ -33,6 +34,7 @@ class OpsSecretSetBody:
     packages: list[str]
     signers: list[str]
     hosts: list[str]
+    version: Union[Unset, int] = UNSET
     operator_proof: Union[Unset, "OperatorProof"] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
@@ -45,6 +47,8 @@ class OpsSecretSetBody:
         signers = self.signers
 
         hosts = self.hosts
+
+        version = self.version
 
         operator_proof: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.operator_proof, Unset):
@@ -60,6 +64,8 @@ class OpsSecretSetBody:
                 "hosts": hosts,
             }
         )
+        if version is not UNSET:
+            field_dict["version"] = version
         if operator_proof is not UNSET:
             field_dict["operatorProof"] = operator_proof
 
@@ -78,6 +84,8 @@ class OpsSecretSetBody:
 
         hosts = cast(list[str], d.pop("hosts"))
 
+        version = d.pop("version", UNSET)
+
         _operator_proof = d.pop("operatorProof", UNSET)
         operator_proof: Union[Unset, OperatorProof]
         if isinstance(_operator_proof, Unset):
@@ -90,6 +98,7 @@ class OpsSecretSetBody:
             packages=packages,
             signers=signers,
             hosts=hosts,
+            version=version,
             operator_proof=operator_proof,
         )
 

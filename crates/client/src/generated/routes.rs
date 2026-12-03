@@ -2851,9 +2851,12 @@ impl Ops<'_> {
     pub async fn secret_clear(
         self,
         name: &str,
+        version: Option<u64>,
         operator: Option<&OperatorSigner<'_>>,
     ) -> Result<OperatorSecretCleared> {
-        let body = Value::Object(Map::new());
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "version", version)?;
+        let body = Value::Object(fields);
         let req = Request::new(
             Method::DELETE,
             format!("ops/secrets/{}", route::segment(name)),
@@ -2871,9 +2874,12 @@ impl Ops<'_> {
         self,
         name: &str,
         grantee: &str,
+        version: Option<u64>,
         operator: Option<&OperatorSigner<'_>>,
     ) -> Result<OperatorSecretView> {
-        let body = Value::Object(Map::new());
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "version", version)?;
+        let body = Value::Object(fields);
         let req = Request::new(
             Method::PUT,
             format!(
@@ -2906,9 +2912,12 @@ impl Ops<'_> {
         self,
         name: &str,
         grantee: &str,
+        version: Option<u64>,
         operator: Option<&OperatorSigner<'_>>,
     ) -> Result<OperatorSecretView> {
-        let body = Value::Object(Map::new());
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "version", version)?;
+        let body = Value::Object(fields);
         let req = Request::new(
             Method::DELETE,
             format!(
@@ -2929,18 +2938,10 @@ impl Ops<'_> {
     pub async fn secret_set(
         self,
         name: &str,
-        value: &str,
-        packages: Vec<String>,
-        signers: Vec<String>,
-        hosts: Vec<String>,
+        body: OpsSecretSetRequest,
         operator: Option<&OperatorSigner<'_>>,
     ) -> Result<OperatorSecretView> {
-        let mut fields = Map::new();
-        route::put(&mut fields, "value", &value)?;
-        route::put(&mut fields, "packages", &packages)?;
-        route::put(&mut fields, "signers", &signers)?;
-        route::put(&mut fields, "hosts", &hosts)?;
-        let body = Value::Object(fields);
+        let body = route::value(&body)?;
         let req =
             Request::new(Method::PUT, format!("ops/secrets/{}", route::segment(name))).json(body);
         route::json(self.client.transport(), req, None, operator, false).await

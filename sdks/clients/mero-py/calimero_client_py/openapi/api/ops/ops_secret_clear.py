@@ -8,15 +8,15 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.error import Error
+from ...models.operator_secret_change import OperatorSecretChange
 from ...models.operator_secret_cleared import OperatorSecretCleared
-from ...models.proof_only import ProofOnly
 from typing import cast
 
 
 def _get_kwargs(
     name: str,
     *,
-    body: ProofOnly,
+    body: OperatorSecretChange,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
 
@@ -42,6 +42,11 @@ def _parse_response(
         response_200 = OperatorSecretCleared.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
 
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
@@ -89,12 +94,13 @@ def sync_detailed(
     name: str,
     *,
     client: AuthenticatedClient,
-    body: ProofOnly,
+    body: OperatorSecretChange,
 ) -> Response[Union[Error, OperatorSecretCleared]]:
     """Remove an operator's secret
 
      Its instances fall back to this node's operator values. Signed over `cluster /
-    __clear_operator_secret / { name, version }`; `404` when the operator holds none of that name.
+    __clear_operator_secret / { name, version }`, the body carrying `version` beside `operatorProof` as
+    for a set; `404` when the operator holds none of that name.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -102,8 +108,9 @@ def sync_detailed(
 
     Args:
         name (str):
-        body (ProofOnly): What an operator decision that names nothing in its body may carry: none
-            at first, the operator's proof after the `428`.
+        body (OperatorSecretChange): A change of the operator's secrets that names nothing else:
+            none at first, then the operator's proof and the `version` the `428` named (its
+            `args.version`).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -129,12 +136,13 @@ def sync(
     name: str,
     *,
     client: AuthenticatedClient,
-    body: ProofOnly,
+    body: OperatorSecretChange,
 ) -> Optional[Union[Error, OperatorSecretCleared]]:
     """Remove an operator's secret
 
      Its instances fall back to this node's operator values. Signed over `cluster /
-    __clear_operator_secret / { name, version }`; `404` when the operator holds none of that name.
+    __clear_operator_secret / { name, version }`, the body carrying `version` beside `operatorProof` as
+    for a set; `404` when the operator holds none of that name.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -142,8 +150,9 @@ def sync(
 
     Args:
         name (str):
-        body (ProofOnly): What an operator decision that names nothing in its body may carry: none
-            at first, the operator's proof after the `428`.
+        body (OperatorSecretChange): A change of the operator's secrets that names nothing else:
+            none at first, then the operator's proof and the `version` the `428` named (its
+            `args.version`).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -164,12 +173,13 @@ async def asyncio_detailed(
     name: str,
     *,
     client: AuthenticatedClient,
-    body: ProofOnly,
+    body: OperatorSecretChange,
 ) -> Response[Union[Error, OperatorSecretCleared]]:
     """Remove an operator's secret
 
      Its instances fall back to this node's operator values. Signed over `cluster /
-    __clear_operator_secret / { name, version }`; `404` when the operator holds none of that name.
+    __clear_operator_secret / { name, version }`, the body carrying `version` beside `operatorProof` as
+    for a set; `404` when the operator holds none of that name.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -177,8 +187,9 @@ async def asyncio_detailed(
 
     Args:
         name (str):
-        body (ProofOnly): What an operator decision that names nothing in its body may carry: none
-            at first, the operator's proof after the `428`.
+        body (OperatorSecretChange): A change of the operator's secrets that names nothing else:
+            none at first, then the operator's proof and the `version` the `428` named (its
+            `args.version`).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -202,12 +213,13 @@ async def asyncio(
     name: str,
     *,
     client: AuthenticatedClient,
-    body: ProofOnly,
+    body: OperatorSecretChange,
 ) -> Optional[Union[Error, OperatorSecretCleared]]:
     """Remove an operator's secret
 
      Its instances fall back to this node's operator values. Signed over `cluster /
-    __clear_operator_secret / { name, version }`; `404` when the operator holds none of that name.
+    __clear_operator_secret / { name, version }`, the body carrying `version` beside `operatorProof` as
+    for a set; `404` when the operator holds none of that name.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -215,8 +227,9 @@ async def asyncio(
 
     Args:
         name (str):
-        body (ProofOnly): What an operator decision that names nothing in its body may carry: none
-            at first, the operator's proof after the `428`.
+        body (OperatorSecretChange): A change of the operator's secrets that names nothing else:
+            none at first, then the operator's proof and the `version` the `428` named (its
+            `args.version`).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
