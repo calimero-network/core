@@ -4746,7 +4746,7 @@ impl SystemState {
         [Some(Grantee::App(app_id.to_owned())), account, org]
     }
 
-    /// The label of the first of [`Self::operator_grantees`] whose grant of `secret` carries one.
+    /// The label of the first of `operator_grantees` whose grant of `secret` carries one.
     ///
     /// Spec: [Usage an app reports](https://calimero-network.github.io/core/operate/observability/#usage-an-app-reports)
     pub fn operator_label<'a>(&self, app_id: &str, secret: &'a OperatorSecret) -> Option<&'a str> {
