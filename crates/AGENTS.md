@@ -58,7 +58,7 @@ node refuses its bundles and answers `410 UNSUPPORTED_ENGINE` for an app it left
 
 ## Build and development
 
-- [build-utils](build-utils/AGENTS.md) (`calimero-build-utils`) - `build.rs` helpers: release version, git and rustc metadata.
+- [build-utils](build-utils/AGENTS.md) (`calimero-build-utils`) - `build.rs` helpers that stamp the release version and git source into a binary.
 - [git-hooks](git-hooks/AGENTS.md) (`calimero-git-hooks`) - installs `.githooks/pre-commit` on any build.
 - `utils/fs` (`calimero-utils-fs`) - writing an owner-only secret file on Unix and Windows; used by `merod`, `meroctl` and `crates/meroctl/sign`.
 
