@@ -534,6 +534,10 @@ pub struct AppRecord {
     /// out, so such a record writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment: Option<String>,
+    /// Counts what ends the owner's bytes egress switch: a move, an undeclared release taking
+    /// over, an undo, a restore. The switch holds only under the count it was set under.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub egress_epoch: u64,
     /// The package release this instance runs, set at create (the release
     /// named, or the one its deployment offered) and at every upgrade, one
     /// to a release with the same WASM included: releases may share a WASM
@@ -667,6 +671,19 @@ impl AppRecord {
             Ok(())
         } else {
             Err(crate::error::ApiError::no_app_component())
+        }
+    }
+
+    /// `409 NOT_SUPPORTED` unless the app is a component app, the only kind that holds files.
+    pub fn require_files_app(&self) -> Result<(), crate::error::ApiError> {
+        if self.executor == Executor::Component {
+            Ok(())
+        } else {
+            Err(crate::error::ApiError::new(
+                409,
+                "NOT_SUPPORTED",
+                "only a component app holds files",
+            ))
         }
     }
 }

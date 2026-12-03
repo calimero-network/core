@@ -653,6 +653,10 @@ pub struct PackageVersion {
         deserialize_with = "file_grants_of"
     )]
     pub file_grants: Vec<calimero_bundle::FileGrants>,
+    /// Its signed manifest declares `bytes.egress`: its views may stream bytes to callers
+    /// outside the owner and the organization's members, once the owner turns that on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bytes_egress: bool,
     /// The oldest runtime its signed manifest says it runs on
     /// (`minRuntimeVersion`), kept so placement and the reports judge it
     /// without the `.mpk` ([`crate::runtime`]). Absent in releases recorded
@@ -3132,6 +3136,13 @@ impl SystemState {
             .iter()
             .find(|(_, o)| o.personal && o.role(account) == Some(OrgRole::Owner))
             .map(|(id, _)| id)
+    }
+
+    /// Whether `release` declares `bytes.egress`; a raw upload declares nothing.
+    #[must_use]
+    pub fn declares_bytes_egress(&self, release: Option<&PackageRef>) -> bool {
+        let version = release.and_then(|r| self.packages.get(&r.package)?.versions.get(&r.version));
+        version.is_some_and(|v| v.bytes_egress)
     }
 
     /// The release whose rules govern an app running `app.bundle`: its

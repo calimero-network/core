@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from ..models.update_reason_type_0 import UpdateReasonType0
     from ..models.update_reason_type_5 import UpdateReasonType5
     from ..models.update_reason_type_2 import UpdateReasonType2
+    from ..models.update_reason_type_9 import UpdateReasonType9
 
 
 T = TypeVar("T", bound="Upgrade")
@@ -54,7 +55,7 @@ class Upgrade:
             class_ (Union[Unset, UpgradeClass]):
             reasons (Union[Unset, list[Union['UpdateReasonType0', 'UpdateReasonType1', 'UpdateReasonType2',
                 'UpdateReasonType3', 'UpdateReasonType4', 'UpdateReasonType5', 'UpdateReasonType6', 'UpdateReasonType7',
-                'UpdateReasonType8']]]):
+                'UpdateReasonType8', 'UpdateReasonType9']]]):
             approved_by (Union[Unset, str]):
             auto (Union[Unset, bool]):
             undo (Union[Unset, bool]):
@@ -84,6 +85,7 @@ class Upgrade:
                 "UpdateReasonType6",
                 "UpdateReasonType7",
                 "UpdateReasonType8",
+                "UpdateReasonType9",
             ]
         ],
     ] = UNSET
@@ -103,6 +105,7 @@ class Upgrade:
         from ..models.update_reason_type_0 import UpdateReasonType0
         from ..models.update_reason_type_5 import UpdateReasonType5
         from ..models.update_reason_type_2 import UpdateReasonType2
+        from ..models.update_reason_type_9 import UpdateReasonType9
 
         from_ = self.from_
 
@@ -152,6 +155,8 @@ class Upgrade:
                 elif isinstance(reasons_item_data, UpdateReasonType6):
                     reasons_item = reasons_item_data.to_dict()
                 elif isinstance(reasons_item_data, UpdateReasonType7):
+                    reasons_item = reasons_item_data.to_dict()
+                elif isinstance(reasons_item_data, UpdateReasonType8):
                     reasons_item = reasons_item_data.to_dict()
                 else:
                     reasons_item = reasons_item_data.to_dict()
@@ -210,6 +215,7 @@ class Upgrade:
         from ..models.update_reason_type_0 import UpdateReasonType0
         from ..models.update_reason_type_5 import UpdateReasonType5
         from ..models.update_reason_type_2 import UpdateReasonType2
+        from ..models.update_reason_type_9 import UpdateReasonType9
 
         d = dict(src_dict)
         from_ = d.pop("from")
@@ -265,6 +271,7 @@ class Upgrade:
                 "UpdateReasonType6",
                 "UpdateReasonType7",
                 "UpdateReasonType8",
+                "UpdateReasonType9",
             ]:
                 try:
                     if not isinstance(data, dict):
@@ -346,13 +353,23 @@ class Upgrade:
                     return componentsschemas_update_reason_type_7
                 except:  # noqa: E722
                     pass
+                try:
+                    if not isinstance(data, dict):
+                        raise TypeError()
+                    componentsschemas_update_reason_type_8 = (
+                        UpdateReasonType8.from_dict(data)
+                    )
+
+                    return componentsschemas_update_reason_type_8
+                except:  # noqa: E722
+                    pass
                 if not isinstance(data, dict):
                     raise TypeError()
-                componentsschemas_update_reason_type_8 = UpdateReasonType8.from_dict(
+                componentsschemas_update_reason_type_9 = UpdateReasonType9.from_dict(
                     data
                 )
 
-                return componentsschemas_update_reason_type_8
+                return componentsschemas_update_reason_type_9
 
             reasons_item = _parse_reasons_item(reasons_item_data)
 

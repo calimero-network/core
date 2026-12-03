@@ -240,7 +240,7 @@ async fn may_run(
     account: &str,
     sys_index: Option<u64>,
 ) -> Result<(), ApiError> {
-    if !node.sys(|s| may_handle_files(s, app, Some(account))) {
+    if !may_handle_files(node, app, Some(account)) {
         return Err(ApiError::forbidden(
             "only the app's owner and its organization's members run its pipelines",
         ));
@@ -1051,7 +1051,7 @@ pub(super) async fn get(
     let app_id = node.canonical_app_id(&app_id);
     let app = component_app(&node, &app_id).await?;
     let p = pipeline_gate(&node, &headers, &app, false).await?;
-    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
+    let files = may_handle_files(&node, &app, p.caller.account());
     let answer = node
         .view(&crate::node::ViewRequest {
             app_id,
@@ -1087,7 +1087,7 @@ pub(super) async fn list(
     let app_id = node.canonical_app_id(&app_id);
     let app = component_app(&node, &app_id).await?;
     let p = pipeline_gate(&node, &headers, &app, false).await?;
-    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
+    let files = may_handle_files(&node, &app, p.caller.account());
     let pipelines = p.api_key.as_ref().and_then(|k| k.pipelines.clone());
     let limit = match q.limit {
         None => Value::Null,

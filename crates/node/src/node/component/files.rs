@@ -50,6 +50,9 @@ pub(in crate::node) const MAX_OPEN_FILE_BYTES: usize = 1 << 30;
 pub(in crate::node) const MAX_RUN_OPEN_BYTES: usize = 256 << 20;
 /// The ciphertext bytes the new files of all runs of the node hold until their entries are proposed.
 pub(in crate::node) const MAX_PENDING_FILE_BYTES: usize = 256 << 20;
+/// The distinct files one run may open: each is named in the egress log.
+const MAX_OPENED_FILES: usize = 1_024;
+const TOO_MANY_OPENED: &str = "too many files opened in one run";
 /// Bytes of the account id a peer names as a file's uploader.
 const MAX_UPLOADER_BYTES: usize = 128;
 /// Joins an account and a pipeline key's id in the name that key's uploads are recorded under.
@@ -394,6 +397,11 @@ pub(super) struct NodeFiles {
     bundle: Option<String>,
     /// The call's byte body as a record not yet in the app's state, which `bytes.body` answers.
     body: Option<([u8; 32], BlobRecord)>,
+    /// Whether the app's release declares bytes egress and its owner has it on: only then does
+    /// `bytes.open` hand content to a call, view or timer; none when that cannot be told.
+    bytes_readable: Option<bool>,
+    /// The files this run opened with `bytes.open`, each once, with its size.
+    opened: Arc<std::sync::Mutex<Vec<(String, u64)>>>,
 }
 
 fn pending_of(node: &Node) -> PendingBytes {
@@ -423,7 +431,23 @@ impl NodeFiles {
             ),
             bundle: None,
             body: None,
+            bytes_readable: Some(false),
+            opened: Arc::default(),
         }
+    }
+
+    /// The files the run opened so far, in the order it opened them.
+    pub(super) fn opened(&self) -> Vec<(String, u64)> {
+        let opened = self
+            .opened
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        opened.clone()
+    }
+
+    pub(super) fn reading(mut self, readable: Option<bool>) -> Self {
+        self.bytes_readable = readable;
+        self
     }
 
     /// The call's byte body, readable by this run before its entry records it.
@@ -494,6 +518,23 @@ impl NodeFiles {
         ))
     }
 
+    /// Records that the run opens file `id`; a run past [`MAX_OPENED_FILES`] distinct ones opens no more.
+    fn note_open(&self, id: &str, size: u64) -> Result<(), FileError> {
+        let id = hex::encode(parse_blob_id(id).ok_or(FileError::Unavailable)?);
+        let mut opened = self
+            .opened
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if opened.iter().any(|(seen, _)| *seen == id) {
+            return Ok(());
+        }
+        if opened.len() >= MAX_OPENED_FILES {
+            return Err(FileError::Failed(TOO_MANY_OPENED.to_owned()));
+        }
+        opened.push((id, size));
+        Ok(())
+    }
+
     fn source(&self) -> SegmentSource {
         SegmentSource {
             node: self.node.clone(),
@@ -537,6 +578,7 @@ impl Files for NodeFiles {
         let held =
             u32::try_from(raw.size.min(OPEN_READER_BYTES)).map_err(|_| FileError::Unavailable)?;
         let permits = self.reserve(held).ok_or(FileError::Unavailable)?;
+        self.note_open(id, raw.size)?;
         let source = self.source();
         Ok(Box::new(SealedReader::new(
             Box::new(move |hash| source.get(hash)),
@@ -553,6 +595,10 @@ impl Files for NodeFiles {
             sha256: seal.sha256.0.clone(),
             content_type: record.mime.clone(),
         })
+    }
+
+    fn bytes_readable(&self) -> Result<bool, FileError> {
+        self.bytes_readable.ok_or(FileError::Unavailable)
     }
 
     fn declares_public(&self) -> bool {
@@ -1774,8 +1820,25 @@ mod tests {
             waits: false,
             bundle: None,
             body: None,
+            bytes_readable: Some(false),
+            opened: Arc::default(),
         };
         (files, mark.id)
+    }
+
+    #[test]
+    fn a_run_names_each_file_it_opens_once_and_opens_no_more_than_the_cap() {
+        let (files, _) = files_with(false, 0);
+        let id = |n: usize| hex::encode(calimero_identity::sha256(n.to_string().as_bytes()));
+        for n in 0..MAX_OPENED_FILES {
+            files.note_open(&id(n), 7).unwrap();
+            files.note_open(&id(n), 7).unwrap();
+        }
+        assert_eq!(files.opened().len(), MAX_OPENED_FILES);
+        let past = files.note_open(&id(MAX_OPENED_FILES), 7);
+        assert!(matches!(past, Err(FileError::Failed(m)) if m == TOO_MANY_OPENED));
+        files.note_open(&id(0), 7).unwrap();
+        assert_eq!(files.opened()[0], (id(0), 7));
     }
 
     #[test]

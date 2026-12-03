@@ -109,6 +109,10 @@ pub fn reason_words(r: &Reason) -> String {
             None => format!("{}Newly {after}.", of(member)),
             Some(before) => format!("{}Now {after}; it {before}.", of(member)),
         },
+        Reason::BytesEgress { member, package } => format!(
+            "{}Lets {package} stream your bytes to people outside your organization, once you turn that on.",
+            of(member)
+        ),
         Reason::PinsLineage { member, package } => format!(
             "{}Pins it to {package} and its publisher: from then on it moves only to their newer releases, and never back.",
             of(member)

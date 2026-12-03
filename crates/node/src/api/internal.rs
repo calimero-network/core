@@ -746,6 +746,15 @@ async fn internal_storage(
     let g = node
         .hosted(app)
         .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
+    // `egress`: the app's bytes egress switch and, with `log`, its egress log instead.
+    if body["egress"].as_bool().unwrap_or(false) {
+        let log = body["log"].as_bool().unwrap_or(false);
+        let state = g
+            .read_strong(|m, _| m.bytes_egress(log))
+            .await
+            .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+        return Ok(Json(json!(state)));
+    }
     // `strong`: answered only by the app's leader, after it confirmed it leads.
     let stats = if body["strong"].as_bool().unwrap_or(false) {
         g.read_strong(|m, _| m.storage_stats())

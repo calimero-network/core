@@ -45,6 +45,7 @@ class CapabilityCard:
             members (Union['CapabilityCardMembersType0', None]):
             connect (Union[Unset, list[str]]):
             file_grants (Union[Unset, list[CapabilityCardFileGrantsItem]]):
+            bytes_egress (Union[Unset, bool]):
     """
 
     package: str
@@ -65,6 +66,7 @@ class CapabilityCard:
     members: Union["CapabilityCardMembersType0", None]
     connect: Union[Unset, list[str]] = UNSET
     file_grants: Union[Unset, list[CapabilityCardFileGrantsItem]] = UNSET
+    bytes_egress: Union[Unset, bool] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -125,6 +127,8 @@ class CapabilityCard:
                 file_grants_item = file_grants_item_data.value
                 file_grants.append(file_grants_item)
 
+        bytes_egress = self.bytes_egress
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -151,6 +155,8 @@ class CapabilityCard:
             field_dict["connect"] = connect
         if file_grants is not UNSET:
             field_dict["fileGrants"] = file_grants
+        if bytes_egress is not UNSET:
+            field_dict["bytesEgress"] = bytes_egress
 
         return field_dict
 
@@ -241,6 +247,8 @@ class CapabilityCard:
 
             file_grants.append(file_grants_item)
 
+        bytes_egress = d.pop("bytesEgress", UNSET)
+
         capability_card = cls(
             package=package,
             version=version,
@@ -260,6 +268,7 @@ class CapabilityCard:
             members=members,
             connect=connect,
             file_grants=file_grants,
+            bytes_egress=bytes_egress,
         )
 
         capability_card.additional_properties = d

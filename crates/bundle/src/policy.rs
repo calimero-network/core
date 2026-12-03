@@ -145,6 +145,15 @@ impl BundleFiles {
     }
 }
 
+/// What the release declares about the bytes its views stream (`bytes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BundleBytes {
+    /// Its views may stream bytes to callers who are neither the instance's owner nor a member
+    /// of its organization, once the owner turns that on.
+    pub egress: bool,
+}
+
 /// Reads `files.grants`: one word or a list of distinct words, at least one, returned
 /// sorted. A node reads a release record's grants with it too.
 ///

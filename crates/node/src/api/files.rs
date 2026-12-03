@@ -401,14 +401,8 @@ pub(super) async fn files_gate_p(
     let Some(account) = p.caller.account().map(str::to_owned) else {
         return Err(ApiError::unauthenticated("sign in to use files"));
     };
-    if app.executor != crate::types::Executor::Component {
-        return Err(ApiError::new(
-            409,
-            "NOT_SUPPORTED",
-            "only a component app holds files",
-        ));
-    }
-    if !node.sys(|s| may_handle_files(s, &app, Some(&account))) {
+    app.require_files_app()?;
+    if !may_handle_files(node, &app, Some(&account)) {
         return Err(ApiError::forbidden(
             "only the app's owner and its organization's members use its files",
         ));

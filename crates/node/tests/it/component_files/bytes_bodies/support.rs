@@ -96,13 +96,6 @@ fn with_args(req: Request) -> Request {
     )
 }
 
-pub(in super::super) fn code(e: &calimero_client::Error) -> (u16, String) {
-    match e {
-        calimero_client::Error::Api { status, code, .. } => (*status, code.clone()),
-        other => panic!("{other:?}"),
-    }
-}
-
 /// Alice owns an app of a shared organization, and bob (a member) can call it.
 pub(in super::super) async fn shared_app(
     f: &Fixture,

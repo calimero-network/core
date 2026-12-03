@@ -63,6 +63,9 @@ import com.calimero.mero.api.models.ApprovalLogged
 import com.calimero.mero.api.models.BlobList
 import com.calimero.mero.api.models.BlobStored
 import com.calimero.mero.api.models.BlobView
+import com.calimero.mero.api.models.BytesEgress
+import com.calimero.mero.api.models.BytesEgressLog
+import com.calimero.mero.api.models.BytesEgressSetRequest
 import com.calimero.mero.api.models.ConfirmOnly
 import com.calimero.mero.api.models.DelegationMade
 import com.calimero.mero.api.models.Delegations
@@ -4193,6 +4196,229 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/apps/{app}/blobs".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /apps/{app}/egress/bytes/log
+     * An app&#39;s bytes egress log
+     * Every stream that started to a caller who is neither the app&#39;s owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return BytesEgressLog
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun bytesEgressLog(app: kotlin.String) : BytesEgressLog = withContext(Dispatchers.IO) {
+        val localVarResponse = bytesEgressLogWithHttpInfo(app = app)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as BytesEgressLog
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /apps/{app}/egress/bytes/log
+     * An app&#39;s bytes egress log
+     * Every stream that started to a caller who is neither the app&#39;s owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return ApiResponse<BytesEgressLog?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun bytesEgressLogWithHttpInfo(app: kotlin.String) : ApiResponse<BytesEgressLog?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = bytesEgressLogRequestConfig(app = app)
+
+        return@withContext request<Unit, BytesEgressLog>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation bytesEgressLog
+     *
+     * @param app 
+     * @return RequestConfig
+     */
+    fun bytesEgressLogRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/apps/{app}/egress/bytes/log".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /apps/{app}/egress/bytes
+     * An app&#39;s bytes egress switch
+     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and the owner&#39;s switch as last set (none while it never was: off); the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return BytesEgress
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun bytesEgressRead(app: kotlin.String) : BytesEgress = withContext(Dispatchers.IO) {
+        val localVarResponse = bytesEgressReadWithHttpInfo(app = app)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as BytesEgress
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /apps/{app}/egress/bytes
+     * An app&#39;s bytes egress switch
+     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and the owner&#39;s switch as last set (none while it never was: off); the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return ApiResponse<BytesEgress?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun bytesEgressReadWithHttpInfo(app: kotlin.String) : ApiResponse<BytesEgress?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = bytesEgressReadRequestConfig(app = app)
+
+        return@withContext request<Unit, BytesEgress>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation bytesEgressRead
+     *
+     * @param app 
+     * @return RequestConfig
+     */
+    fun bytesEgressReadRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/apps/{app}/egress/bytes".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /apps/{app}/egress/bytes
+     * Turn an app&#39;s bytes egress on or off
+     * Whether a view&#39;s stream may go to a caller who is neither the app&#39;s owner nor a member of its organization: off on every new install, even when the release declares &#x60;bytes.egress&#x60;; while off or undeclared such a stream is &#x60;404&#x60;, and the owner&#39;s and members&#39; streams are never affected. The app&#39;s owner or an admin of its organization, with a passkey over &#x60;{ on }&#x60; either way (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;). Turning it on for a release that does not declare it is &#x60;409 BYTES_EGRESS_NOT_DECLARED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param bytesEgressSetRequest 
+     * @return Logged
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun bytesEgressSet(app: kotlin.String, bytesEgressSetRequest: BytesEgressSetRequest) : Logged = withContext(Dispatchers.IO) {
+        val localVarResponse = bytesEgressSetWithHttpInfo(app = app, bytesEgressSetRequest = bytesEgressSetRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as Logged
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /apps/{app}/egress/bytes
+     * Turn an app&#39;s bytes egress on or off
+     * Whether a view&#39;s stream may go to a caller who is neither the app&#39;s owner nor a member of its organization: off on every new install, even when the release declares &#x60;bytes.egress&#x60;; while off or undeclared such a stream is &#x60;404&#x60;, and the owner&#39;s and members&#39; streams are never affected. The app&#39;s owner or an admin of its organization, with a passkey over &#x60;{ on }&#x60; either way (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;). Turning it on for a release that does not declare it is &#x60;409 BYTES_EGRESS_NOT_DECLARED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param bytesEgressSetRequest 
+     * @return ApiResponse<Logged?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun bytesEgressSetWithHttpInfo(app: kotlin.String, bytesEgressSetRequest: BytesEgressSetRequest) : ApiResponse<Logged?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = bytesEgressSetRequestConfig(app = app, bytesEgressSetRequest = bytesEgressSetRequest)
+
+        return@withContext request<BytesEgressSetRequest, Logged>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation bytesEgressSet
+     *
+     * @param app 
+     * @param bytesEgressSetRequest 
+     * @return RequestConfig
+     */
+    fun bytesEgressSetRequestConfig(app: kotlin.String, bytesEgressSetRequest: BytesEgressSetRequest) : RequestConfig<BytesEgressSetRequest> {
+        val localVariableBody = bytesEgressSetRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/apps/{app}/egress/bytes".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

@@ -36,6 +36,7 @@ mod app_mac;
 mod app_origins;
 mod approval_bypasses;
 mod bench;
+mod bytes_egress;
 mod cluster;
 mod component_cluster;
 mod component_compute;

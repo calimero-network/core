@@ -99,6 +99,9 @@ from .openapi.api.apps import blob_info as _blob_info
 from .openapi.api.apps import blob_list as _blob_list
 from .openapi.api.apps import blob_revoke as _blob_revoke
 from .openapi.api.apps import blob_upload as _blob_upload
+from .openapi.api.apps import bytes_egress_log as _bytes_egress_log
+from .openapi.api.apps import bytes_egress_read as _bytes_egress_read
+from .openapi.api.apps import bytes_egress_set as _bytes_egress_set
 from .openapi.api.apps import exports_export as _exports_export
 from .openapi.api.apps import exports_export_run as _exports_export_run
 from .openapi.api.apps import exports_segment as _exports_segment
@@ -327,6 +330,7 @@ from .openapi.models import AppUpgradeUnitBody
 from .openapi.models import AttestationForm
 from .openapi.models import AttestationPurpose
 from .openapi.models import BackupKeyBody
+from .openapi.models import BytesEgressSetBody
 from .openapi.models import CapabilitiesBody
 from .openapi.models import ConfirmOnly
 from .openapi.models import ConsentPageCreateBodyType0
@@ -485,6 +489,25 @@ _BLOB_UPLOAD = Operation(
     "blob_upload",
     body="bytes",
     answer="json",
+)
+_BYTES_EGRESS_LOG = Operation(
+    _bytes_egress_log,
+    "bytes_egress_log",
+    body="none",
+    answer="json",
+)
+_BYTES_EGRESS_READ = Operation(
+    _bytes_egress_read,
+    "bytes_egress_read",
+    body="none",
+    answer="json",
+)
+_BYTES_EGRESS_SET = Operation(
+    _bytes_egress_set,
+    "bytes_egress_set",
+    body=BytesEgressSetBody,
+    answer="json",
+    confirm=True,
 )
 _INTENTS = Operation(
     _intents,
@@ -1116,6 +1139,50 @@ class Apps(Group):
         return self._run(
             _BLOB_UPLOAD, (app,), {"sealed": sealed}, body, content_type=content_type
         )
+
+    def bytes_egress_log(self, *, app):
+        """An app's bytes egress log (`GET /apps/{app}/egress/bytes/log`, `bytes_egress_log`).
+
+        Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Args:
+            app: path
+
+        Returns: BytesEgressLog
+        """
+        return self._run(_BYTES_EGRESS_LOG, (app,), {}, None)
+
+    def bytes_egress_read(self, *, app):
+        """An app's bytes egress switch (`GET /apps/{app}/egress/bytes`, `bytes_egress_read`).
+
+        Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it never was: off); the app's owner or an admin of its organization.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Args:
+            app: path
+
+        Returns: BytesEgress
+        """
+        return self._run(_BYTES_EGRESS_READ, (app,), {}, None)
+
+    def bytes_egress_set(self, *, app, on, confirm=None):
+        """Turn an app's bytes egress on or off (`POST /apps/{app}/egress/bytes`, `bytes_egress_set`).
+
+        Whether a view's stream may go to a caller who is neither the app's owner nor a member of its organization: off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            app: path
+            on: body `on`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: Logged
+        """
+        return self._run(_BYTES_EGRESS_SET, (app,), {}, {"on": on}, confirm=confirm)
 
     def call(self, *, app, method, args=UNSET, idempotency_key=UNSET, confirm=None):
         """Call a method (`POST /apps/{app}/intents`, `intents`).
