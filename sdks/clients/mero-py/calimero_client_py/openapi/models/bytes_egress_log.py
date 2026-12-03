@@ -9,6 +9,7 @@ from ..types import UNSET, Unset
 from typing import cast
 
 if TYPE_CHECKING:
+    from ..models.bytes_egress_log_totals import BytesEgressLogTotals
     from ..models.bytes_egress_log_rows_item import BytesEgressLogRowsItem
 
 
@@ -19,16 +20,20 @@ T = TypeVar("T", bound="BytesEgressLog")
 class BytesEgressLog:
     """`GET /apps/{app}/egress/bytes/log`: the last 1,000 streams to callers outside the owner and the organization's
     members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`,
-    `visitor:<key>` or `public`), `bytes` and `atMs`.
+    `visitor:<key>` or `public`), `bytes` and `atMs`; `totals` count every stream ever logged, which the trimming of
+    `rows` does not lower.
 
         Attributes:
             rows (list['BytesEgressLogRowsItem']):
+            totals (BytesEgressLogTotals):
     """
 
     rows: list["BytesEgressLogRowsItem"]
+    totals: "BytesEgressLogTotals"
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.bytes_egress_log_totals import BytesEgressLogTotals
         from ..models.bytes_egress_log_rows_item import BytesEgressLogRowsItem
 
         rows = []
@@ -36,11 +41,14 @@ class BytesEgressLog:
             rows_item = rows_item_data.to_dict()
             rows.append(rows_item)
 
+        totals = self.totals.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
                 "rows": rows,
+                "totals": totals,
             }
         )
 
@@ -48,6 +56,7 @@ class BytesEgressLog:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.bytes_egress_log_totals import BytesEgressLogTotals
         from ..models.bytes_egress_log_rows_item import BytesEgressLogRowsItem
 
         d = dict(src_dict)
@@ -58,8 +67,11 @@ class BytesEgressLog:
 
             rows.append(rows_item)
 
+        totals = BytesEgressLogTotals.from_dict(d.pop("totals"))
+
         bytes_egress_log = cls(
             rows=rows,
+            totals=totals,
         )
 
         bytes_egress_log.additional_properties = d

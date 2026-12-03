@@ -10490,25 +10490,31 @@ public enum Components {
                 public var by: Swift.String
                 /// - Remark: Generated from `#/components/schemas/BytesEgress/switch/atMs`.
                 public var atMs: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/BytesEgress/switch/epoch`.
+                public var epoch: Swift.Int64
                 /// Creates a new `SwitchPayload`.
                 ///
                 /// - Parameters:
                 ///   - on:
                 ///   - by:
                 ///   - atMs:
+                ///   - epoch:
                 public init(
                     on: Swift.Bool,
                     by: Swift.String,
-                    atMs: Swift.Int64
+                    atMs: Swift.Int64,
+                    epoch: Swift.Int64
                 ) {
                     self.on = on
                     self.by = by
                     self.atMs = atMs
+                    self.epoch = epoch
                 }
                 public enum CodingKeys: String, CodingKey {
                     case on
                     case by
                     case atMs
+                    case epoch
                 }
             }
             /// - Remark: Generated from `#/components/schemas/BytesEgress/switch`.
@@ -10530,7 +10536,7 @@ public enum Components {
                 case _switch = "switch"
             }
         }
-        /// `GET /apps/{app}/egress/bytes/log`: the last 1,000 streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes` and `atMs`.
+        /// `GET /apps/{app}/egress/bytes/log`: the last 1,000 streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes` and `atMs`; `totals` count every stream ever logged, which the trimming of `rows` does not lower.
         ///
         /// - Remark: Generated from `#/components/schemas/BytesEgressLog`.
         public struct BytesEgressLog: Codable, Hashable, Sendable {
@@ -10585,15 +10591,46 @@ public enum Components {
             public typealias RowsPayload = [Components.Schemas.BytesEgressLog.RowsPayloadPayload]
             /// - Remark: Generated from `#/components/schemas/BytesEgressLog/rows`.
             public var rows: Components.Schemas.BytesEgressLog.RowsPayload
+            /// - Remark: Generated from `#/components/schemas/BytesEgressLog/totals`.
+            public struct TotalsPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/totals/rows`.
+                public var rows: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/totals/bytes`.
+                public var bytes: Swift.Int64
+                /// Creates a new `TotalsPayload`.
+                ///
+                /// - Parameters:
+                ///   - rows:
+                ///   - bytes:
+                public init(
+                    rows: Swift.Int64,
+                    bytes: Swift.Int64
+                ) {
+                    self.rows = rows
+                    self.bytes = bytes
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case rows
+                    case bytes
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/BytesEgressLog/totals`.
+            public var totals: Components.Schemas.BytesEgressLog.TotalsPayload
             /// Creates a new `BytesEgressLog`.
             ///
             /// - Parameters:
             ///   - rows:
-            public init(rows: Components.Schemas.BytesEgressLog.RowsPayload) {
+            ///   - totals:
+            public init(
+                rows: Components.Schemas.BytesEgressLog.RowsPayload,
+                totals: Components.Schemas.BytesEgressLog.TotalsPayload
+            ) {
                 self.rows = rows
+                self.totals = totals
             }
             public enum CodingKeys: String, CodingKey {
                 case rows
+                case totals
             }
         }
         /// A change logged on the app: the index of its entry.
@@ -16847,7 +16884,7 @@ public enum Components {
                 case targets
             }
         }
-        /// An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
+        /// An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
         ///
         /// - Remark: Generated from `#/components/schemas/App`.
         public struct App: Codable, Hashable, Sendable {
@@ -16998,6 +17035,8 @@ public enum Components {
             public var attached: Components.Schemas.App.AttachedPayload?
             /// - Remark: Generated from `#/components/schemas/App/restorePoint`.
             public var restorePoint: Components.Schemas.RestorePoint?
+            /// - Remark: Generated from `#/components/schemas/App/egressEpoch`.
+            public var egressEpoch: Swift.Int64?
             /// - Remark: Generated from `#/components/schemas/App/egressOff`.
             public var egressOff: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/App/lineage`.
@@ -17057,6 +17096,7 @@ public enum Components {
             ///   - links:
             ///   - attached:
             ///   - restorePoint:
+            ///   - egressEpoch:
             ///   - egressOff:
             ///   - lineage:
             public init(
@@ -17083,6 +17123,7 @@ public enum Components {
                 links: Components.Schemas.App.LinksPayload? = nil,
                 attached: Components.Schemas.App.AttachedPayload? = nil,
                 restorePoint: Components.Schemas.RestorePoint? = nil,
+                egressEpoch: Swift.Int64? = nil,
                 egressOff: Swift.Bool? = nil,
                 lineage: Components.Schemas.App.LineagePayload? = nil
             ) {
@@ -17109,6 +17150,7 @@ public enum Components {
                 self.links = links
                 self.attached = attached
                 self.restorePoint = restorePoint
+                self.egressEpoch = egressEpoch
                 self.egressOff = egressOff
                 self.lineage = lineage
             }
@@ -17136,6 +17178,7 @@ public enum Components {
                 case links
                 case attached
                 case restorePoint
+                case egressEpoch
                 case egressOff
                 case lineage
             }
