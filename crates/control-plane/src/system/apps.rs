@@ -2547,7 +2547,7 @@ impl SystemState {
     /// (the app's update policy and first approval, its invites, the source's
     /// invites naming the team it left once no app of it is on that team), and
     /// root's mirror re-homes the app rather than deleting it (`moved_out`).
-    pub(crate) fn release_moved_app(
+    pub fn release_moved_app(
         &mut self,
         app_id: &str,
         to_org: &str,

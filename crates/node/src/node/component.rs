@@ -852,7 +852,7 @@ impl Node {
     /// The executor `bundle` runs on, from its WASM (the bytes of its package's
     /// service, or of the raw upload).
     pub async fn executor_of(&self, bundle: &str) -> Result<Executor, ApiError> {
-        Ok(Executor::of(&self.bundle_wasm(bundle).await?))
+        Ok(crate::types::executor_of(&self.bundle_wasm(bundle).await?))
     }
 
     /// The prepared component of `bundle`, preparing it on first use. A component
@@ -1380,7 +1380,7 @@ impl Node {
                                     kind: InvocationKind::Init,
                                     method: "init".into(),
                                     args: args.clone(),
-                                    caller: owner.to_host(),
+                                    caller: crate::types::host_caller(&owner),
                                     entry_ts_ms: ts_ms,
                                     id_term,
                                     id_seq,
@@ -1941,7 +1941,7 @@ impl Node {
                                 kind,
                                 method: req.method.clone(),
                                 args: args.clone(),
-                                caller: req.caller.to_host(),
+                                caller: crate::types::host_caller(&req.caller),
                                 entry_ts_ms: ts_ms,
                                 id_term,
                                 id_seq,
@@ -2466,7 +2466,7 @@ impl Node {
         }
         let app = self.app(&req.app_id).await?;
         self.refuse_while_restoring(&app).await?;
-        app.require_app_component()?;
+        crate::types::require_app_component(&app)?;
         if !came_keyed {
             self.abi_gate(
                 &app,
@@ -2674,7 +2674,7 @@ impl Node {
                 kind: InvocationKind::View,
                 method: req.method.clone(),
                 args,
-                caller: req.caller.to_host(),
+                caller: crate::types::host_caller(&req.caller),
                 entry_ts_ms: ts_ms,
                 id_term: 0,
                 id_seq: 0,
@@ -3033,7 +3033,7 @@ impl Node {
             kind: InvocationKind::Action,
             method: record.method.clone(),
             args: args_bytes(&record.args),
-            caller: record.caller.to_host(),
+            caller: crate::types::host_caller(&record.caller),
             entry_ts_ms: record.started_ms,
             id_term: 0,
             id_seq: 0,

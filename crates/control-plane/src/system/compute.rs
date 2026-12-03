@@ -132,7 +132,7 @@ fn acquire_refusal(
 ) -> Option<(&'static str, bool)> {
     if payer != app_payer {
         Some((RUN_NOT_PAYER, true))
-    } else if fuel > calimero_app_host::MAX_COMPUTE_FUEL {
+    } else if fuel > crate::limits::MAX_COMPUTE_FUEL {
         Some((RUN_FUEL_OVER_MAX, false))
     } else if fuel > state.payer_quotas(payer).1 {
         Some((RUN_FUEL_OVER_QUOTA, false))
@@ -144,8 +144,7 @@ fn acquire_refusal(
         .is_some_and(|released| released.iter().any(|id| id == run))
     {
         Some((RUN_RELEASED, false))
-    } else if state.compute.get(app).map_or(0, BTreeMap::len) >= calimero_app_host::MAX_ACTIVE_RUNS
-    {
+    } else if state.compute.get(app).map_or(0, BTreeMap::len) >= crate::limits::MAX_ACTIVE_RUNS {
         Some((RUN_APP_QUEUE_FULL, true))
     } else {
         None

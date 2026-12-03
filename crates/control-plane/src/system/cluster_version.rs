@@ -286,7 +286,7 @@ pub enum Feature {
     /// replicas would keep no instance's origin; nor `AddPackageOrigin`'s `registration`.
     AppOrigins,
     /// `outcome.keepQueue` in an app's entry: an xcall past a full outbox
-    /// ([`MAX_OUTBOX`](crate::component::xcall::MAX_OUTBOX)) goes to the dead letters alone
+    /// (`calimero_node::component::xcall::MAX_OUTBOX`) goes to the dead letters alone
     /// and the messages queued before it stay queued
     /// ([Outbox](https://calimero-network.github.io/core/protocol/xcall/#outbox)). An earlier
     /// release ignores the field and would skip every queued message. An app's entry, not a
@@ -2099,36 +2099,14 @@ mod tests {
     /// still working there).
     #[test]
     fn an_entry_this_node_cannot_decode_stops_the_system_group() {
-        struct NoPeers;
-        impl calimero_log::Transport for NoPeers {
-            fn send(
-                &self,
-                _target: calimero_log::NodeId,
-                _addr: String,
-                _group: calimero_log::GroupId,
-                _request: calimero_log::RpcRequest,
-            ) -> calimero_log::BoxFuture<Result<calimero_log::RpcResponse, String>> {
-                Box::pin(async { Err("no peers".to_owned()) })
-            }
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let engine = calimero_log::Engine::open(
-            1,
-            dir.path(),
-            &[7; 32],
-            std::sync::Arc::new(NoPeers),
-            calimero_log::Config::default(),
-        )
-        .unwrap();
-        let group = engine.group_state(1);
         let mut m = SystemMachine::default();
         let before = serde_json::to_value(&m.state).unwrap();
-        let mut tx = calimero_log::StateTx::new(&group);
+        let mut tx = crate::system::rows::MemGroup::new(1).tx();
         let later = br#"{"op":"revokeApiKeyOfALaterRelease", "args": { "keyId":"k" }}"#;
-        let _answer = calimero_log::Machine::apply(&mut m, 7, later, &mut tx);
+        let _answer = m.apply_entry(7, later, &mut tx, || 1);
         assert!(
-            tx.commit().is_err(),
-            "the batch committed: the node skipped the entry and goes on"
+            tx.failed(),
+            "the batch goes on: the node skipped the entry and goes on"
         );
         assert_eq!(serde_json::to_value(&m.state).unwrap(), before);
     }

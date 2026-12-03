@@ -35,7 +35,7 @@ fn a_refusals_status_comes_from_its_kind_not_its_wording() {
         let mut out: Value = serde_json::from_slice(&super::err(refused)).unwrap();
         out["err"] = wording.into();
         let e = super::output(out.to_string().as_bytes()).unwrap_err();
-        let api = crate::node::rejected(&e);
+        let api = e.answered();
         (api.status, api.code)
     };
     let quota = m.run_unproven(create("team2")).unwrap_err();
@@ -109,7 +109,7 @@ fn a_create_apps_refusals_keep_their_wording_and_code() {
     ];
     for (cmd, message) in cases {
         let refused = m.run_unproven(cmd).unwrap_err();
-        let api = crate::node::rejected(&refused);
+        let api = refused.answered();
         assert_eq!(
             (api.message.as_str(), api.status, api.code.as_str()),
             (message, 400, "REJECTED")
@@ -117,7 +117,7 @@ fn a_create_apps_refusals_keep_their_wording_and_code() {
     }
     m.state.quotas.max_apps_per_account = 1;
     let refused = m.run_unproven(create(json!({}), None)).unwrap_err();
-    let api = crate::node::rejected(&refused);
+    let api = refused.answered();
     assert_eq!(
         (api.message.as_str(), api.status, api.code.as_str()),
         ("quota exceeded: apps", 429, "QUOTA_EXCEEDED")
@@ -214,7 +214,7 @@ fn an_org_commands_refusals_keep_their_wording_and_code() {
     ];
     for (cmd, message) in cases {
         let refused = m.run_unproven(cmd).unwrap_err();
-        let api = crate::node::rejected(&refused);
+        let api = refused.answered();
         assert_eq!(
             (api.message.as_str(), api.status, api.code.as_str()),
             (message, 400, "REJECTED")
@@ -228,7 +228,7 @@ fn assert_rejected(m: &mut SystemMachine, cases: Vec<(Value, &str)>) {
     for (logged, message) in cases {
         let cmd = serde_json::from_value::<SystemCmd>(logged.clone()).unwrap();
         let refused = m.run_unproven(cmd).unwrap_err();
-        let api = crate::node::rejected(&refused);
+        let api = refused.answered();
         assert_eq!(
             (api.message.as_str(), api.status, api.code.as_str()),
             (message, 400, "REJECTED"),

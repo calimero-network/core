@@ -4,19 +4,19 @@
 //!
 //! Random sequences of system entries (organizations, teams, memberships, nodes, API
 //! keys, sessions, the rule marks, replays of earlier entries), each with its proof
-//! or without it, go through [`Machine::apply`] as the log hands them over, in
+//! or without it, go through [`SystemMachine::apply_entry`] as the log hands them over, in
 //! committed batches, each machine keeping its state in its own group's rows: once on
 //! one machine, and once on a second whose rows are copied to a new group at a random
 //! point, as an install does, where a fresh machine goes on. Each entry must answer the
 //! same bytes on both, and the two must end with the same rows.
 
 use calimero_identity::testing::SoftAuthenticator;
-use calimero_log::{Engine, GroupState, Machine, StateTx};
 use proptest::prelude::*;
 use proptest::sample::Index;
 use proptest::test_runner::{Config, TestError, TestRunner};
 use serde_json::{json, Value};
 
+use super::rows::MemGroup;
 use super::tests::{account_with, all, consent, operator_signer, p, signed};
 use super::{api_key_args, Authority, SystemCmd, SystemMachine};
 use crate::types::{ApiKeyRecord, NodeRecord, NodeRole, OrgRole, TeamJoin};
@@ -440,35 +440,20 @@ fn node(id: u64) -> NodeRecord {
     }
 }
 
-/// A log transport for a store no group runs on: nothing is sent.
-struct Nowhere;
-
-impl calimero_log::Transport for Nowhere {
-    fn send(
-        &self,
-        _t: calimero_log::NodeId,
-        _a: String,
-        _g: calimero_log::GroupId,
-        _r: calimero_log::RpcRequest,
-    ) -> calimero_log::BoxFuture<Result<calimero_log::RpcResponse, String>> {
-        Box::pin(async { Err("no peers".into()) })
-    }
-}
-
 /// How many entries one applied batch holds here: a later entry of a batch reads what an
 /// earlier one wrote from the machine's pending rows, never from the store.
 const BATCH: usize = 7;
 
-/// A group of its own in `engine`'s store, for one machine.
-fn fresh_group(engine: &Engine) -> GroupState {
+/// A group of its own, for one machine.
+fn fresh_group() -> MemGroup {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(10);
-    engine.group_state(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    MemGroup::new(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
 /// A machine that keeps its state in `group`'s rows, as a node's does.
-fn machine_on(group: &GroupState) -> SystemMachine {
+fn machine_on(group: &MemGroup) -> SystemMachine {
     let mut m = SystemMachine::every_shard(CLUSTER);
-    m.attach(group.clone());
+    m.attach_store(super::rows::Store::new(std::sync::Arc::new(group.clone())));
     m
 }
 
@@ -477,43 +462,36 @@ fn machine_on(group: &GroupState) -> SystemMachine {
 /// failure if any entry stopped the group.
 fn apply(
     m: &mut SystemMachine,
-    group: &GroupState,
+    group: &MemGroup,
     from: usize,
     entries: &[Vec<u8>],
 ) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     for (b, batch) in entries.chunks(BATCH).enumerate() {
-        let mut tx = StateTx::new(group);
+        let mut tx = group.tx();
         for (i, entry) in batch.iter().enumerate() {
             let index = from + b * BATCH + i + 1;
-            out.push(m.apply(index as u64, entry, &mut tx));
+            out.push(m.apply_entry(index as u64, entry, &mut tx, || 1).0);
             assert!(!tx.failed(), "entry {index} stopped the group");
         }
-        tx.commit().expect("the batch commits");
+        tx.commit();
         m.committed();
     }
     out
 }
 
 /// Every row `group` holds, in key order.
-fn rows(group: &GroupState) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut out = Vec::new();
-    group
-        .scan(&[], |k, v| {
-            out.push((k.to_vec(), v.to_vec()));
-            Ok(true)
-        })
-        .expect("the rows read");
-    out
+fn rows(group: &MemGroup) -> Vec<(Vec<u8>, Vec<u8>)> {
+    group.rows()
 }
 
 /// `from`'s rows written to `to`: what a snapshot install leaves.
-fn install(from: &GroupState, to: &GroupState) {
-    let mut tx = StateTx::new(to);
+fn install(from: &MemGroup, to: &MemGroup) {
+    let mut tx = to.tx();
     for (k, v) in rows(from) {
-        tx.put(k, v);
+        super::rows::RowWrites::put(&mut tx, k, v);
     }
-    tx.commit().expect("the copy commits");
+    tx.commit();
 }
 
 /// Whether an answer is `ok` (the entry applied) rather than a refusal.
@@ -524,19 +502,15 @@ fn verdict(out: &[u8]) -> bool {
 /// Apply `entries` on a machine straight through and on one restored from a
 /// snapshot taken after `cut` entries (its rows copied to a new group and a new
 /// machine opened on them): the same answers, the same end rows.
-fn replicas_agree(
-    engine: &Engine,
-    entries: &[Vec<u8>],
-    cut: usize,
-) -> Result<usize, TestCaseError> {
-    let straight_rows = fresh_group(engine);
+fn replicas_agree(entries: &[Vec<u8>], cut: usize) -> Result<usize, TestCaseError> {
+    let straight_rows = fresh_group();
     let mut straight = machine_on(&straight_rows);
     let answers = apply(&mut straight, &straight_rows, 0, entries);
 
-    let before_rows = fresh_group(engine);
+    let before_rows = fresh_group();
     let mut before = machine_on(&before_rows);
     let mut restored_answers = apply(&mut before, &before_rows, 0, &entries[..cut]);
-    let restored_rows = fresh_group(engine);
+    let restored_rows = fresh_group();
     install(&before_rows, &restored_rows);
     let mut restored = machine_on(&restored_rows);
     prop_assert_eq!(
@@ -568,15 +542,6 @@ fn replicas_agree(
 
 #[test]
 fn a_replica_restored_from_a_snapshot_applies_the_log_as_one_that_never_was() {
-    let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::open(
-        1,
-        dir.path(),
-        &[3; 32],
-        std::sync::Arc::new(Nowhere),
-        calimero_log::Config::default(),
-    )
-    .unwrap();
     let mut runner = TestRunner::new(Config {
         cases: CASES,
         // A failure is reported with its shrunk sequence; nothing is written
@@ -595,7 +560,7 @@ fn a_replica_restored_from_a_snapshot_applies_the_log_as_one_that_never_was() {
                 log.add(op);
             }
             let cut = cut.index(log.entries.len() + 1);
-            applied.set(applied.get() + replicas_agree(&engine, &log.entries, cut)?);
+            applied.set(applied.get() + replicas_agree(&log.entries, cut)?);
             total.set(total.get() + log.entries.len());
             Ok(())
         },
@@ -619,15 +584,6 @@ fn a_replica_restored_from_a_snapshot_applies_the_log_as_one_that_never_was() {
 /// so the property compares states that change, not only refusals.
 #[test]
 fn every_kind_of_generated_entry_applies_when_proven() {
-    let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::open(
-        1,
-        dir.path(),
-        &[3; 32],
-        std::sync::Arc::new(Nowhere),
-        calimero_log::Config::default(),
-    )
-    .unwrap();
     let own = Proof::Own;
     let ops = [
         Op::CreateOrg { actor: 0, org: 0 },
@@ -692,7 +648,7 @@ fn every_kind_of_generated_entry_applies_when_proven() {
     for op in &ops {
         log.add(op);
     }
-    let group = fresh_group(&engine);
+    let group = fresh_group();
     let mut m = machine_on(&group);
     for (i, out) in apply(&mut m, &group, 0, &log.entries).iter().enumerate() {
         assert!(
@@ -704,5 +660,5 @@ fn every_kind_of_generated_entry_applies_when_proven() {
     }
     // Each one again: refused (a used proof, an existing name), and the same on a restored replica.
     log.add(&Op::Replay { back: 0 });
-    let _applied = replicas_agree(&engine, &log.entries, 8).unwrap();
+    let _applied = replicas_agree(&log.entries, 8).unwrap();
 }

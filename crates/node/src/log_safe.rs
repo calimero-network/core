@@ -17,6 +17,8 @@
 
 use std::error::Error;
 
+pub use calimero_control_plane::log_safe::cbor;
+
 use crate::error::ApiError;
 
 /// A serde_json error by its category and position, never its words.
@@ -37,20 +39,6 @@ pub fn serde(e: &serde_json::Error) -> String {
         e.line(),
         e.column()
     )
-}
-
-/// A CBOR error by its kind and where it is, never its message, which can quote the input
-/// (a variant or field name a stored row or entry holds).
-#[must_use]
-pub fn cbor(e: &calimero_cbor::Error) -> String {
-    match e {
-        calimero_cbor::Error::Nan => "a CBOR NaN".to_owned(),
-        calimero_cbor::Error::Syntax { offset, .. } => {
-            format!("a CBOR syntax error at byte {offset}")
-        }
-        calimero_cbor::Error::TooDeep => "CBOR nested too deep".to_owned(),
-        calimero_cbor::Error::Custom(_) => "a CBOR data error".to_owned(),
-    }
 }
 
 /// An error by the first of its causes the node can name: an API error's code,

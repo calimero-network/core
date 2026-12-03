@@ -16,14 +16,13 @@ on:
       - "!**/*.md"
       - "!**/*.mdx"
       - "crates/meroctl/sign/README.md"
-  # system_apply builds all of calimero-node (about half an hour), so pull requests do not
-  # run it: it runs here once a change reaches master, and nightly.
+  # system_apply runs here once a change reaches master, and nightly, not on pull requests:
+  # it builds calimero-control-plane, which most pull requests change.
   push:
     branches: [master]
     paths:
-      - "crates/node/src/system.rs"
-      - "crates/node/src/system/**"
-      - "crates/log/src/**"
+      - "crates/control-plane/**"
+      - "crates/collections/src/**"
       - "fuzz/Cargo.toml"
       - "fuzz/fuzz_targets/system_apply.rs"
       - "fuzz/seeds/system_apply/**"
@@ -113,7 +112,7 @@ jobs:
         with:
           toolchain: nightly
       - name: Add swap
-        # The sanitized build of calimero-node peaks near the runner's memory, and a runner
+        # The sanitized build of the control plane peaks near the runner's memory, and a runner
         # out of memory is shut down mid-build with no error of the build's own. Only
         # system_apply builds it (fuzz/Cargo.toml).
         if: matrix.target == 'system_apply'
@@ -143,7 +142,7 @@ jobs:
         with:
           toolchain: nightly
       - name: Add swap
-        # The sanitized build of calimero-node peaks near the runner's memory (about
+        # The sanitized build of the control plane peaks near the runner's memory (about
         # 10.5 GB), and a runner out of memory is shut down mid-build with no error of
         # the build's own.
         run: |
@@ -182,7 +181,7 @@ jobs:
         with:
           toolchain: nightly
       - name: Add swap
-        # The sanitized build of calimero-node peaks near the runner's memory, and a runner
+        # The sanitized build of the control plane peaks near the runner's memory, and a runner
         # out of memory is shut down mid-build with no error of the build's own. Only
         # system_apply builds it (fuzz/Cargo.toml).
         if: matrix.target == 'system_apply'

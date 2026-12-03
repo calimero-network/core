@@ -115,7 +115,6 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
-    use calimero_log::Machine as _;
     use serde_json::json;
 
     use super::super::{SystemCmd, SystemMachine, SystemState};
@@ -142,7 +141,7 @@ mod tests {
             state,
             ..SystemMachine::default()
         };
-        m.restore(&[]).unwrap();
+        m.reopen().unwrap();
         m
     }
 
@@ -202,19 +201,9 @@ mod tests {
         let moved = m.state.apps.get_mut("app-000000").unwrap();
         moved.group = 99;
         moved.replicas = vec![7];
-        let dir = tempfile::tempdir().unwrap();
-        let engine = calimero_log::Engine::open(
-            1,
-            dir.path(),
-            &[7; 32],
-            std::sync::Arc::new(NoPeers),
-            calimero_log::Config::default(),
-        )
-        .unwrap();
-        let group = engine.group_state(1);
-        let mut tx = calimero_log::StateTx::new(&group);
+        let mut tx = crate::system::rows::MemGroup::new(1).tx();
         let entry = crate::system::encode_cmd(&SystemCmd::RequireSessionProofs).unwrap();
-        let _out = m.apply(5, &entry, &mut tx);
+        let _out = m.apply_entry(5, &entry, &mut tx, || 0);
         assert!(m.app_of_group(2).is_none());
         assert_eq!(m.app_of_group(99).unwrap().app_id, "app-000000");
         assert_eq!(m.apps_on(7).count(), 1);
@@ -257,19 +246,5 @@ mod tests {
         m.forget_routing();
         // ...and seen once it has.
         assert_eq!(m.group_may_hold(2, Some("2.0.0")), Some(true));
-    }
-
-    struct NoPeers;
-
-    impl calimero_log::Transport for NoPeers {
-        fn send(
-            &self,
-            _target: calimero_log::NodeId,
-            _addr: String,
-            _group: calimero_log::GroupId,
-            _request: calimero_log::RpcRequest,
-        ) -> calimero_log::BoxFuture<Result<calimero_log::RpcResponse, String>> {
-            Box::pin(async { Err("no peers".to_owned()) })
-        }
     }
 }

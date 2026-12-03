@@ -944,7 +944,7 @@ fn delete_deployment(
 /// within the bounds per deployment and in all. The answer never holds the value.
 fn set_deployment_secret(
     state: &mut SystemState,
-    (deployment, name, value): (String, String, crate::component::SecretValue),
+    (deployment, name, value): (String, String, crate::secrets::SecretValue),
     actor: &str,
     at: u64,
     used: bool,
@@ -955,7 +955,7 @@ fn set_deployment_secret(
         return Err(BAD_SECRET_NAME);
     }
     if !value.fits() {
-        return Err(crate::component::SECRET_VALUE_SIZE.into());
+        return Err(crate::secrets::SECRET_VALUE_SIZE.into());
     }
     // An entry from before `used` is judged by the offered releases alone, as it was.
     let declared = state.deployment_declares(record, &name)
@@ -964,7 +964,7 @@ fn set_deployment_secret(
         return Err(UNDECLARED_SECRET);
     }
     check_secret_room(state, &deployment, &name)?;
-    let secret = crate::component::InstanceSecret {
+    let secret = crate::secrets::InstanceSecret {
         fingerprint: value.fingerprint(),
         value,
         set_by: format!("account:{actor}"),

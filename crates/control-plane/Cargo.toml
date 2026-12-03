@@ -1,0 +1,49 @@
+[package]
+name = "calimero-control-plane"
+description = "The system group's state and rules: what every replica applies alike, with no I/O"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+# No tokio, network, clock or `calimero-log` engine: the node supplies the group's rows
+# (`system::rows::GroupRows`, `RowWrites`) and runs the machine in its log.
+[dependencies]
+calimero-bundle.workspace = true
+calimero-cbor.workspace = true
+calimero-collections.workspace = true
+calimero-identity.workspace = true
+calimero-pipeline.workspace = true
+calimero-primitives.workspace = true
+ed25519-dalek.workspace = true
+eyre.workspace = true
+hex.workspace = true
+imbl.workspace = true
+psl.workspace = true
+ring.workspace = true
+semver.workspace = true
+serde = { workspace = true, features = ["derive"] }
+# Apply's answers and the statements a proof signs keep the key order they are written in,
+# as they did inside the node, where dcap-qvl unifies `preserve_order` in: the same bytes in
+# every build, with or without it. `float_roundtrip` as `serde_json_canonicalizer` sets it.
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order"] }
+time.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[build-dependencies]
+calimero-build-utils.workspace = true
+
+[dev-dependencies]
+calimero-identity = { workspace = true, features = ["testing"] }
+# Random system logs applied with and without a snapshot (`system/prop_tests.rs`).
+proptest.workspace = true
+
+[features]
+# Helpers `calimero-node`'s tests use too (`QueueRoom::of`).
+testing = []
+
+[lints]
+workspace = true

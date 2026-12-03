@@ -1053,7 +1053,7 @@ fn set_secret(deployment: &str, name: &str, value: &str, actor: &str) -> SystemC
     SystemCmd::SetDeploymentSecret {
         deployment: deployment.into(),
         name: name.into(),
-        value: crate::component::SecretValue(value.into()),
+        value: crate::secrets::SecretValue(value.into()),
         actor: actor.into(),
         at: 20,
         consent: serde_json::Value::Null,
@@ -1156,7 +1156,7 @@ fn a_deployments_managers_set_secrets_its_offers_declare() {
     assert!(m
         .run_unproven(set_secret("a", "API_KEY", "", "alice"))
         .is_err());
-    let long = "x".repeat(crate::component::MAX_SECRET_VALUE_BYTES + 1);
+    let long = "x".repeat(crate::secrets::MAX_SECRET_VALUE_BYTES + 1);
     assert!(m
         .run_unproven(set_secret("a", "API_KEY", &long, "alice"))
         .is_err());
@@ -1169,7 +1169,7 @@ fn a_deployments_managers_set_secrets_its_offers_declare() {
     assert!(!out.to_string().contains("alices-key"), "{out}");
     assert_eq!(
         out["fingerprint"],
-        json!(crate::component::SecretValue("alices-key".into()).fingerprint())
+        json!(crate::secrets::SecretValue("alices-key".into()).fingerprint())
     );
     assert_eq!(out["setBy"], json!("account:alice"));
     let _ok = m
@@ -1289,14 +1289,14 @@ fn deployment_secrets_carry_their_managers_consent() {
         |actor: &str, value: &str, consent: serde_json::Value| SystemCmd::SetDeploymentSecret {
             deployment: "d".into(),
             name: "API_KEY".into(),
-            value: crate::component::SecretValue(value.into()),
+            value: crate::secrets::SecretValue(value.into()),
             actor: actor.into(),
             at: 20,
             consent,
             used: false,
             standings: Vec::new(),
         };
-    let fp = |v: &str| crate::component::SecretValue(v.into()).fingerprint();
+    let fp = |v: &str| crate::secrets::SecretValue(v.into()).fingerprint();
     let args = json!({ "name": "API_KEY", "fingerprint": fp("real") });
     assert!(m
         .run(set("alice", "real", serde_json::Value::Null))
@@ -1514,14 +1514,13 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
     }
     let release = |package: &str| m.state.packages[package].versions["1.0.0"].secrets.clone();
     let filled = |app: &str, package: &str| {
-        crate::component::run_secrets(
+        crate::secrets::run_secret_values(
             &BTreeMap::new(),
             m.state.deployment_secrets_of(app, package),
             &release(package),
         )
-        .0
         .into_iter()
-        .map(|(name, value)| (name, value.as_str().to_owned()))
+        .map(|(name, value)| (name, value.0.clone()))
         .collect::<BTreeMap<String, String>>()
     };
     assert_eq!(

@@ -855,7 +855,7 @@ impl SystemState {
 
     /// The release `app` runs, as the log names it: its record's, else the release its
     /// bundle is governed by (a record without one).
-    pub(crate) fn running<'a>(&'a self, app: &'a AppRecord) -> Option<&'a PackageRef> {
+    pub fn running<'a>(&'a self, app: &'a AppRecord) -> Option<&'a PackageRef> {
         app.release.as_ref().or_else(|| self.governing_release(app))
     }
 
@@ -928,7 +928,7 @@ impl SystemState {
         let mut parts = vec![(String::new(), package, version, app.lineage.is_some())];
         let mut stack = vec![(String::new(), app, 0_usize)];
         while let Some((path, rec, depth)) = stack.pop() {
-            if depth >= crate::api::apps::MAX_UNIT_DEPTH {
+            if depth >= crate::limits::MAX_UNIT_DEPTH {
                 continue;
             }
             for (name, id) in &rec.links {

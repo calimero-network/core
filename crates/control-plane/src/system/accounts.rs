@@ -923,17 +923,17 @@ impl SystemState {
     }
 
     /// Put live refresh token `hash` (the table indexes it by account and session).
-    pub(crate) fn insert_refresh(&mut self, hash: String, record: RefreshRecord) {
+    pub fn insert_refresh(&mut self, hash: String, record: RefreshRecord) {
         let _new = self.refresh.insert(hash, record);
     }
 
     /// Take live refresh token `hash` out.
-    pub(crate) fn remove_refresh(&mut self, hash: &str) -> Option<RefreshRecord> {
+    pub fn remove_refresh(&mut self, hash: &str) -> Option<RefreshRecord> {
         self.refresh.remove(hash)
     }
 
     /// The live tokens of `session` (their records), by the session index.
-    pub(crate) fn session_tokens(&self, session: &str) -> Vec<RefreshRecord> {
+    pub fn session_tokens(&self, session: &str) -> Vec<RefreshRecord> {
         self.refresh
             .find("session", &[KeyPart::Str(session.into())], None, None)
             .into_iter()
@@ -945,7 +945,7 @@ impl SystemState {
     /// it on, only what a second use is judged by (`accounts::authorize_reuse` reads the holder
     /// key, `RefreshReused` the session), and the session's oldest exchanged tokens dropped past
     /// [`MAX_ROTATED_PER_SESSION`], read through the session index.
-    pub(crate) fn note_rotated(&mut self, hash: String, record: RefreshRecord) {
+    pub fn note_rotated(&mut self, hash: String, record: RefreshRecord) {
         let bounded = self.cluster_brings(cluster_version::Feature::IndexedSessions);
         let record = if bounded {
             rotated_only(record)

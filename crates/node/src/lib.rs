@@ -48,13 +48,11 @@ pub mod packages;
 pub mod peer_tls;
 pub mod placement;
 pub mod presence;
-pub mod proof;
 pub mod recovery_disk;
 pub mod report;
 pub mod rollback;
 pub mod runtime;
 pub mod signing_key;
-pub mod stored;
 pub mod system;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -62,8 +60,17 @@ pub mod types;
 pub mod usage;
 pub mod watch;
 
+pub use calimero_control_plane::{proof, stored};
 pub use job_node::{run_job, JobConfig, RunningJob, RUNS_PER_JOB_NODE};
 pub use node::{Config, Node};
+
+// The control plane judges compute runs by the app host's own bounds, which it holds a copy
+// of so that it does not build the host.
+const _: () = assert!(
+    calimero_control_plane::limits::MAX_COMPUTE_FUEL == calimero_app_host::MAX_COMPUTE_FUEL
+);
+const _: () =
+    assert!(calimero_control_plane::limits::MAX_ACTIVE_RUNS == calimero_app_host::MAX_ACTIVE_RUNS);
 
 /// The core release this build is: `[workspace.metadata.workspaces].version`
 /// (`build.rs`). Not `CARGO_PKG_VERSION`, which is the workspace placeholder

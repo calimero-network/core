@@ -11,6 +11,8 @@ publish = true
 [dependencies]
 base64.workspace = true
 bs58.workspace = true
+# `OutboundSelection`, which `merge_approval` takes.
+calimero-primitives.workspace = true
 ed25519-dalek.workspace = true
 eyre.workspace = true
 flate2.workspace = true

@@ -9,14 +9,13 @@ cargo-fuzz = true
 
 # Shared dependencies resolve to the root Cargo.lock, which scripts/fuzz.sh copies in.
 # Each target builds only its own dependencies (its feature, which scripts/fuzz.sh
-# turns on): only `system_apply` needs calimero-node, whose sanitized build with
-# wasmtime and rocksdb is most of a CI job's time, so no other target compiles it.
+# turns on): `system_apply` needs only calimero-control-plane, the system's rules with no
+# log engine, so no target compiles calimero-node (wasmtime, rocksdb).
 [dependencies]
 axum = { version = "*", optional = true }
 calimero-bundle = { path = "../crates/bundle", optional = true }
+calimero-control-plane = { path = "../crates/control-plane", optional = true }
 calimero-identity = { path = "../crates/identity", features = ["testing"], optional = true }
-calimero-log = { path = "../crates/log", optional = true }
-calimero-node = { path = "../crates/node", optional = true }
 calimero-sealed = { path = "../crates/sealed", optional = true }
 calimero-tee-attestation = { path = "../crates/tee-attestation", optional = true }
 flate2 = { version = "*", optional = true }
@@ -47,11 +46,9 @@ passkey_verify = ["dep:calimero-identity"]
 session_token = ["dep:calimero-identity"]
 quote_parse = ["dep:calimero-tee-attestation"]
 system_apply = [
+    "dep:calimero-control-plane",
     "dep:calimero-identity",
-    "dep:calimero-log",
-    "dep:calimero-node",
     "dep:serde_json",
-    "dep:tempfile",
 ]
 
 [[bin]]

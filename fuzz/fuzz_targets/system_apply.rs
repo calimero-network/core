@@ -1,6 +1,6 @@
 #![no_main]
 //! System log entries: every node applies each committed entry of the system
-//! group (group 1) through `SystemMachine::apply`, whatever bytes the leader
+//! group (group 1) through `SystemMachine::apply_entry`, whatever bytes the leader
 //! logged.
 //!
 //! The input is entries, one per line, applied in order after a genesis entry and
@@ -11,22 +11,22 @@
 //! JSON (every seed) is logged as that value in CBOR, any other line as its own
 //! bytes, so the rules and the decoder are both reached.
 //! Apply never panics; an entry that does not decode stops the group
-//! (`StateTx::fail`) and changes nothing, and one that decodes never stops it; and
+//! (`RowWrites::fail`) and changes nothing, and one that decodes never stops it; and
 //! a second machine, restored from the genesis state's rows (what a snapshot
 //! carries), gives every entry the same answer and ends with the same rows, which
 //! restore to themselves.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_identity::RelyingParty;
-use calimero_log::{Engine, GroupState, Machine, StateTx};
-use calimero_node::proof::{Consent, Statement};
-use calimero_node::system::{
+use calimero_control_plane::proof::{Consent, Statement};
+use calimero_control_plane::system::rows::{MemGroup, MemTx};
+use calimero_control_plane::system::{
     account_args, decode_cmd, encode_cmd, Authority, Governance, PersonalOrgSeed, SystemCmd,
     SystemMachine, SystemState,
 };
-use calimero_node::types::{Account, NodeRecord, NodeRole};
+use calimero_control_plane::types::{Account, NodeRecord, NodeRole};
 use libfuzzer_sys::fuzz_target;
 use serde_json::json;
 
@@ -34,39 +34,10 @@ const CLUSTER: &str = "fuzz";
 /// The log index of the input's first entry, after the setup's three.
 const FIRST: u64 = 4;
 
-/// A log transport for a store no group runs on: nothing is sent.
-struct Nowhere;
-
-impl calimero_log::Transport for Nowhere {
-    fn send(
-        &self,
-        _t: calimero_log::NodeId,
-        _a: String,
-        _g: calimero_log::GroupId,
-        _r: calimero_log::RpcRequest,
-    ) -> calimero_log::BoxFuture<Result<calimero_log::RpcResponse, String>> {
-        Box::pin(async { Err("no peers".into()) })
-    }
-}
-
-/// The system group's state store, opened once for the whole run.
-fn group() -> &'static GroupState {
-    static GROUP: OnceLock<(tempfile::TempDir, Arc<Engine>, GroupState)> = OnceLock::new();
-    &GROUP
-        .get_or_init(|| {
-            let dir = tempfile::tempdir().expect("a temporary directory");
-            let engine = Engine::open(
-                1,
-                dir.path(),
-                &[3; 32],
-                Arc::new(Nowhere),
-                calimero_log::Config::default(),
-            )
-            .expect("a fresh store opens");
-            let group = engine.group_state(1);
-            (dir, engine, group)
-        })
-        .2
+/// A batch over the system group's rows: the machines here hold their state themselves, so
+/// it receives only a stop.
+fn tx() -> MemTx {
+    MemGroup::new(1).tx()
 }
 
 /// `id`'s sign-up with a new passkey, as the API logs it.
@@ -122,7 +93,7 @@ fn restored(rows: &Rows) -> SystemMachine {
     let mut m = SystemMachine::root(CLUSTER.into());
     m.state = SystemState::from_rows(rows.iter().map(|(k, v)| (&k[..], &v[..])))
         .expect("the rows read back");
-    m.restore(&[]).expect("the rows restore");
+    m.reopen().expect("the rows restore");
     m
 }
 
@@ -155,7 +126,7 @@ fn genesis() -> &'static Rows {
         let mut m = SystemMachine::root(CLUSTER.into());
         for (index, cmd) in [cmd, sign_up("alice"), sign_up("bob")].iter().enumerate() {
             let entry = encode_cmd(cmd).expect("a command serializes");
-            let out = m.apply(index as u64 + 1, &entry, &mut StateTx::new(group()));
+            let (out, _) = m.apply_entry(index as u64 + 1, &entry, &mut tx(), || 1);
             assert!(
                 out.starts_with(b"{\"ok\""),
                 "setup entry {}: {}",
@@ -175,7 +146,7 @@ fn machine() -> SystemMachine {
 fn entry(line: &[u8]) -> Vec<u8> {
     serde_json::from_slice::<serde_json::Value>(line).map_or_else(
         |_| line.to_vec(),
-        |v| calimero_node::stored::entry(&v).expect("a JSON value encodes"),
+        |v| calimero_control_plane::stored::entry(&v).expect("a JSON value encodes"),
     )
 }
 
@@ -187,8 +158,8 @@ fuzz_target!(|data: &[u8]| {
         let index = i as u64 + FIRST;
         let decodes = decode_cmd(entry).is_ok();
         let before = (!decodes).then(|| rows(&first));
-        let mut tx = StateTx::new(group());
-        answers.push(first.apply(index, entry, &mut tx));
+        let mut tx = tx();
+        answers.push(first.apply_entry(index, entry, &mut tx, || 1).0);
         assert_eq!(
             tx.failed(),
             !decodes,
@@ -206,7 +177,7 @@ fuzz_target!(|data: &[u8]| {
     let mut second = machine();
     for (i, entry) in entries.iter().enumerate() {
         let index = i as u64 + FIRST;
-        let out = second.apply(index, entry, &mut StateTx::new(group()));
+        let (out, _) = second.apply_entry(index, entry, &mut tx(), || 1);
         assert_eq!(
             out, answers[i],
             "entry {index} answered differently on another replica"
