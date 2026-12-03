@@ -728,10 +728,10 @@ async fn a_node_behind_on_system_state_starts_no_stream_after_a_move() {
     assert_eq!(e.code(), Some("EGRESS_UNCONFIRMED"), "{e}");
 }
 
-/// A leader whose system state lags a move still holds the old epoch, so its switch reads on:
-/// a call there must not read bytes, nor log what it would have copied into state.
+/// A leader whose organization state lags (an entry committed, not applied) cannot tell its
+/// system state is caught up: a call there reads no bytes and is not logged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_call_on_a_leader_behind_on_system_state_reads_no_bytes_after_a_move() {
+async fn a_call_on_a_leader_behind_on_organization_state_reads_no_bytes() {
     let mut w = open_with(true, |cfg| cfg.read_wait = READ_WAIT).await;
     set(&mut w, true).await;
     let leader = w.c.app_leader(&w.app).unwrap();
@@ -744,43 +744,44 @@ async fn a_call_on_a_leader_behind_on_system_state_reads_no_bytes_after_a_move()
         "on, caught up"
     );
     let before = w.c.applied_on(leader, &w.app);
-    let target = s(&w
+    let (erin, _pk) = signed_up(&w.c, other, "erin").await;
+    let token = w
         .alice
         .orgs()
-        .create("Target", None, None)
+        .invite_create(
+            &w.org,
+            typed(json!({ "role": "member" })),
+            Some(&mut w.alice_pk),
+        )
         .await
         .map(wire)
-        .unwrap()["orgId"]);
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
-    // The leader cannot apply system entries while the move is sent through another node: it
-    // cannot establish that its system state is caught up.
-    let mover = w.c.client(other);
-    let _s = mover.sign_in(&mut w.alice_pk).await;
+    let node = w.c.nodes[leader].as_ref().unwrap().node.clone();
+    let tenant = node.sys(|st| st.tenant_groups[&w.org]);
     let dir = w.c.configs[leader].data_dir.clone();
-    calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
-    let World {
-        alice_pk,
-        app,
-        c,
-        file,
-        ..
-    } = &mut w;
-    let moving = mover
-        .apps()
-        .app_move(app, &target, Some(false), Some(alice_pk));
+    calimero_log::testing::hold_apply(&dir, tenant);
+    let joining = erin.orgs().invite_redeem(&token);
     let calling = async {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         // A client retries a call the node did not log, so a read that is refused never answers.
-        let call = client
-            .apps()
-            .call(app, "touchFile", Some(json!({ "id": file })), None, None);
+        let call = client.apps().call(
+            &w.app,
+            "touchFile",
+            Some(json!({ "id": w.file })),
+            None,
+            None,
+        );
         let got = tokio::time::timeout(std::time::Duration::from_millis(1500), call).await;
-        let applied = c.applied_on(leader, app);
-        calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+        let applied = w.c.applied_on(leader, &w.app);
+        calimero_log::testing::release_apply(&dir, tenant);
         (got, applied)
     };
-    let (moved, (got, applied)) = tokio::join!(moving, calling);
-    let _moved = moved.unwrap();
+    let (joined, (got, applied)) = tokio::join!(joining, calling);
+    let _joined = joined.unwrap();
     assert!(got.is_err(), "a call answered on a lagging leader: {got:?}");
     assert_eq!(applied, before, "nothing was logged");
 }
@@ -998,7 +999,7 @@ async fn turning_egress_off_cuts_a_non_members_stream_in_progress_and_not_a_memb
 /// is not a turn-off: the stream goes on and ends whole once the node catches up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn one_failed_re_check_does_not_cut_a_non_members_stream() {
-    let mut w = open(true).await;
+    let mut w = open_with(true, |cfg| cfg.read_wait = READ_WAIT).await;
     set(&mut w, true).await;
     let file = big_file(&w).await;
     let leader = w.c.app_leader(&w.app).unwrap();
@@ -1108,6 +1109,7 @@ async fn a_watched_view_pushes_no_off_answer_while_its_node_cannot_confirm_the_s
     set(&mut w, true).await;
     let leader = w.c.app_leader(&w.app).unwrap();
     let behind = (leader + 1) % 3;
+    let other = (leader + 2) % 3;
     let client = w.c.client(behind);
     let _s = client.sign_in(&mut w.alice_pk).await;
     let mut stream = client.watch_stream(&w.app, None).await.unwrap();
@@ -1126,20 +1128,43 @@ async fn a_watched_view_pushes_no_off_answer_while_its_node_cannot_confirm_the_s
         read_ok(),
         "on, the watch starts with the bytes read"
     );
-
-    let dir = w.c.configs[behind].data_dir.clone();
-    calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
-    let _noise = w.alice.orgs().create("Noise", None, None).await.unwrap();
-    let _put = w
+    let (erin, _pk) = signed_up(&w.c, other, "erin").await;
+    let token = w
         .alice
-        .call_with_body(&w.app, "putBody", &json!({}), None, file_bytes())
+        .orgs()
+        .invite_create(
+            &w.org,
+            typed(json!({ "role": "member" })),
+            Some(&mut w.alice_pk),
+        )
         .await
-        .unwrap();
-    let mut frames = Vec::new();
-    let until = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
-    while let Ok(Some(f)) = tokio::time::timeout_at(until, stream.frames.next()).await {
-        frames.push(f);
-    }
-    calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let node = w.c.nodes[behind].as_ref().unwrap().node.clone();
+    let tenant = node.sys(|st| st.tenant_groups[&w.org]);
+    let dir = w.c.configs[behind].data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, tenant);
+    let joining = erin.orgs().invite_redeem(&token);
+    let watching = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let _put = w
+            .alice
+            .call_with_body(&w.app, "putBody", &json!({}), None, file_bytes())
+            .await
+            .unwrap();
+        let mut frames = Vec::new();
+        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
+        while let Ok(Some(f)) = tokio::time::timeout_at(until, stream.frames.next()).await {
+            frames.push(f);
+        }
+        calimero_log::testing::release_apply(&dir, tenant);
+        frames
+    };
+    let (joined, frames) = tokio::join!(joining, watching);
+    let _joined = joined.unwrap();
     assert!(frames.is_empty(), "pushed while unconfirmed: {frames:?}");
 }

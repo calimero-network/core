@@ -226,6 +226,7 @@ impl Files {
     /// `readFile`, which a client may watch.
     #[app::view(subscribable)]
     pub fn watch_file(&self, id: BlobRef) -> app::Result<ReadOut> {
+        let _clock = env::time_now(); // every entry re-runs a view that reads the clock
         read_all(&id)
     }
 
