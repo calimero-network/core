@@ -30,6 +30,7 @@
 
 pub mod action;
 pub mod blobs;
+mod holds;
 mod pipelines;
 mod proofs;
 pub mod run_scope;
