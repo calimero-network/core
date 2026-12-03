@@ -32,6 +32,7 @@ const MAX_NODE_PUBLIC_READS_PER_MINUTE: f64 = 6_000.0; // public reads one node 
 const PUBLIC_MAX_AGE_SECS: u32 = 60; // how long a cache may keep an answer: a switch-off reaches readers within this
 const MAX_QUERY_BYTES: usize = 16 << 10; // the raw query, `args` included
 
+const SWITCH_READS: &str = "public:switch"; // the bucket of a node-without-replica's switch reads
 const TOO_MANY_READS: &str = "TOO_MANY_READS";
 const BAD_QUERY: &str = "BAD_QUERY";
 
@@ -110,6 +111,14 @@ fn app_may_run(limits: &ExportLimits, app_id: &str) -> bool {
         && limits.take(&format!("public:{app_id}"), MAX_PUBLIC_READS_PER_MINUTE)
 }
 
+/// Whether a replica says the switch is on, for a node that holds none: at most
+/// [`MAX_NODE_PUBLIC_READS_PER_MINUTE`] such reads a minute, and a read that cannot be made or
+/// completed counts as off, so that no answer tells more than `404`.
+async fn replica_says_open(node: &Node, limits: &ExportLimits, app: &AppRecord) -> bool {
+    limits.take(SWITCH_READS, MAX_NODE_PUBLIC_READS_PER_MINUTE)
+        && require_egress(node, app).await.is_ok()
+}
+
 /// Whether `app` declares `bytes.egress` and its release marks `method` a public view: a
 /// refusal before this says only `404`, so nothing tells an installed app from a missing one.
 async fn marked_view(node: &Node, app_id: &str, method: &str) -> Result<AppRecord, ApiError> {
@@ -131,8 +140,9 @@ async fn marked_view(node: &Node, app_id: &str, method: &str) -> Result<AppRecor
 }
 
 /// Runs the public view `method` as the anonymous caller and answers its value or its stream.
-/// Anything short of a declaring app, a marked method and the switch on as this node holds it is
-/// `404` and takes no token; only then the leader confirms it, and `429` and `503` can follow.
+/// Anything short of a declaring app, a marked method and the switch on is `404` and takes no
+/// token: as this node's replica holds it, or, with none here, as a replica says. Only then the
+/// leader confirms it, and `429` and `503` can follow.
 async fn serve(
     node: &Arc<Node>,
     app_id: &str,
@@ -152,13 +162,16 @@ async fn serve(
     let app = marked_view(node, app_id, method)
         .await
         .map_err(|_| not_found())?;
-    if !node.egress_open_here(&app) {
+    let local = node.egress_open_here(&app);
+    if local == Some(false) || (local.is_none() && !replica_says_open(node, limits, &app).await) {
         return Err(not_found());
     }
     if !app_may_run(limits, &app.app_id) {
         return Err(too_many());
     }
-    require_egress(node, &app).await?;
+    if local.is_some() {
+        require_egress(node, &app).await?;
+    }
     let (args, min_index) = PublicViewQuery::of(uri).and_then(PublicViewQuery::parts)?;
     let a = node
         .view_streamed(&ViewRequest {
