@@ -12,8 +12,8 @@ mod compile;
 mod model;
 
 pub use check::{
-    check, estimate, priced_cost, run_cost, worst_case_cost, worst_case_fuel, Estimate,
-    StepEstimate,
+    check, estimate, priced_cost, run_cost, worst_case_cost, worst_case_fuel, worst_case_wall_ms,
+    Estimate, StepEstimate,
 };
 pub use compile::*;
 pub use model::*;

@@ -24,6 +24,7 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.PipelinesRetryRequestLimitsValue
+import com.calimero.mero.api.models.PipelinesRetryRequestMaxUsage
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -33,7 +34,7 @@ import kotlinx.serialization.Contextual
  * 
  *
  * @param limits 
- * @param maxCost 
+ * @param maxUsage 
  * @param idempotencyKey 
  */
 @Serializable
@@ -43,8 +44,8 @@ data class PipelinesRetryRequest (
     @Contextual @SerialName(value = "limits")
     val limits: kotlin.collections.Map<kotlin.String, PipelinesRetryRequestLimitsValue>? = null,
 
-    @SerialName(value = "maxCost")
-    val maxCost: kotlin.String? = null,
+    @SerialName(value = "maxUsage")
+    val maxUsage: PipelinesRetryRequestMaxUsage? = null,
 
     @SerialName(value = "idempotencyKey")
     val idempotencyKey: kotlin.String? = null

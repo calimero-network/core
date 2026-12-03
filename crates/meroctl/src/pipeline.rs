@@ -62,9 +62,14 @@ pub enum PipelineCmd {
         /// Give a param: `NAME=VALUE` (a number or boolean as such, else text); once per param.
         #[arg(long = "param", value_name = "NAME=VALUE")]
         params: Vec<String>,
-        /// Start no step run that could take the run past this many micro-units.
-        #[arg(long, value_name = "MICRO_UNITS")]
-        max_cost: Option<String>,
+        /// Give the run a budget of fuel: all its jobs together may use this much, each job is
+        /// granted what is left. Needs `--max-wall-ms`.
+        #[arg(long, value_name = "FUEL", requires = "max_wall_ms")]
+        max_fuel: Option<String>,
+        /// Give the run a budget of wall time, in milliseconds summed over its jobs (not the
+        /// clock's). Needs `--max-fuel`.
+        #[arg(long, value_name = "MS", requires = "max_fuel")]
+        max_wall_ms: Option<String>,
         /// Make a repeat of this command the same run: a CI job passes its job id, say. Without
         /// one the client still makes a key for its own retries.
         #[arg(long, value_name = "KEY")]
@@ -81,9 +86,14 @@ pub enum PipelineCmd {
         /// Raise a step's limit: `STEP.fuel=N`, `STEP.memoryMib=N` or `STEP.wallSecs=N`; repeatable.
         #[arg(long = "limit", value_name = "STEP.FIELD=N")]
         limits: Vec<String>,
-        /// Start no step run that could take the run past this many micro-units.
-        #[arg(long, value_name = "MICRO_UNITS")]
-        max_cost: Option<String>,
+        /// Give the run a budget of fuel: all its jobs together may use this much, each job is
+        /// granted what is left. Needs `--max-wall-ms`.
+        #[arg(long, value_name = "FUEL", requires = "max_wall_ms")]
+        max_fuel: Option<String>,
+        /// Give the run a budget of wall time, in milliseconds summed over its jobs (not the
+        /// clock's). Needs `--max-fuel`.
+        #[arg(long, value_name = "MS", requires = "max_fuel")]
+        max_wall_ms: Option<String>,
         /// Make a repeat of this command the same run: a CI job passes its job id, say. Without
         /// one the client still makes a key for its own retries.
         #[arg(long, value_name = "KEY")]
@@ -322,11 +332,17 @@ async fn watch(env: &Env, app: &str, run: &str) -> eyre::Result<Value> {
     bail!("the stream closed before the run ended; run it again to reconnect")
 }
 
-/// The body of a start: the inputs, the params and the cost cap when one is given.
-fn start_body(inputs: &[String], params: &[String], max_cost: Option<&str>) -> eyre::Result<Value> {
+/// `maxUsage` from the two flags, which clap takes only together.
+fn max_usage(fuel: Option<&str>, wall_ms: Option<&str>) -> Option<Value> {
+    fuel.zip(wall_ms)
+        .map(|(fuel, wall_ms)| json!({ "fuel": fuel, "wallMs": wall_ms }))
+}
+
+/// The body of a start: the inputs, the params and the usage budget when one is given.
+fn start_body(inputs: &[String], params: &[String], usage: Option<Value>) -> eyre::Result<Value> {
     let mut body = json!({ "inputs": parse_inputs(inputs)?, "params": parse_params(params)? });
-    if let Some(max) = max_cost {
-        body["maxCost"] = json!(max);
+    if let Some(usage) = usage {
+        body["maxUsage"] = usage;
     }
     Ok(body)
 }
@@ -416,12 +432,14 @@ pub async fn run(cmd: PipelineCmd, env: &Env) -> eyre::Result<Value> {
             name,
             inputs,
             params,
-            max_cost,
+            max_fuel,
+            max_wall_ms,
             idempotency_key,
             wait,
         } => {
             let app = env.app(&app).await?;
-            let mut body = start_body(&inputs, &params, max_cost.as_deref())?;
+            let usage = max_usage(max_fuel.as_deref(), max_wall_ms.as_deref());
+            let mut body = start_body(&inputs, &params, usage)?;
             if let Some(key) = idempotency_key {
                 body["idempotencyKey"] = json!(key);
             }
@@ -438,14 +456,15 @@ pub async fn run(cmd: PipelineCmd, env: &Env) -> eyre::Result<Value> {
             app,
             run,
             limits,
-            max_cost,
+            max_fuel,
+            max_wall_ms,
             idempotency_key,
             wait,
         } => {
             let app = env.app(&app).await?;
             let mut body = json!({ "limits": parse_limits(&limits)? });
-            if let Some(max) = max_cost {
-                body["maxCost"] = json!(max);
+            if let Some(usage) = max_usage(max_fuel.as_deref(), max_wall_ms.as_deref()) {
+                body["maxUsage"] = usage;
             }
             if let Some(key) = idempotency_key {
                 body["idempotencyKey"] = json!(key);
@@ -612,11 +631,37 @@ mod tests {
     }
 
     #[test]
-    fn a_cost_cap_is_sent_as_the_decimal_text_given() {
-        let body = start_body(&strings(&["docs=a"]), &[], Some("5000")).unwrap();
-        assert_eq!(body["maxCost"], json!("5000"));
+    fn a_usage_budget_is_sent_as_the_decimal_text_given() {
+        let usage = max_usage(Some("5000"), Some("60000"));
+        let body = start_body(&strings(&["docs=a"]), &[], usage).unwrap();
+        assert_eq!(
+            body["maxUsage"],
+            json!({ "fuel": "5000", "wallMs": "60000" })
+        );
         assert_eq!(body["inputs"], json!({ "docs": ["a"] }));
-        assert!(start_body(&[], &[], None).unwrap().get("maxCost").is_none());
+        assert!(start_body(&[], &[], None)
+            .unwrap()
+            .get("maxUsage")
+            .is_none());
+        assert_eq!(max_usage(Some("1"), None), None);
+    }
+
+    #[test]
+    fn the_fuel_and_wall_budgets_are_given_together() {
+        use clap::Parser as _;
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            cmd: PipelineCmd,
+        }
+        let parse = |extra: &[&str]| {
+            let args = ["pipeline", "run", "app", "p"];
+            Cli::try_parse_from(args.iter().chain(extra))
+        };
+        assert!(parse(&["--max-fuel", "1", "--max-wall-ms", "2"]).is_ok());
+        assert!(parse(&[]).is_ok());
+        assert!(parse(&["--max-fuel", "1"]).is_err());
+        assert!(parse(&["--max-wall-ms", "2"]).is_err());
     }
 
     #[test]

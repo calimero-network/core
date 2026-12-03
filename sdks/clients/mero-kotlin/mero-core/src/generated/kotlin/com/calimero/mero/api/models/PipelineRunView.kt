@@ -23,17 +23,19 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.PipelineRunBudget
 import com.calimero.mero.api.models.PipelineRunCost
 import com.calimero.mero.api.models.PipelineRunOutput
 import com.calimero.mero.api.models.PipelineRunStep
 import com.calimero.mero.api.models.PipelineRunViewLimitsValue
+import com.calimero.mero.api.models.PipelineUsage
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap.
+ * A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap of a run that started before usage budgets. `usage` and `usageSoFar` are under a usage budget.
  *
  * @param id 
  * @param pipeline 
@@ -56,6 +58,8 @@ import kotlinx.serialization.Contextual
  * @param inputFiles 
  * @param cost 
  * @param costSoFar an unsigned 64-bit integer as a decimal string, exact past 2^53
+ * @param usage 
+ * @param usageSoFar 
  * @param retryOf 
  * @param limits 
  * @param secretParams 
@@ -128,6 +132,12 @@ data class PipelineRunView (
     /* an unsigned 64-bit integer as a decimal string, exact past 2^53 */
     @SerialName(value = "costSoFar")
     val costSoFar: kotlin.String? = null,
+
+    @SerialName(value = "usage")
+    val usage: PipelineRunBudget? = null,
+
+    @SerialName(value = "usageSoFar")
+    val usageSoFar: PipelineUsage? = null,
 
     @SerialName(value = "retryOf")
     val retryOf: kotlin.String? = null,

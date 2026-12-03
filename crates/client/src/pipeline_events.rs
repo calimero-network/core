@@ -22,6 +22,28 @@ pub struct RunEvent {
     /// Decimal string.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cost: Option<String>,
+    /// What the run's ended jobs used, under a usage budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_so_far: Option<Usage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_usage: Option<Usage>,
+}
+
+/// Fuel and wall time, decimal strings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Usage {
+    pub fuel: String,
+    pub wall_ms: String,
+}
+
+impl Usage {
+    fn from_view(v: &Value) -> Option<Self> {
+        Some(Self {
+            fuel: v["fuel"].as_str()?.to_owned(),
+            wall_ms: v["wallMs"].as_str()?.to_owned(),
+        })
+    }
 }
 
 /// One step's progress.
@@ -117,6 +139,8 @@ impl RunProgress {
             end_ts_ms: v["endTsMs"].as_u64(),
             cost_so_far: text(&v["costSoFar"]),
             max_cost: text(&v["cost"]["maxCost"]),
+            usage_so_far: Usage::from_view(&v["usageSoFar"]),
+            max_usage: Usage::from_view(&v["usage"]["maxUsage"]),
         };
         let steps = v["steps"]
             .as_object()?
@@ -187,6 +211,8 @@ mod tests {
             "owner": "secret-owner", "params": { "k": "param-value" },
             "inputs": { "docs": ["fileid"] },
             "cost": { "maxCost": "9", "worstCase": "99" }, "costSoFar": "3",
+            "usage": { "maxUsage": { "fuel": "8", "wallMs": "7" }, "worstCase": { "fuel": "1", "wallMs": "2" } },
+            "usageSoFar": { "fuel": "4", "wallMs": "5" },
             "steps": { "a": {
                 "status": status, "finished": finished, "failedItems": 0, "cachedItems": 1,
                 "fan": { "total": 2, "items": 2, "batch": 1, "allowed": 0 },
@@ -211,10 +237,12 @@ mod tests {
             [
                 "costSoFar",
                 "maxCost",
+                "maxUsage",
                 "pipeline",
                 "run",
                 "startTsMs",
-                "state"
+                "state",
+                "usageSoFar"
             ]
         );
         let step = &p.steps["a"];
