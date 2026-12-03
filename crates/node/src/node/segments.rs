@@ -1,12 +1,14 @@
 //! Sweeping the segments of sealed files that no app references.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tracing::warn;
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
 
-use super::Node;
+use super::{off_workers, Node};
 
 /// How long a segment no app references stays before it is deleted: an upload's or a push's
 /// segments reach a node before the entry that lists them.
@@ -14,10 +16,57 @@ pub const SEGMENT_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often every node sweeps its segments.
 pub const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
 
-/// When each segment was first seen listed by no app; in memory only.
+/// Segments fetched at most per repair pass, one at a time: a pass moves at most 256 MiB.
+const REPAIR_PER_PASS: usize = 16;
+
+/// The `listed` hashes not in `stored`, once each.
+fn missing(listed: Vec<String>, stored: &HashSet<String>) -> HashSet<String> {
+    listed.into_iter().filter(|h| !stored.contains(h)).collect()
+}
+
+/// Adds `hashes` to `wanted`, with each of `peers` not yet there to ask for them.
+fn want(wanted: &mut HashMap<String, Vec<String>>, hashes: HashSet<String>, peers: &[String]) {
+    for hash in hashes {
+        let asked = wanted.entry(hash).or_default();
+        for peer in peers {
+            if !asked.contains(peer) {
+                asked.push(peer.clone());
+            }
+        }
+    }
+}
+
+/// Up to `max` of `wanted` that have a peer to ask: one with none cannot be fetched.
+fn to_fetch(wanted: HashMap<String, Vec<String>>, max: usize) -> Vec<(String, Vec<String>)> {
+    (wanted.into_iter())
+        .filter(|(_, peers)| !peers.is_empty())
+        .take(max)
+        .collect()
+}
+
+/// When each segment was first seen listed by no app, and which were written again while
+/// stored; in memory only.
 #[derive(Default)]
 pub(super) struct Sweep {
     unreferenced: HashMap<String, Instant>,
+    /// Segments with more than one writer: only the sweep may delete them.
+    shared: HashSet<String>,
+}
+
+impl Sweep {
+    /// Forgets when `hash` was first seen unlisted: a write restarts its grace.
+    pub(super) fn forget(&mut self, hash: &str) {
+        let _gone = self.unreferenced.remove(hash);
+    }
+
+    /// Records that `hash` was written while stored already.
+    pub(super) fn share(&mut self, hash: &str) {
+        let _new = self.shared.insert(hash.to_owned());
+    }
+
+    pub(super) fn is_shared(&self, hash: &str) -> bool {
+        self.shared.contains(hash)
+    }
 }
 
 /// Segments an upload session or a pending entry holds, by the number of holders.
@@ -47,6 +96,63 @@ impl Drop for SegmentPin {
 }
 
 impl Node {
+    /// [`Self::repair_segments_up_to`] with `REPAIR_PER_PASS`.
+    pub async fn repair_segments(&self) {
+        self.repair_segments_up_to(REPAIR_PER_PASS).await;
+    }
+
+    /// Fetches, one at a time, up to `max` of the segments the apps hosted here list and this node
+    /// lacks, from the other replicas of the apps that list them; records how many are missing.
+    pub async fn repair_segments_up_to(&self, max: usize) {
+        let stored = match off_workers(|| self.engine.list_segments()) {
+            Ok(stored) => stored.into_iter().collect::<HashSet<_>>(),
+            Err(e) => {
+                warn!(error = %e, "the stored segments could not be listed");
+                return;
+            }
+        };
+        let apps: Vec<_> = self.sys(|s| s.apps.values().cloned().collect());
+        // Peers by hash: the map's order is fresh each pass, so an unobtainable segment does not
+        // hold the limit's places for good.
+        let mut wanted: HashMap<String, Vec<String>> = HashMap::new();
+        for app in apps {
+            let Some(g) = self.replica_group(&app) else {
+                continue;
+            };
+            let listed = g.read_local(|m, _| m.listed_segments());
+            want(
+                &mut wanted,
+                missing(listed, &stored),
+                &self.other_replicas(&app),
+            );
+        }
+        let (mut missed, mut repaired) = (wanted.len(), 0);
+        for (hash, peers) in to_fetch(wanted, max) {
+            // On disk since the listing (an upload's part): nothing to fetch.
+            if self.local_segment(&hash).is_some() {
+                missed -= 1;
+                continue;
+            }
+            if self.segment_from(&hash, &peers).await.is_ok() {
+                repaired += 1;
+                missed -= 1;
+            }
+        }
+        self.segments_missing
+            .store(missed as u64, Ordering::Relaxed);
+        if repaired > 0 || missed > 0 {
+            info!(repaired, missed, "segment repair pass");
+        }
+    }
+
+    /// [`Self::repair_segments`], ended when `stop` is cancelled.
+    pub async fn repair_segments_until(&self, stop: &CancellationToken) {
+        tokio::select! {
+            () = stop.cancelled() => {}
+            () = self.repair_segments() => {}
+        }
+    }
+
     /// Holds `hashes` out of the sweep until the returned pin drops.
     pub fn pin_segments(&self, hashes: &[String]) -> SegmentPin {
         let mut pinned = self
@@ -109,9 +215,51 @@ impl Node {
             match self.disk().delete_segment(hash) {
                 Ok(()) => {
                     let _gone = seen.unreferenced.remove(hash);
+                    let _gone = seen.shared.remove(hash);
                 }
                 Err(e) => warn!(segment = %hash, error = %e, "segment not deleted"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_is_what_is_listed_and_not_stored_once_each() {
+        let stored: HashSet<String> = ["a".to_owned()].into();
+        let listed = vec!["a".to_owned(), "b".to_owned(), "b".to_owned()];
+        assert_eq!(missing(listed, &stored), HashSet::from(["b".to_owned()]));
+        assert!(missing(Vec::new(), &stored).is_empty());
+    }
+
+    fn set(hashes: &[&str]) -> HashSet<String> {
+        hashes.iter().map(|h| (*h).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_segment_two_apps_list_is_asked_of_both_apps_replicas_once_each() {
+        let mut wanted = HashMap::new();
+        want(&mut wanted, set(&["h"]), &["a".to_owned(), "b".to_owned()]);
+        want(&mut wanted, set(&["h"]), &["b".to_owned(), "c".to_owned()]);
+        let mut peers = wanted.remove("h").unwrap();
+        peers.sort();
+        assert_eq!(peers, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn segments_with_no_peer_to_ask_do_not_take_the_places_of_the_limit() {
+        let mut wanted: HashMap<String, Vec<String>> = HashMap::new();
+        for i in 0..100 {
+            let _none = wanted.insert(format!("lonely{i}"), Vec::new());
+        }
+        for i in 0..16 {
+            let _some = wanted.insert(format!("held{i}"), vec!["a".to_owned()]);
+        }
+        let picked = to_fetch(wanted, 16);
+        assert_eq!(picked.len(), 16);
+        assert!(picked.iter().all(|(_, peers)| !peers.is_empty()));
     }
 }

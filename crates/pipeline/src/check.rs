@@ -196,6 +196,24 @@ pub fn worst_case_fuel(p: &Pipeline, env: &Env) -> u128 {
     estimate(p, env, &BTreeMap::new(), None).fuel
 }
 
+/// Most wall time the pipeline can use, in milliseconds: each step's wall cap times its maximum
+/// runs. A step whose module or method is unknown adds nothing; `check` rejects it.
+pub fn worst_case_wall_ms(p: &Pipeline, env: &Env) -> u128 {
+    let none = BTreeMap::new();
+    p.steps
+        .values()
+        .filter_map(|s| {
+            let cap = caps_of(p, s, env)?;
+            let secs = s
+                .limits
+                .unwrap_or_default()
+                .wall_secs
+                .unwrap_or(cap.wall_secs);
+            Some(u128::from(secs) * 1000 * max_runs(s, &none))
+        })
+        .fold(0, u128::saturating_add)
+}
+
 /// Upper bound for one run: vCPU-seconds from its fuel cap plus GiB-seconds of its memory and
 /// wall limits, each rounded up; saturates at `u128::MAX`. A zero fuel rate is read as 1; `PriceTable::validate` refuses it.
 pub fn run_cost(fuel: u64, memory_mib: u32, wall_secs: u32, t: &PriceTable) -> u128 {

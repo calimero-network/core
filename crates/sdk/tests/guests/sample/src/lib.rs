@@ -133,6 +133,12 @@ impl Rooms {
         Ok(self.titles.get(&key)?)
     }
 
+    /// Whether the call carried a byte body.
+    #[app::accepts_body]
+    pub fn has_body(&mut self) -> app::Result<bool> {
+        Ok(calimero_sdk::files::body().is_some())
+    }
+
     /// Books `room_id` at `start`; `Taken` when the slot is held.
     pub fn book(&mut self, room_id: String, start: u64, title: String) -> app::Result<String> {
         if title.is_empty() {
@@ -312,6 +318,18 @@ impl Rooms {
     #[app::view]
     pub fn grant_export(&self, id: BlobRef, ttl: u32) -> app::Result<String> {
         files::grant_export(&id, ttl)
+    }
+
+    /// The app's tag of `data`.
+    #[app::view]
+    pub fn mac_sign(&self, data: Vec<u8>) -> app::Result<Vec<u8>> {
+        env::sign(&data)
+    }
+
+    /// Whether `tag` is the app's tag of `data`.
+    #[app::view]
+    pub fn mac_verify(&self, data: Vec<u8>, tag: Vec<u8>) -> app::Result<bool> {
+        env::verify(&data, &tag)
     }
 
     /// Publishes the compute output `id` as a plain blob.

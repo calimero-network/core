@@ -25,6 +25,7 @@ cargo test -p calimero-pipeline
 | `estimate()` | fn | Runs, fuel and cost per step for known input file counts (`Estimate`, `StepEstimate`); a `forEach` over `inputs.x` uses `min(count, maxItems)`, else `maxItems`; cost is `None` without a `PriceTable` |
 | `worst_case_fuel()` | fn | Sum over steps of fuel cap times maximum runs; `estimate` with no counts |
 | `worst_case_cost()`, `run_cost()` | fn | Upper bound of a pipeline (`estimate` with no counts), or of one run, priced by a `PriceTable` (u128, rounded up) |
+| `worst_case_wall_ms()` | fn | Most wall time (ms) the pipeline can use: each step's wall cap times its maximum runs (u128), the wall figure of a run's `worstCase` |
 | `priced_cost()` | fn | What a run used (fuel, GiB-microseconds, CPU microseconds), priced and never above `run_cost` of its caps |
 | `PriceTable` | struct | The operator's prices; `validate()` refuses a zero fuel rate (`BAD_PRICES`) |
 | `SpecError` | struct | `path`, `code`, `message`; codes are stable identifiers |

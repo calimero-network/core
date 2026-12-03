@@ -34,6 +34,16 @@ pub struct Beat {
     pub at: u64,
 }
 
+/// A pipeline run's budget as `pipelineStart` takes it.
+#[derive(serde::Deserialize, AbiType)]
+#[serde(rename_all = "camelCase")]
+pub struct Budget {
+    #[serde(with = "calimero_sdk::json::u64_str")]
+    pub fuel: u64,
+    #[serde(with = "calimero_sdk::json::u64_str")]
+    pub wall_ms: u64,
+}
+
 /// A `beat` tick as `beats` lists it (64-bit integers as decimal strings).
 #[derive(serde::Serialize, AbiType)]
 pub struct BeatOut {
@@ -210,6 +220,32 @@ impl Kv {
     #[app::view]
     pub fn linked(&self, name: String) -> app::Result<Option<String>> {
         Ok(env::linked(&name))
+    }
+
+    /// The app's tag of `data` (`env::sign`).
+    #[app::view]
+    pub fn mac_sign(&self, data: Vec<u8>) -> app::Result<Vec<u8>> {
+        env::sign(&data)
+    }
+
+    /// Whether `tag` is the app's tag of `data` (`env::verify`).
+    #[app::view]
+    pub fn mac_verify(&self, data: Vec<u8>, tag: Vec<u8>) -> app::Result<bool> {
+        env::verify(&data, &tag)
+    }
+
+    /// An action: signs `data` and writes the tag, as a JSON byte array, under `key`.
+    #[app::action]
+    pub fn mac_sign_action(ctx: &mut ActionCtx, key: String, data: Vec<u8>) -> app::Result<()> {
+        let tag = serde_json::to_string(&env::sign(&data)?).unwrap_or_default();
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &key,
+                value: &tag,
+            },
+        )?;
+        Ok(())
     }
 
     /// The instance whose unit this app is a member of (`env::unit_of`): the one whose
@@ -549,11 +585,14 @@ impl Kv {
         inputs: std::collections::BTreeMap<String, Vec<String>>,
         key: Option<String>,
         stall: Option<bool>,
-        max_cost: Option<u64>,
+        max_usage: Option<Budget>,
     ) -> app::Result<String> {
         let start = pipeline_runs::Start {
             inputs,
-            max_cost,
+            max_usage: max_usage.map(|b| pipeline_runs::Usage {
+                fuel: b.fuel,
+                wall_ms: b.wall_ms,
+            }),
             idempotency_key: key,
             ..Default::default()
         };

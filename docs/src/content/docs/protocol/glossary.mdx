@@ -359,6 +359,20 @@ for itself.
 reach: blob and file records, the outbox and dead letters, idempotency
 records, compute run records, pipeline runs and their step rows.
 
+**Live view** — A view the app marks subscribable (`#[app::view(subscribable)]`),
+which clients may watch. See [Live views](/protocol/reads/#live-views).
+
+**Watch** — A client's standing request for a live view's answer: the node
+runs the view, keeps its read set, and pushes the new answer when an entry
+changes what it read, at most once per the watch's interval. Watches live on
+a **watch stream** (`GET /apps/{app}/events?watch=true`), one per client and
+app.
+
+**Read set** — What one view run read: the keys it got, the ranges it scanned
+(cut after the last key returned), a searched table's whole range, and the
+system facts it read. A view whose read set passes its caps, or that read
+another app's view, cannot be watched.
+
 **Presence** — Ephemeral per-device state, in memory on every node. See
 [Presence](/protocol/presence/).
 

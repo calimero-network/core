@@ -63,12 +63,13 @@ pub use peers::{
     PEER_NODE_HEADER,
 };
 
+pub use component::BodyHold;
 use component::NoOutbound;
 pub use component::{
     app_refusal, args_bytes, args_too_large, due_slot, timeout_error, Clock, BAD_BUNDLE, JOB_POLL,
     MAX_ARGS_BYTES, NOT_REACHED, TIMER_POLL, USAGE_REFRESH,
 };
-pub(crate) use component::{key_uploader, valid_uploader, UploadOp, Uploaded};
+pub(crate) use component::{key_body_mismatch, key_uploader, valid_uploader, UploadOp, Uploaded};
 pub(crate) use component::{secret_params_key, shown_params, PIPELINE_VIEW, RUN_VIEW};
 /// The run view's types, which the API's OpenAPI registry names (`api::openapi`).
 #[cfg(test)]
@@ -85,7 +86,7 @@ pub struct SignedPipelineReceipt {
 }
 // The refusals the OpenAPI registry's tests build, to hold `details` to its schema.
 #[cfg(test)]
-pub(crate) use component::{files_unavailable, upload_refusal};
+pub(crate) use component::{bytes_unavailable, files_unavailable, upload_refusal};
 
 /// The system group's id.
 pub const SYSTEM_GROUP: GroupId = 1;
@@ -428,6 +429,10 @@ pub struct CallRequest {
     /// the leader judges the instance's site grant on it again. Set only by the API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<crate::origins::SiteSession>,
+    /// The call's byte body, on a majority of the app's voters but unlogged: the run reads it as
+    /// `bytes.body`. Set only by the API after it stored the body; replicas pass it along.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<crate::component::CallBody>,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -482,6 +487,7 @@ impl CallRequest {
             sys_index: None,
             chain_budget: None,
             site: None,
+            body: None,
         }
     }
 
@@ -764,6 +770,9 @@ pub struct Node {
     /// Entries this node appended that applied as conflicts (built on state
     /// that changed before they applied) and were run again.
     pub conflicts: std::sync::atomic::AtomicU64,
+    /// Segments the apps hosted here list that this node did not hold at its last completed repair
+    /// pass (`calimero_segments_missing`).
+    pub segments_missing: std::sync::atomic::AtomicU64,
     /// Per-app usage of the runs this node made, for `/metrics` ([`crate::usage`]).
     pub usage: Usage,
     /// The outbound requests this node's runs made, per instance, for the
@@ -967,6 +976,10 @@ pub enum PeerBlobs {
     StoreThenFail,
     /// Waits this many milliseconds before it stores a segment: a slow replica.
     Delay(u64),
+    /// Waits this many milliseconds before it serves a segment to a peer: a slow source.
+    DelayServe(u64),
+    /// Serves a segment's bytes zeroed: a peer that answers the wrong bytes.
+    ServeWrong,
 }
 
 /// What a view forwarded to a peer answers when the peer did not serve it. A peer's refusal
@@ -1329,6 +1342,7 @@ impl Node {
             app_read_rounds: std::sync::atomic::AtomicU64::new(0),
             replica_strong_views: std::sync::atomic::AtomicU64::new(0),
             conflicts: std::sync::atomic::AtomicU64::new(0),
+            segments_missing: std::sync::atomic::AtomicU64::new(0),
             usage: Usage::default(),
             outbound_audit: Arc::default(),
             starting: tokio::sync::Mutex::new(()),
@@ -2470,6 +2484,7 @@ impl Node {
             self.write_tenant(g, &format!("session:{k}"), &cmd).await;
         }
         self.tend_family_voters(g).await;
+        self.record_group_voters(g).await;
         self.add_system_learners(g).await;
         // Spread leadership only over a membership that has settled on the
         // system voters: handing a group to a voter on its way out (removed, or
@@ -4118,6 +4133,7 @@ impl Node {
             // registries and root's mirror of the tenant, each brought
             // level when a write did not (a node that failed between).
             self.tend_family_voters(&g).await;
+            self.record_group_voters(&g).await;
             self.add_system_learners(&g).await;
             let soon = tokio::time::Instant::now() + Duration::from_secs(1);
             let _through = self
@@ -4530,6 +4546,36 @@ impl Node {
             self.tend_placed_voters(g).await;
         } else {
             self.follow_system_voters(g).await;
+        }
+    }
+
+    /// Record tenant or session group `g`'s voters on root (`NoteGroupVoters`), on its leader,
+    /// once the cluster version brings `TenantsOnReplicas` and root's record differs, so a node
+    /// that holds no copy of the group knows whom to ask
+    /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+    /// A write that does not land is tried again on the next reconcile.
+    async fn record_group_voters(&self, g: &Group<SystemMachine>) {
+        use crate::system::cluster_version::Feature;
+        let st = g.status();
+        if !st.is_leader || !st.voters.contains(&self.config.node_id) {
+            return;
+        }
+        let mut voters = st.voters;
+        voters.sort_unstable();
+        let group = g.id();
+        let recorded = self.sys(|s| {
+            (s.cluster_brings(Feature::TenantsOnReplicas) && s.formed_groups.contains(&group))
+                .then(|| s.group_voters.get(&group).cloned())
+        });
+        let Some(recorded) = recorded else {
+            return;
+        };
+        if voters.is_empty() || recorded.as_ref() == Some(&voters) {
+            return;
+        }
+        let cmd = SystemCmd::NoteGroupVoters { group, voters };
+        if let Err(e) = Box::pin(self.sys_write(&cmd)).await {
+            debug!(group, error = %e.message, "group voters not yet recorded");
         }
     }
 
@@ -5187,7 +5233,7 @@ impl Node {
     }
 
     /// Stores segment `hash` on this node, off the async workers: a synced write of up to a segment.
-    pub(crate) async fn keep_segment<B>(&self, hash: &str, bytes: B) -> Result<B, ApiError>
+    pub async fn keep_segment<B>(&self, hash: &str, bytes: B) -> Result<B, ApiError>
     where
         B: AsRef<[u8]> + Send + 'static,
     {
@@ -6020,6 +6066,22 @@ impl Node {
                 }),
             )
             .await
+    }
+
+    /// The answer recorded for `key` of `caller` and the body it was spent on, read at the app's
+    /// read index; none when this node cannot tell, which the app's leader then judges.
+    pub(crate) async fn recorded_call(
+        &self,
+        app_id: &str,
+        caller: &Caller,
+        key: &str,
+    ) -> Option<(crate::component::Applied, Option<String>)> {
+        let g = self.hosted(app_id)?;
+        let index = self.app_read_round(&g, app_id).await?;
+        g.wait_applied(index, self.config.read_wait)
+            .await
+            .then_some(())?;
+        g.read_local(|m, _| m.component_record(caller, key))
     }
 
     /// This node's applied index of `app_id`'s group, once it confirmed it

@@ -147,6 +147,9 @@ enum Body {
     OptionalJson(Input),
     /// The raw bytes (`axum::body::Bytes`), of this media type.
     Raw(&'static str, &'static str),
+    /// `Json<T>`, or raw bytes of another media type that the handler reads from the request
+    /// itself; the document lists the JSON, and the description says what the bytes are.
+    JsonOrBytes(Input),
     /// Raw bytes the handler reads as optional JSON of `T` (an empty body is none).
     RawJson(Input),
     /// Raw bytes the handler deserializes as JSON of `T` itself (after capping their size).
@@ -249,6 +252,15 @@ impl Op {
 
     fn json<T: DeserializeOwned>(mut self, shape: &'static str) -> Self {
         self.body = Body::Json(Input {
+            shape,
+            ty: Some(ty::<T>()),
+        });
+        self
+    }
+
+    /// `Json<T>`, or raw bytes the handler reads from the request itself.
+    fn json_or_bytes<T: DeserializeOwned>(mut self, shape: &'static str) -> Self {
+        self.body = Body::JsonOrBytes(Input {
             shape,
             ty: Some(ty::<T>()),
         });
@@ -473,6 +485,7 @@ fn out_ty<T: DeserializeOwned + Serialize>() -> OutTy {
 const ERROR_DETAILS: &[(&str, &str)] = &[
     ("APP_ERROR", "AppError"),
     ("BAD_BUNDLE", "ServiceRefused"),
+    ("BYTES_UNAVAILABLE", "RetryAfter"),
     ("COMPILE_TIMEOUT", "ServiceRefused"),
     ("COMPUTE_ABI_MISMATCH", "ServiceRefused"),
     ("CONFIRM_REQUIRED", "ConfirmRequired"),
@@ -1020,8 +1033,20 @@ fn components() -> Vec<Component> {
         )
         .of::<crate::types::Caller>(),
         component(
+            "PipelineUsage",
+            "An amount of fuel and wall time, both decimal strings; `wallMs` is the total of the jobs' own wall time, not the clock's.",
+            "{ fuel: string, wallMs: string }",
+        )
+        .of::<super::pipelines::UsageView>(),
+        component(
+            "PipelineRunBudget",
+            "The usage budget of a pipeline run: the most all its jobs may use together, and what the pipeline could use at its caps.",
+            "{ maxUsage: #PipelineUsage, worstCase: #PipelineUsage }",
+        )
+        .of::<super::pipelines::PipelineUsageView>(),
+        component(
             "PipelineRunCost",
-            "The cost cap of a pipeline run and the price table it was admitted under; the figures that can pass 2^53 are decimal strings.",
+            "The cost cap of a pipeline run that started before usage budgets, and the price table it was admitted under; the figures that can pass 2^53 are decimal strings.",
             "{ maxCost: u64, priceVersion: uint, table: { version: uint, fuelPerVcpuSecond: uint, vcpuSecond: uint, gibSecond: uint, connectorGib: uint, storageGibMonth: uint, egressGib: uint }, worstCase: u64 }",
         )
         .of::<super::pipelines::PipelineCostView>(),
@@ -1033,20 +1058,20 @@ fn components() -> Vec<Component> {
         .of::<super::pipelines::PipelineOutputView>(),
         component(
             "PipelineRunStep",
-            "One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap.",
+            "One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap of a run that started before usage budgets.",
             r#"{ status: "pending" | "running" | "succeeded" | "failed" | "skipped" | "upstreamFailed" | "cancelled", runs?: string[], resultsTooLarge: bool, reason: string | null, fan: { total: uint, items: uint, batch: uint, allowed: uint }, finished: uint, failedItems: uint, cachedCount?: uint, cachedItems: uint, cachedKeys?: { [string]: string }, cost?: u64, capped?: bool, legacyItems?: uint, cached: bool, outputs?: #PipelineRunOutput[], result?: any, results?: any[] | null }"#,
         )
         .of::<super::pipelines::PipelineStepView>(),
         component(
             "PipelineRunView",
-            "A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap.",
-            r#"{ id: string, pipeline: string, version: string, hash: string, computeBundle: string, modules?: { [string]: string }, owner: string, inputs: { [string]: string[] }, inputFiles?: { [string]: #PipelineRunOutput }, params: { [string]: any }, caller: #PipelineCaller, payer: string, startTsMs: uint, state: "running" | "succeeded" | "succeededWithFailures" | "failed" | "cancelled", cancelRequested: bool, failFast: bool, stopping: bool, steps: { [string]: #PipelineRunStep }, endTsMs: uint | null, cost?: #PipelineRunCost, costSoFar?: u64, retryOf?: string, limits?: { [string]: { fuel: uint | null, memoryMib: uint | null, wallSecs: uint | null } }, secretParams?: string[] }"#,
+            "A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap of a run that started before usage budgets. `usage` and `usageSoFar` are under a usage budget.",
+            r#"{ id: string, pipeline: string, version: string, hash: string, computeBundle: string, modules?: { [string]: string }, owner: string, inputs: { [string]: string[] }, inputFiles?: { [string]: #PipelineRunOutput }, params: { [string]: any }, caller: #PipelineCaller, payer: string, startTsMs: uint, state: "running" | "succeeded" | "succeededWithFailures" | "failed" | "cancelled", cancelRequested: bool, failFast: bool, stopping: bool, steps: { [string]: #PipelineRunStep }, endTsMs: uint | null, cost?: #PipelineRunCost, costSoFar?: u64, usage?: #PipelineRunBudget, usageSoFar?: #PipelineUsage, retryOf?: string, limits?: { [string]: { fuel: uint | null, memoryMib: uint | null, wallSecs: uint | null } }, secretParams?: string[] }"#,
         )
         .of::<super::pipelines::PipelineRunView>(),
         component(
             "PipelineStarted",
-            "What a pipeline run's start (and retry) answers: its id, its worst-case cost under a cap, and the run it retries.",
-            "{ run: string, worstCase?: string, retryOf?: string }",
+            "What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries.",
+            "{ run: string, worstCase?: #PipelineUsage, retryOf?: string }",
         )
         .of::<super::pipelines::PipelineStarted>(),
         component(
@@ -1920,7 +1945,7 @@ fn components() -> Vec<Component> {
         ),
         component(
             "RetryAfter",
-            "`details` of a `503 TIMEOUT` or `503 FILES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again.",
+            "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE` or `503 BYTES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again.",
             "{ retryAfter: uint }",
         ),
         component(
@@ -2690,10 +2715,10 @@ fn operations() -> Vec<Op> {
             .errors(&[(422, "APP_ERROR"), (422, "TRAP"), (503, "NOT_CAUGHT_UP"), (503, "TIMEOUT")])
             .retry_safe(),
         post("/apps/{app}/methods/{method}", "app_method", AppAccess, "Call a method by its path")
-            .about("The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.")
-            .json::<super::MethodBody>(r#"{ args?: any, idempotencyKey?: string, confirm?: #Confirm, consistency?: "strong" | "stale", minIndex?: uint }"#)
+            .about("The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`.")
+            .json_or_bytes::<super::MethodBody>(r#"{ args?: any, idempotencyKey?: string, confirm?: #Confirm, consistency?: "strong" | "stale", minIndex?: uint }"#)
             .ok("#MethodResult")
-            .errors(&[(400, "RESERVED_IDEMPOTENCY_KEY"), (400, "RESERVED_METHOD"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RELEASE_DEADLINE"), (412, "CONFIRM_REQUIRED"), (413, "ARGS_TOO_LARGE"), (422, "APP_ERROR"), (422, "TRAP"), (429, "QUOTA_EXCEEDED"), (503, "NOT_CAUGHT_UP"), (503, "TIMEOUT"), (503, "UNAVAILABLE")])
+            .errors(&[(400, "BAD_ARGS_HEADER"), (400, "BAD_BODY"), (400, "NO_BODY_EXPECTED"), (400, "RESERVED_IDEMPOTENCY_KEY"), (400, "RESERVED_METHOD"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "KEY_BODY_MISMATCH"), (409, "RELEASE_DEADLINE"), (412, "CONFIRM_REQUIRED"), (413, "ARGS_TOO_LARGE"), (413, "TOO_LARGE"), (422, "APP_ERROR"), (422, "TRAP"), (429, "QUOTA_EXCEEDED"), (429, "TOO_MANY_BODIES"), (429, "TOO_MANY_UNUSED_BODIES"), (503, "BYTES_UNAVAILABLE"), (503, "NOT_CAUGHT_UP"), (503, "TIMEOUT"), (503, "UNAVAILABLE")])
             .step_up_when("the method is a `confirm` method of the app's ABI")
             .retry_safe_with("idempotencyKey"),
         get("/apps/{app}/events", "events", AppAccess, "An app's events as server-sent events")
@@ -2990,10 +3015,10 @@ fn operations() -> Vec<Op> {
             .ok("#RunEstimate")
             .errors(&[(400, "BAD_INPUTS"), (400, "BAD_PARAMS"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE")]),
         post("/apps/{app}/pipelines/{name}/runs", "pipelines::start", SignedIn, "Start a pipeline run")
-            .about("The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).")
-            .json::<super::pipelines::StartBody>("{ inputs?: { [string]: string[] }, params?: { [string]: any }, maxCost?: string, idempotencyKey?: string }")
+            .about("The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).")
+            .json::<super::pipelines::StartBody>("{ inputs?: { [string]: string[] }, params?: { [string]: any }, maxUsage?: { fuel: string, wallMs: string }, idempotencyKey?: string }")
             .ok("#PipelineStarted")
-            .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_INPUTS"), (400, "BAD_MAX_COST"), (400, "BAD_PARAMS"), (400, "MAX_COST_REQUIRED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE"), (409, "CLUSTER_NOT_UPGRADED"), (409, "IDEMPOTENCY_KEY_REUSED"), (409, "NO_PRICE_TABLE"), (410, "INPUT_EXPIRED"), (422, "PIPELINES_NEED_ONE_SERVICE"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])
+            .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_INPUTS"), (400, "BAD_MAX_USAGE"), (400, "BAD_PARAMS"), (400, "MAX_USAGE_REQUIRED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE"), (409, "CLUSTER_NOT_UPGRADED"), (409, "FEATURE_NOT_ACTIVE"), (409, "IDEMPOTENCY_KEY_REUSED"), (410, "INPUT_EXPIRED"), (422, "PIPELINES_NEED_ONE_SERVICE"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])
             .retry_safe_with("idempotencyKey"),
         get("/apps/{app}/pipeline-runs", "pipelines::list", AppAccess, "An app's pipeline runs")
             .about("The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.")
@@ -3001,7 +3026,7 @@ fn operations() -> Vec<Op> {
             .ok("#PipelineRunList")
             .errors(&[(400, "BAD_LIMIT"), (404, "NOT_FOUND")]),
         get("/apps/{app}/pipeline-runs/{run}", "pipelines::get", AppAccess, "One pipeline run")
-            .about("Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.")
+            .about("Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.")
             .ok("#PipelineRunView")
             .errors(&[(404, "NOT_FOUND")]),
         get("/apps/{app}/pipeline-runs/{run}/events", "pipeline_events::events", AppAccess, "A pipeline run as server-sent events")
@@ -3022,10 +3047,10 @@ fn operations() -> Vec<Op> {
             .ok("#PipelineCancelled")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/pipeline-runs/{run}/retry", "pipelines::retry", SignedIn, "Retry a pipeline run")
-            .about("The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.")
-            .json::<super::pipelines::RetryBody>("{ limits?: { [string]: { fuel?: uint, memoryMib?: uint, wallSecs?: uint } }, maxCost?: string, idempotencyKey?: string }")
+            .about("The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.")
+            .json::<super::pipelines::RetryBody>("{ limits?: { [string]: { fuel?: uint, memoryMib?: uint, wallSecs?: uint } }, maxUsage?: { fuel: string, wallMs: string }, idempotencyKey?: string }")
             .ok("#PipelineStarted")
-            .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_LIMITS"), (400, "BAD_MAX_COST"), (400, "LIMIT_EXCEEDS_CAP"), (400, "MAX_COST_REQUIRED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CLUSTER_NOT_UPGRADED"), (409, "IDEMPOTENCY_KEY_REUSED"), (409, "NO_PRICE_TABLE"), (409, "STILL_RUNNING"), (410, "INPUT_EXPIRED"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])
+            .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_LIMITS"), (400, "BAD_MAX_USAGE"), (400, "LIMIT_EXCEEDS_CAP"), (400, "MAX_USAGE_REQUIRED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CLUSTER_NOT_UPGRADED"), (409, "FEATURE_NOT_ACTIVE"), (409, "IDEMPOTENCY_KEY_REUSED"), (409, "STILL_RUNNING"), (410, "INPUT_EXPIRED"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])
             .retry_safe_with("idempotencyKey"),
         get("/apps/{app}/xcalls", "app_xcalls", SignedIn, "An app's cross-app calls")
             .about("The owner or an organization admin: how many calls wait in its outbox for delivery (`pending`, a count), and its dead letters, oldest first (`atMs`: the entry time it was dead-lettered at, Unix milliseconds).")
@@ -3826,7 +3851,7 @@ fn operation(op: &Op, ops: &[Op], shapes: &BTreeMap<&'static str, Shape>) -> Val
     }
     let body = match &op.body {
         Body::None => None,
-        Body::Json(i) | Body::BytesJson(i) => {
+        Body::Json(i) | Body::BytesJson(i) | Body::JsonOrBytes(i) => {
             Some((true, "application/json", input_schema(i, shapes), ""))
         }
         Body::OptionalJson(i) | Body::RawJson(i) => Some((
@@ -4344,6 +4369,7 @@ mod tests {
                     input_matches(i, ty)
                 }
                 (Body::Raw(..) | Body::RawJson(_) | Body::BytesJson(_), None) => raw,
+                (Body::JsonOrBytes(_), None) => sig.contains("Request"),
                 _ => false,
             };
             let query_ok = match (&op.query, extracted(&sig, "Query")) {
@@ -4380,9 +4406,11 @@ mod tests {
         let ops = operations();
         let inputs = ops.iter().flat_map(|op: &Op| {
             let body = match &op.body {
-                Body::Json(i) | Body::OptionalJson(i) | Body::RawJson(i) | Body::BytesJson(i) => {
-                    Some((i, false))
-                }
+                Body::Json(i)
+                | Body::OptionalJson(i)
+                | Body::RawJson(i)
+                | Body::BytesJson(i)
+                | Body::JsonOrBytes(i) => Some((i, false)),
                 Body::None | Body::Raw(..) => None,
             };
             body.into_iter()
@@ -4826,6 +4854,7 @@ mod tests {
             crate::node::upload_refusal(409, "PART_OUT_OF_ORDER", "m", 1),
             crate::node::upload_refusal(409, "UPLOAD_INCOMPLETE", "m", 1),
             crate::node::files_unavailable(),
+            crate::node::bytes_unavailable(),
             crate::packages::of_service(ApiError::unsupported_bundle(), "svc", false),
             crate::packages::of_service(bundle(crate::node::BAD_BUNDLE), "svc", true),
             crate::packages::of_service(

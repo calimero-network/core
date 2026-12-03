@@ -578,9 +578,19 @@ async fn internal_segment_get(
             "the calling node's release is not approved for an app that holds this segment here",
         ));
     }
+    #[cfg(feature = "testing")]
+    if let crate::node::PeerBlobs::DelayServe(ms) = node.peer_blobs_mode() {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    }
     let bytes = node
         .local_segment(&hash)
         .ok_or_else(|| ApiError::not_found("no such segment here"))?;
+    #[cfg(feature = "testing")]
+    let bytes = if node.peer_blobs_mode() == crate::node::PeerBlobs::ServeWrong {
+        vec![0; bytes.len()]
+    } else {
+        bytes
+    };
     Ok((
         [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
         bytes,
@@ -654,6 +664,20 @@ async fn internal_upload_complete(
     Path((app_id, account, upload)): Path<(String, String, String)>,
 ) -> ApiResult {
     let op = crate::node::UploadOp::Complete { upload };
+    internal_upload(&node, &headers, key, (app_id, account), op).await
+}
+
+async fn internal_upload_begin_body(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Path((app_id, account, size)): Path<(String, String, u64)>,
+    Query(q): Query<BeginQuery>,
+) -> ApiResult {
+    let content_type = q
+        .content_type
+        .filter(|c| calimero_app_host::is_content_type(c));
+    let op = crate::node::UploadOp::BeginBody { size, content_type };
     internal_upload(&node, &headers, key, (app_id, account), op).await
 }
 
@@ -1280,6 +1304,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route(
             "/internal/upload/{app}/{account}/{upload}/complete",
             post(internal_upload_complete),
+        )
+        .route(
+            "/internal/upload-begin-body/{app}/{account}/{size}",
+            post(internal_upload_begin_body),
         )
         .route("/internal/blob", post(internal_blob_put))
         .route("/internal/challenge/take", post(internal_challenge_take))

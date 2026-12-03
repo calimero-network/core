@@ -51,6 +51,36 @@ async fn voters_of(c: &Cluster, org: &str, count: usize) -> Vec<u64> {
     .await
 }
 
+/// Wait until every node's root records `org`'s tenant group as voting on `voters`
+/// (`NoteGroupVoters`, written by the group's leader), all but `removed`, which left the
+/// cluster and no longer applies root's log.
+async fn recorded_on_root(c: &Cluster, org: &str, voters: &[u64], removed: u64) {
+    harness::poll::eventually(FOUNDED, "root records the group's voters", || {
+        let seen: Vec<Option<Vec<u64>>> = c
+            .nodes
+            .iter()
+            .flatten()
+            .filter(|r| r.node.config.node_id != removed)
+            .map(|r| {
+                r.node.sys(|s| {
+                    s.tenant_groups
+                        .get(org)
+                        .and_then(|g| s.group_voters.get(g).cloned())
+                })
+            })
+            .collect();
+        let all = seen.iter().all(|v| v.as_deref() == Some(voters));
+        std::future::ready(if all {
+            Ok(())
+        } else {
+            Err(format!(
+                "{org}: want {voters:?}, each node records {seen:?}"
+            ))
+        })
+    })
+    .await;
+}
+
 /// `ORGS` organizations made by `owner`, with their ids.
 async fn orgs(owner: &Client) -> Vec<String> {
     let mut made = Vec::new();
@@ -240,6 +270,9 @@ async fn a_node_is_drained_of_its_votes_before_it_is_removed() {
                 seen.join("\n")
             );
         }
+        // Root's record of where the group votes follows the move, so a node that holds no
+        // copy asks a voter that still holds it.
+        recorded_on_root(&c, org, &voters, gone).await;
     }
 }
 
@@ -262,4 +295,10 @@ async fn below_the_feature_groups_stay_on_the_system_voters() {
     for org in &made {
         assert_eq!(voters_of(&c, org, system.len()).await, system, "{org}");
     }
+    // Nor does any leader record its voters on root: an rc.40 node cannot decode the entry.
+    assert!(c
+        .nodes
+        .iter()
+        .flatten()
+        .all(|r| r.node.sys(|s| s.group_voters.is_empty())));
 }

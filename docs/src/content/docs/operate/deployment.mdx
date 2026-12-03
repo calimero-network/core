@@ -247,9 +247,12 @@ attested node, so a TLS terminator in front of it sees only sealed bytes, plus
 - One name may balance across nodes: a passkey ceremony or a confirmation
   begun on one node can finish on another, which takes the challenge from the
   node that issued it (`internal/challenge/take`).
-- `/apps/{app}/events` and `/apps/{app}/presence/stream` are server-sent event
-  streams; turn off response buffering for them. Each node serves at most 4096
-  open streams.
+- `/apps/{app}/events` (with `?watch=true`, a live views stream) and
+  `/apps/{app}/presence/stream` are server-sent event streams; turn off
+  response buffering for them. Each node serves at most 4096 open streams. A
+  balancer may send a watch stream's `POST /apps/{app}/watches` to any node:
+  the stream's id names the node that holds it, and the request is passed on
+  there.
 - Requests up to 64 MiB must pass (bundle and package uploads).
 
 ## App frontends

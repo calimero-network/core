@@ -212,7 +212,7 @@ name = "calimero-app-build"
 version = "0.0.0"
 dependencies = [
  "calimero-app-abi",
- "calimero-build-utils",
+ "calimero-bundle",
  "eyre",
  "serde_json",
  "sha2 0.11.1",
@@ -252,6 +252,7 @@ dependencies = [
  "hex",
  "rand 0.10.3",
  "rand_chacha 0.10.0",
+ "ring",
  "serde_json",
  "sha2 0.11.1",
  "thiserror",
@@ -260,13 +261,6 @@ dependencies = [
 [[package]]
 name = "calimero-app-wit"
 version = "0.0.0"
-
-[[package]]
-name = "calimero-build-utils"
-version = "0.0.0"
-dependencies = [
- "toml",
-]
 
 [[package]]
 name = "calimero-bundle"

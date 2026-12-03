@@ -190,6 +190,7 @@ fn abi_lists_every_method_with_its_attributes() {
     );
     assert!(m("onChecksum").compute_result && m("onChecksum").allow_system);
     assert!(!m("checksum").compute_result);
+    assert!(m("hasBody").accepts_body && !m("book").accepts_body);
     assert!(!m("book").public && !m("book").confirm && !m("book").allow_system);
     assert!(
         !abi.methods.contains_key("slotTaken"),
@@ -197,7 +198,7 @@ fn abi_lists_every_method_with_its_attributes() {
     );
 
     assert_eq!(abi_json["abiVersion"], 1);
-    assert_eq!(abi_json["world"], "calimero:app@0.5.9");
+    assert_eq!(abi_json["world"], "calimero:app@0.5.11");
     assert_eq!(
         abi_json["state"],
         json!({

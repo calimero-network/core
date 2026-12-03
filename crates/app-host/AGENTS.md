@@ -58,6 +58,7 @@ sequenceDiagram
 | `core/action_ops.rs` | `start_action`, `action.*`, `http_send` |
 | `core/blob_ops.rs` | `blobs.info`, `blobs.grant`, the `BlobRef` check on `storage_put` |
 | `core/search_ops.rs` | `search.query` |
+| `core/crypto_ops.rs` | `crypto.sign`, `crypto.verify`, `MAX_CRYPTO_DATA_BYTES` |
 | `core/file_ops.rs` | `files.*`, `writer.*`, `reader.*`, `runs.publish`/`uploader`/`grant-export`/`request-public`/`make-private` |
 | `core/compute_ops.rs` | the `job` interface inside a compute run, `runs.start`/`cancel`, the result cap |
 | `types.rs` | `Invocation`, `InvocationKind`, `Caller`, `Budget`, `Outcome`, `Status`, `Directory`, `HostDenied` |
@@ -105,6 +106,7 @@ flowchart TD
 | `action_key/view/call` | | | | | | ✓ (with `with_action`) | | |
 | `blobs_info`, `blobs_grant` | ✓ | ✓ | ✓ | ✓ | ✓ | | | |
 | `search_query` | | | | | ✓ | | | |
+| `crypto_sign`, `crypto_verify` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | | |
 | `files_create`, `writer_write/finish` | ✓ | ✓ | ✓ | ✓ | | | ✓ | |
 | `files_open`, `reader_read` | | | | | | | ✓ (inputs only) | |
 | `files_info` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (inputs only) | |
@@ -210,6 +212,11 @@ The core adds to what the run owes; the engine takes it with `take_host_fuel()` 
 - `storage_put` refuses (`HostDenied("unknown blob")`) a value holding a `BlobRef` (CBOR tag `BLOB_REF_TAG` = 0xCA1B around 32 bytes, found by `blob_refs`) to a blob the app does not hold, a file it does not hold, or a blob this run did not publish; the node counts the references at apply.
 - `BlobHost::published(id)` marks a published blob, and `blobs_grant` of one is `HostDenied` outside a logged write, so the log records who shared it.
 
+### Crypto
+
+- `HostCore::with_mac_key(key)` gives a run the app's key (the node derives it from the cluster key and the app id); `crypto_sign` and `crypto_verify` are HMAC-SHA256 (`ring`, verified in constant time) in every kind but a migration, `HostDenied` in a compute run and without a key.
+- Data over `MAX_CRYPTO_DATA_BYTES` (64 KiB) is the soft `CRYPTO_DATA_TOO_LARGE`, and both pay fuel for the bytes they were handed first.
+
 ### Search
 
 `HostCore::with_search(Arc<dyn SearchHost>)`. A limit outside 1..=`MAX_SEARCH_LIMIT` (100), a query over `MAX_SEARCH_QUERY_BYTES` (256), the host's own refusal and a search past `MAX_SEARCHES_PER_RUN` (32, `SEARCH_TOO_MANY`) are the WIT result's error. The count is per request, a `SearchBudget` shared by clones: `with_search_budget` gives a run its request's (the node passes a sync `xcall_view` target its caller's, and a view forwarded to a peer takes the rest as `searchesLeft`), `search_budget()` hands it on; the default is a fresh one. Regression: `searches_are_capped_per_run_and_owe_fuel`. `Abi::search` is `state.search` (table to fields; empty tables left out; a non-string field is `BadAbi`).
@@ -241,6 +248,7 @@ Files are sealed blobs written by runs ([Files of component apps](https://calime
 - `files_grant_export(id, ttl_secs)` (the WIT `runs.grant-export`) answers, in order, the soft `GRANT_TTL` outside 1..=`MAX_EXPORT_GRANT_SECS` (600), `GRANT_NO_HOLDER` for a caller who is no person or API key, `NO_SUCH_FILE` for a file the provider does not hold (a file this run made included), then `Files::grant_export(id, holder, ttl)` with the holder `account:<id>` or `key:<id>` (default: the soft `GRANTS_NOT_DECLARED`).
 - `files_request_public(id)` needs `Files::declares_public` (else `PUBLIC_NOT_DECLARED`), `files_make_private(id)` needs `Files::public_enabled` (else `PUBLIC_DISABLED`); both need a file the provider holds (`NO_SUCH_FILE`), at most `MAX_PUBLIC_CHANGES_PER_RUN` (16) together (`PUBLIC_TOO_MANY`), and land on `Outcome::public_changes` only for status `Ok`. `files_create_typed(content_type)` labels a file (1 to `MAX_CONTENT_TYPE_BYTES` printable ASCII, else `BAD_CONTENT_TYPE`).
 - `MemoryFiles` (feature `testing`) is an in-memory provider: ids are the hex SHA-256 of the content, kept as one segment per file, and `apply(new_files)` plays the node applying an entry. `mark_output(id)` makes a stored file publishable, `insert_by(bytes, uploader)` stores a file as uploaded, `grant_exports()` plays a release that declares grants (its `grant_export` answers `grant.<holder>.<id>.<ttl>`), and `declare_public()` one that declares public files.
+- Byte body: `bytes_body()` (the WIT `bytes.body`) asks `Files::body`, which answers the id of the file the call's request body made (not yet in the app's state), in a `Call` invocation only (none in every other kind, and in compute runs, which do not import `bytes`); `MemoryFiles::insert_body(bytes)` plays a call that carried one. `MethodAbi::accepts_body` is `acceptsBody`, refused on any kind but a call and beside `confirm`.
 
 ### Compute runs
 
@@ -261,7 +269,7 @@ Files are sealed blobs written by runs ([Files of component apps](https://calime
 ### The ABI
 
 - `Abi::from_json` requires `abiVersion` in `SUPPORTED_ABI_VERSIONS` (`[1]`; missing is `MissingAbiVersion`, unsupported is `UnsupportedAbiVersion`), ignores unknown keys at the top level and per method, and refuses a known key with a wrongly shaped value (`BadAbi`).
-- `"kind": "compute"` with `"compute": { fuel, memoryMib, wallSecs, result }` is `MethodKind::Compute(ComputeCaps)`; `computeResult` is `MethodAbi::compute_result` (call methods only). `from_json` refuses caps outside `1..=MAX_COMPUTE_FUEL` (10^12), 4,096 MiB, 900 s, a missing fuel or result, a `result` that is not a `computeResult` method of the same ABI (not checked for a compute component's ABI, `"world": "calimero:app/compute@0.5.9"`, which lists compute methods only and refuses any other kind), and `compute` on another kind; `Budget::compute(&caps)` is the run's budget.
+- `"kind": "compute"` with `"compute": { fuel, memoryMib, wallSecs, result }` is `MethodKind::Compute(ComputeCaps)`; `computeResult` is `MethodAbi::compute_result` (call methods only). `from_json` refuses caps outside `1..=MAX_COMPUTE_FUEL` (10^12), 4,096 MiB, 900 s, a missing fuel or result, a `result` that is not a `computeResult` method of the same ABI (not checked for a compute component's ABI, `"world": "calimero:app/compute@0.5.11"`, which lists compute methods only and refuses any other kind), and `compute` on another kind; `Budget::compute(&caps)` is the run's budget.
 - `subscribable` is `MethodAbi::subscribable`, refused on anything but a view; `watchIntervalMs` is `MethodAbi::watch_interval`, refused outside `MIN_WATCH_INTERVAL`..=`MAX_WATCH_INTERVAL` (250 ms–10 s) and on non-subscribable methods. A timer needs `every` (`"<n>s"`, `"<n>m"`, `"<n>h"`), which every other kind refuses.
 
 ### Live views

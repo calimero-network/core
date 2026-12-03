@@ -7,30 +7,41 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from ..types import UNSET, Unset
+from typing import cast
 from typing import Union
+
+if TYPE_CHECKING:
+    from ..models.pipeline_usage import PipelineUsage
+
 
 T = TypeVar("T", bound="PipelineStarted")
 
 
 @_attrs_define
 class PipelineStarted:
-    """What a pipeline run's start (and retry) answers: its id, its worst-case cost under a cap, and the run it retries.
+    """What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it
+    retries.
 
-    Attributes:
-        run (str):
-        worst_case (Union[Unset, str]):
-        retry_of (Union[Unset, str]):
+        Attributes:
+            run (str):
+            worst_case (Union[Unset, PipelineUsage]): An amount of fuel and wall time, both decimal strings; `wallMs` is the
+                total of the jobs' own wall time, not the clock's.
+            retry_of (Union[Unset, str]):
     """
 
     run: str
-    worst_case: Union[Unset, str] = UNSET
+    worst_case: Union[Unset, "PipelineUsage"] = UNSET
     retry_of: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.pipeline_usage import PipelineUsage
+
         run = self.run
 
-        worst_case = self.worst_case
+        worst_case: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.worst_case, Unset):
+            worst_case = self.worst_case.to_dict()
 
         retry_of = self.retry_of
 
@@ -50,10 +61,17 @@ class PipelineStarted:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.pipeline_usage import PipelineUsage
+
         d = dict(src_dict)
         run = d.pop("run")
 
-        worst_case = d.pop("worstCase", UNSET)
+        _worst_case = d.pop("worstCase", UNSET)
+        worst_case: Union[Unset, PipelineUsage]
+        if isinstance(_worst_case, Unset):
+            worst_case = UNSET
+        else:
+            worst_case = PipelineUsage.from_dict(_worst_case)
 
         retry_of = d.pop("retryOf", UNSET)
 

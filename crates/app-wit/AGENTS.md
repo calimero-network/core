@@ -5,7 +5,7 @@ is declared in one WIT file, and this crate tells the engine which of those inte
 component may import.
 
 - **Crate**: `calimero-app-wit` (`publish = false`)
-- **WIT**: `wit/calimero-app.wit` (package `calimero:app@0.5.9`); vendored WASI 0.2.12 in `wit/deps/`
+- **WIT**: `wit/calimero-app.wit` (package `calimero:app@0.5.11`); vendored WASI 0.2.12 in `wit/deps/`
 - **Rust**: `src/lib.rs`, the version constants and the import allow-lists
 - **Spec**: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run), [Kinds of run](https://calimero-network.github.io/core/protocol/execution/#kinds-of-run); the WIT is the authority, the docs explain it
 
@@ -89,11 +89,11 @@ Nor can a run start runs: `start` and `cancel` are in `runs` too.
 ## How the allow-lists are enforced
 
 `src/lib.rs` exports three lists, spelled the way a component names its imports
-(`calimero:app/storage@0.5.9`, `wasi:io/poll@0.2.12`):
+(`calimero:app/storage@0.5.11`, `wasi:io/poll@0.2.12`):
 
 | Function | Holds |
 | --- | --- |
-| `allowed_imports()` | The 23 interfaces the app world imports |
+| `allowed_imports()` | The 24 interfaces the app world imports |
 | `compute_allowed_imports()` | The 13 interfaces the compute world imports |
 | `stubbed_imports()` | The 9 WASI interfaces Rust's std imports whatever the app does; in neither world |
 
@@ -121,7 +121,7 @@ is built from them, so a version bump touches one line:
 ```rust
 const COMPUTE_ALLOWED_IMPORTS: &[&str] =
     with_guest_wasi![app!("types"), app!("files"), app!("job")];
-// = ["calimero:app/types@0.5.9", …, "wasi:io/error@0.2.12", …]
+// = ["calimero:app/types@0.5.11", …, "wasi:io/error@0.2.12", …]
 ```
 
 `with_guest_wasi!` appends the WASI set both worlds share, so the two lists cannot drift
@@ -144,6 +144,7 @@ Each patch only adds; nothing existing changes.
 | 0.5.7 | `storage.put-checked`, `delete-checked`, `add-checked`: a write past `MAX_WRITES` or `MAX_RUN_BYTES` answers `limit-exceeded` instead of trapping |
 | 0.5.8 | `runs.grant-export` |
 | 0.5.9 | `files.create-typed`, `runs.request-public`, `runs.make-private` |
+| 0.5.10 | `crypto.sign` and `crypto.verify`: an HMAC-SHA256 tag under a key derived from the cluster key and the app's id, so every node of the cluster checks a tag and no other cluster or app can make one; every run but a migration, never a compute run |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
 (`crates/app-host/src/types.rs`), which answers none by default.

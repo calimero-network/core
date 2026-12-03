@@ -67,6 +67,8 @@ pub struct MethodAbi {
     pub action_only: bool,
     /// Receives a compute run's outcome; only the node invokes it.
     pub compute_result: bool,
+    /// A call that takes the byte body of the request that calls it (`acceptsBody`).
+    pub accepts_body: bool,
     /// A view clients may watch for its answer to change; views only.
     pub subscribable: bool,
     /// The most often a watch of it is sent a new answer (`watchIntervalMs`), set by the
@@ -168,6 +170,17 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
     }
     let compute_result = flag(fields, "computeResult", name)?;
     let subscribable = flag(fields, "subscribable", name)?;
+    let accepts_body = flag(fields, "acceptsBody", name)?;
+    if accepts_body && kind != MethodKind::Call {
+        return Err(bad(format!(
+            "{name}: `acceptsBody` is only for call methods"
+        )));
+    }
+    if accepts_body && flag(fields, "confirm", name)? {
+        return Err(bad(format!(
+            "{name}: a `confirm` method takes no body, which would be lost across the step-up"
+        )));
+    }
     if subscribable && kind != MethodKind::View {
         return Err(bad(format!("{name}: `subscribable` is only for views")));
     }
@@ -218,6 +231,7 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
             Some(other) => return Err(bad(format!("{name}: allowApps is not a list: {other}"))),
         },
         compute_result,
+        accepts_body,
         subscribable,
         watch_interval,
     })

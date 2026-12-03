@@ -62,7 +62,7 @@ export interface CreateApiKeyInput {
   methods?: string[];
   /**
    * Pipelines of `apps` the key runs (with `apps`): it starts, reads and cancels
-   * their runs, every start with a `maxCost`, and calls only the `methods` it names.
+   * their runs, every start with a `maxUsage`, and calls only the `methods` it names.
    */
   pipelines?: string[];
   readOnly?: boolean;
