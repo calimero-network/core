@@ -26,6 +26,13 @@
 //!   inner     u32 BE head length || head (JSON) || body
 //! ```
 //!
+//! The handshake is hybrid by default ([`PostQuantum`], [`crate::hybrid`]). A
+//! classic session opened because a node refused it first asks the node,
+//! inside that session, whether it has the hybrid handshake
+//! ([`crate::hybrid::CAPABILITIES_HEADER`]), and is dropped with
+//! [`DowngradeDetected`] when it does
+//! ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
+//!
 //! Nodes up to 1.0.0-rc.24 served the two at `/sealed/v2/handshake` and
 //! `/sealed/v2` only; this client does not reach them. Every node from
 //! 1.0.0-rc.25 serves the paths above.
@@ -49,7 +56,8 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use crate::hybrid::{
-    Initiator, CIPHERTEXT_LEN, HYBRID_IDENTIFIED_VERSION, HYBRID_PROLOGUE, HYBRID_VERSION,
+    Initiator, CAPABILITIES_HEADER, CIPHERTEXT_LEN, HANDSHAKE_CAPABILITY,
+    HYBRID_IDENTIFIED_VERSION, HYBRID_PROLOGUE, HYBRID_VERSION,
 };
 use crate::identity::{StaticKey, IDENTIFIED_VERSION};
 
@@ -132,6 +140,12 @@ const MAX_REFUSAL: usize = 64 * 1024;
 const RENEW_BEFORE: Duration = Duration::from_secs(60);
 /// Longest pause honoured when the node asks to retry a handshake later.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(5);
+/// What a client asks, inside a classic session it opened after a refused
+/// hybrid handshake, before anything of its caller's: a cheap route every node
+/// serves, whose sealed answer names the node's [`CAPABILITIES_HEADER`].
+const PROBE_PATH: &str = "/health";
+/// The probe's answer is a small JSON document; more is not read.
+const MAX_PROBE_BODY: usize = 64 * 1024;
 /// Responses these statuses carry have no body, and the node sends none.
 const NULL_BODY_STATUSES: [u16; 4] = [101, 204, 205, 304];
 
@@ -155,6 +169,19 @@ pub struct SealedRefusal {
 #[error("the node no longer holds the attested transport key; attest again for the current one")]
 pub struct StaleTransportKey;
 
+/// A node refused the hybrid handshake as a release before it does, yet its
+/// sealed answer in the classic session that followed names the hybrid
+/// handshake ([`CAPABILITIES_HEADER`]): someone on the path forged the
+/// refusal to record a session a quantum computer could open later. The
+/// classic session is dropped before anything of the caller's is sent in it
+/// ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "a refusal of the hybrid handshake was forged on the path (the node has it); the classic \
+     session it forced was dropped unused"
+)]
+pub struct DowngradeDetected;
+
 /// Whether a session's keys also come from an ML-KEM-1024 exchange
 /// ([`crate::hybrid`]), so a handshake recorded now stays closed to a quantum
 /// computer later.
@@ -163,10 +190,12 @@ pub enum PostQuantum {
     /// X25519 alone (handshake versions 2 and 3).
     Off,
     /// Hybrid, and classic with a node that refuses it (a release before the
-    /// hybrid handshake). An attacker on the path can force that fallback, so
-    /// it guards against recording, not against an active attacker who can
-    /// already break X25519; the node's own release is not attested here.
-    /// Asked again whenever the node's transport key changes (it restarted).
+    /// hybrid handshake). The refusal comes in the clear, so before the
+    /// classic session carries anything of the caller's it asks the node,
+    /// inside that session, whether it has the hybrid handshake; a node that
+    /// says so had its refusal forged, and the session is dropped with
+    /// [`DowngradeDetected`]. Asked again whenever the node's transport key
+    /// changes (it restarted).
     #[default]
     Prefer,
     /// Hybrid only: a node that refuses it is not talked to.
@@ -199,7 +228,8 @@ enum KeySource {
 struct State {
     transport_key: Option<[u8; 32]>,
     session: Option<Arc<Session>>,
-    /// The node holding `transport_key` refused the hybrid handshake.
+    /// The node holding `transport_key` refused the hybrid handshake, and
+    /// said inside a classic session that it has none.
     classic_only: bool,
 }
 
@@ -397,7 +427,6 @@ impl SealedTransport {
             }
             outcome => outcome?,
         };
-        let session = Arc::new(session);
         state.session = Some(Arc::clone(&session));
         Ok(session)
     }
@@ -414,19 +443,23 @@ impl SealedTransport {
     }
 
     /// [`Self::handshake_busy`] hybrid as [`PostQuantum`] asks, falling back
-    /// to classic with a node that refuses it under [`PostQuantum::Prefer`].
+    /// to classic with a node that refuses it under [`PostQuantum::Prefer`],
+    /// once [`Self::probe`] found the refusal genuine.
     async fn handshake(
         &self,
         transport_key: &[u8; 32],
         classic_only: &mut bool,
-    ) -> Result<Session> {
+    ) -> Result<Arc<Session>> {
         let hybrid = match self.post_quantum {
             PostQuantum::Off => false,
             PostQuantum::Require => true,
             PostQuantum::Prefer => !*classic_only,
         };
         if !hybrid {
-            return self.handshake_busy(transport_key, false).await;
+            return self
+                .handshake_busy(transport_key, false)
+                .await
+                .map(Arc::new);
         }
         match self.handshake_busy(transport_key, true).await {
             // A release before the hybrid handshake reads at most a classic
@@ -439,11 +472,45 @@ impl SealedTransport {
                         Some("malformed" | "unsupported_version")
                     ) =>
             {
+                let session = Arc::new(self.handshake_busy(transport_key, false).await?);
+                self.probe(&session).await?;
                 *classic_only = true;
-                self.handshake_busy(transport_key, false).await
+                Ok(session)
             }
-            outcome => outcome,
+            outcome => outcome.map(Arc::new),
         }
+    }
+
+    /// Ask the node, inside the classic `session` opened after a refused
+    /// hybrid handshake, whether it has the hybrid handshake: a refusal comes
+    /// in the clear, the answer's head under the session keys. One that names
+    /// it ([`CAPABILITIES_HEADER`]) proves the refusal forged
+    /// ([`DowngradeDetected`]); one that does not is a node of an earlier
+    /// release. Anything but a sealed answer is an error, never a release.
+    async fn probe(&self, session: &Arc<Session>) -> Result<()> {
+        let head = RequestHead {
+            method: "GET".to_owned(),
+            path: PROBE_PATH.to_owned(),
+            headers: Vec::new(),
+        };
+        let response = self
+            .send_in(session, &head, &[])
+            .await
+            .wrap_err("the node did not answer whether it has the hybrid handshake")?;
+        let hybrid = response
+            .headers()
+            .get_all(CAPABILITIES_HEADER)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .any(|token| token.trim() == HANDSHAKE_CAPABILITY);
+        // Read to its end so the connection can be used again; the head is
+        // all that counts, and it opened.
+        let _body = read_body_capped(response, MAX_PROBE_BODY).await;
+        if hybrid {
+            return Err(DowngradeDetected.into());
+        }
+        Ok(())
     }
 
     async fn handshake_busy(&self, transport_key: &[u8; 32], hybrid: bool) -> Result<Session> {

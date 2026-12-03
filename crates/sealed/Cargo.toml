@@ -8,6 +8,10 @@ repository.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# `server::SealedTransport::predating_hybrid`: a node of a release before the hybrid handshake, for tests.
+testing = []
+
 [dependencies]
 axum.workspace = true
 aws-lc-rs.workspace = true
@@ -32,6 +36,7 @@ url.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+calimero-sealed = { path = ".", features = ["testing"] }
 criterion.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "net"] }

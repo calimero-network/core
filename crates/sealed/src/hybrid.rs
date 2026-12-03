@@ -40,6 +40,16 @@ pub(crate) const ENCAPSULATION_KEY_LEN: usize = 1568;
 pub(crate) const CIPHERTEXT_LEN: usize = 1568;
 const MIX_LABEL: &[u8] = b"calimero/sealed-http/hybrid-mlkem1024/v1";
 
+/// The response header a node with the hybrid handshake puts in the head of
+/// every sealed response, a comma-separated list of its post-quantum
+/// capabilities. It travels under the session keys, so nobody on the path can
+/// add or strip it; a client that fell back to a classic session reads it to
+/// tell a node of an earlier release from a forged refusal
+/// ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
+pub const CAPABILITIES_HEADER: &str = "x-calimero-pq";
+/// The [`CAPABILITIES_HEADER`] token of a node that answers the hybrid handshake.
+pub const HANDSHAKE_CAPABILITY: &str = "handshake";
+
 /// The initiator's ephemeral ML-KEM key pair, held for one handshake.
 pub(crate) struct Initiator(DecapsulationKey);
 
