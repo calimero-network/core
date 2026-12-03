@@ -362,6 +362,25 @@ impl bytes::Host for StoreData {
     fn body(&mut self) -> Result<Option<String>> {
         Ok(self.host.bytes_body())
     }
+
+    fn open(&mut self, id: String) -> Result<std::result::Result<Resource<files::Reader>, String>> {
+        let reader = self.host.bytes_open(&id).map_err(denied)?;
+        Ok(reader.map(|id| Resource::new_own(id.0)))
+    }
+
+    fn answer_stream(
+        &mut self,
+        parts: Vec<bytes::StreamPart>,
+    ) -> Result<std::result::Result<(), String>> {
+        let parts: Vec<_> = parts
+            .into_iter()
+            .map(|p| calimero_app_host::StreamPart {
+                id: p.id,
+                range: p.range.map(|r| (r.start, r.end)),
+            })
+            .collect();
+        self.host.bytes_stream(&parts).map_err(denied)
+    }
 }
 
 impl crypto::Host for StoreData {
@@ -692,6 +711,10 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
     {
         let mut i = calimero(linker, "bytes")?;
         charged!(i, "body", |d| bytes::Host::body(d));
+        charged!(i, "open", |d, id: String| bytes::Host::open(d, id));
+        charged!(i, "answer-stream", |d, parts: Vec<bytes::StreamPart>| {
+            bytes::Host::answer_stream(d, parts)
+        });
     }
     {
         let mut i = calimero(linker, "crypto")?;

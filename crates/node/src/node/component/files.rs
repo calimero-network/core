@@ -186,6 +186,8 @@ pub(crate) struct Uploaded {
 pub(crate) struct Probes {
     pub peer_blobs: std::sync::Mutex<crate::node::PeerBlobs>,
     pub file_pushes: std::sync::atomic::AtomicU64,
+    /// Segments read off this node's disk and hashed.
+    pub segment_reads: std::sync::atomic::AtomicU64,
     pub run_kicks: std::sync::atomic::AtomicU64,
     pub blob_puts_seen: std::sync::atomic::AtomicU64,
     pub conflict_next_call: std::sync::atomic::AtomicBool,
@@ -274,6 +276,7 @@ impl Default for Probes {
         Self {
             peer_blobs: std::sync::Mutex::new(crate::node::PeerBlobs::Accept),
             file_pushes: std::sync::atomic::AtomicU64::new(0),
+            segment_reads: std::sync::atomic::AtomicU64::new(0),
             run_kicks: std::sync::atomic::AtomicU64::new(0),
             blob_puts_seen: std::sync::atomic::AtomicU64::new(0),
             conflict_next_call: std::sync::atomic::AtomicBool::new(false),
@@ -523,10 +526,7 @@ impl Files for NodeFiles {
             .ok_or_else(|| FileError::Failed(NO_SUCH_FILE.to_owned()))?;
         if seal.scope.is_some() {
             let node = self.node.upgrade().ok_or(FileError::Unavailable)?;
-            let lost = node
-                .hosted(&self.app_id)
-                .is_none_or(|g| g.read_local(|m, _| m.scope_lost(seal)));
-            if lost {
+            if node.scope_lost(&self.app_id, seal) {
                 return Err(FileError::Failed(LOST_IN_RESTORE.to_owned()));
             }
         }
@@ -827,6 +827,16 @@ impl FileRead for SealedReader {
         let rest = self.pending.split_off(max.min(self.pending.len()));
         Ok(std::mem::replace(&mut self.pending, rest))
     }
+
+    fn next_load(&self) -> u64 {
+        let size = self.check.as_ref().map_or(0, |c| c.size);
+        let at = (self.next as u64).saturating_mul(SEGMENT_BYTES as u64);
+        if self.pending.is_empty() && self.next < self.segments.len() {
+            size.saturating_sub(at).min(SEGMENT_BYTES as u64)
+        } else {
+            0
+        }
+    }
 }
 
 /// The `members` that pass `check`, asked all at once; one that has not answered by `deadline`
@@ -871,6 +881,13 @@ impl Node {
         self.disk().delete_segments(unheld, |hash, e| {
             warn!(segment = %hash, error = %e, "file bytes not deleted");
         });
+    }
+
+    /// Whether `seal` goes with a run scope that `app_id`'s group on this node no longer has; true
+    /// where the app is not hosted, as nothing can show the scope.
+    pub(crate) fn scope_lost(&self, app_id: &str, seal: &FileSeal) -> bool {
+        self.hosted(app_id)
+            .is_none_or(|g| g.read_local(|m, _| m.scope_lost(seal)))
     }
 
     /// Whether an upload session or a pending entry holds `hash` out of the sweep.

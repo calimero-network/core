@@ -175,6 +175,14 @@ impl FileRead for Reader {
         self.at = end;
         Ok(chunk)
     }
+
+    fn next_load(&self) -> u64 {
+        if self.at == 0 {
+            self.bytes.len() as u64
+        } else {
+            0
+        }
+    }
 }
 
 /// Collects a file's bytes and names it by their SHA-256 when it finishes.

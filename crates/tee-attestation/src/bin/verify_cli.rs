@@ -60,6 +60,7 @@ use serde_json::{json, Value};
 const EXIT_BAD_INPUT: u8 = 1;
 const EXIT_NO_VERDICT: u8 = 2;
 
+/// Report `message` and exit with `code`.
 fn fail(code: u8, message: &str) -> ExitCode {
     // On stdout as JSON, not just stderr: the caller is a program, and an error
     // it can parse is one it can log and act on rather than guess at.
@@ -68,13 +69,18 @@ fn fail(code: u8, message: &str) -> ExitCode {
     ExitCode::from(code)
 }
 
-fn hex32(value: Option<&str>, field: &str) -> Result<[u8; 32], String> {
-    let raw = value.ok_or_else(|| format!("{field} is required"))?;
+/// The 32-byte hex field `field` of `request`.
+fn hex32(request: &Value, field: &str) -> Result<[u8; 32], String> {
+    let raw = request
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{field} is required"))?;
     let bytes = hex::decode(raw.trim()).map_err(|err| format!("{field} is not hex: {err}"))?;
     <[u8; 32]>::try_from(bytes.as_slice())
         .map_err(|_| format!("{field} must be 32 bytes (64 hex characters)"))
 }
 
+/// The quote, from `quote_b64` or `quote_hex`.
 fn quote_bytes(request: &Value) -> Result<Vec<u8>, String> {
     if let Some(b64) = request.get("quote_b64").and_then(Value::as_str) {
         return BASE64
@@ -99,22 +105,15 @@ async fn main() -> ExitCode {
         Err(err) => return fail(EXIT_BAD_INPUT, &format!("stdin is not JSON: {err}")),
     };
 
-    let quote = match quote_bytes(&request) {
-        Ok(bytes) => bytes,
-        Err(err) => return fail(EXIT_BAD_INPUT, &err),
-    };
-    let nonce = match hex32(
-        request.get("nonce_hex").and_then(Value::as_str),
-        "nonce_hex",
-    ) {
-        Ok(value) => value,
-        Err(err) => return fail(EXIT_BAD_INPUT, &err),
-    };
-    let app_hash = match hex32(
-        request.get("app_hash_hex").and_then(Value::as_str),
-        "app_hash_hex",
-    ) {
-        Ok(value) => value,
+    let inputs = quote_bytes(&request).and_then(|quote| {
+        Ok((
+            quote,
+            hex32(&request, "nonce_hex")?,
+            hex32(&request, "app_hash_hex")?,
+        ))
+    });
+    let (quote, nonce, app_hash) = match inputs {
+        Ok(inputs) => inputs,
         Err(err) => return fail(EXIT_BAD_INPUT, &err),
     };
 

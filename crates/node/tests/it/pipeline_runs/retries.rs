@@ -291,6 +291,7 @@ async fn a_usage_budget_waits_for_the_cluster_version() {
         final_steps: None,
         retention: None,
         run_scope: None,
+        own_uploads: false,
         ts_ms: 0,
     };
     let req = CallRequest::host(

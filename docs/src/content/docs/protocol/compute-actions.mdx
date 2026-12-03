@@ -80,8 +80,8 @@ The usage series carry `app`, `org` and `developer`.
 
 A component app (the wasmtime runtime) has **files**: blobs whose contents only its compute runs read.
 A file shares its ids and the `BlobRef` type with the blobs of [Blobs](/protocol/blobs/).
-A call, view, timer or `init` may create a file and ask for its size and hash, but `files.open` is refused there.
-**A file's contents can be read only inside a compute run of the app release the organization approved, and leave only through an export (over the exporter's attested sealed channel) or as a compute output published through a logged call.**
+A call, timer or `init` may create a file, any run may ask for its size and hash, and a call, view or timer may read it with `bytes.open` (1 MiB a read, 64 MiB a run).
+**A file's contents are read only by code of the app release the organization approved, and leave only through an export (over the exporter's attested sealed channel) or as a compute output published through a logged call.**
 
 - **Content-addressed.** A file's bytes are cut into segments of 16 MiB, each named by its SHA-256, and the file's id is a domain-separated SHA-256 of that list, in the id space every blob uses.
   The same bytes are always the same file.
@@ -468,6 +468,7 @@ A done final that arrives after its step settled, or after its run record is gon
 A held file that leaves no more is not in the files list, and its info, export and segments answer `404` as for an id the app does not hold, to every caller; the app's own code sees it as missing, and `compute::publish` (so a grant) refuses it as `NOT_A_RUN_OUTPUT`, in the leader's check and again in apply (`BlobsState::is_output_of`).
 Held files count toward the app's file cap.
 A new run takes a file as an input only if it may leave, or it is a held upload of the caller's own (`FileSeal::named_by`; a pipeline key's uploads are its own, not its person's): the API checks it against the leader's record and `pipelineStart` judges it again in apply, so no pipeline passes another run's intermediate output, or another member's upload a run holds, on as a final output.
+A file is named by its bytes, so a step that writes its input back out makes the very file the caller uploaded, which is then also a held output; it stays the uploader's to name, who has its bytes already, on a `pipelineStart` the leader logged with `ownUploads` (from the cluster version that brings `ownUploadsAsInputs`). An entry without the flag refuses any run's output, as before.
 An app's own `runs.start` takes only files that may leave.
 A run's view shows the `result` and `results` of the steps it hands out only, as it shows their files.
 Steps still read held files as inputs inside the run.

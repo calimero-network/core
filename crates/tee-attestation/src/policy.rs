@@ -24,8 +24,16 @@
 //! KMS at a pinned git rev). The TCB rules below (the constants and their
 //! order) are the contract a node's admission and the KMS's key release must
 //! agree on: a change here is a change there.
+//!
+//! Spec: [What the verifier checks](https://calimero-network.github.io/core/protocol/tee-attestation/#what-the-verifier-checks).
 
+use std::fmt;
+
+use crate::quote::QuoteBody;
 use crate::verify::VerificationResult;
+
+#[cfg(test)]
+mod tests;
 
 /// Secure fail-closed default enforced when [`VerifierPolicy::allowed_tcb_statuses`]
 /// is empty. An empty allowlist must NOT skip the TCB-status check (that would be
@@ -85,6 +93,29 @@ pub enum MeasurementRegister {
 }
 
 impl MeasurementRegister {
+    /// Every register, in the order `policy_valid` compares them.
+    const ALL: [Self; 5] = [
+        Self::Mrtd,
+        Self::Rtmr0,
+        Self::Rtmr1,
+        Self::Rtmr2,
+        Self::Rtmr3,
+    ];
+
+    /// The registers that name the image, which a policy must pin.
+    const IMAGE: [Self; 3] = [Self::Rtmr1, Self::Rtmr2, Self::Rtmr3];
+
+    /// This register's value in `body`.
+    fn read(self, body: &QuoteBody) -> &str {
+        match self {
+            Self::Mrtd => &body.mrtd,
+            Self::Rtmr0 => &body.rtmr0,
+            Self::Rtmr1 => &body.rtmr1,
+            Self::Rtmr2 => &body.rtmr2,
+            Self::Rtmr3 => &body.rtmr3,
+        }
+    }
+
     const fn as_str(self) -> &'static str {
         match self {
             Self::Mrtd => "mrtd",
@@ -96,8 +127,8 @@ impl MeasurementRegister {
     }
 }
 
-impl std::fmt::Display for MeasurementRegister {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for MeasurementRegister {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
@@ -141,8 +172,8 @@ pub enum PolicyRejection {
     TcbEvaluationDataTooOld { number: Option<u32>, floor: u32 },
 }
 
-impl std::fmt::Display for PolicyRejection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for PolicyRejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotCryptoValid => f.write_str(
                 "attestation rejected: quote/nonce/app-hash verification did not all pass",
@@ -296,6 +327,17 @@ impl VerifierPolicy {
         }
     }
 
+    /// The allowlist for `register`.
+    fn allowlist(&self, register: MeasurementRegister) -> &[String] {
+        match register {
+            MeasurementRegister::Mrtd => &self.allowed_mrtd,
+            MeasurementRegister::Rtmr0 => &self.allowed_rtmr0,
+            MeasurementRegister::Rtmr1 => &self.allowed_rtmr1,
+            MeasurementRegister::Rtmr2 => &self.allowed_rtmr2,
+            MeasurementRegister::Rtmr3 => &self.allowed_rtmr3,
+        }
+    }
+
     /// The evaluation data floor actually enforced: the configured one, never
     /// below the compiled-in default.
     fn tcb_evaluation_data_floor(&self) -> u32 {
@@ -340,581 +382,82 @@ impl VerificationResult {
     /// # Errors
     /// Returns the first [`PolicyRejection`] encountered.
     pub fn policy_valid(&self, policy: &VerifierPolicy) -> Result<(), PolicyRejection> {
+        self.check_crypto(policy)?;
+        self.check_tcb(policy)?;
+        self.check_measurements(policy)
+    }
+
+    /// Step 1: [`Self::is_valid`], reporting an unbound app hash precisely when
+    /// the policy asks for it.
+    fn check_crypto(&self, policy: &VerifierPolicy) -> Result<(), PolicyRejection> {
         if !self.quote_verified || !self.nonce_verified {
             return Err(PolicyRejection::NotCryptoValid);
         }
-
-        // `is_valid()` already folds in `application_hash_verified`; surfacing
-        // it separately only buys the caller a specific reason. The `is_valid()`
-        // guard below then keeps `policy_valid` from ever being weaker than
-        // `is_valid()` — clearing `require_app_hash` must not admit an unbound
-        // quote, it only changes which rejection is reported.
         if policy.require_app_hash && !self.application_hash_verified {
             return Err(PolicyRejection::AppHashNotBound);
         }
+        // Clearing `require_app_hash` changes which rejection is reported,
+        // never the verdict: `policy_valid` is never weaker than `is_valid`.
         if !self.is_valid() {
             return Err(PolicyRejection::NotCryptoValid);
         }
+        Ok(())
+    }
 
+    /// Step 2: the TCB status, and the baseline it was computed against.
+    fn check_tcb(&self, policy: &VerifierPolicy) -> Result<(), PolicyRejection> {
         let status = self.tcb_status.as_deref().unwrap_or_default();
-        let is_mock = status == TCB_STATUS_MOCK;
 
-        // Rule 1 of `tcb_status_allowed`: Revoked is rejected before anything
-        // else, including the mock bypass.
+        // Revoked first, before the mock bypass.
         if status.eq_ignore_ascii_case(TCB_STATUS_REVOKED) {
             return Err(PolicyRejection::TcbRevoked);
         }
 
-        // Rule 2: the mock bypass is gated on `accept_mock`, so a "Mock" status
-        // is never a standing bypass token on a fleet that did not opt in.
-        if is_mock {
-            if !policy.accept_mock {
-                return Err(PolicyRejection::MockNotAccepted);
-            }
-        // Rules 3 & 4: empty allowlist => the secure default; otherwise the
-        // configured allowlist is honored exactly (case-sensitive).
-        } else if !policy.tcb_status_allowed(status) {
+        // "Mock" is never a bypass token on a fleet that did not opt in; a mock
+        // quote has no collateral, so no baseline to judge.
+        if status == TCB_STATUS_MOCK {
+            return if policy.accept_mock {
+                Ok(())
+            } else {
+                Err(PolicyRejection::MockNotAccepted)
+            };
+        }
+
+        if !policy.tcb_status_allowed(status) {
             return Err(PolicyRejection::TcbNotAllowed {
                 status: status.to_owned(),
             });
-        } else {
-            // A status is only as current as the baseline that produced it.
-            let floor = policy.tcb_evaluation_data_floor();
-            let number = self.tcb_evaluation_data_number;
-            if number.is_none_or(|number| number < floor) {
-                return Err(PolicyRejection::TcbEvaluationDataTooOld { number, floor });
-            }
         }
 
+        // A status is only as current as the baseline that produced it.
+        let floor = policy.tcb_evaluation_data_floor();
+        let number = self.tcb_evaluation_data_number;
+        if number.is_none_or(|number| number < floor) {
+            return Err(PolicyRejection::TcbEvaluationDataTooOld { number, floor });
+        }
+        Ok(())
+    }
+
+    /// Step 3: the measurement registers against their allowlists.
+    fn check_measurements(&self, policy: &VerifierPolicy) -> Result<(), PolicyRejection> {
         if policy.allowed_mrtd.is_empty() {
             return Err(PolicyRejection::EmptyMrtdAllowlist);
         }
-        for (allowlist, register) in [
-            (&policy.allowed_rtmr1, MeasurementRegister::Rtmr1),
-            (&policy.allowed_rtmr2, MeasurementRegister::Rtmr2),
-            (&policy.allowed_rtmr3, MeasurementRegister::Rtmr3),
-        ] {
-            if allowlist.is_empty() {
-                return Err(PolicyRejection::EmptyImageAllowlist { register });
-            }
+        if let Some(register) = MeasurementRegister::IMAGE
+            .into_iter()
+            .find(|&register| policy.allowlist(register).is_empty())
+        {
+            return Err(PolicyRejection::EmptyImageAllowlist { register });
         }
 
-        let body = &self.quote.body;
-        for (allowlist, actual, register) in [
-            (&policy.allowed_mrtd, &body.mrtd, MeasurementRegister::Mrtd),
-            (
-                &policy.allowed_rtmr0,
-                &body.rtmr0,
-                MeasurementRegister::Rtmr0,
-            ),
-            (
-                &policy.allowed_rtmr1,
-                &body.rtmr1,
-                MeasurementRegister::Rtmr1,
-            ),
-            (
-                &policy.allowed_rtmr2,
-                &body.rtmr2,
-                MeasurementRegister::Rtmr2,
-            ),
-            (
-                &policy.allowed_rtmr3,
-                &body.rtmr3,
-                MeasurementRegister::Rtmr3,
-            ),
-        ] {
-            if !allowlist.is_empty() && !allowlist.iter().any(|allowed| allowed == actual) {
+        // An empty allowlist here can only be RTMR0's, which is optional.
+        for register in MeasurementRegister::ALL {
+            let allowed = policy.allowlist(register);
+            let actual = register.read(&self.quote.body);
+            if !allowed.is_empty() && !allowed.iter().any(|value| value == actual) {
                 return Err(PolicyRejection::MeasurementMismatch { register });
             }
         }
-
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::quote::{
-        CertificationData, QeReportCertificationDataInfo, Quote, QuoteBody, QuoteHeader,
-    };
-
-    use super::*;
-
-    const MRTD_OK: &str = "aa11";
-    const MRTD_OTHER: &str = "bb22";
-
-    /// A minimal `Quote` fixture.
-    ///
-    /// Deliberately built here rather than via `generate::create_mock_quote`,
-    /// which lives behind the default-off `mock-attestation` feature. These
-    /// tests exercise `policy_valid`, which only ever reads `quote.body`
-    /// measurement strings and never touches the mock code path — so they must
-    /// (and do) run in both feature configurations. The field values are inert
-    /// placeholders; every field `policy_valid` reads is overwritten below.
-    fn test_quote() -> Quote {
-        let zeros_48 = "0".repeat(96);
-        let zeros_16 = "0".repeat(32);
-        let zeros_8 = "0".repeat(16);
-
-        Quote {
-            header: QuoteHeader {
-                version: 4,
-                attestation_key_type: 2,
-                tee_type: 0x81,
-                qe_vendor_id: "939a7233f79c4ca9940a0db3957f0607".to_owned(),
-                user_data: zeros_16.clone(),
-            },
-            body: QuoteBody {
-                tdx_version: "1.0".to_owned(),
-                tee_tcb_svn: zeros_16,
-                mrseam: zeros_48.clone(),
-                mrsignerseam: zeros_48.clone(),
-                seamattributes: zeros_8.clone(),
-                tdattributes: zeros_8.clone(),
-                xfam: zeros_8,
-                mrtd: zeros_48.clone(),
-                mrconfigid: zeros_48.clone(),
-                mrowner: zeros_48.clone(),
-                mrownerconfig: zeros_48.clone(),
-                rtmr0: zeros_48.clone(),
-                rtmr1: zeros_48.clone(),
-                rtmr2: zeros_48.clone(),
-                rtmr3: zeros_48,
-                reportdata: "0".repeat(128),
-                tee_tcb_svn_2: None,
-                mrservicetd: None,
-            },
-            signature: "0".repeat(128),
-            attestation_key: "04".to_owned() + &"0".repeat(128),
-            certification_data: CertificationData::QeReportCertificationData(
-                QeReportCertificationDataInfo {
-                    qe_report: "0".repeat(768),
-                    signature: "0".repeat(128),
-                    qe_authentication_data: "0".repeat(64),
-                    certification_data_type: "PckCertChain".to_owned(),
-                    certification_data: "0".repeat(200),
-                },
-            ),
-        }
-    }
-
-    fn result_with(tcb_status: &str) -> VerificationResult {
-        let mut quote = test_quote();
-        quote.body.mrtd = MRTD_OK.to_owned();
-        quote.body.rtmr0 = "r0".to_owned();
-        quote.body.rtmr1 = "r1".to_owned();
-        quote.body.rtmr2 = "r2".to_owned();
-        quote.body.rtmr3 = "r3".to_owned();
-
-        VerificationResult {
-            quote_verified: true,
-            nonce_verified: true,
-            application_hash_verified: true,
-            tcb_status: Some(tcb_status.to_owned()),
-            advisory_ids: Vec::new(),
-            tcb_evaluation_data_number: Some(DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER),
-            quote,
-        }
-    }
-
-    /// A policy pinning the test quote's image: MRTD and RTMR1-3.
-    fn policy() -> VerifierPolicy {
-        let mut policy = VerifierPolicy::new([MRTD_OK.to_owned()]);
-        policy.allowed_rtmr1 = vec!["r1".to_owned()];
-        policy.allowed_rtmr2 = vec!["r2".to_owned()];
-        policy.allowed_rtmr3 = vec!["r3".to_owned()];
-        policy
-    }
-
-    #[test]
-    fn happy_path_accepts_uptodate_pinned_measurements() {
-        let result = result_with("UpToDate");
-        let mut policy = policy();
-        policy.allowed_tcb_statuses = vec!["UpToDate".to_owned()];
-        policy.allowed_rtmr0 = vec!["r0".to_owned()];
-        policy.allowed_rtmr1 = vec!["r1".to_owned()];
-        policy.allowed_rtmr2 = vec!["r2".to_owned()];
-        policy.allowed_rtmr3 = vec!["r3".to_owned()];
-
-        assert_eq!(result.policy_valid(&policy), Ok(()));
-    }
-
-    #[test]
-    fn defaults_are_secure() {
-        let policy = VerifierPolicy::default();
-        assert!(!policy.accept_mock);
-        assert!(policy.require_app_hash);
-        // `new` only pins MRTD; the rest stay at the secure defaults.
-        let pinned = VerifierPolicy::new([MRTD_OK.to_owned()]);
-        assert!(!pinned.accept_mock);
-        assert!(pinned.require_app_hash);
-        assert!(pinned.allowed_tcb_statuses.is_empty());
-    }
-
-    #[test]
-    fn not_crypto_valid_is_rejected_first() {
-        let mut result = result_with("UpToDate");
-        result.quote_verified = false;
-        assert_eq!(
-            result.policy_valid(&policy()),
-            Err(PolicyRejection::NotCryptoValid)
-        );
-
-        let mut result = result_with("UpToDate");
-        result.nonce_verified = false;
-        assert_eq!(
-            result.policy_valid(&policy()),
-            Err(PolicyRejection::NotCryptoValid)
-        );
-    }
-
-    #[test]
-    fn empty_tcb_allowlist_fails_closed_to_uptodate() {
-        let policy = policy();
-        assert!(policy.allowed_tcb_statuses.is_empty());
-
-        // The secure default is enforced, not skipped.
-        assert_eq!(result_with("UpToDate").policy_valid(&policy), Ok(()));
-        assert_eq!(
-            result_with("OutOfDate").policy_valid(&policy),
-            Err(PolicyRejection::TcbNotAllowed {
-                status: "OutOfDate".to_owned()
-            })
-        );
-        assert_eq!(
-            result_with("SWHardeningNeeded").policy_valid(&policy),
-            Err(PolicyRejection::TcbNotAllowed {
-                status: "SWHardeningNeeded".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn missing_tcb_status_is_not_allowed() {
-        let mut result = result_with("UpToDate");
-        result.tcb_status = None;
-        assert_eq!(
-            result.policy_valid(&policy()),
-            Err(PolicyRejection::TcbNotAllowed {
-                status: String::new()
-            })
-        );
-    }
-
-    #[test]
-    fn non_empty_tcb_allowlist_is_honored() {
-        let mut policy = policy();
-        policy.allowed_tcb_statuses = vec!["OutOfDate".to_owned()];
-        assert_eq!(result_with("OutOfDate").policy_valid(&policy), Ok(()));
-        assert_eq!(
-            result_with("UpToDate").policy_valid(&policy),
-            Err(PolicyRejection::TcbNotAllowed {
-                status: "UpToDate".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn revoked_is_rejected_even_when_allowlisted() {
-        let mut policy = policy();
-        policy.allowed_tcb_statuses = vec!["Revoked".to_owned(), "UpToDate".to_owned()];
-        assert_eq!(
-            result_with("Revoked").policy_valid(&policy),
-            Err(PolicyRejection::TcbRevoked)
-        );
-    }
-
-    #[test]
-    fn revoked_is_rejected_even_with_accept_mock() {
-        let mut policy = policy();
-        policy.accept_mock = true;
-        policy.allowed_tcb_statuses = vec!["Revoked".to_owned()];
-        assert_eq!(
-            result_with("Revoked").policy_valid(&policy),
-            Err(PolicyRejection::TcbRevoked)
-        );
-    }
-
-    #[test]
-    fn revoked_match_is_case_insensitive() {
-        for status in ["revoked", "REVOKED", "ReVoKeD"] {
-            assert_eq!(
-                result_with(status).policy_valid(&policy()),
-                Err(PolicyRejection::TcbRevoked),
-                "status {status} must be rejected"
-            );
-        }
-    }
-
-    #[test]
-    fn mock_is_rejected_unless_accept_mock() {
-        let mut policy = policy();
-        assert_eq!(
-            result_with(TCB_STATUS_MOCK).policy_valid(&policy),
-            Err(PolicyRejection::MockNotAccepted)
-        );
-
-        policy.accept_mock = true;
-        assert_eq!(result_with(TCB_STATUS_MOCK).policy_valid(&policy), Ok(()));
-    }
-
-    #[test]
-    fn mock_is_rejected_even_when_status_allowlisted_without_accept_mock() {
-        let mut policy = policy();
-        // An allowlisted "Mock" must NOT be a bypass token on a fleet that did
-        // not opt into mock.
-        policy.allowed_tcb_statuses = vec![TCB_STATUS_MOCK.to_owned()];
-        assert_eq!(
-            result_with(TCB_STATUS_MOCK).policy_valid(&policy),
-            Err(PolicyRejection::MockNotAccepted)
-        );
-    }
-
-    #[test]
-    fn accept_mock_does_not_admit_a_real_disallowed_status() {
-        let mut policy = policy();
-        policy.accept_mock = true;
-        assert_eq!(
-            result_with("OutOfDate").policy_valid(&policy),
-            Err(PolicyRejection::TcbNotAllowed {
-                status: "OutOfDate".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn empty_mrtd_allowlist_is_rejected() {
-        let policy = VerifierPolicy::default();
-        assert_eq!(
-            result_with("UpToDate").policy_valid(&policy),
-            Err(PolicyRejection::EmptyMrtdAllowlist)
-        );
-    }
-
-    #[test]
-    fn empty_mrtd_allowlist_is_rejected_even_for_mock() {
-        let policy = VerifierPolicy {
-            accept_mock: true,
-            ..VerifierPolicy::default()
-        };
-        assert_eq!(
-            result_with(TCB_STATUS_MOCK).policy_valid(&policy),
-            Err(PolicyRejection::EmptyMrtdAllowlist)
-        );
-    }
-
-    #[test]
-    fn mrtd_mismatch_is_rejected() {
-        let mut policy = policy();
-        policy.allowed_mrtd = vec![MRTD_OTHER.to_owned()];
-        assert_eq!(
-            result_with("UpToDate").policy_valid(&policy),
-            Err(PolicyRejection::MeasurementMismatch {
-                register: MeasurementRegister::Mrtd
-            })
-        );
-    }
-
-    #[test]
-    fn empty_rtmr0_allowlist_is_skipped() {
-        let policy = policy();
-        assert!(policy.allowed_rtmr0.is_empty());
-        assert_eq!(result_with("UpToDate").policy_valid(&policy), Ok(()));
-    }
-
-    #[test]
-    fn empty_image_allowlists_are_rejected() {
-        for (register, clear) in [
-            (
-                MeasurementRegister::Rtmr1,
-                (|p: &mut VerifierPolicy| p.allowed_rtmr1.clear()) as fn(&mut VerifierPolicy),
-            ),
-            (MeasurementRegister::Rtmr2, |p| p.allowed_rtmr2.clear()),
-            (MeasurementRegister::Rtmr3, |p| p.allowed_rtmr3.clear()),
-        ] {
-            let mut policy = policy();
-            clear(&mut policy);
-            assert_eq!(
-                result_with("UpToDate").policy_valid(&policy),
-                Err(PolicyRejection::EmptyImageAllowlist { register }),
-                "an MRTD-only policy must not admit a quote with {register} unpinned"
-            );
-        }
-        // An MRTD alone, as `VerifierPolicy::new` pins it, admits nothing.
-        assert_eq!(
-            result_with("UpToDate").policy_valid(&VerifierPolicy::new([MRTD_OK.to_owned()])),
-            Err(PolicyRejection::EmptyImageAllowlist {
-                register: MeasurementRegister::Rtmr1
-            })
-        );
-    }
-
-    #[test]
-    fn non_empty_rtmr_allowlists_must_match() {
-        for (register, apply) in [
-            (
-                MeasurementRegister::Rtmr0,
-                (|p: &mut VerifierPolicy| p.allowed_rtmr0 = vec!["nope".to_owned()])
-                    as fn(&mut VerifierPolicy),
-            ),
-            (MeasurementRegister::Rtmr1, |p| {
-                p.allowed_rtmr1 = vec!["nope".to_owned()]
-            }),
-            (MeasurementRegister::Rtmr2, |p| {
-                p.allowed_rtmr2 = vec!["nope".to_owned()]
-            }),
-            (MeasurementRegister::Rtmr3, |p| {
-                p.allowed_rtmr3 = vec!["nope".to_owned()]
-            }),
-        ] {
-            let mut policy = policy();
-            apply(&mut policy);
-            assert_eq!(
-                result_with("UpToDate").policy_valid(&policy),
-                Err(PolicyRejection::MeasurementMismatch { register }),
-                "{register} mismatch must be rejected"
-            );
-        }
-    }
-
-    #[test]
-    fn unbound_app_hash_is_rejected_when_required() {
-        let mut result = result_with("UpToDate");
-        result.application_hash_verified = false;
-
-        let policy = policy();
-        assert!(policy.require_app_hash);
-        assert_eq!(
-            result.policy_valid(&policy),
-            Err(PolicyRejection::AppHashNotBound)
-        );
-    }
-
-    #[test]
-    fn unbound_app_hash_is_rejected_even_when_not_required() {
-        // `policy_valid` must never be weaker than `is_valid()`: clearing
-        // `require_app_hash` changes the reported reason, not the verdict.
-        let mut result = result_with("UpToDate");
-        result.application_hash_verified = false;
-
-        let mut policy = policy();
-        policy.require_app_hash = false;
-        assert_eq!(
-            result.policy_valid(&policy),
-            Err(PolicyRejection::NotCryptoValid)
-        );
-    }
-
-    /// A collateral source (`CALIMERO_TEE_COLLATERAL_URL` can name any
-    /// PCCS) serving an older, still Intel-signed TCB baseline makes an
-    /// out-of-date platform read `UpToDate`. The verdict is only as good as the
-    /// baseline it was computed against, so one below the floor admits nothing.
-    #[test]
-    fn up_to_date_against_a_baseline_below_the_floor_is_refused() {
-        let mut result = result_with("UpToDate");
-        result.tcb_evaluation_data_number = Some(17);
-        let verdict = result.policy_valid(&policy());
-        assert!(
-            verdict.is_err(),
-            "UpToDate measured against evaluation data 17 must not admit: {verdict:?}"
-        );
-    }
-
-    /// The fixture collateral (fetched from Intel PCS in June 2025) is a real,
-    /// Intel-signed baseline that is now below the floor: a source serving it
-    /// today is refused with the number and the floor named.
-    #[test]
-    fn a_verdict_from_the_2025_fixture_collateral_is_refused() {
-        let collateral: dcap_qvl::QuoteCollateralV3 = serde_json::from_slice(include_bytes!(
-            "../tests/fixtures/tdx_quote_collateral.json"
-        ))
-        .expect("fixture collateral parses");
-        let number = crate::verify::tcb_evaluation_data_number_of(&collateral.tcb_info);
-        assert_eq!(number, Some(17));
-
-        let mut result = result_with("UpToDate");
-        result.tcb_evaluation_data_number = number;
-        assert_eq!(
-            result.policy_valid(&policy()),
-            Err(PolicyRejection::TcbEvaluationDataTooOld {
-                number: Some(17),
-                floor: DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER,
-            })
-        );
-    }
-
-    #[test]
-    fn a_baseline_at_or_above_the_floor_is_accepted() {
-        for number in [
-            DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER,
-            DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER + 2,
-        ] {
-            let mut result = result_with("UpToDate");
-            result.tcb_evaluation_data_number = Some(number);
-            assert_eq!(result.policy_valid(&policy()), Ok(()), "number {number}");
-        }
-    }
-
-    /// The floor is a gate, not a diagnostic: a real verdict whose baseline is
-    /// unknown is refused rather than waved through.
-    #[test]
-    fn an_unknown_baseline_is_refused() {
-        let mut result = result_with("UpToDate");
-        result.tcb_evaluation_data_number = None;
-        assert_eq!(
-            result.policy_valid(&policy()),
-            Err(PolicyRejection::TcbEvaluationDataTooOld {
-                number: None,
-                floor: DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER,
-            })
-        );
-    }
-
-    /// A policy can demand newer collateral than the default, never older.
-    #[test]
-    fn a_policy_raises_the_floor_but_cannot_lower_it() {
-        let mut raised = policy();
-        raised.min_tcb_evaluation_data_number = 22;
-        let mut result = result_with("UpToDate");
-        result.tcb_evaluation_data_number = Some(21);
-        assert_eq!(
-            result.policy_valid(&raised),
-            Err(PolicyRejection::TcbEvaluationDataTooOld {
-                number: Some(21),
-                floor: 22,
-            })
-        );
-
-        let mut lowered = policy();
-        lowered.min_tcb_evaluation_data_number = 0;
-        result.tcb_evaluation_data_number = Some(17);
-        assert_eq!(
-            result.policy_valid(&lowered),
-            Err(PolicyRejection::TcbEvaluationDataTooOld {
-                number: Some(17),
-                floor: DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER,
-            })
-        );
-    }
-
-    /// A mock quote fetched no collateral, so it has no baseline; it stays
-    /// governed by `accept_mock` alone.
-    #[test]
-    fn a_mock_quote_has_no_baseline_to_judge() {
-        let mut result = result_with(TCB_STATUS_MOCK);
-        result.tcb_evaluation_data_number = None;
-        let mut policy = policy();
-        policy.accept_mock = true;
-        assert_eq!(result.policy_valid(&policy), Ok(()));
-    }
-
-    #[test]
-    fn rejection_displays_actionable_message() {
-        let rejection = PolicyRejection::MeasurementMismatch {
-            register: MeasurementRegister::Mrtd,
-        };
-        assert!(rejection.to_string().contains("mrtd"));
-        let err: &dyn std::error::Error = &rejection;
-        assert!(!err.to_string().is_empty());
     }
 }
