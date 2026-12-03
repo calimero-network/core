@@ -259,8 +259,9 @@ impl AppMachine {
         let fits = group.state == GroupState::Open
             && acting.may_act_on(&group)
             && host::label_fits(&link.label)
-            && start.run == run_id(link);
-        let _ = next;
+            && start.run == run_id(link)
+            && link.index == next.unwrap_or(0)
+            && (next.is_some() || group.next.len() < host::MAX_GROUP_LABELS);
         if !fits {
             return;
         }

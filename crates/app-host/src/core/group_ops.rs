@@ -92,7 +92,13 @@ impl HostCore {
         };
         let here = self.starts.iter().filter(started_here).count();
         let before = group.next.get(&link.label).copied();
-        let _ = (before, here, MAX_GROUP_LABELS, TOO_MANY_LABELS, INDEX_TAKEN);
+        if before.is_none() && here == 0 && group.next.len() >= MAX_GROUP_LABELS {
+            return Ok(Err(TOO_MANY_LABELS.to_owned()));
+        }
+        let next = u64::from(before.unwrap_or(0)) + u64::try_from(here).unwrap_or(u64::MAX);
+        if u64::from(link.index) != next {
+            return Ok(Err(INDEX_TAKEN.to_owned()));
+        }
         if group
             .left
             .is_some_and(|left| left.fuel == 0 || left.wall_ms < 1000)
