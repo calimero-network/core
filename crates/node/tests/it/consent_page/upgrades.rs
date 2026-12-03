@@ -77,7 +77,8 @@ async fn an_upgrades_page_names_what_the_components_abis_change() {
     assert_eq!(
         methods["added"][2],
         json!({
-            "name": "wipe", "kind": "call", "confirm": true, "public": false, "rate": null,
+            "name": "wipe", "kind": "call", "confirm": true, "public": false,
+            "publicView": false, "rate": null,
             "allowSystem": false, "allowApps": [], "allowAction": false,
             "params": [["id", "string"]], "returns": null,
         })
