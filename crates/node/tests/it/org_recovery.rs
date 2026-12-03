@@ -1,14 +1,18 @@
 //! Organization recovery ([Organization recovery](https://calimero-network.github.io/core/protocol/organizations/#recovery)) through the API, on a
 //! three-node cluster: an owner who lost every passkey gets the organization
 //! back with its recovery seed, after the delay; a wrong seed, a non-owner, a
-//! rotated seed and a node writing to the log on its own recover nothing.
+//! rotated seed and a node writing to the log on its own recover nothing; a
+//! hybrid key ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys))
+//! takes only hybrid signatures, and waits for every node to take it.
 //!
 //! Builds the component kv fixture `apps/fixture-kv` from this checkout
 //! (see `harness/cluster.rs`).
 
 use calimero_client::types::OrgRole;
 use calimero_client::{Client, Request};
-use calimero_identity::recovery::{recovery_public, sign_recovery};
+use calimero_identity::recovery::{
+    recovery_hybrid_public, recovery_public, sign_recovery, sign_recovery_v2,
+};
 use calimero_node::system::SystemCmd;
 use calimero_node::types::RECOVERY_DELAY_SECS;
 use serde_json::{json, Value};
@@ -307,4 +311,108 @@ async fn a_wrong_seed_a_non_owner_a_rotated_seed_and_a_node_recover_nothing() {
         .await
         .unwrap_err();
     assert_eq!(code(&e), Some("WRONG_RECOVERY_KEY"), "{e}");
+}
+
+async fn new_org(client: &Client, recovery_key: Option<&str>) -> String {
+    client
+        .orgs()
+        .create("Acme", recovery_key, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The seed's hybrid key, once registered, takes only a hybrid (v2) signature:
+/// the same seed's Ed25519 (v1) signature, which a quantum attacker could forge
+/// from the key's Ed25519 half, starts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_hybrid_recovery_key_takes_only_hybrid_signatures() {
+    let c = Cluster::start(3).await;
+    let (alice, mut apk) = signed_up(&c, 0, "alice").await;
+    let (bob, _bpk) = signed_up(&c, 1, "bob").await;
+    let bob_id = account_of(&bob).await;
+    let seed = [7_u8; 32];
+    let org = new_org(&alice, Some(&recovery_public(&seed))).await;
+    // Rotated to the same seed's hybrid key, by the owner with a passkey.
+    let _ = alice
+        .orgs()
+        .recovery_set(&org, Some(Some(&recovery_hybrid_public(&seed))), Some(&mut apk))
+        .await
+        .unwrap();
+    let o = alice
+        .orgs()
+        .get(&org, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(o["recovery"]["publicKey"], json!(recovery_hybrid_public(&seed)));
+
+    let e = bob
+        .orgs()
+        .recovery_start(&org, "n-1", &sign_recovery(&seed, &org, &bob_id, "n-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), Some("WRONG_RECOVERY_KEY"), "a v1 signature: {e}");
+    // A hybrid signature by another seed whose Ed25519 half is this seed's.
+    let mine = calimero_identity::from_b64url(&sign_recovery_v2(&seed, &org, &bob_id, "n-2")).unwrap();
+    let theirs =
+        calimero_identity::from_b64url(&sign_recovery_v2(&[8; 32], &org, &bob_id, "n-2")).unwrap();
+    let mixed = calimero_identity::b64url(&[&mine[..64], &theirs[64..]].concat());
+    let e = bob
+        .orgs()
+        .recovery_start(&org, "n-2", &mixed)
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), Some("WRONG_RECOVERY_KEY"), "a mixed signature: {e}");
+
+    let started = bob.start_recovery(&org, &bob_id, &seed).await.unwrap();
+    assert!(started["readyAt"].as_u64().is_some(), "{started}");
+}
+
+/// Below the cluster version that brings `hybridRecoveryKeys` (a node still
+/// advertises 1.0.0-rc.40, which refuses a hybrid key and signature as
+/// malformed), a hybrid key is refused `409 FEATURE_NOT_ACTIVE`, at creation and
+/// before any passkey when set; an organization with an Ed25519 key recovers as
+/// before, the client signing v1 once the hybrid signature is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_hybrid_recovery_key_waits_for_every_node_on_the_release_that_takes_it() {
+    const RC40: &str = "1.0.0-rc.40";
+    let c = Cluster::start_with(3, |cfg| {
+        if cfg.node_id == 3 {
+            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(RC40));
+        }
+    })
+    .await;
+    let (alice, _apk) = signed_up(&c, 0, "alice").await;
+    let (bob, _bpk) = signed_up(&c, 1, "bob").await;
+    let bob_id = account_of(&bob).await;
+    let seed = [7_u8; 32];
+
+    let e = alice
+        .orgs()
+        .create("Acme", Some(&recovery_hybrid_public(&seed)), None)
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), Some("FEATURE_NOT_ACTIVE"), "{e}");
+    assert_eq!(e.details().unwrap()["feature"], "hybridRecoveryKeys", "{e}");
+
+    let org = new_org(&alice, Some(&recovery_public(&seed))).await;
+    let e = alice
+        .orgs()
+        .recovery_set(&org, Some(Some(&recovery_hybrid_public(&seed))), None)
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), Some("FEATURE_NOT_ACTIVE"), "{e}");
+    let e = bob
+        .orgs()
+        .recovery_start(&org, "n-1", &sign_recovery_v2(&seed, &org, &bob_id, "n-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), Some("FEATURE_NOT_ACTIVE"), "{e}");
+
+    let started = bob.start_recovery(&org, &bob_id, &seed).await.unwrap();
+    assert!(started["readyAt"].as_u64().is_some(), "{started}");
 }

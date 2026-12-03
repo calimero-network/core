@@ -465,12 +465,22 @@ impl Client {
 
     /// Start handing `org` to the signed-in account `account` with the
     /// recovery `seed`, which signs here and is never sent. Answers
-    /// `{ startedAt, readyAt }`.
+    /// `{ startedAt, readyAt }`. Signs hybrid (`calimero.org-recovery.v2`),
+    /// which an organization of either key kind takes; a cluster below the
+    /// version that takes it answers `409 FEATURE_NOT_ACTIVE`, and the seed
+    /// then signs Ed25519 alone (v1)
+    /// ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
     pub async fn start_recovery(&self, org: &str, account: &str, seed: &[u8; 32]) -> Result<Value> {
-        use calimero_identity::recovery::sign_recovery;
+        use calimero_identity::recovery::{sign_recovery, sign_recovery_v2};
         let nonce = calimero_identity::b64url(&calimero_identity::random::<16>());
-        let signature = sign_recovery(seed, org, account, &nonce);
-        let started = self.orgs().recovery_start(org, &nonce, &signature).await?;
+        let hybrid = sign_recovery_v2(seed, org, account, &nonce);
+        let started = match self.orgs().recovery_start(org, &nonce, &hybrid).await {
+            Err(e) if e.code() == Some("FEATURE_NOT_ACTIVE") => {
+                let signature = sign_recovery(seed, org, account, &nonce);
+                self.orgs().recovery_start(org, &nonce, &signature).await?
+            }
+            answer => answer?,
+        };
         route::value(&started)
     }
 

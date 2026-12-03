@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import json
 import uuid
+from pathlib import Path
 
 import ed25519_sign
 from rv2 import b64url
 from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, install, invite, join, kv_wasm, new_org,
                           ops, people, person, refused, roles, same_decisions, same_read, signed_ops, snap, team_id,
                           until)
+from upgrade_deep import ROOT, not_covered
 from upgrade_path import case
 
 
@@ -263,6 +265,48 @@ class RecoveryKey(DeepCase):
         self._start(w, s, "rob")
         s["recovery"] = rhea.get(f"orgs/{s['org']}").get("recovery")
         self.check(w, s)
+
+
+@case
+class HybridRecoveryKey(DeepCase):
+    name = "org-hybrid-recovery-key"
+    area = "Organizations"
+    since = "1.0.0-rc.41"
+    seeds = ("an organization whose recovery key is the hybrid (`ed25519+ml-dsa-65`, 1984-byte) key of a seed, set "
+             "once the cluster takes it")
+    verifies = ("the hybrid key as the organization reads it; the same seed's Ed25519 (v1) signature starts no "
+                "recovery; the owner keeps the organization")
+
+    VECTOR: Path = ROOT / "crates/identity/tests/fixtures/org-recovery-v2.json"
+    SEED = bytes([7] * 32)  # the vector's seed, `seedText`
+
+    def _v1(self, w, s, who):
+        p = person(w, who)
+        nonce = uuid.uuid4().hex
+        msg = b"calimero.org-recovery.v1\0" + f"{s['org']}\0{p.id}\0{nonce}".encode()
+        return {"nonce": nonce, "signature": b64url(ed25519_sign.sign(self.SEED, msg))}
+
+    def populate(self, w):
+        hana, hugo = people(w, "hana", "hugo")
+        org = new_org(hana, "Hana Org")
+        join(hana, org, hugo)
+        key = json.loads(self.VECTOR.read_text())["publicKey"]
+        until("the cluster takes a hybrid recovery key",
+              lambda: hana.raw("post", f"orgs/{org}/recovery", {"publicKey": key}), timeout=120)
+        return {"org": org, "recovery": hana.get(f"orgs/{org}").get("recovery")}
+
+    def check(self, w, s):
+        hana, hugo = people(w, "hana", "hugo")
+        eq(hana.get(f"orgs/{s['org']}").get("recovery"), s["recovery"], "the hybrid recovery key")
+        refused(("WRONG_RECOVERY_KEY", "FORBIDDEN"),
+                lambda: hugo.raw("post", f"orgs/{s['org']}/recovery/start", self._v1(w, s, "hugo"), approve=False),
+                "a v1 recovery signature for a hybrid key")
+        eq(roles(hana, s["org"]).get(hana.id), "owner", "the owner of an organization with a hybrid key")
+
+
+not_covered("Organizations", "A recovery started with a hybrid (`calimero.org-recovery.v2`) signature",
+            "the harness runs on a bare `python3 -I` with no ML-DSA-65; `org_recovery.rs`'s "
+            "`a_hybrid_recovery_key_takes_only_hybrid_signatures` starts one on one build")
 
 
 def personal_org(p):

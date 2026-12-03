@@ -624,6 +624,7 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
             guests: None,
             visibility: None,
             orgs: BTreeSet::new(),
+            hybrid_key: None,
         },
     };
     let _ok = m
@@ -738,6 +739,7 @@ fn a_compute_release_is_charged_each_parts_own_size() {
             guests: None,
             visibility: None,
             orgs: BTreeSet::new(),
+            hybrid_key: None,
         },
     };
     let _ok = m.run_authorized(release("1.0.0", "m1", "j1")).unwrap();
@@ -787,6 +789,7 @@ fn a_release_whose_compute_component_an_app_still_uses_is_not_uninstalled() {
             guests: None,
             visibility: None,
             orgs: BTreeSet::new(),
+            hybrid_key: None,
         },
     };
     let _ok = m.run_authorized(install("1.0.0", "m1", "j1")).unwrap();

@@ -396,6 +396,20 @@ pub enum Feature {
     /// where a later one holds the new. Apply also reads the logged version, so an entry
     /// before it replays as it applied.
     HybridBackupKeys,
+    /// `InstallPackage` of a release whose manifest carries a verified hybrid signature
+    /// (`PackageVersion::hybrid_key`), and `ImportHolder` bringing one: from then on the
+    /// signer's later releases must carry a hybrid signature under that key
+    /// ([Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
+    /// An earlier release drops the field, so its replicas would hold no pin and take a
+    /// release the others refuse.
+    HybridPublisherKeys,
+    /// `SetRecoveryKey` naming a hybrid recovery key (`ed25519+ml-dsa-65`, 1984 bytes), and
+    /// `StartRecovery` carrying a hybrid signature
+    /// ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
+    /// An earlier release refuses the key and the signature as malformed, so its replicas
+    /// would keep the old key, or no recovery, where a later one holds the new. Apply also
+    /// reads the logged version, so an entry before it replays as it applied.
+    HybridRecoveryKeys,
 }
 
 /// Every feature, oldest first.
@@ -484,6 +498,8 @@ pub const FEATURES: &[Feature] = &[
     Feature::IndexedSessions,
     Feature::QuietGroups,
     Feature::HybridBackupKeys,
+    Feature::HybridPublisherKeys,
+    Feature::HybridRecoveryKeys,
 ];
 
 impl Feature {
@@ -575,6 +591,8 @@ impl Feature {
             Self::IndexedSessions => "indexedSessions",
             Self::QuietGroups => "quietGroups",
             Self::HybridBackupKeys => "hybridBackupKeys",
+            Self::HybridPublisherKeys => "hybridPublisherKeys",
+            Self::HybridRecoveryKeys => "hybridRecoveryKeys",
         }
     }
 
@@ -695,7 +713,9 @@ impl Feature {
             | Self::FileGrants
             | Self::PublicFiles
             | Self::QuietGroups
-            | Self::HybridBackupKeys => "1.0.0-rc.41",
+            | Self::HybridBackupKeys
+            | Self::HybridPublisherKeys
+            | Self::HybridRecoveryKeys => "1.0.0-rc.41",
         }
     }
 }
@@ -936,6 +956,22 @@ fn brings_lineage(slice: &super::HolderSlice) -> bool {
             .values()
             .flat_map(|p| p.versions.values())
             .any(|v| !v.lineage.is_free())
+}
+
+/// A recovery key or signature of a hybrid key's length ([`Feature::HybridRecoveryKeys`]);
+/// every other length applies alike everywhere.
+fn hybrid_recovery(text: &str) -> bool {
+    text.len() > calimero_identity::recovery::MAX_RECOVERY_SIGNATURE_CHARS
+}
+
+/// Whether `slice` brings a release recorded with a hybrid publisher key
+/// ([`Feature::HybridPublisherKeys`]).
+fn brings_hybrid_publisher_keys(slice: &super::HolderSlice) -> bool {
+    slice
+        .packages
+        .values()
+        .flat_map(|p| p.versions.values())
+        .any(|v| v.hybrid_key.is_some())
 }
 
 /// Whether `slice` brings a release declaring `files.grants` ([`Feature::FileGrants`]).
@@ -1214,7 +1250,23 @@ impl SystemCmd {
                 if brings_public_files(slice) {
                     f.push(Feature::PublicFiles);
                 }
+                if brings_hybrid_publisher_keys(slice) {
+                    f.push(Feature::HybridPublisherKeys);
+                }
+                if (slice.org.as_ref())
+                    .and_then(|o| o.recovery.as_ref())
+                    .is_some_and(|r| hybrid_recovery(&r.public_key))
+                {
+                    f.push(Feature::HybridRecoveryKeys);
+                }
                 f
+            }
+            Self::SetRecoveryKey {
+                public_key: Some(key),
+                ..
+            } if hybrid_recovery(key) => vec![Feature::HybridRecoveryKeys],
+            Self::StartRecovery { signature, .. } if hybrid_recovery(signature) => {
+                vec![Feature::HybridRecoveryKeys]
             }
             Self::SetBackupKey { public_key, .. } => {
                 let mut f = vec![Feature::BackupKeys];
@@ -1332,6 +1384,9 @@ impl SystemCmd {
                 {
                     f.push(Feature::PublicFiles);
                 }
+                if release.hybrid_key.is_some() {
+                    f.push(Feature::HybridPublisherKeys);
+                }
                 f
             }
             Self::CreateApp {
@@ -1368,6 +1423,7 @@ impl SystemCmd {
             Self::CreateOrg {
                 app_team,
                 capabilities,
+                recovery_key,
                 ..
             } => {
                 let mut f = Vec::new();
@@ -1376,6 +1432,9 @@ impl SystemCmd {
                 }
                 if capabilities.is_some() {
                     f.push(Feature::OrgCapabilities);
+                }
+                if recovery_key.as_deref().is_some_and(hybrid_recovery) {
+                    f.push(Feature::HybridRecoveryKeys);
                 }
                 f
             }
@@ -1659,6 +1718,15 @@ mod tests {
                 actor: "operator".into(),
                 at: 0,
                 proof: Value::Null,
+            },
+            Feature::HybridPublisherKeys => install(json!({ "hybridKey": "k".repeat(2646) })),
+            Feature::HybridRecoveryKeys => SystemCmd::SetRecoveryKey {
+                org: "org".into(),
+                public_key: Some("k".repeat(2646)),
+                at: 0,
+                actor: "alice".into(),
+                consent: Value::Null,
+                deployment_needs_recovery: false,
             },
             Feature::ClusterVersion => SystemCmd::SetClusterVersion {
                 version: RC16.into(),
@@ -2703,7 +2771,8 @@ mod tests {
         // placed tenant or session group back onto the system voters and cannot decode
         // `DrainNode`, and it drops a release's `fileGrants`, so it cannot check the grants
         // its runs make, nor serve the public files it asks for; it refuses an X-Wing backup
-        // key as malformed.
+        // key as malformed, drops a release's hybrid publisher key, so it would take a
+        // release without one, and refuses a hybrid recovery key as malformed.
         assert_eq!(
             rc41,
             [
@@ -2711,7 +2780,9 @@ mod tests {
                 Feature::PublicFiles,
                 Feature::HeldDeletedOrgs,
                 Feature::PlacedSystemGroups,
-                Feature::HybridBackupKeys
+                Feature::HybridBackupKeys,
+                Feature::HybridPublisherKeys,
+                Feature::HybridRecoveryKeys,
             ]
         );
         for &feature in &rc41 {
