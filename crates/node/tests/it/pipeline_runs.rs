@@ -5135,6 +5135,37 @@ async fn a_final_output_is_still_exported_after_the_runs_scope_is_dropped() {
     assert_eq!(before, after, "the final output is the app's own file");
 }
 
+/// A file that goes with its run is exported by no route while the run holds it: not the file's
+/// record route and not the per-ref one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_scoped_file_is_exported_by_neither_export_route() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&vec![5u8; 4096]).await;
+    let run = rig
+        .start_run("chain", json!({ "docs": [file.clone()] }), json!({}))
+        .await;
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let leader = rig.leader();
+    let _written = leader.backup().await.unwrap();
+    let dir = leader.config.backup_dir.clone().unwrap();
+    let (blobs, _) = backed_up_blobs(leader, &dir, &rig.app);
+    assert_eq!(
+        blobs[&file].file.as_ref().unwrap().scope.as_deref(),
+        Some(run.as_str()),
+        "the input goes with its run"
+    );
+
+    let e = rig.alice.export_file(&rig.app, &file).await.unwrap_err();
+    assert_eq!(refused::<()>(Err(e)).0, 404, "the record route");
+    let e = rig
+        .alice
+        .export_ref(&rig.app, &file, &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert_eq!(refused::<()>(Err(e)).0, 404, "the per-ref route");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn after_a_restore_the_final_outputs_open_and_the_inputs_and_intermediates_are_lost() {
     let rig = Rig::start(&[JOB_A]).await;

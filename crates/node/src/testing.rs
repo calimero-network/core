@@ -207,6 +207,50 @@ pub(crate) fn view_stream_limits_override(
         .map(|(_, t)| *t)
 }
 
+/// Nodes whose `GET /internal/segment/{hash}` answers late, by public URL.
+static SLOW_SEGMENT_READS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` answer a peer's read of a segment only after `delay`, as a
+/// peer on a slow link does, so a test sees what waits on a replica's segments.
+pub fn slow_segment_reads(public_url: &str, delay: Duration) {
+    if let Ok(mut s) = SLOW_SEGMENT_READS.lock() {
+        s.retain(|(u, _)| u != public_url);
+        s.push((public_url.to_owned(), delay));
+    }
+}
+
+/// The delay [`slow_segment_reads`] set for the node at `public_url`.
+pub(crate) fn segment_read_delay(public_url: &str) -> Option<Duration> {
+    SLOW_SEGMENT_READS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, d)| *d)
+}
+
+/// The time nodes give a whole-app export to find its files' segments, by data directory.
+static EXPORT_PROBE_DEADLINES: Mutex<Vec<(std::path::PathBuf, Duration)>> = Mutex::new(Vec::new());
+
+/// Make the node whose data directory is `data_dir` stop looking for an export's files after
+/// `deadline`, so a test shows what a slow replica costs without waiting out the real one.
+pub fn export_probe_deadline(data_dir: &std::path::Path, deadline: Duration) {
+    if let Ok(mut t) = EXPORT_PROBE_DEADLINES.lock() {
+        t.retain(|(d, _)| d != data_dir);
+        t.push((data_dir.to_owned(), deadline));
+    }
+}
+
+/// The deadline [`export_probe_deadline`] set for the node whose data directory is `data_dir`.
+pub(crate) fn export_probe_deadline_override(data_dir: &std::path::Path) -> Option<Duration> {
+    EXPORT_PROBE_DEADLINES
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(d, _)| d == data_dir)
+        .map(|(_, t)| *t)
+}
+
 /// Backup directories whose file writes take long, each with its delay, and
 /// how many writes wait there now.
 static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =
