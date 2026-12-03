@@ -150,6 +150,25 @@ mod tests {
         assert_ne!(*a_req, [1; 32]);
     }
 
+    /// The mix every SDK client repeats byte for byte: mero-js
+    /// (`sdks/clients/mero-js/src/sealed/hybrid.test.ts`), mero-kotlin
+    /// (`sdks/clients/mero-kotlin/mero-core/src/test/kotlin/com/calimero/mero/tee/SealedTransportTest.kt`)
+    /// and mero-swift (`sdks/clients/mero-swift/Tests/MeroKitTests/SealedTransportTests.swift`) pin these
+    /// same bytes.
+    #[test]
+    fn the_mix_is_the_pinned_vector() {
+        let hash: Vec<u8> = (0..32).collect();
+        let (request, response) = mix(&hash, &[0x11; 32], &[0x22; 32], &[0x33; 32]);
+        assert_eq!(
+            hex::encode(*request),
+            "7c14d29f9bf84a046547af8cc548ce8c4046d9a059aed765c83dd3e7c0540db7"
+        );
+        assert_eq!(
+            hex::encode(*response),
+            "fb177fa278c970ae8acc06fad3322b5a5e5cdb0624d37e23863dcd264f326cc2"
+        );
+    }
+
     #[test]
     fn a_malformed_key_or_ciphertext_is_refused() {
         assert!(encapsulate(&[0u8; 100]).is_err());
