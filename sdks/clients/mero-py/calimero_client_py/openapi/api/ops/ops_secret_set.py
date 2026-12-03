@@ -101,13 +101,14 @@ def sync_detailed(
      A value for every instance it grants whose release declares the name, runs a package in `packages`
     signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its
     deployment's come first. Setting it again keeps its grants. Signed over `cluster /
-    __set_operator_secret / { name, fingerprint, packages, signers, hosts, version }`, never the value;
-    `version` is the operator's secrets' change count plus one, which the `428` names, so a signature
-    another change outdated is refused (`409 OPERATOR_SECRET_VERSION`). `400 BAD_SECRET` for a name
-    outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`,
-    `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each
-    1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.0-rc.41.
+    __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the
+    value; `version` is the operator's secrets' change count plus one, which the `428` names
+    (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400`
+    without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its
+    signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to
+    4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts`
+    (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`);
+    `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -148,13 +149,14 @@ def sync(
      A value for every instance it grants whose release declares the name, runs a package in `packages`
     signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its
     deployment's come first. Setting it again keeps its grants. Signed over `cluster /
-    __set_operator_secret / { name, fingerprint, packages, signers, hosts, version }`, never the value;
-    `version` is the operator's secrets' change count plus one, which the `428` names, so a signature
-    another change outdated is refused (`409 OPERATOR_SECRET_VERSION`). `400 BAD_SECRET` for a name
-    outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`,
-    `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each
-    1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.0-rc.41.
+    __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the
+    value; `version` is the operator's secrets' change count plus one, which the `428` names
+    (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400`
+    without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its
+    signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to
+    4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts`
+    (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`);
+    `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -190,13 +192,14 @@ async def asyncio_detailed(
      A value for every instance it grants whose release declares the name, runs a package in `packages`
     signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its
     deployment's come first. Setting it again keeps its grants. Signed over `cluster /
-    __set_operator_secret / { name, fingerprint, packages, signers, hosts, version }`, never the value;
-    `version` is the operator's secrets' change count plus one, which the `428` names, so a signature
-    another change outdated is refused (`409 OPERATOR_SECRET_VERSION`). `400 BAD_SECRET` for a name
-    outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`,
-    `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each
-    1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.0-rc.41.
+    __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the
+    value; `version` is the operator's secrets' change count plus one, which the `428` names
+    (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400`
+    without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its
+    signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to
+    4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts`
+    (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`);
+    `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -235,13 +238,14 @@ async def asyncio(
      A value for every instance it grants whose release declares the name, runs a package in `packages`
     signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its
     deployment's come first. Setting it again keeps its grants. Signed over `cluster /
-    __set_operator_secret / { name, fingerprint, packages, signers, hosts, version }`, never the value;
-    `version` is the operator's secrets' change count plus one, which the `428` names, so a signature
-    another change outdated is refused (`409 OPERATOR_SECRET_VERSION`). `400 BAD_SECRET` for a name
-    outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`,
-    `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each
-    1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.0-rc.41.
+    __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the
+    value; `version` is the operator's secrets' change count plus one, which the `428` names
+    (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400`
+    without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its
+    signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to
+    4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts`
+    (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`);
+    `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
