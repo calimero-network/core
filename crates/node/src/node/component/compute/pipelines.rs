@@ -978,6 +978,7 @@ impl Node {
             error: Value::Null,
             timeout: false,
             stream: Vec::new(),
+            opened: Vec::new(),
         })
     }
 

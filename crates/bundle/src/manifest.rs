@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BundleFiles, BundleFrontend, BundleSecret, BundleUse, GuestPolicy, InstanceOrg, Lineage,
-    UpgradeAuthority,
+    BundleBytes, BundleFiles, BundleFrontend, BundleSecret, BundleUse, GuestPolicy, InstanceOrg,
+    Lineage, UpgradeAuthority,
 };
 
 /// The node refuses a bundle's `manifest.json` above this size, before any signature check.
@@ -141,6 +141,12 @@ pub struct BundleManifest {
     /// organization's members.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<BundleFiles>,
+
+    /// What it declares about the bytes its views stream ([`BundleBytes`]); absent: they reach
+    /// only the owner and the organization's members. Signed with the rest; an unknown value
+    /// fails to parse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<BundleBytes>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<BundleSignature>,
@@ -370,6 +376,7 @@ impl BundleManifest {
             guests: _,
             lineage: _,
             files: _,
+            bytes: _,
             signature: _,
         } = self;
 

@@ -14,6 +14,8 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::attest::Mode;
 use calimero_node::{run, run_job, Config, JobConfig, Running, RunningJob};
 
+pub mod egress;
+
 /// The app `apps/<name>` (e.g. "fixture-kv" or "team-space") as a component, built on first use and cached
 /// by source hash under `target/app-components` (the fixture, the SDK crates, the toolchain and
 /// app-build's post-processing are hashed; see `calimero_app_build::cache_key`).
@@ -448,6 +450,7 @@ pub fn mpk_parts(
         &[],
         false,
         None,
+        None,
         key,
     )
 }
@@ -464,6 +467,28 @@ pub fn mpk_granting_exports(
         version,
         wasm,
         &[calimero_bundle::FileGrants::Export],
+        key,
+    )
+}
+
+/// A signed single-service `.mpk` of `wasm` whose manifest declares `bytes.egress`.
+pub fn mpk_with_bytes_egress(
+    package: &str,
+    version: &str,
+    wasm: &[u8],
+    key: &ed25519_dalek::SigningKey,
+) -> Vec<u8> {
+    let bytes = Some(calimero_bundle::BundleBytes { egress: true });
+    mpk_build(
+        package,
+        version,
+        Some(wasm),
+        None,
+        "0.1.0",
+        &[],
+        false,
+        None,
+        bytes,
         key,
     )
 }
@@ -488,6 +513,7 @@ pub fn mpk_with_file_grants(
         &[],
         false,
         Some(files),
+        None,
         key,
     )
 }
@@ -502,7 +528,7 @@ pub fn mpk_with_pipelines(
     key: &ed25519_dalek::SigningKey,
 ) -> Vec<u8> {
     mpk_build(
-        package, version, wasm, compute, "0.1.0", pipelines, false, None, key,
+        package, version, wasm, compute, "0.1.0", pipelines, false, None, None, key,
     )
 }
 
@@ -517,7 +543,7 @@ pub fn mpk_named_service(
 ) -> Vec<u8> {
     let (wasm, compute) = (Some(wasm), Some(compute));
     mpk_build(
-        package, version, wasm, compute, "0.1.0", pipelines, true, None, key,
+        package, version, wasm, compute, "0.1.0", pipelines, true, None, None, key,
     )
 }
 
@@ -531,6 +557,7 @@ fn mpk_build(
     pipelines: &[(&str, &str)],
     named_service: bool,
     files: Option<calimero_bundle::BundleFiles>,
+    bytes: Option<calimero_bundle::BundleBytes>,
     key: &ed25519_dalek::SigningKey,
 ) -> Vec<u8> {
     use sha2::Digest;
@@ -570,6 +597,7 @@ fn mpk_build(
             .map(|(name, yaml)| artifact(name, yaml.as_bytes()))
             .collect(),
         files,
+        bytes,
         recipes: Vec::new(),
         signature: None,
     };
@@ -656,5 +684,29 @@ fn a_free_port_is_below_the_range_the_os_gives_outgoing_connections() {
             "{port}"
         );
         assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+    }
+}
+
+/// The node's refusal as `(status, code)`.
+pub fn code(e: &calimero_client::Error) -> (u16, String) {
+    match e {
+        calimero_client::Error::Api { status, code, .. } => (*status, code.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(calimero_identity::sha256(bytes))
+}
+
+/// Reads the rest of `resp`: its bytes and whether the body ended without an error.
+pub async fn drain(mut resp: reqwest::Response) -> (usize, bool) {
+    let mut bytes = 0;
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => bytes += chunk.len(),
+            Ok(None) => return (bytes, true),
+            Err(_) => return (bytes, false),
+        }
     }
 }

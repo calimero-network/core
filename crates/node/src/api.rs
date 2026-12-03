@@ -69,6 +69,20 @@ const AMBIGUOUS_COMPUTE: &str = "AMBIGUOUS_COMPUTE";
 
 type ApiResult<T = Json<Value>> = Result<T, ApiError>;
 
+/// What a test set in `testing::$hook` for `$node`, else `$default`.
+macro_rules! tuned {
+    ($node:expr, $hook:ident, $default:expr) => {{
+        #[cfg(feature = "testing")]
+        let set = crate::testing::$hook.get(&$node.config.data_dir);
+        #[cfg(not(feature = "testing"))]
+        let set = {
+            let _ = &$node;
+            None
+        };
+        set.unwrap_or($default)
+    }};
+}
+
 mod account_proof;
 mod actions;
 mod approvals;
@@ -76,7 +90,9 @@ pub(crate) mod apps;
 mod auth;
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
 mod backup_keys;
+mod bytes_egress;
 mod call_body;
+pub(crate) use bytes_egress::EGRESS_UNCONFIRMED;
 mod calls;
 mod deployments;
 mod deprecation;
@@ -101,6 +117,7 @@ pub(crate) mod pipelines;
 pub(crate) mod public_files;
 mod public_links;
 mod recovery;
+mod relay;
 mod restore;
 mod sign_up;
 mod undo;
@@ -175,6 +192,7 @@ use {
 pub(crate) const AREA_SOURCES: &[(&str, &str)] = &[
     ("approvals", include_str!("api/approvals.rs")),
     ("backup_keys", include_str!("api/backup_keys.rs")),
+    ("bytes_egress", include_str!("api/bytes_egress.rs")),
     ("apps", include_str!("api/apps.rs")),
     ("auth", include_str!("api/auth.rs")),
     ("calls", include_str!("api/calls.rs")),
@@ -2655,20 +2673,17 @@ fn parse_blob_id(id: &str) -> Result<[u8; 32], ApiError> {
 
 /// Whether `account` may upload and list the files of `app`: its owner and the members of its
 /// organization (not guests), even where the app is public; an organization's app's owner only
-/// while a member ([`crate::system::SystemState::owner_acts`]). Judged on the record as `s`
-/// holds it ([`fresh_record`]), not the one in hand.
-fn may_handle_files(
-    s: &crate::system::SystemState,
-    app: &crate::types::AppRecord,
-    account: Option<&str>,
-) -> bool {
-    let Some(app) = fresh_record(s, app) else {
+/// while a member ([`crate::system::SystemState::owner_acts`]). Judged on the app's and the
+/// organization's own records ([`Node::authoritative_app`]), not root's mirror of them.
+fn may_handle_files(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
+    let Some(app) = node.authoritative_app(&app.app_id) else {
         return false;
     };
+    let org = node.org_of(&app.org);
     account.is_some_and(|a| {
-        s.owner_acts_self(app, a)
-            || s.orgs
-                .get(&app.org)
+        node.sys(|s| s.owner_acts(&app, a, org.as_ref()))
+            || org
+                .as_ref()
                 .is_some_and(|o| o.role(a).is_some_and(|r| r >= OrgRole::Member))
     })
 }
@@ -3353,6 +3368,7 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(apps::routes())
         .merge(calls::routes())
         .merge(files::routes())
+        .merge(bytes_egress::routes())
         .merge(upgrades::routes())
         .merge(update_policies::routes())
         .merge(undo::routes())
@@ -3363,6 +3379,12 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(internal::routes())
         .merge(watches::routes())
         .merge(ops::routes())
+        // A route naming an organization this node holds no copy of goes whole to one that
+        // holds it (`relay.rs`); innermost, so it is metered and counted as any answer is.
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&node),
+            relay::relay,
+        ))
         // Each app route's answer bytes, for the app (`usage::egress`); inside
         // the sealed envelope, so a sealed answer counts its plaintext once.
         .route_layer(axum::middleware::from_fn_with_state(

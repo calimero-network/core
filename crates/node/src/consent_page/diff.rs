@@ -76,6 +76,11 @@ pub fn capability_sheet(from: &Side<'_>, to: &Side<'_>) -> Value {
                 })
             }),
         },
+        "bytesEgress": {
+            "from": declares_bytes_egress(from.manifest),
+            "to": declares_bytes_egress(to.manifest),
+            "added": declares_bytes_egress(to.manifest) && !declares_bytes_egress(from.manifest),
+        },
         "frontend": frontend(from.manifest, to.manifest),
         "interfaces": {
             "uses": set_diff(interfaces(from.manifest, false), interfaces(to.manifest, false)),
@@ -137,8 +142,15 @@ pub fn capability_card(s: &Side<'_>) -> Value {
     if let Some(files) = &s.manifest.files {
         card["fileGrants"] = json!(files.grants);
     }
+    if declares_bytes_egress(s.manifest) {
+        card["bytesEgress"] = json!(true);
+    }
     card["abi"] = json!(s.abi);
     card
+}
+
+fn declares_bytes_egress(manifest: &BundleManifest) -> bool {
+    manifest.bytes.is_some_and(|b| b.egress)
 }
 
 /// The secrets each side declares: `{ added, removed, kept }` by name, `bindingChanged`, the
@@ -593,7 +605,7 @@ mod tests {
                 "sweep": { "kind": "timer", "every": "1h", "allowSystem": true },
             },
             "events": { "Changed": { "id": "string" }, "Wiped": null },
-            "world": "calimero:app@0.5.12",
+            "world": "calimero:app@0.5.13",
         });
         let sheet = capability_sheet(
             &side("1.0.0", &from, Some(&a)),

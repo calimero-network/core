@@ -248,6 +248,12 @@ impl Kv {
         Ok(())
     }
 
+    /// An action: reports `amount` of `unit` as the app's usage (`env::usage`).
+    #[app::action]
+    pub fn report_usage(_ctx: &mut ActionCtx, unit: String, amount: u64) -> app::Result<()> {
+        env::usage(&unit, amount)
+    }
+
     /// The instance whose unit this app is a member of (`env::unit_of`): the one whose
     /// release created it; none for an app created on its own.
     #[app::view]

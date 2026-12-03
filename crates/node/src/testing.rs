@@ -243,6 +243,24 @@ pub fn view_stream_scope_lost_after(data_dir: &std::path::Path, checks: usize) {
     VIEW_STREAM_SCOPE.set(data_dir, checks);
 }
 
+/// The grace before a non-member's stream is cut without a confirmation of bytes egress.
+pub(crate) static EGRESS_GRACE: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` cut a non-member's stream after `grace`
+/// without a confirmation that bytes egress is on. Set it in `Cluster::start_with`'s `configure`.
+pub fn egress_grace(data_dir: &std::path::Path, grace: Duration) {
+    EGRESS_GRACE.set(data_dir, grace);
+}
+
+/// The egress starts a caller may make on one app per minute.
+pub(crate) static EGRESS_STARTS: PerNode<u32> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` allow each caller `per_minute` starts of
+/// bytes egress on an app. Set it in `Cluster::start_with`'s `configure`.
+pub fn egress_starts_per_minute(data_dir: &std::path::Path, per_minute: u32) {
+    EGRESS_STARTS.set(data_dir, per_minute);
+}
+
 /// Backup directories whose file writes take long, each with its delay, and
 /// how many writes wait there now.
 static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =
@@ -463,6 +481,27 @@ pub(crate) fn raft_held(public_url: &str, group: u64) -> bool {
     HELD_RAFT
         .lock()
         .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
+}
+
+/// Nodes that bring no tenant's records to root's mirror, by their public URL.
+static HELD_MIRRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` propose no mirror of a tenant to root, as a node that failed
+/// between the tenant's commit and the mirror's, until `hold` is `false`.
+pub fn hold_mirror(public_url: &str, hold: bool) {
+    if let Ok(mut h) = HELD_MIRRORS.lock() {
+        h.retain(|u| u != public_url);
+        if hold {
+            h.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`hold_mirror`] holds the node at `public_url`.
+pub(crate) fn mirror_held(public_url: &str) -> bool {
+    HELD_MIRRORS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|u| u == public_url))
 }
 
 /// Sign-ups held between their organization invite's redemption and their account, by the

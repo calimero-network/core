@@ -199,6 +199,50 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// An app's bytes egress log.
+    ///
+    /// `GET /apps/{app}/egress/bytes/log` (`bytes_egress_log`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn bytes_egress_log(self, app: &str) -> Result<BytesEgressLog> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/egress/bytes/log", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// An app's bytes egress switch.
+    ///
+    /// `GET /apps/{app}/egress/bytes` (`bytes_egress_read`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn bytes_egress_read(self, app: &str) -> Result<BytesEgress> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/egress/bytes", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Turn an app's bytes egress on or off.
+    ///
+    /// `POST /apps/{app}/egress/bytes` (`bytes_egress_set`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn bytes_egress_set(
+        self,
+        app: &str,
+        on: bool,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Logged> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "on", &on)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("apps/{}/egress/bytes", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
     /// Call a method.
     ///
     /// `POST /apps/{app}/intents` (`intents`). Who: whoever the app's grants admit (`anyone`: any signed-in account).

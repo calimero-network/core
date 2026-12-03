@@ -98,6 +98,31 @@ export function createRoutes(api: RouteClient) {
       blobUpload: (args: operations['blob_upload']['parameters']['path'] & NonNullable<operations['blob_upload']['parameters']['query']> & RawBody, options?: MethodOptions): Promise<operations['blob_upload']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/apps/{app}/blobs","pathParams":["app"],"query":["sealed"],"body":"raw","optionalBody":false,"media":"application/octet-stream","reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['blob_upload']['responses'][200]['content']['application/json']>,
       /**
+       * An app's bytes egress log.
+       *
+       * `GET /apps/{app}/egress/bytes/log` (`bytes_egress_log`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      bytesEgressLog: (args: operations['bytes_egress_log']['parameters']['path'], options?: MethodOptions): Promise<operations['bytes_egress_log']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/egress/bytes/log","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['bytes_egress_log']['responses'][200]['content']['application/json']>,
+      /**
+       * An app's bytes egress switch.
+       *
+       * `GET /apps/{app}/egress/bytes` (`bytes_egress_read`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      bytesEgressRead: (args: operations['bytes_egress_read']['parameters']['path'], options?: MethodOptions): Promise<operations['bytes_egress_read']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/egress/bytes","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['bytes_egress_read']['responses'][200]['content']['application/json']>,
+      /**
+       * Turn an app's bytes egress on or off.
+       *
+       * `POST /apps/{app}/egress/bytes` (`bytes_egress_set`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      bytesEgressSet: (args: operations['bytes_egress_set']['parameters']['path'] & operations['bytes_egress_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['bytes_egress_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/apps/{app}/egress/bytes","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['bytes_egress_set']['responses'][200]['content']['application/json']>,
+      /**
        * Call a method.
        *
        * `POST /apps/{app}/intents` (`intents`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).

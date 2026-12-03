@@ -1261,6 +1261,9 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
     if let Some(grants) = file_grants_of(&meta.table)? {
         let _ = manifest.insert("files".into(), json!({ "grants": grants }));
     }
+    if bytes_egress_of(&meta.table)? {
+        let _ = manifest.insert("bytes".into(), json!({ "egress": true }));
+    }
 
     let key = signing_key(a.key.as_deref())?;
     if a.key.is_none() {
@@ -1455,6 +1458,22 @@ fn file_grants_of(t: &toml::Table) -> eyre::Result<Option<&str>> {
     }
 }
 
+/// Whether the crate declares `bytes.egress` (`[package.metadata.calimero.bytes]`, `egress = true`).
+fn bytes_egress_of(t: &toml::Table) -> eyre::Result<bool> {
+    let Some(bytes) = t.get("bytes") else {
+        return Ok(false);
+    };
+    let egress = bytes
+        .as_table()
+        .filter(|b| b.keys().all(|k| k == "egress"))
+        .and_then(|b| b.get("egress"))
+        .and_then(toml::Value::as_bool);
+    match egress {
+        Some(declared) => Ok(declared),
+        None => bail!("[package.metadata.calimero.bytes] takes only egress = true or false"),
+    }
+}
+
 #[cfg(test)]
 mod lineage_tests {
     /// `lineage` is copied as written when it is `pinned` or `free`, and refused otherwise.
@@ -1467,6 +1486,23 @@ mod lineage_tests {
             assert_eq!(super::lineage_of(&t).unwrap(), Some(word));
         }
         assert!(super::lineage_of(&table("lineage = \"locked\"")).is_err());
+    }
+
+    /// `bytes.egress` is read as a bool; anything else under `bytes` is refused.
+    #[test]
+    fn bytes_egress_is_a_bool() {
+        let table = |s: &str| -> toml::Table { s.parse().unwrap() };
+        assert!(!super::bytes_egress_of(&table("")).unwrap());
+        assert!(super::bytes_egress_of(&table("[bytes]\negress = true")).unwrap());
+        assert!(!super::bytes_egress_of(&table("[bytes]\negress = false")).unwrap());
+        for bad in [
+            "[bytes]\negress = \"yes\"",
+            "[bytes]\negress = true\nmore = 1",
+            "bytes = 1",
+            "[bytes]",
+        ] {
+            assert!(super::bytes_egress_of(&table(bad)).is_err(), "{bad}");
+        }
     }
 
     /// `files.grants` is copied when it is `export`; anything else under `files` is refused.

@@ -93,6 +93,11 @@ pub struct Holder {
 }
 
 impl Holder {
+    /// Whether the session is bound to an app's own page.
+    pub(crate) fn on_own_page(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.app.is_some())
+    }
+
     /// Whether `other` holds the same credential: the same caller through the same session
     /// (a refreshed token keeps its session) or API key. Only it may resume the stream, add
     /// to it or remove its watches: the stream is judged as its own holder, so another

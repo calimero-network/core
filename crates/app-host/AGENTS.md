@@ -55,7 +55,7 @@ sequenceDiagram
 | `core/context.rs` | `context.*` (caller, `via`, org, roles, teams, grants, links), `unique_id`, clocks, randomness, `log` |
 | `core/events.rs` | `emit` and its `EMIT_*` soft errors |
 | `core/xcall_ops.rs` | `xcall.send` (outbox) and `xcall.call`/`view`/`batch` (synchronous) |
-| `core/action_ops.rs` | `start_action`, `action.*`, `http_send` |
+| `core/action_ops.rs` | `start_action`, `action.*` (`action_usage` included), `http_send` |
 | `core/blob_ops.rs` | `blobs.info`, `blobs.grant`, the `BlobRef` check on `storage_put` |
 | `core/search_ops.rs` | `search.query` |
 | `core/crypto_ops.rs` | `crypto.sign`, `crypto.verify`, `MAX_CRYPTO_DATA_BYTES` |
@@ -69,6 +69,7 @@ sequenceDiagram
 | `fuel.rs` | the host-work fuel table and `SearchBudget` |
 | `time.rs` | the clocks and the random source each kind of run sees |
 | `action.rs`, `xcall.rs`, `blobs.rs`, `search.rs`, `files.rs`, `runs.rs` | provider traits, their `No*` defaults, wire types, keys and limits; `files/memory.rs` is `MemoryFiles` |
+| `units.rs` | `UnitMeter`: an app's reported usage by unit, shared with the node; `is_unit`, the `USAGE_*` soft errors |
 | `entry.rs` | `entry_bytes`: the size of the log entry a node writes for a run |
 
 Tests: unit tests sit beside their module (`src/<module>/tests.rs`); the integration tests are one binary, `tests/it/main.rs`, with a module per area (`storage`, `ranges`, `context`, `events`, `abi`, `live_views`, `blobs`, `search`, `fuel`, `xcalls`, `actions`, `files`, `compute`, `runs`) and shared fixtures in `tests/it/common.rs` (`NoDirectory`, `inv`, `core_for`, `empty_host`, `compute_inv`, `finish_ok`, ...).
@@ -103,7 +104,7 @@ flowchart TD
 | `http_send` | ✓ | ✓ | | ✓ | | ✓ | | |
 | `xcall_call` | ✓ | ✓ | | | | ✓ | | |
 | `xcall_view`, `xcall_batch` (views only) | ✓ | ✓ | | | ✓ | ✓ | | |
-| `action_key/view/call` | | | | | | ✓ (with `with_action`) | | |
+| `action_key/view/call`, `action_usage` | | | | | | ✓ (with `with_action`) | | |
 | `blobs_info`, `blobs_grant` | ✓ | ✓ | ✓ | ✓ | ✓ | | | |
 | `search_query` | | | | | ✓ | | | |
 | `crypto_sign`, `crypto_verify` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | | |
@@ -201,6 +202,7 @@ The core adds to what the run owes; the engine takes it with `take_host_fuel()` 
 
 - `start_action` queues an `ActionStart` (key `a.<term>.<seq>.<n>` from the run's unique ids, at most `MAX_STARTED_ACTIONS`) on `Outcome::actions`, emptied unless `Ok`.
 - In a plain action with `HostCore::with_action(Arc<dyn ActionHost>)`: `action_key`, `action_view`, `action_call` (at most `MAX_ACTION_SUBCALLS` per run; a `__` method is the soft `ACTION_RESERVED_METHOD`; each call's key is `subcall_key(action key, method, args, occurrence)`, the occurrence counting identical (method, args hash) calls in the run). Storage stays off in actions.
+- `action_usage(unit, amount)` (WIT `action.usage`) adds to the app's `UnitMeter`, which the node hands a run with `HostCore::with_units` and keeps across runs. Soft errors: `USAGE_BAD_UNIT` (a unit outside 1 to `MAX_USAGE_UNIT_BYTES` of `[a-z0-9_:./-]`), `USAGE_TOO_MANY_UNITS` (a new unit past `MAX_USAGE_UNITS`, 32, per meter; a known one still adds) and `USAGE_NOT_METERED` (no meter: a node below the cluster version that brings it). Counts saturate. Regression: `only_a_plain_action_reports_usage`.
 - `http_send` ([Outbound HTTP from component calls](https://calimero-network.github.io/core/protocol/execution/#outbound-http-from-component-calls)) through `HostCore::with_http(Arc<dyn HttpHost>)`, at most `MAX_HTTP_REQUESTS` and `MAX_HTTP_BODY_BYTES`; a logged run records each exchange (`HttpExchange::record`, bodies cut to `MAX_RECORDED_BODY_BYTES` with their lengths) on `Outcome::http`, kept whatever the status.
 - `Budget::action(wall_secs)`: the action's wall clock, fuel and memory a call's. `MethodKind::Action { wall_secs }` (`"action"`, with `"action": { "wallSecs" }` in `1..=MAX_ACTION_WALL_SECS` (300), default `DEFAULT_ACTION_WALL_SECS` (10), refused on any other kind) and `MethodAbi::action_only` (`allowAction`) come from the ABI.
 
@@ -251,7 +253,7 @@ Files are sealed blobs written by runs ([Files of component apps](https://calime
 - `files_request_public(id)` needs `Files::declares_public` (else `PUBLIC_NOT_DECLARED`), `files_make_private(id)` needs `Files::public_enabled` (else `PUBLIC_DISABLED`); both need a file the provider holds (`NO_SUCH_FILE`), at most `MAX_PUBLIC_CHANGES_PER_RUN` (16) together (`PUBLIC_TOO_MANY`), and land on `Outcome::public_changes` only for status `Ok`. `files_create_typed(content_type)` labels a file (1 to `MAX_CONTENT_TYPE_BYTES` printable ASCII, else `BAD_CONTENT_TYPE`).
 - `MemoryFiles` (feature `testing`) is an in-memory provider: ids are the hex SHA-256 of the content, kept as one segment per file, and `apply(new_files)` plays the node applying an entry. `mark_output(id)` makes a stored file publishable, `insert_by(bytes, uploader)` stores a file as uploaded, `grant_exports()` plays a release that declares grants (its `grant_export` answers `grant.<holder>.<id>.<ttl>`), and `declare_public()` one that declares public files.
 - Byte body: `bytes_body()` (the WIT `bytes.body`) asks `Files::body`, which answers the id of the file the call's request body made (not yet in the app's state), in a `Call` invocation only (none in every other kind, and in compute runs, which do not import `bytes`); `MemoryFiles::insert_body(bytes)` plays a call that carried one. `MethodAbi::accepts_body` is `acceptsBody`, refused on any kind but a call and beside `confirm`.
-- Bytes reads: `bytes_open` (the WIT `bytes.open`) opens a file in a call, a view or a timer (`HostDenied` elsewhere), and `reader_read` of it then answers the soft `READ_TOO_LARGE` for a `max` over `MAX_READ_CHUNK` and `RUN_READ_TOO_MUCH` once the bytes the run loads from storage, charged with their fuel before each is fetched (`FileRead::next_load`), or a read asking for more than the run has left, would pass `MAX_RUN_READ_BYTES` (64 MiB); a compute run's reads are clamped as before.
+- Bytes reads: `bytes_open` (the WIT `bytes.open`) opens a file in a call, a view or a timer (`HostDenied` elsewhere) when `Files::bytes_readable` allows it (default true; the node's says the release declares bytes egress and the owner turned it on, else the soft `EGRESS_OFF` and no byte reaches the guest), and `reader_read` of it then answers the soft `READ_TOO_LARGE` for a `max` over `MAX_READ_CHUNK` and `RUN_READ_TOO_MUCH` once the bytes the run loads from storage, charged with their fuel before each is fetched (`FileRead::next_load`), or a read asking for more than the run has left, would pass `MAX_RUN_READ_BYTES` (64 MiB); a compute run's reads are clamped as before.
 - Stream: `bytes_stream(&[StreamPart { id, range }])` (the WIT `bytes.answer-stream`) is `HostDenied` outside a view; a view answers once (`STREAM_TWICE`), at least one part (`STREAM_NO_PARTS`) and at most `MAX_STREAM_PARTS` (1,024, `STREAM_TOO_MANY_PARTS`), each a file the provider holds (`NO_SUCH_FILE`) with a range that is non-empty and inside it (`STREAM_BAD_RANGE`, also for a total that overflows); `Outcome::stream` carries the parts only for status `Ok`.
 
 ### Compute runs
@@ -273,7 +275,7 @@ Files are sealed blobs written by runs ([Files of component apps](https://calime
 ### The ABI
 
 - `Abi::from_json` requires `abiVersion` in `SUPPORTED_ABI_VERSIONS` (`[1]`; missing is `MissingAbiVersion`, unsupported is `UnsupportedAbiVersion`), ignores unknown keys at the top level and per method, and refuses a known key with a wrongly shaped value (`BadAbi`).
-- `"kind": "compute"` with `"compute": { fuel, memoryMib, wallSecs, result }` is `MethodKind::Compute(ComputeCaps)`; `computeResult` is `MethodAbi::compute_result` (call methods only). `from_json` refuses caps outside `1..=MAX_COMPUTE_FUEL` (10^12), 4,096 MiB, 900 s, a missing fuel or result, a `result` that is not a `computeResult` method of the same ABI (not checked for a compute component's ABI, `"world": "calimero:app/compute@0.5.12"`, which lists compute methods only and refuses any other kind), and `compute` on another kind; `Budget::compute(&caps)` is the run's budget.
+- `"kind": "compute"` with `"compute": { fuel, memoryMib, wallSecs, result }` is `MethodKind::Compute(ComputeCaps)`; `computeResult` is `MethodAbi::compute_result` (call methods only). `from_json` refuses caps outside `1..=MAX_COMPUTE_FUEL` (10^12), 4,096 MiB, 900 s, a missing fuel or result, a `result` that is not a `computeResult` method of the same ABI (not checked for a compute component's ABI, `"world": "calimero:app/compute@0.5.13"`, which lists compute methods only and refuses any other kind), and `compute` on another kind; `Budget::compute(&caps)` is the run's budget.
 - `subscribable` is `MethodAbi::subscribable`, refused on anything but a view; `watchIntervalMs` is `MethodAbi::watch_interval`, refused outside `MIN_WATCH_INTERVAL`..=`MAX_WATCH_INTERVAL` (250 ms–10 s) and on non-subscribable methods. A timer needs `every` (`"<n>s"`, `"<n>m"`, `"<n>h"`), which every other kind refuses.
 
 ### Live views

@@ -746,6 +746,15 @@ async fn internal_storage(
     let g = node
         .hosted(app)
         .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
+    // `egress`: the app's bytes egress switch and, with `log`, its egress log instead.
+    if body["egress"].as_bool().unwrap_or(false) {
+        let log = body["log"].as_bool().unwrap_or(false);
+        let state = g
+            .read_strong(|m, _| m.bytes_egress(log))
+            .await
+            .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+        return Ok(Json(json!(state)));
+    }
     // `strong`: answered only by the app's leader, after it confirmed it leads.
     let stats = if body["strong"].as_bool().unwrap_or(false) {
         g.read_strong(|m, _| m.storage_stats())
@@ -1063,6 +1072,33 @@ async fn internal_tenant_index(
     Ok(Json(json!({ "index": index })))
 }
 
+/// Organization `org` as some accounts see it (`types::Org::as_seen_by`), from this node as
+/// its tenant group's leader, at a read index begun after the request arrived
+/// (`Node::org_read_here`), for a node that holds no copy of it (`node/org_read.rs`). At most
+/// `org_read::MAX_ORG_READ_ACCOUNTS` accounts; `421 NOT_LEADER` naming the leader this node
+/// knows when it does not lead the group.
+async fn internal_org_read(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(body): Json<crate::node::org_read::OrgReadRequest>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    if body.accounts.len() > crate::node::org_read::MAX_ORG_READ_ACCOUNTS {
+        return Err(ApiError::new(
+            413,
+            "TOO_MANY_ACCOUNTS",
+            &format!(
+                "{} accounts in one organization read; at most {}",
+                body.accounts.len(),
+                crate::node::org_read::MAX_ORG_READ_ACCOUNTS
+            ),
+        ));
+    }
+    let answer = node.org_read_here(&body.org, &body.accounts).await?;
+    Ok(Json(json!(answer)))
+}
+
 /// Several system-family groups' read indexes in one request, from a follower that asks this
 /// node about all of them at once (`Node::leader_index`): each from a round begun after the
 /// request arrived, `null` for a group this node does not lead. At most
@@ -1284,6 +1320,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/session/index", post(internal_session_index))
         .route("/internal/tenant/index", post(internal_tenant_index))
         .route("/internal/read-index", post(internal_read_index))
+        .route("/internal/org-read", post(internal_org_read))
         .route("/internal/app/index", post(internal_app_index))
         .route("/internal/clock", post(internal_clock))
         .route("/internal/runtime", post(internal_runtime))

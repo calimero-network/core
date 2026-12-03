@@ -497,6 +497,29 @@ impl Node {
         Ok((status, applied, v))
     }
 
+    /// A client's request passed on to a peer as it came (`api/relay.rs`): its method, path,
+    /// query, `headers` and body, under this node's peer headers, which replace any the client
+    /// sent. The peer's response is answered whatever its status, its body unread, so a stream
+    /// passes through as it arrives.
+    pub(crate) async fn peer_relay(
+        &self,
+        addr: &str,
+        method: reqwest::Method,
+        path_and_query: &str,
+        headers: reqwest::header::HeaderMap,
+        body: axum::body::Bytes,
+    ) -> eyre::Result<reqwest::Response> {
+        let peer = self.connected(addr).await?;
+        let url = calimero_sealed::client::resolve_path(&addr.parse()?, path_and_query)?;
+        let req = (self.http.request(method, url))
+            .headers(headers)
+            .header("x-cluster-auth", &self.cluster_secret)
+            .header(PEER_NODE_HEADER, self.config.node_id.to_string())
+            .body(body)
+            .build()?;
+        peer.execute(req).await
+    }
+
     /// A raw-body request to a peer's internal route; the refusal a peer answers is the error.
     pub(crate) async fn peer_raw(
         &self,

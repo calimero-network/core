@@ -32,6 +32,7 @@ pub mod digests;
 pub(crate) mod disk;
 mod engines;
 mod job;
+pub(crate) mod org_read;
 mod peers;
 pub(crate) mod read_index;
 pub(crate) mod recovery_disk;
@@ -468,6 +469,8 @@ pub const HOST_METHODS: &[&str] = &[
     "__blob_forget",
     "__blob_revoke",
     "__file_public",
+    "__bytes_egress",
+    "__egressed",
     "__file_private",
     "__pipeline_start",
     "__pipeline_cancel",
@@ -572,6 +575,10 @@ pub struct ViewAnswer {
     /// place of `result`: only `Node::view_streamed` passes them on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stream: Vec<(String, Option<(u64, u64)>)>,
+    /// The files (hex id and size) the view opened with `bytes.open`, each once: what the API
+    /// logs as an egress when the caller is outside the organization.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened: Vec<(String, u64)>,
 }
 
 /// A replica move of one app in progress on this node ([`Node::begin_move`]).
@@ -636,6 +643,9 @@ pub struct Node {
     /// This node's read-index requests to other groups' leaders, sent together per leader
     /// (`read_index`).
     leader_indexes: read_index::LeaderIndexes,
+    /// The node that last answered an organization read for each tenant group
+    /// (`internal/org-read`, `node/org_read.rs`).
+    org_leaders: org_read::OrgLeaders,
     /// When this node first found each system-family group it hosts unformed
     /// (`Node::initialize_on_system_voters`, `founding_grace`).
     founding_seen: Mutex<HashMap<GroupId, tokio::time::Instant>>,
@@ -1340,6 +1350,7 @@ impl Node {
                 .collect(),
             tenant_reads: Mutex::default(),
             leader_indexes: read_index::LeaderIndexes::default(),
+            org_leaders: org_read::OrgLeaders::default(),
             founding_seen: Mutex::default(),
             placing: tokio::sync::Mutex::new(()),
             inflight,
@@ -1553,6 +1564,16 @@ impl Node {
         org: &str,
         accounts: &[&str],
     ) -> Option<Box<crate::types::Org>> {
+        // A node that holds no copy of the organization asks its tenant group's leader, which
+        // answers as of a round begun after the request arrived (`node/org_read.rs`); no
+        // answer judges as no organization, never root's mirror.
+        if self.reads_org_remotely(org) {
+            return self
+                .org_from_leader(org, accounts)
+                .await
+                .flatten()
+                .map(|o| Box::new(o.standing_of(accounts.iter().copied())));
+        }
         // As of a round of the organization's tenant group: a demotion committed there
         // before the request is in the standing the command carries.
         let _fresh = self.org_fresh(org).await;
@@ -4489,6 +4510,10 @@ impl Node {
     /// (app hosting, Raft admission, placement) and this node's reads see it.
     pub(crate) async fn mirror_tenant(&self, org: &str, index: u64) {
         use crate::system::tenant_sync;
+        #[cfg(feature = "testing")]
+        if crate::testing::mirror_held(&self.config.public_url) {
+            return;
+        }
         let Some(g) = self.hosted_tenant(org) else {
             return;
         };
@@ -4542,6 +4567,15 @@ impl Node {
                 return;
             }
         }
+    }
+
+    /// App `app_id`'s record for a decision root's mirror must not make: the tenant's, else
+    /// root's only where this node holds no record of the organization the mirror names.
+    pub(crate) fn authoritative_app(&self, app_id: &str) -> Option<AppRecord> {
+        self.tenant_app(app_id).or_else(|| {
+            let app = self.sys(|s| s.apps.get(app_id).cloned())?;
+            (!self.tenant_holds(&app.org)).then_some(app)
+        })
     }
 
     /// App `app_id`'s record from its organization's tenant group, when this
@@ -5957,7 +5991,13 @@ impl Node {
             && req.host
             && matches!(
                 req.method.as_str(),
-                "__blob" | "__blob_forget" | "__blob_revoke" | "__file_public" | "__file_private"
+                "__blob"
+                    | "__blob_forget"
+                    | "__blob_revoke"
+                    | "__file_public"
+                    | "__file_private"
+                    | "__bytes_egress"
+                    | "__egressed"
             )
         {
             return self.component_blob_cmd(g, req).await;
@@ -6160,8 +6200,8 @@ impl Node {
         }
         if !req.host {
             app.require_app_component()?;
-            let a = self.call_here_component(&app, req).await?;
-            return serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()));
+            let (a, opened) = self.call_here_component(&app, req).await?;
+            return component::applied_json(&a, &opened);
         }
         let a = self.call_here(req).await?;
         serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()))

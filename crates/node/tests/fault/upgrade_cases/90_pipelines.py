@@ -5,11 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import random
-import tarfile
 
 from rv2 import CliError
-from upgrade_deep import (DeepCase, Failed, check, decision, eq, kv_wasm, new_org, pack, person, refused, release_key,
-                          scratch, until)
+from upgrade_deep import (DeepCase, Failed, check, decision, eq, kv_since, new_org, pack, person, refused,
+                          release_key, scratch, until)
 from upgrade_deep import not_covered
 from upgrade_path import OLD_JOB, case
 
@@ -217,17 +216,6 @@ class Pipelines(DeepCase):
         eq(pax.get(url), {"resultDays": 30}, "the set result retention")
 
 
-def _calling_kv(w, since):
-    """The kv component whose `pipelineStart` and `pipelineGet` make the calls: the old release's own once it
-    has them, else this tree's (the case is then seeded on the rolled cluster)."""
-    if release_key(w.fixtures["from_version"]) >= release_key(since):
-        return kv_wasm(w).read_bytes()
-    w.this_tree()
-    with tarfile.open(w.fixtures["kv_next"]) as tar:
-        member = next(m for m in tar.getmembers() if m.name.lstrip("./") == "app.wasm")
-        return tar.extractfile(member).read()
-
-
 @case
 class AppPipelineRuns(DeepCase):
     name = "app-pipeline-runs"
@@ -245,7 +233,7 @@ class AppPipelineRuns(DeepCase):
         calum = person(w, "calum")
         package, version = w.registry.publish(w.fixtures["pipelines"])
         calum.raw("post", "packages/install", {"package": package, "version": version})
-        wasm = _calling_kv(w, self.since)
+        wasm = kv_since(w, self.since)
         mpk = pack(calum, w, CALLER, "1.0.0", wasm,
                    {"uses": {"jobs": {"package": PACKAGE, "range": "^1", "version": "1.0.0", "mode": "attach"}}})
         w.registry.publish(mpk)
