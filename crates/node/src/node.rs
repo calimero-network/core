@@ -4345,6 +4345,10 @@ impl Node {
     /// (app hosting, Raft admission, placement) and this node's reads see it.
     pub(crate) async fn mirror_tenant(&self, org: &str, index: u64) {
         use crate::system::tenant_sync;
+        #[cfg(feature = "testing")]
+        if crate::testing::mirror_held(&self.config.public_url) {
+            return;
+        }
         let Some(g) = self.hosted_tenant(org) else {
             return;
         };
@@ -4398,6 +4402,15 @@ impl Node {
                 return;
             }
         }
+    }
+
+    /// App `app_id`'s record for a decision root's mirror must not make: the tenant's, else
+    /// root's only where this node holds no record of the organization the mirror names.
+    pub(crate) fn authoritative_app(&self, app_id: &str) -> Option<AppRecord> {
+        self.tenant_app(app_id).or_else(|| {
+            let app = self.sys(|s| s.apps.get(app_id).cloned())?;
+            (!self.tenant_holds(&app.org)).then_some(app)
+        })
     }
 
     /// App `app_id`'s record from its organization's tenant group, when this

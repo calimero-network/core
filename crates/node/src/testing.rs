@@ -487,6 +487,27 @@ pub(crate) fn raft_held(public_url: &str, group: u64) -> bool {
         .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
 }
 
+/// Nodes that bring no tenant's records to root's mirror, by their public URL.
+static HELD_MIRRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` propose no mirror of a tenant to root, as a node that failed
+/// between the tenant's commit and the mirror's, until `hold` is `false`.
+pub fn hold_mirror(public_url: &str, hold: bool) {
+    if let Ok(mut h) = HELD_MIRRORS.lock() {
+        h.retain(|u| u != public_url);
+        if hold {
+            h.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`hold_mirror`] holds the node at `public_url`.
+pub(crate) fn mirror_held(public_url: &str) -> bool {
+    HELD_MIRRORS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|u| u == public_url))
+}
+
 /// Sign-ups held between their organization invite's redemption and their account, by the
 /// node's public URL and the account name, each with whether one waits there now.
 static HELD_SIGN_UPS: Mutex<Vec<(String, String, bool)>> = Mutex::new(Vec::new());

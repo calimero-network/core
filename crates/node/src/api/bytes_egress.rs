@@ -240,11 +240,12 @@ fn named(caller: &Caller) -> String {
 impl Node {
     /// Whether the release `app_id` runs from `bundle` declares `bytes.egress`.
     pub(crate) fn declares_bytes_egress(&self, app_id: &str, bundle: &str) -> bool {
-        self.sys(|s| {
-            let app = s.apps.get(app_id).filter(|a| a.bundle == bundle)?;
-            Some(s.declares_bytes_egress(app.release.as_ref()))
-        })
-        .unwrap_or(false)
+        self.authoritative_app(app_id)
+            .is_some_and(|app| self.release_declares_egress(&app, bundle))
+    }
+
+    fn release_declares_egress(&self, app: &AppRecord, bundle: &str) -> bool {
+        app.bundle == bundle && self.sys(|s| s.declares_bytes_egress(app.release.as_ref()))
     }
 
     /// The app's bytes egress switch and, with `log`, its log, as its leader holds them.
@@ -276,8 +277,9 @@ impl Node {
     /// Whether the release running `bundle` declares `bytes.egress` and the owner's switch is on
     /// under the app's current `egress_epoch` (`on_under`: the one it is on under).
     pub(crate) fn egress_open(&self, app_id: &str, bundle: &str, on_under: Option<u64>) -> bool {
-        let current = self.sys(|s| s.apps.get(app_id).map(|a| a.egress_epoch));
-        on_under.is_some() && on_under == current && self.declares_bytes_egress(app_id, bundle)
+        self.authoritative_app(app_id).is_some_and(|app| {
+            on_under == Some(app.egress_epoch) && self.release_declares_egress(&app, bundle)
+        })
     }
 
     /// [`Self::egress_open`] as the app's leader and a caught-up system state hold it; `503`
@@ -294,8 +296,7 @@ impl Node {
         if !self.declares_bytes_egress(app_id, bundle) {
             return true;
         }
-        let org = self.sys(|s| s.apps.get(app_id).map(|a| a.org.clone()));
-        match org {
+        match self.authoritative_app(app_id).map(|a| a.org) {
             Some(org) => self.caught_up_within_read_wait(&org).await,
             None => false,
         }
