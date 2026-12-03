@@ -836,7 +836,6 @@ impl TestApp {
         let via = person.as_ref().map(|_| from.to_owned());
         let caller = person.unwrap_or_else(|| HostCaller::App(from.to_owned()));
         let args = args_bytes(&args);
-        self.stream.clear();
         if let Some(f) = self.gate(method, &caller, false, Some(&args)) {
             return Err(f);
         }
@@ -1308,13 +1307,15 @@ impl TestApp {
     /// the ABI does not name (or a reserved `__` name) `UnknownMethod`, `init` and timers
     /// `WrongKind`, a `confirm` method as a view `ConfirmNotAView`, any other non-view as a
     /// view `NotAView`, `Forbidden` for System without `allowSystem`, `ConfirmRequired`.
+    /// It also drops the last call's stream, so every call starts without one.
     fn gate(
-        &self,
+        &mut self,
         method: &str,
         caller: &HostCaller,
         confirmed: bool,
         call_args: Option<&[u8]>,
     ) -> Option<Failure> {
+        self.stream.clear();
         let view = call_args.is_none();
         if let HostCaller::Account(a) | HostCaller::ApiKey { account: a, .. } = caller {
             if self.org.role(a).is_none() {
@@ -1432,7 +1433,6 @@ impl As<'_> {
     /// The call's `Failure`.
     pub fn call(&mut self, method: &str, args: Value) -> Result<Value, Failure> {
         let args = args_bytes(&args);
-        self.app.stream.clear();
         if let Some(f) = self
             .app
             .gate(method, &self.caller, self.confirmed, Some(&args))
@@ -1464,6 +1464,7 @@ impl As<'_> {
         args: Value,
         body: &[u8],
     ) -> Result<Value, Failure> {
+        // The refusals below come before the gate, which clears it for the rest.
         self.app.stream.clear();
         let refuse = |status, code: &str| Err(refused(status, code));
         if body.len() > MAX_BODY_BYTES {
@@ -1522,7 +1523,6 @@ impl As<'_> {
     /// The node's refusals before it starts, or the action's `Failure`.
     pub fn action(&mut self, method: &str, args: Value) -> Result<Value, Failure> {
         let args = args_bytes(&args);
-        self.app.stream.clear();
         if let Some(f) = self.app.gate(method, &self.caller, false, Some(&args)) {
             return Err(f);
         }
@@ -1543,7 +1543,6 @@ impl As<'_> {
     ///
     /// The view's `Failure`.
     pub fn view(&mut self, method: &str, args: Value) -> Result<Value, Failure> {
-        self.app.stream.clear();
         if let Some(f) = self.app.gate(method, &self.caller, self.confirmed, None) {
             return Err(f);
         }
