@@ -463,7 +463,7 @@ async fn ops_sign_up_invite_revoke(
     body: axum::body::Bytes,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let body = ops_proof_body(&body)?;
+    let body = ops_proof_body::<OpsProofBody>(&body)?;
     operator_runs_sign_up(&node).await?;
     let proof = operator_proof(
         &node,

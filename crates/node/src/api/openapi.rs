@@ -293,10 +293,15 @@ impl Op {
     }
 
     /// An operator decision's raw body: nothing, or `{ operatorProof }`.
-    fn proof_body(mut self) -> Self {
+    fn proof_body(self) -> Self {
+        self.raw_json::<super::OpsProofBody>("#ProofOnly")
+    }
+
+    /// Raw bytes the handler deserializes as JSON of `T`, or nothing.
+    fn raw_json<T: DeserializeOwned>(mut self, shape: &'static str) -> Self {
         self.body = Body::RawJson(Input {
-            shape: "#ProofOnly",
-            ty: Some(ty::<super::OpsProofBody>()),
+            shape,
+            ty: Some(ty::<T>()),
         });
         self
     }
@@ -2377,6 +2382,12 @@ fn components() -> Vec<Component> {
         )
         .closed_body(),
         component(
+            "OperatorSecretChange",
+            "A change of the operator's secrets that names nothing else: none at first, then the operator's proof and the `version` the `428` named (its `args.version`).",
+            "{ version?: uint, operatorProof?: #OperatorProof }",
+        )
+        .closed_body(),
+        component(
             "ConfirmOnly",
             "The body of a step-up that names nothing else: none (or `{}`) at first, the passkey assertion after the `412`.",
             "{ confirm?: #Confirm }",
@@ -3543,33 +3554,33 @@ fn operations() -> Vec<Op> {
             .ok("#OperatorSecretView")
             .errors(&[(404, "NOT_FOUND")]),
         put("/ops/secrets/{name}", "ops_secret_set", Ops, "Set an operator's secret")
-            .about("A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names, so a signature another change outdated is refused (`409 OPERATOR_SECRET_VERSION`). `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.")
-            .json::<super::OperatorSecretBody>("{ value: string, packages: string[], signers: string[], hosts: string[], operatorProof?: #OperatorProof }")
+            .about("A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400` without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.")
+            .json::<super::OperatorSecretBody>("{ value: string, packages: string[], signers: string[], hosts: string[], version?: uint, operatorProof?: #OperatorProof }")
             .ok("#OperatorSecretView")
             .operator()
-            .errors(&[(400, "BAD_SECRET"), (400, "REJECTED"), (409, "FEATURE_NOT_ACTIVE"), (409, "OPERATOR_SECRET_VERSION"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(400, "BAD_REQUEST"), (400, "BAD_SECRET"), (400, "REJECTED"), (409, "FEATURE_NOT_ACTIVE"), (409, "OPERATOR_SECRET_VERSION"), (429, "QUOTA_EXCEEDED")]),
         delete("/ops/secrets/{name}", "ops_secret_clear", Ops, "Remove an operator's secret")
-            .about("Its instances fall back to this node's operator values. Signed over `cluster / __clear_operator_secret / { name, version }`; `404` when the operator holds none of that name.")
-            .proof_body()
+            .about("Its instances fall back to this node's operator values. Signed over `cluster / __clear_operator_secret / { name, version }`, the body carrying `version` beside `operatorProof` as for a set; `404` when the operator holds none of that name.")
+            .raw_json::<super::OperatorSecretChange>("#OperatorSecretChange")
             .ok("#OperatorSecretCleared")
             .operator()
-            .errors(&[(404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (409, "OPERATOR_SECRET_VERSION")]),
+            .errors(&[(400, "BAD_REQUEST"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (409, "OPERATOR_SECRET_VERSION")]),
         get("/ops/secrets/{name}/grants", "ops_secret_grants", Ops, "Whom an operator's secret is granted to")
             .about("On fresh state; `404` when the operator holds none of that name.")
             .ok("#OperatorSecretGrants")
             .errors(&[(404, "NOT_FOUND")]),
         put("/ops/secrets/{name}/grants/{grantee}", "ops_secret_grant", Ops, "Grant an operator's secret")
-            .about("To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on, or an organization deleted, loses its grant. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`; `400 REJECTED` for a grantee not shaped as the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).")
-            .proof_body()
+            .about("To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on, or an organization deleted, loses its grant. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).")
+            .raw_json::<super::OperatorSecretChange>("#OperatorSecretChange")
             .ok("#OperatorSecretView")
             .operator()
-            .errors(&[(400, "REJECTED"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (409, "OPERATOR_SECRET_VERSION"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(400, "BAD_REQUEST"), (400, "REJECTED"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (409, "OPERATOR_SECRET_VERSION"), (429, "QUOTA_EXCEEDED")]),
         delete("/ops/secrets/{name}/grants/{grantee}", "ops_secret_revoke", Ops, "Revoke a grant of an operator's secret")
-            .about("Revoking one it does not hold changes nothing. Signed over `cluster / __revoke_operator_secret / { name, grantee, version }`; `400 REJECTED` for a malformed grantee, `404` when the operator holds none of that name.")
-            .proof_body()
+            .about("Revoking one it does not hold changes nothing. Signed over `cluster / __revoke_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a malformed grantee, `404` when the operator holds none of that name.")
+            .raw_json::<super::OperatorSecretChange>("#OperatorSecretChange")
             .ok("#OperatorSecretView")
             .operator()
-            .errors(&[(400, "REJECTED"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (409, "OPERATOR_SECRET_VERSION")]),
+            .errors(&[(400, "BAD_REQUEST"), (400, "REJECTED"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (409, "OPERATOR_SECRET_VERSION")]),
         // ---------------------------------------------------------------- the cluster's owner
         post("/sign-up", "sign_up_set", AccountHolder, "Set the sign-up policy")
             .about("The cluster's owner, once named, with a passkey (`412` first).")

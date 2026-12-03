@@ -434,7 +434,7 @@ async fn ops_remove_node(
     operator(&node, &headers)?;
     // Signed (`cluster / __remove_node / { id }`, 428 first) before the
     // leader redirect, so the signed retry can go to the leader as it is.
-    let given = ops_proof_body(&body)?.operator_proof;
+    let given = ops_proof_body::<OpsProofBody>(&body)?.operator_proof;
     let proof = operator_proof(
         &node,
         "cluster",
@@ -1003,6 +1003,19 @@ pub(super) struct OperatorSecretBody {
     hosts: BTreeSet<String>,
     #[serde(default)]
     operator_proof: Option<OperatorProofBody>,
+    #[serde(default)]
+    version: Option<u64>,
+}
+
+/// A change of the operator's secrets that names nothing else in its body: none at first, then
+/// the operator's proof and the `version` its `428` named.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct OperatorSecretChange {
+    #[serde(default)]
+    operator_proof: Option<OperatorProofBody>,
+    #[serde(default)]
+    version: Option<u64>,
 }
 
 /// The operator's secrets, by name: fingerprints and scopes, never a value.
@@ -1063,7 +1076,11 @@ async fn ops_secret_set(
     node.sys(|s| s.operator_secret_room(&name))
         .map_err(crate::node::rejected)?;
     let at = now_secs();
-    operator_secret_change(&node, b.operator_proof, |version, proof| {
+    let signed = OperatorSecretChange {
+        operator_proof: b.operator_proof,
+        version: b.version,
+    };
+    operator_secret_change(&node, signed, |version, proof| {
         SystemCmd::SetOperatorSecret {
             name: name.clone(),
             value: value.clone(),
@@ -1087,12 +1104,12 @@ async fn ops_secret_clear(
     body: axum::body::Bytes,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let body = ops_proof_body(&body)?;
+    let signed = ops_proof_body(&body)?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
     if !node.sys(|s| s.operator_secrets.contains_key(&name)) {
         return Err(crate::node::rejected(crate::system::NO_OPERATOR_SECRET));
     }
-    operator_secret_change(&node, body.operator_proof, |version, proof| {
+    operator_secret_change(&node, signed, |version, proof| {
         SystemCmd::ClearOperatorSecret {
             name: name.clone(),
             version,
@@ -1149,7 +1166,7 @@ async fn change_grant(
     grant: bool,
 ) -> ApiResult {
     operator(node, headers)?;
-    let body = ops_proof_body(body)?;
+    let signed = ops_proof_body(body)?;
     let grantee = crate::system::Grantee::try_from(grantee)
         .ok()
         .filter(crate::system::Grantee::is_well_formed)
@@ -1157,7 +1174,7 @@ async fn change_grant(
     crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| s.operator_grant_room(&name, &grantee, grant))
         .map_err(crate::node::rejected)?;
-    operator_secret_change(node, body.operator_proof, |version, proof| {
+    operator_secret_change(node, signed, |version, proof| {
         let (name, grantee) = (name.clone(), grantee.clone());
         if grant {
             SystemCmd::GrantOperatorSecret {
@@ -1179,18 +1196,34 @@ async fn change_grant(
 }
 
 /// Propose the change of the operator's secrets `change` makes for the next version, signed
-/// by the operator over its statement (a `428` asks for it).
+/// by the operator over its statement (a `428` names the version). A proof for another version
+/// is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged.
 async fn operator_secret_change(
     node: &Node,
-    given: Option<OperatorProofBody>,
+    signed: OperatorSecretChange,
     change: impl Fn(u64, Value) -> SystemCmd,
 ) -> ApiResult {
     node.require_features(&[Feature::OperatorSecrets]).await?;
-    let version = node.sys(|s| *s.operator_secrets_version + 1);
+    let next = node.sys(|s| *s.operator_secrets_version + 1);
+    let version = match (&signed.operator_proof, signed.version) {
+        (None, _) => next,
+        (Some(_), None) => {
+            return Err(ApiError::bad_request(
+                "BAD_REQUEST",
+                "a signed change names the `version` its 428 named",
+            ))
+        }
+        (Some(_), Some(v)) if v != next => {
+            return Err(crate::node::rejected(
+                crate::system::OPERATOR_SECRET_VERSION,
+            ))
+        }
+        (Some(_), Some(v)) => v,
+    };
     // SAFETY: every caller builds one of the changes the statement names.
     let (method, args) = crate::system::operator_secret_statement(&change(version, Value::Null))
         .expect("an operator secret change");
-    let proof = operator_proof(node, "cluster", method, &args, given)?;
+    let proof = operator_proof(node, "cluster", method, &args, signed.operator_proof)?;
     Ok(Json(node.sys_write(&change(version, proof)).await?))
 }
 

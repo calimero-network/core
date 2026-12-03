@@ -128,7 +128,7 @@ async fn ops_deployer_revoke(
     body: axum::body::Bytes,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let body = ops_proof_body(&body)?;
+    let body = ops_proof_body::<OpsProofBody>(&body)?;
     let deployer = deployer_of(&key)?;
     operator_grants_deployers(&node).await?;
     let proof = operator_proof(
@@ -160,7 +160,7 @@ async fn ops_deployments_granted(
     body: axum::body::Bytes,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let body = ops_proof_body(&body)?;
+    let body = ops_proof_body::<OpsProofBody>(&body)?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
     if node.sys(|s| s.governance().deployments == Deployments::Granted) {
         return Err(ApiError::conflict(
