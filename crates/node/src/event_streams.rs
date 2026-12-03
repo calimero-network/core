@@ -38,13 +38,33 @@ struct Counts {
     by_account: HashMap<String, usize>,
     /// Only apps with at least one stream: at most [`MAX_EVENT_STREAMS`] entries.
     by_app: HashMap<String, usize>,
+    /// Streams of callers without an account, by app; entries only while one is open.
+    anonymous: HashMap<String, usize>,
 }
 
-/// The streams open on this node, in total, by account and by app.
-#[derive(Default)]
-pub struct EventStreams(Mutex<Counts>);
+/// The streams open on this node, in total, by account and by app, and the shares allowed
+/// (node, account, app, callers without an account per app).
+pub struct EventStreams(Mutex<Counts>, (usize, usize, usize, usize));
+
+impl Default for EventStreams {
+    fn default() -> Self {
+        Self::with_limits(
+            MAX_EVENT_STREAMS,
+            MAX_EVENT_STREAMS_PER_ACCOUNT,
+            MAX_EVENT_STREAMS_PER_APP,
+            MAX_EVENT_STREAMS_PER_APP,
+        )
+    }
+}
 
 impl EventStreams {
+    /// Streams limited to `node` in all, `account` per account, `app` per app and `anonymous`
+    /// per app for callers without an account.
+    #[must_use]
+    pub fn with_limits(node: usize, account: usize, app: usize, anonymous: usize) -> Self {
+        Self(Mutex::default(), (node, account, app, anonymous))
+    }
+
     fn counts(&self) -> MutexGuard<'_, Counts> {
         // A panic while holding the lock leaves only counters, which stay consistent.
         self.0
@@ -58,29 +78,35 @@ impl EventStreams {
     }
 
     /// A slot for one stream of `account` (`None`: a caller without an account, which an
-    /// app any caller reaches admits; it counts toward the app's and the node's shares only)
+    /// app any caller reaches admits; those of one app share a small share of their own)
     /// on `app`, held until the returned [`StreamSlot`] drops.
     ///
     /// # Errors
-    /// The share the stream would go past, the account's judged first.
+    /// The share the stream would go past, the account's (the anonymous callers', as
+    /// [`Full::Account`]) judged first.
     pub fn take(self: &Arc<Self>, account: Option<&str>, app: &str) -> Result<StreamSlot, Full> {
+        let (node, per_account, per_app, per_anonymous) = self.1;
         let mut c = self.counts();
-        if let Some(a) = account {
-            if c.by_account.get(a).copied().unwrap_or(0) >= MAX_EVENT_STREAMS_PER_ACCOUNT {
-                return Err(Full::Account);
-            }
+        let (held, share) = match account {
+            Some(a) => (c.by_account.get(a), per_account),
+            None => (c.anonymous.get(app), per_anonymous),
+        };
+        if held.copied().unwrap_or(0) >= share {
+            return Err(Full::Account);
         }
-        if c.by_app.get(app).copied().unwrap_or(0) >= MAX_EVENT_STREAMS_PER_APP {
+        if c.by_app.get(app).copied().unwrap_or(0) >= per_app {
             return Err(Full::App);
         }
-        if c.total >= MAX_EVENT_STREAMS {
+        if c.total >= node {
             return Err(Full::Node);
         }
         c.total += 1;
         *c.by_app.entry(app.to_owned()).or_default() += 1;
-        if let Some(a) = account {
-            *c.by_account.entry(a.to_owned()).or_default() += 1;
-        }
+        let by = match account {
+            Some(a) => (&mut c.by_account, a),
+            None => (&mut c.anonymous, app),
+        };
+        *by.0.entry(by.1.to_owned()).or_default() += 1;
         Ok(StreamSlot {
             streams: Arc::clone(self),
             account: account.map(str::to_owned),
@@ -112,8 +138,9 @@ impl Drop for StreamSlot {
         let mut c = self.streams.counts();
         c.total = c.total.saturating_sub(1);
         release(&mut c.by_app, &self.app);
-        if let Some(a) = &self.account {
-            release(&mut c.by_account, a);
+        match &self.account {
+            Some(a) => release(&mut c.by_account, a),
+            None => release(&mut c.anonymous, &self.app),
         }
     }
 }
@@ -167,5 +194,18 @@ mod tests {
         }
         assert_eq!(s.open(), MAX_EVENT_STREAMS);
         assert_eq!(s.take(Some("late"), "quiet").err(), Some(Full::Node));
+    }
+
+    #[test]
+    fn callers_without_an_account_share_a_small_share_per_app_and_leave_accounts_theirs() {
+        let s = Arc::new(EventStreams::with_limits(16, 4, 8, 2));
+        let anon: Vec<_> = (0..2).map(|_| s.take(None, "app").unwrap()).collect();
+        assert_eq!(s.take(None, "app").err(), Some(Full::Account));
+        s.take(None, "other").expect("another app's share");
+        let _alice = s
+            .take(Some("alice"), "app")
+            .expect("an account is not held back");
+        drop(anon);
+        let _again = s.take(None, "app").expect("the dropped slots are back");
     }
 }

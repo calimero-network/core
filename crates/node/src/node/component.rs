@@ -610,6 +610,13 @@ impl Node {
         self.probes.file_pushes.load(Ordering::Relaxed)
     }
 
+    /// How many segments this node read off its disk and hashed. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn segment_reads(&self) -> u64 {
+        self.probes.segment_reads.load(Ordering::Relaxed)
+    }
+
     /// Fails the next upload's mark commit on this node: `1` before it is proposed, `2` after
     /// it applied. Tests only.
     #[cfg(feature = "testing")]
@@ -2731,6 +2738,7 @@ impl Node {
                 result: json!({ "resultDays": days }),
                 error: Value::Null,
                 timeout: false,
+                stream: Vec::new(),
             });
         }
         if req.method == crate::node::SECRETS_VIEW {
@@ -2750,6 +2758,7 @@ impl Node {
                 result: Value::Object(result),
                 error: Value::Null,
                 timeout: false,
+                stream: Vec::new(),
             });
         }
         Ok(self.view_component(g, req, searches, false).await?.answer)
@@ -2880,6 +2889,7 @@ impl Node {
                 status: out.status,
                 result: out.result,
                 error: out.error,
+                stream: out.stream,
             },
             read_set,
             last_entry,

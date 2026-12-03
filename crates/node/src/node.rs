@@ -545,6 +545,10 @@ pub struct ViewAnswer {
     /// A component's view hit its deadline: answered `503 TIMEOUT`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub timeout: bool,
+    /// The parts (a file's hex id and its byte range, if any) the view answered as a stream in
+    /// place of `result`: only `Node::view_streamed` passes them on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stream: Vec<(String, Option<(u64, u64)>)>,
 }
 
 /// A replica move of one app in progress on this node ([`Node::begin_move`]).
@@ -712,6 +716,8 @@ pub struct Node {
     pub runs_kick: Arc<tokio::sync::Notify>,
     /// Event and presence streams this node is serving, in total, by account and by app.
     pub event_streams: std::sync::Arc<crate::event_streams::EventStreams>,
+    /// Views answered as byte streams this node serves, in total, by account and by app (`api::view_stream`).
+    pub(crate) view_streams: Arc<crate::event_streams::EventStreams>,
     /// The view watches of the streams this node serves.
     pub watches: crate::watch::Watches,
     /// The live text of the actions this node runs, for their starters to watch.
@@ -1318,6 +1324,7 @@ impl Node {
             peers: peers::Peers::default(),
             challenges: Mutex::new(crate::api::Ceremonies::default()),
             event_streams: std::sync::Arc::default(),
+            view_streams: Arc::new(crate::api::view_stream::streams()),
             watches: crate::watch::Watches::default(),
             action_streams: Arc::default(),
             pipeline_subscribers: Mutex::new(HashMap::new()),
@@ -5191,6 +5198,8 @@ impl Node {
     /// The bytes of segment `hash` stored here, read off the async workers; one that is not its
     /// hash is dropped.
     pub(crate) fn local_segment(&self, hash: &str) -> Option<Vec<u8>> {
+        #[cfg(feature = "testing")]
+        let _n = (self.probes.segment_reads).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match off_workers(|| self.engine.get_segment(hash)) {
             Ok(Some(bytes))
                 if off_workers(|| hex::encode(calimero_identity::sha256(&bytes))) == hash =>
@@ -6134,7 +6143,8 @@ impl Node {
         Err(ApiError::unsupported_engine())
     }
 
-    /// Run a read-only method. Its writes, if any, are discarded.
+    /// Run a read-only method. Its writes, if any, are discarded. A view that answers a stream
+    /// is refused: only the routes that serve one ask for it (`Node::view_streamed`).
     pub async fn view(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
         self.view_searching(req, None).await
     }
@@ -6143,6 +6153,27 @@ impl Node {
     /// has left (a synchronous `xcall_view`'s caller's, or what a peer handed over), shared
     /// with this view's run; `None` is a fresh request.
     pub(crate) async fn view_searching(
+        &self,
+        req: &ViewRequest,
+        searches: Option<&SearchBudget>,
+    ) -> Result<ViewAnswer, ApiError> {
+        let answer = self.view_answering(req, searches).await?;
+        if answer.stream.is_empty() {
+            return Ok(answer);
+        }
+        Err(ApiError::new(
+            409,
+            "STREAM_NOT_SERVED",
+            "this view answers a stream, which only a direct view or method call receives",
+        ))
+    }
+
+    /// [`Node::view`] that passes a stream answer on, for the routes that serve it.
+    pub(crate) async fn view_streamed(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
+        self.view_answering(req, None).await
+    }
+
+    pub(crate) async fn view_answering(
         &self,
         req: &ViewRequest,
         searches: Option<&SearchBudget>,

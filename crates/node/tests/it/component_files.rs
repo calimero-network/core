@@ -24,6 +24,7 @@ use common::{signed_up, typed, wire, Cluster};
 use serde_json::{json, Value};
 
 mod bytes_bodies;
+mod streamed_views;
 
 const MIB: usize = 1024 * 1024;
 const SLOW_SERVE_MS: u64 = 2_000; // a slow replica the pass waits on
@@ -564,32 +565,6 @@ async fn a_file_no_replica_holds_cannot_be_read() {
     }
     let e = f.read_on(1, &id, index).await.unwrap_err();
     assert!(e.contains("not available"), "{e}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_call_and_a_view_cannot_open_a_sealed_file() {
-    let f = start().await;
-    let (id, _sha, _index) = f.put(100_000, 5).await;
-    let e = f.clients[0]
-        .apps()
-        .call(&f.app, "touchFile", Some(json!({ "id": id })), None, None)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("TRAP"), "{e}");
-    assert!(format!("{:?}", e.details()).contains("compute run"), "{e}");
-    let e = f.clients[0]
-        .apps()
-        .view(
-            &f.app,
-            "readFile",
-            Some(json!({ "id": id })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("TRAP"), "{e}");
-    assert!(format!("{:?}", e.details()).contains("compute run"), "{e}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

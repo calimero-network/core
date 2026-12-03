@@ -19,6 +19,7 @@ fn an_outcomes_debug_counts_its_log_lines_and_never_prints_them() {
         new_files: Vec::new(),
         published: Vec::new(),
         public_changes: Vec::new(),
+        stream: Vec::new(),
         compute_starts: Vec::new(),
         compute_cancels: Vec::new(),
         usage: Usage::default(),

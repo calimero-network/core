@@ -141,7 +141,8 @@ def sync_detailed(
     body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
     unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call
     kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's
-    came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`.
+    came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views`
+    does.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -197,7 +198,8 @@ def sync(
     body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
     unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call
     kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's
-    came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`.
+    came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views`
+    does.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -248,7 +250,8 @@ async def asyncio_detailed(
     body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
     unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call
     kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's
-    came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`.
+    came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views`
+    does.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -302,7 +305,8 @@ async def asyncio(
     body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
     unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call
     kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's
-    came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`.
+    came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views`
+    does.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
