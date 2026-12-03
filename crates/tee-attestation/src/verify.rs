@@ -113,11 +113,11 @@ pub async fn verify_attestation(
         now,
     ) {
         Ok(report) => {
-            info!(tcb_status = %report.status, advisory_ids = ?report.advisory_ids, "Quote signature: PASSED");
+            info!(tcb_status = %report.status, advisory_ids = ?report.advisory_ids, "Quote cryptographic verification: PASSED");
             (true, Some(report.status), report.advisory_ids)
         }
         Err(err) => {
-            error!(error = ?err, "Quote signature: FAILED");
+            error!(error = ?err, "Quote cryptographic verification: FAILED");
             (false, None, Vec::new())
         }
     };
