@@ -24,3 +24,14 @@ pub fn info(id: &str) -> Option<FileInfo> {
         content_type: i.mime,
     })
 }
+
+/// The compute world has no `bytes` import: a compute run has no body.
+#[cfg(calimero_compute)]
+pub fn body() -> Option<String> {
+    None
+}
+
+#[cfg(not(calimero_compute))]
+pub fn body() -> Option<String> {
+    crate::bindings::calimero::app::bytes::body()
+}

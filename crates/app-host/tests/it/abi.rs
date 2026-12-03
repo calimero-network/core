@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 fn abi_reads_method_attributes() {
     let abi = Abi::from_json(&json!({
         "abiVersion": 1,
-        "world": "calimero:app@0.5.10",
+        "world": "calimero:app@0.5.11",
         "methods": {
             "init": { "kind": "init", "params": [], "returns": null },
             "book": { "kind": "call", "params": [["roomId", "string"]], "returns": "string" },
@@ -298,7 +298,7 @@ fn bad_compute_caps_are_refused() {
 fn a_compute_world_abi_lists_compute_methods_without_their_result_methods() {
     let only_digest = json!({
         "abiVersion": 1,
-        "world": "calimero:app/compute@0.5.10",
+        "world": "calimero:app/compute@0.5.11",
         "methods": { "digest": { "kind": "compute", "compute": { "fuel": 5, "result": "onDone" } } },
     });
     let abi = Abi::from_json(&only_digest).unwrap();
@@ -317,7 +317,7 @@ fn a_compute_world_abi_lists_compute_methods_without_their_result_methods() {
         MethodKind::Compute(_)
     ));
     let mut app_world = only_digest;
-    app_world["world"] = json!("calimero:app@0.5.10");
+    app_world["world"] = json!("calimero:app@0.5.11");
     assert!(matches!(
         Abi::from_json(&app_world),
         Err(PrepareError::BadAbi(_))
@@ -358,4 +358,38 @@ fn compute_result_is_only_for_call_methods() {
     }
     let timer = json!({ "x": { "kind": "timer", "every": "1m", "computeResult": true } });
     assert!(matches!(abi(timer), Err(PrepareError::BadAbi(_))));
+}
+
+/// `acceptsBody` marks a call that takes the request's byte body; it is refused on any other kind.
+#[test]
+fn only_a_call_accepts_a_body() {
+    let abi = Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "upload": { "kind": "call", "acceptsBody": true },
+            "plain": { "kind": "call" }
+        }
+    }))
+    .unwrap();
+    assert!(abi.methods["upload"].accepts_body);
+    assert!(!abi.methods["plain"].accepts_body);
+    for kind in ["view", "init", "action"] {
+        let err = Abi::from_json(&json!({
+            "abiVersion": 1,
+            "methods": { "x": { "kind": kind, "acceptsBody": true } }
+        }))
+        .unwrap_err();
+        assert!(err.to_string().contains("only for call"), "{kind}: {err}");
+    }
+}
+
+/// A `confirm` call's body would be lost across the step-up, so the ABI refuses both flags.
+#[test]
+fn a_confirm_method_cannot_accept_a_body() {
+    let err = Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": { "x": { "kind": "call", "confirm": true, "acceptsBody": true } }
+    }))
+    .unwrap_err();
+    assert!(err.to_string().contains("`confirm`"), "{err}");
 }

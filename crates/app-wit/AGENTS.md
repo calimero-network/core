@@ -5,7 +5,7 @@ is declared in one WIT file, and this crate tells the engine which of those inte
 component may import.
 
 - **Crate**: `calimero-app-wit` (`publish = false`)
-- **WIT**: `wit/calimero-app.wit` (package `calimero:app@0.5.10`); vendored WASI 0.2.12 in `wit/deps/`
+- **WIT**: `wit/calimero-app.wit` (package `calimero:app@0.5.11`); vendored WASI 0.2.12 in `wit/deps/`
 - **Rust**: `src/lib.rs`, the version constants and the import allow-lists
 - **Spec**: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run), [Kinds of run](https://calimero-network.github.io/core/protocol/execution/#kinds-of-run); the WIT is the authority, the docs explain it
 
@@ -89,7 +89,7 @@ Nor can a run start runs: `start` and `cancel` are in `runs` too.
 ## How the allow-lists are enforced
 
 `src/lib.rs` exports three lists, spelled the way a component names its imports
-(`calimero:app/storage@0.5.10`, `wasi:io/poll@0.2.12`):
+(`calimero:app/storage@0.5.11`, `wasi:io/poll@0.2.12`):
 
 | Function | Holds |
 | --- | --- |
@@ -121,7 +121,7 @@ is built from them, so a version bump touches one line:
 ```rust
 const COMPUTE_ALLOWED_IMPORTS: &[&str] =
     with_guest_wasi![app!("types"), app!("files"), app!("job")];
-// = ["calimero:app/types@0.5.10", …, "wasi:io/error@0.2.12", …]
+// = ["calimero:app/types@0.5.11", …, "wasi:io/error@0.2.12", …]
 ```
 
 `with_guest_wasi!` appends the WASI set both worlds share, so the two lists cannot drift

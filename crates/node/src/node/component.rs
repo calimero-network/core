@@ -33,9 +33,10 @@ pub(crate) use self::compute::{RunFileView, RunList, RunView};
 pub(super) use self::files::Probes;
 pub(crate) use self::files::{key_uploader, valid_uploader, Uploaded};
 pub(super) use self::files::{MAX_OPEN_FILE_BYTES, MAX_PENDING_FILE_BYTES, MAX_PUSH_BYTES};
+pub use self::uploads::BodyHold;
+pub(crate) use self::uploads::{bytes_unavailable, UploadOp, Uploads};
 #[cfg(test)]
 pub(crate) use self::uploads::{PartTaken, UploadStatus, UploadView};
-pub(crate) use self::uploads::{UploadOp, Uploads};
 #[cfg(test)]
 pub(crate) use self::{files::files_unavailable, uploads::refusal as upload_refusal};
 
@@ -62,8 +63,8 @@ use crate::component::xcall::{
     backoff_ms, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
 use crate::component::{
-    utc_day, Applied, CallEntry, ComponentCmd, DayUsage, Outcome, RunUsage, SysDirectory,
-    TickEntry, UsageBook, SWEEP_EVERY_MS,
+    parse_hex32, utc_day, Applied, CallEntry, ComponentCmd, DayUsage, FileMark, Outcome, RunUsage,
+    SysDirectory, TickEntry, UsageBook, SWEEP_EVERY_MS,
 };
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
@@ -321,6 +322,44 @@ fn abi_check(
     }
 }
 
+/// Why the leader refuses a forwarded byte body: its method takes none in the release it runs,
+/// or the mark is not a file's.
+fn body_refusal(
+    prepared: &Prepared,
+    method: &str,
+    body: &crate::component::CallBody,
+) -> Option<ApiError> {
+    let takes = prepared
+        .abi
+        .methods
+        .get(method)
+        .is_some_and(|m| m.accepts_body);
+    if !takes {
+        return Some(ApiError::bad_request(
+            "NO_BODY_EXPECTED",
+            "this method takes no request body",
+        ));
+    }
+    body.mark
+        .segment_hashes()
+        .is_none()
+        .then(|| ApiError::bad_request("BAD_BODY", "the body's mark is not a file's"))
+}
+
+/// The hash of the byte body `req` carries, hex.
+pub(crate) fn body_hash(req: &CallRequest) -> Option<String> {
+    req.body.as_ref().map(|b| hex::encode(&b.mark.sha256.0))
+}
+
+/// `409 KEY_BODY_MISMATCH`: an idempotency key that was spent on another body, or on none.
+pub(crate) fn key_body_mismatch() -> ApiError {
+    ApiError::new(
+        409,
+        "KEY_BODY_MISMATCH",
+        "this idempotency key was used with another body: send a new key",
+    )
+}
+
 /// The code of a final entry that is over the log's cap even without its result method's outcome.
 pub const FINAL_TOO_LARGE: &str = "FINAL_TOO_LARGE";
 
@@ -344,7 +383,10 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
     }
     const DENIED: &str = "entry too large";
     match cmd {
-        ComponentCmd::Call(entry) => entry.outcome = entry.outcome.denied(DENIED),
+        ComponentCmd::Call(entry) => {
+            entry.outcome = entry.outcome.denied(DENIED);
+            entry.body = None;
+        }
         ComponentCmd::Tick(entry) => entry.outcome = entry.outcome.denied(DENIED),
         ComponentCmd::Init { outcome, .. } => **outcome = outcome.denied(DENIED),
         ComponentCmd::ComputeFinal(entry) => entry.result = entry.result.denied(DENIED),
@@ -390,6 +432,14 @@ fn stored_outcome(cmd: &ComponentCmd) -> Option<&Outcome> {
     }
 }
 
+/// The byte body `cmd` records: stored before the entry, so it is charged with it.
+fn entry_body(cmd: &ComponentCmd) -> Option<&FileMark> {
+    match cmd {
+        ComponentCmd::Call(entry) => entry.body.as_ref().map(|b| &b.mark),
+        _ => None,
+    }
+}
+
 /// The ids `cmd` marks as stored blobs: its new files and the plain blobs it publishes.
 fn marked_ids(cmd: &ComponentCmd) -> Vec<&str> {
     stored_outcome(cmd).map_or_else(Vec::new, |o| {
@@ -429,7 +479,14 @@ fn new_file_bytes(cmd: &ComponentCmd, blobs: &[Blob]) -> Option<u64> {
         .iter()
         .filter(|p| blobs.iter().any(|b| !b.segment && b.id == p.id) && charged.insert(&p.id))
         .map(|p| p.size);
-    (outcome.files.iter().map(|f| f.size).chain(published)).try_fold(0u64, u64::checked_add)
+    let body = entry_body(cmd).map(|m| m.size);
+    (outcome
+        .files
+        .iter()
+        .map(|f| f.size)
+        .chain(published)
+        .chain(body))
+    .try_fold(0u64, u64::checked_add)
 }
 
 /// The blobs of `blobs` that `cmd` marks: a replaced entry marks fewer than the run made.
@@ -606,6 +663,19 @@ impl Node {
     pub fn set_upload_complete_wait(&self, wait: Duration) {
         *(self.probes.upload_complete_wait.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner) = wait;
+    }
+
+    /// Sets the bytes of unkept bodies an account may send in a day (default 256 MiB). Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_unused_body_cap(&self, cap: u64) {
+        self.probes.unused_body_cap.store(cap, Ordering::Relaxed);
+    }
+
+    /// Makes an upload request here retry on `503` for `wait` (default 25 s). Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_upload_op_wait(&self, wait: Duration) {
+        *(self.probes.upload_op_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            wait;
     }
 
     /// Makes creating an app here wait `wait` for its `init` (default 30 s). Tests only.
@@ -1052,7 +1122,8 @@ impl Node {
         let directory = Arc::new(SysDirectory::new(this, app_id.to_owned()));
         let held = Arc::clone(&blobs);
         let files = NodeFiles::new(self, app_id, Arc::clone(&blobs), invocation.kind)
-            .running(&prepared.hash);
+            .running(&prepared.hash)
+            .with_body(extras.body.clone());
         let pending = files.pending();
         let files = Arc::new(files);
         let blobs = Arc::new(RunBlobs {
@@ -1255,10 +1326,13 @@ impl Node {
             .filter(|b| b.segment)
             .map(|b| b.id.clone())
             .collect();
+        // A body's segments stay out of the sweep, but are not undone with the entry: a call
+        // that conflicts runs again on them.
+        let body = entry_body(&cmd).map_or_else(Vec::new, |m| m.segments.clone());
         let stored = Stored {
             charged,
             pin: Some(pin),
-            _pin: Some(self.pin_segments(&segments)),
+            _pin: Some(self.pin_segments(&[segments.clone(), body].concat())),
             ..stored_of_blobs(blobs)
         };
         Ok((bytes, stored))
@@ -1705,6 +1779,7 @@ impl Node {
                                 searches: None,
                                 xcall_budget: None,
                                 read_set: false,
+                                body: None,
                             },
                         );
                         let outcome = ran.outcome;
@@ -1806,6 +1881,15 @@ impl Node {
             None => self.sys_fresh_index().await.0,
         };
         let app = self.sys(|s| s.apps.get(&req.app_id).cloned());
+        let held = req
+            .body
+            .as_ref()
+            .filter(|b| body_refusal(&prepared, &req.method, b).is_none());
+        if let (Some(app), Some(body)) = (&app, held) {
+            self.hold_body(app, &req.caller, body)
+                .await
+                .map_err(LocalError::Refused)?;
+        }
         // A visitor's link is judged again here, on the state the round covers: revoked,
         // expired or turned off since the gate, it admits nobody.
         let visitor_out = match &req.caller {
@@ -1909,6 +1993,11 @@ impl Node {
                         .methods
                         .get(&req.method)
                         .is_some_and(|m| matches!(m.kind, MethodKind::Action { .. }));
+                    // A body the app holds already is charged already: its entry carries none.
+                    let body_held = req.body.as_ref().is_some_and(|b| {
+                        parse_hex32(&b.mark.id)
+                            .is_some_and(|id| state.1.get(&id).is_some_and(|r| r.file.is_some()))
+                    });
                     let ran = if starts_action {
                         // Started, not run here: logged as started, run by the action runner.
                         let id = format!("a.{id_term}.{id_seq}.0");
@@ -1977,6 +2066,7 @@ impl Node {
                                     .and_then(|x| x.budget)
                                     .or(req.chain_budget),
                                 read_set: false,
+                                body: req.body.clone(),
                             },
                         );
                         ran_for = Some(started.elapsed());
@@ -2012,6 +2102,10 @@ impl Node {
                             &read_only_refusal(applied),
                         )));
                     }
+                    let body = req
+                        .body
+                        .clone()
+                        .filter(|_| outcome.status == Status::Ok && !body_held && !starts_action);
                     let cmd = ComponentCmd::Call(Box::new(CallEntry {
                         method: req.method.clone(),
                         args: req.args.clone(),
@@ -2025,6 +2119,8 @@ impl Node {
                         outcome,
                         xcall: req.xcall.clone(),
                         base_digest: pipelined.then(|| hex::encode(basis.digest)),
+                        body,
+                        body_hash: body_hash(req),
                     }));
                     // The files are on a majority of the replicas before the entry that marks
                     // them is proposed; if not, nothing is logged and the key is not spent.
@@ -2050,7 +2146,11 @@ impl Node {
             // A retry of a call that committed is its recorded answer, whatever
             // the bundle runs now: the replay comes before the ABI check.
             if let Some(key) = &req.idempotency_key {
-                if let Some(prev) = m.component_replay(&req.caller, key) {
+                if let Some((prev, spent_on)) = m.component_record(&req.caller, key) {
+                    if spent_on != body_hash(req) {
+                        refused = Some(key_body_mismatch());
+                        return Staged::Done(Proposal::Reply(Vec::new()));
+                    }
                     return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
                         prev.index, &prev,
                     )));
@@ -2096,6 +2196,15 @@ impl Node {
                 req.consent.is_some(),
                 req.action.is_some(),
             ) {
+                refused = Some(e);
+                return Staged::Done(Proposal::Reply(Vec::new()));
+            }
+            // The body the API node forwarded is judged again against the bundle this leader runs.
+            if let Some(e) = req
+                .body
+                .as_ref()
+                .and_then(|b| body_refusal(&prepared, &req.method, b))
+            {
                 refused = Some(e);
                 return Staged::Done(Proposal::Reply(Vec::new()));
             }
@@ -2522,6 +2631,46 @@ impl Node {
         Err(ApiError::unavailable("the app has no leader"))
     }
 
+    /// The body's segment on this node, fetched from a replica when missing, checked against the
+    /// mark and the caller's uploader name: `400 BAD_BODY` on a mismatch, `503` if no replica has it.
+    async fn hold_body(
+        &self,
+        app: &AppRecord,
+        caller: &Caller,
+        body: &crate::component::CallBody,
+    ) -> Result<(), ApiError> {
+        let bad = || ApiError::bad_request("BAD_BODY", "the body's mark is not the call's body");
+        let mark = &body.mark;
+        let [hash] = mark.segments.as_slice() else {
+            return Err(bad());
+        };
+        let bytes = self
+            .segment_from(hash, &self.other_replicas(app))
+            .await
+            .map_err(|_| bytes_unavailable())?;
+        let uploader = match caller {
+            Caller::Account { account } => Some(account.clone()),
+            Caller::ApiKey { key, account } => self
+                .sys(|s| {
+                    (s.api_keys.values())
+                        .find(|r| r.key_id == *key && r.account == *account)
+                        .map(|r| r.pipelines.is_some())
+                })
+                .map(|pipeline| {
+                    if pipeline {
+                        key_uploader(account, key)
+                    } else {
+                        account.clone()
+                    }
+                }),
+            _ => None,
+        };
+        let sound = mark.size == bytes.len() as u64
+            && hex::encode(&mark.sha256.0) == *hash
+            && uploader.as_deref() == Some(body.uploader.as_str());
+        sound.then_some(()).ok_or_else(bad)
+    }
+
     /// Answer an internal call of a component app (from a peer): run it here,
     /// without forwarding further.
     pub(super) async fn call_here_component(
@@ -2712,6 +2861,7 @@ impl Node {
                         searches,
                         xcall_budget: None,
                         read_set: record,
+                        body: None,
                     },
                     search,
                 )
@@ -3814,6 +3964,8 @@ struct RunExtras {
     ahead: Option<Arc<AtomicBool>>,
     /// Record what the run reads (a watched view's read set).
     read_set: bool,
+    /// A call's byte body (`CallRequest::body`): `bytes.body` here.
+    body: Option<crate::component::CallBody>,
 }
 
 /// How long a call, timer or delivery waits for one outbound response: within the
@@ -4346,6 +4498,8 @@ mod tests {
         };
         let cmd = ComponentCmd::Call(Box::new(crate::component::CallEntry {
             base_digest: None,
+            body: None,
+            body_hash: None,
             outcome: Outcome {
                 published: vec![
                     publish("aa", "s1"),

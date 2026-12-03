@@ -98,6 +98,12 @@ pub fn info(id: &BlobRef) -> Option<FileInfo> {
     backend::info(&id.id())
 }
 
+/// The byte body of the call being run as a file ref, in a `#[app::accepts_body]` method; none otherwise.
+/// It is attributed to the call's caller, not to `uploader(&body)`; store the ref to keep the bytes.
+pub fn body() -> Option<BlobRef> {
+    backend::body().and_then(|id| BlobRef::parse(&id))
+}
+
 /// The account that uploaded the file, fixed at its upload (`account#keyId` for a pipeline
 /// key's upload); none for a file a call or a run made, and for one the app does not hold. Not available in a compute run.
 pub fn uploader(id: &BlobRef) -> Option<String> {

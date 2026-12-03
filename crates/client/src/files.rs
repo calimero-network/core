@@ -7,16 +7,21 @@ use std::time::Duration;
 
 use calimero_sealed::file::{file_id, SegmentReader, SEGMENT_BYTES};
 use eyre::WrapErr;
+use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::Method;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 
 use super::{retry_unavailable, route, Client, Error, Result};
 use crate::transport::Request;
-use crate::types::{FileExport, FileStored};
+use crate::types::{FileExport, FileStored, MethodResult};
 
 /// The largest file sent as one request, and the part size a session is asked for.
 pub const FILE_PART_BYTES: u64 = 16 * 1024 * 1024;
+/// The header that carries a byte-body call's args.
+const ARGS_HEADER: HeaderName = HeaderName::from_static("x-calimero-args");
+/// The header that carries a byte-body call's idempotency key.
+const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
 /// Times a part is sent again after a failed send before the node is asked where the session is.
 const PART_RESENDS: u32 = 1;
 /// Failed sends in a row, with no part accepted between them, before the upload gives up.
@@ -28,6 +33,10 @@ const COMPLETE_RETRIES: u32 = 8;
 /// The wait before the first resend, doubling up to `BACKOFF_MAX`.
 const BACKOFF_FIRST: Duration = Duration::from_millis(200);
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
+
+fn header_value(text: &str) -> Result<HeaderValue> {
+    HeaderValue::from_str(text).map_err(|e| Error::Transport(e.into()))
+}
 
 fn backoff(failures: u32) -> Duration {
     (BACKOFF_FIRST * 2u32.saturating_pow(failures.saturating_sub(1))).min(BACKOFF_MAX)
@@ -324,6 +333,37 @@ impl Client {
             done => done,
         }?;
         route::value(&done)
+    }
+
+    /// Calls `method` of app `app` with `bytes` as the request's byte body (at most
+    /// `FILE_PART_BYTES`); the node holds them as a file and the method reads its ref.
+    /// `args` travel in the `X-Calimero-Args` header, base64url JSON.
+    ///
+    /// # Errors
+    /// The node's refusal (`400 NO_BODY_EXPECTED`, `413`, `503 BYTES_UNAVAILABLE`, ...); a `503` is
+    /// sent again with the same key.
+    pub async fn call_with_body(
+        &self,
+        app: &str,
+        method: &str,
+        args: &Value,
+        idempotency_key: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Result<MethodResult> {
+        let key = idempotency_key.map_or_else(route::new_key, str::to_owned);
+        let args = calimero_identity::b64url(args.to_string().as_bytes());
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/methods/{}",
+                route::segment(app),
+                route::segment(method)
+            ),
+        )
+        .bytes("application/octet-stream", bytes)
+        .header(ARGS_HEADER, header_value(&args)?)
+        .header(KEY_HEADER, header_value(&key)?);
+        route::json(self.transport(), req, None, None, true).await
     }
 
     /// The single request: the node mints a new key for each, so one that may have reached it is

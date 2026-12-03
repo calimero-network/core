@@ -214,6 +214,15 @@ pub struct FileMark {
     pub content_type: Option<String>,
 }
 
+/// The byte body of a call: its file's mark and the account that sent it. The entry that
+/// carries it records the file and charges its bytes; a call that did not end `Ok` carries none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallBody {
+    pub mark: FileMark,
+    pub uploader: String,
+}
+
 /// A file a logged run asked to make public (`public`), or made private again: applied in
 /// order after the entry's new files
 /// ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
@@ -617,6 +626,13 @@ pub struct CallEntry {
     /// ([Write path](https://calimero-network.github.io/core/protocol/write-path/))
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_digest: Option<String>,
+    /// The call's byte body when the app did not hold it yet and the run ended `Ok`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<CallBody>,
+    /// The SHA-256 of the byte body the call came with, hex, whatever came of it: its idempotency
+    /// record keeps it, so a spent key answers only the body it was spent on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_hash: Option<String>,
 }
 
 /// A timer tick as recorded in the log
@@ -971,6 +987,8 @@ impl Applied {
 struct IdemRecord {
     applied: Applied,
     expires_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body_hash: Option<String>,
 }
 
 /// Where a component's idempotency records live (kept and expired by `crate::idempotency`).
@@ -1277,6 +1295,15 @@ impl AppMachine {
     /// A component's previous answer for this idempotency key, if still remembered.
     #[must_use]
     pub fn component_replay(&self, caller: &Caller, key: &str) -> Option<Applied> {
+        self.component_record(caller, key).map(|r| r.0)
+    }
+
+    /// The answer recorded for `key` and the hash of the byte body it was spent on, if any.
+    pub fn component_record(
+        &self,
+        caller: &Caller,
+        key: &str,
+    ) -> Option<(Applied, Option<String>)> {
         let raw = self
             .state
             .kv
@@ -1284,7 +1311,7 @@ impl AppMachine {
             .get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
         crate::stored::read::<IdemRecord>(&raw)
             .ok()
-            .map(|r| r.applied)
+            .map(|r| (r.applied, r.body_hash))
     }
 
     /// The state a component's run reads: the current version, shared.
@@ -1425,7 +1452,7 @@ impl AppMachine {
         base_index: u64,
         ts_ms: u64,
         outcome: &Outcome,
-        starter: &Caller,
+        (starter, body): (&Caller, Option<&CallBody>),
     ) -> Applied {
         let caller = starter.account();
         if base_index != self.state.last_index {
@@ -1445,6 +1472,10 @@ impl AppMachine {
             // them are counted.
             for mark in &outcome.files {
                 c.blobs.add_file(tx, mark, ts_ms);
+            }
+            if let Some(body) = body {
+                let by = Some(body.uploader.clone());
+                c.blobs.add_uploaded(tx, &body.mark, ts_ms, by);
             }
             for mark in &outcome.published {
                 if let Some(id) = parse_hex32(&mark.id) {
@@ -1553,7 +1584,7 @@ impl AppMachine {
         ts_ms: u64,
         caller: &Caller,
         key: &str,
-        applied: &Applied,
+        (applied, body_hash): (&Applied, Option<String>),
     ) {
         let id = idem_key(caller, key);
         // The class (and so the TTL) is the call's key's prefix.
@@ -1561,6 +1592,7 @@ impl AppMachine {
         let record = IdemRecord {
             applied: applied.clone(),
             expires_ms: ts_ms.saturating_add(idempotency::ttl_ms(class)),
+            body_hash,
         };
         match crate::stored::row(&record) {
             Ok(v) => idempotency::record(
@@ -1607,7 +1639,7 @@ impl AppMachine {
             tick.base_index,
             tick.ts_ms,
             &tick.outcome,
-            &Caller::System,
+            (&Caller::System, None),
         );
         if !a.conflict {
             self.state
@@ -1647,7 +1679,7 @@ impl AppMachine {
     ) {
         let known = key.is_some_and(|k| replay_in(tx, &Caller::System, k).is_some());
         if let (Some(key), false) = (key, known) {
-            self.remember_component(tx, ts_ms, &Caller::System, key, applied);
+            self.remember_component(tx, ts_ms, &Caller::System, key, (applied, None));
         }
     }
 
@@ -1771,7 +1803,7 @@ impl AppMachine {
                         base_index,
                         ts_ms,
                         &outcome,
-                        &Caller::System,
+                        (&Caller::System, None),
                     );
                     if a.conflict {
                         self.state.bundle = before;
@@ -1803,7 +1835,7 @@ impl AppMachine {
                     base_index,
                     0,
                     &Outcome::default(),
-                    &Caller::System,
+                    (&Caller::System, None),
                 );
                 if !a.conflict {
                     // Taken before `init` applied: the entry names the executor.
@@ -1827,7 +1859,7 @@ impl AppMachine {
                         call.base_index,
                         call.ts_ms,
                         &call.outcome,
-                        &call.caller,
+                        (&call.caller, call.body.as_ref()),
                     )
                 };
                 if !a.conflict {
@@ -1842,7 +1874,8 @@ impl AppMachine {
                     self.state.component.head.note_write(call.ts_ms);
                 }
                 if let (Some(key), false) = (&call.idempotency_key, a.conflict) {
-                    self.remember_component(tx, call.ts_ms, &call.caller, key, &a);
+                    let body_hash = call.body_hash.clone();
+                    self.remember_component(tx, call.ts_ms, &call.caller, key, (&a, body_hash));
                 }
                 // Whatever its status, a delivered xcall was answered: an app error or a trap
                 // is a final answer, never retried.
@@ -2586,6 +2619,8 @@ mod tests {
             for (host_caller, caller) in &callers {
                 let cmd = ComponentCmd::Call(Box::new(CallEntry {
                     base_digest: None,
+                    body: None,
+                    body_hash: None,
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
                     caller: caller.clone(),
@@ -2836,6 +2871,8 @@ mod tests {
             let outcome = Outcome::from_host(run(status));
             let call = enc(&ComponentCmd::Call(Box::new(CallEntry {
                 base_digest: None,
+                body: None,
+                body_hash: None,
                 method: "m".into(),
                 args: Value::Null,
                 caller: Caller::Account {
@@ -3063,6 +3100,8 @@ mod tests {
     fn call(index_base: u64, key: Option<&str>, diff: Vec<Write>) -> Vec<u8> {
         enc(&ComponentCmd::Call(Box::new(CallEntry {
             base_digest: None,
+            body: None,
+            body_hash: None,
             method: "m".into(),
             args: Value::Null,
             caller: Caller::Account {

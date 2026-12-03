@@ -223,6 +223,10 @@ pub(crate) struct Probes {
     pub upload_window: std::sync::atomic::AtomicUsize,
     /// How long an upload's `complete` waits for its segments to reach a majority.
     pub upload_complete_wait: std::sync::Mutex<Duration>,
+    /// How many bytes of bodies no call kept an account may have sent in a day.
+    pub unused_body_cap: std::sync::atomic::AtomicU64,
+    /// How long an upload request is retried on `503` before it gives up.
+    pub upload_op_wait: std::sync::Mutex<Duration>,
     /// How long creating an app waits for its `init` to commit.
     pub app_start_wait: std::sync::Mutex<Duration>,
     /// Fails the next segment an upload session stores.
@@ -289,6 +293,10 @@ impl Default for Probes {
             push_low: std::sync::atomic::AtomicUsize::new(MAX_PUSH_BYTES),
             upload_window: std::sync::atomic::AtomicUsize::new(super::uploads::UPLOAD_WINDOW),
             upload_complete_wait: std::sync::Mutex::new(super::uploads::COMPLETE_WAIT),
+            unused_body_cap: std::sync::atomic::AtomicU64::new(
+                super::uploads::MAX_UNUSED_BODY_BYTES,
+            ),
+            upload_op_wait: std::sync::Mutex::new(super::uploads::PART_FORWARD_TIMEOUT),
             app_start_wait: std::sync::Mutex::new(crate::api::apps::APP_START_WAIT),
             segment_store_fault: std::sync::atomic::AtomicBool::new(false),
             barrier_fault: std::sync::atomic::AtomicBool::new(false),
@@ -377,6 +385,8 @@ pub(super) struct NodeFiles {
     /// only when the run asks; none for a run that does neither (a compute run, a background
     /// read).
     bundle: Option<String>,
+    /// The call's byte body as a record not yet in the app's state, which `bytes.body` answers.
+    body: Option<([u8; 32], BlobRecord)>,
 }
 
 fn pending_of(node: &Node) -> PendingBytes {
@@ -405,7 +415,18 @@ impl NodeFiles {
                 InvocationKind::View | InvocationKind::Action | InvocationKind::Migrate
             ),
             bundle: None,
+            body: None,
         }
+    }
+
+    /// The call's byte body, readable by this run before its entry records it.
+    pub(super) fn with_body(mut self, body: Option<crate::component::CallBody>) -> Self {
+        self.body = body.and_then(|b| {
+            let (id, mut record) = BlobRecord::sealed(&b.mark, 0)?;
+            record.file.as_mut()?.uploader = Some(b.uploader);
+            Some((id, record))
+        });
+        self
     }
 
     /// The bundle the run runs: a run of a release declaring `files.grants = export` may then
@@ -457,7 +478,9 @@ impl NodeFiles {
     /// file held inside a pipeline run are not ones the app's code sees. A compute run reads its
     /// files through the job node's provider, never this one.
     fn sealed(&self, id: &str) -> Option<(&BlobRecord, &FileSeal)> {
-        let record = self.blobs.get(&parse_blob_id(id)?)?;
+        let raw = parse_blob_id(id)?;
+        let pending = self.body.as_ref().filter(|(b, _)| *b == raw);
+        let record = self.blobs.get(&raw).or(pending.map(|(_, r)| r))?;
         Some((
             record,
             record.file.as_ref().filter(|f| !f.log && f.leaves())?,
@@ -543,6 +566,10 @@ impl Files for NodeFiles {
 
     fn uploader(&self, id: &str) -> Option<String> {
         self.sealed(id)?.1.uploader.clone()
+    }
+
+    fn body(&self) -> Option<String> {
+        self.body.as_ref().map(|(id, _)| hex::encode(id))
     }
 
     fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {
@@ -666,10 +693,13 @@ impl SealedWriter {
     fn store(&mut self, segment: Segment) -> Result<(), FileError> {
         let node = self.node.upgrade().ok_or(FileError::Unavailable)?;
         let hash = hex::encode(segment.hash);
-        (node.disk().put_segment(&hash, &segment.bytes)).map_err(|_| FileError::Unavailable)?;
-        (self.made.lock())
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(hash);
+        let mut made = (self.made.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A second put would mark the run's own segment shared, and a failed run would leave it.
+        if !made.contains(&hash) {
+            (node.disk().put_segment(&hash, &segment.bytes)).map_err(|_| FileError::Unavailable)?;
+            made.push(hash);
+        }
+        drop(made);
         self.segments.push(NewSegment {
             hash: segment.hash,
             bytes: Vec::new(),
@@ -830,9 +860,9 @@ impl Node {
         self.delete_unheld_segments(segments.map(|b| b.id.as_str()));
     }
 
-    /// Deletes this node's copy of each of `hashes` that no file of an app hosted here lists and
-    /// nothing pins. A file is named by its content, so the same segment may belong to another
-    /// file of this app or of another.
+    /// Deletes this node's copy of each of `hashes` that no file of an app hosted here lists,
+    /// nothing pins and only one write stored. A file is named by its content, so another
+    /// writer's segment may not be listed yet: that one is left to the sweep.
     pub(crate) fn delete_unheld_segments<'h>(&self, hashes: impl IntoIterator<Item = &'h str>) {
         let unheld: Vec<&str> = hashes
             .into_iter()
@@ -960,11 +990,16 @@ impl Node {
         let engine = Arc::clone(&self.engine);
         let guards = Arc::clone(&self.blob_guards);
         let (id, held, segment) = (blob.id.clone(), blob.bytes.clone(), blob.segment);
+        if let Some(held) = held.as_ref().filter(|_| segment) {
+            self.disk()
+                .put_segment(&id, held)
+                .map_err(|e| ApiError::internal(&e.to_string()))?;
+            return Ok(axum::body::Bytes::copy_from_slice(held));
+        }
         let found = tokio::task::spawn_blocking(move || {
             let disk = Disk::of(&engine);
             match held {
                 None => engine.get_segment(&id),
-                Some(held) if segment => disk.put_segment(&id, &held).map(|()| Some(held.to_vec())),
                 Some(held) => disk
                     .put_guarded_blob(&guards, &id, &held)
                     .map(|()| Some(held.to_vec())),
@@ -1364,6 +1399,11 @@ pub(crate) fn key_uploader(account: &str, key_id: &str) -> String {
     format!("{account}{KEY_UPLOADER_SEP}{key_id}")
 }
 
+/// The account behind an uploader name: a pipeline key's name without its key.
+pub(crate) fn owner_of(who: &str) -> &str {
+    who.split(KEY_UPLOADER_SEP).next().unwrap_or(who)
+}
+
 /// Whether `who` is [`key_uploader`]'s name.
 pub(crate) fn is_key_uploader(who: &str) -> bool {
     who.contains(KEY_UPLOADER_SEP)
@@ -1494,7 +1534,7 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::component::FileMark;
+    use crate::component::{CallBody, FileMark};
 
     #[test]
     fn a_file_over_the_blob_cap_is_too_large_to_publish() {
@@ -1712,8 +1752,25 @@ mod tests {
             made: Arc::default(),
             waits: false,
             bundle: None,
+            body: None,
         };
         (files, mark.id)
+    }
+
+    #[test]
+    fn the_body_is_answered_from_its_mark_before_the_app_holds_it() {
+        let (files, _) = files_with(false, 0);
+        assert_eq!(files.body(), None);
+        let mark = FileMark::fixture(9, 10);
+        let id = mark.id.clone();
+        let uploader = "account:x".to_owned();
+        let carried = files.with_body(Some(CallBody {
+            mark,
+            uploader: uploader.clone(),
+        }));
+        assert_eq!(carried.body(), Some(id.clone()));
+        assert_eq!(carried.uploader(&id), Some(uploader));
+        assert_eq!(carried.info(&id).map(|i| i.size), Some(10));
     }
 
     #[test]

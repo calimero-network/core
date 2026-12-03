@@ -198,7 +198,7 @@ async fn blob_upload(
 
 /// A component holds a bounded number of blobs and files (`MAX_COMPONENT_BLOBS`), and plain
 /// blobs of at most `MAX_APP_BLOB_BYTES` in all, `size` more included.
-async fn refuse_full_app(
+pub(super) async fn refuse_full_app(
     node: &Node,
     app: &crate::types::AppRecord,
     size: u64,

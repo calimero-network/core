@@ -98,6 +98,7 @@ method_attribute!(
     init,
     view,
     confirm,
+    accepts_body,
     public,
     every,
     allow,
