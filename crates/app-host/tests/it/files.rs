@@ -1,46 +1,17 @@
 //! The host core's `files` policy, limits and outcome.
 
-#![allow(
-    clippy::unwrap_used,
-    reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
-)]
-
-use std::collections::BTreeMap;
-use std::fmt::Debug;
 use std::sync::Arc;
 
 use calimero_app_host::{
-    parse_blob_id, BlobHost, BlobInfo, Caller, ComputeCtx, Directory, FileError, FileInfo,
-    FileRead, FileWrite, Files, HostCore, HostDenied, Invocation, InvocationKind, MemoryFiles,
-    NewFile, OrgRole, Outcome, ReadError, ReaderId, Status, TimerCtx, TrapKind, Usage, WriterId,
-    FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED, FILE_TOO_MANY_NEW,
+    BlobHost, BlobInfo, FileError, FileInfo, FileRead, FileWrite, Files, HostCore, HostDenied,
+    Invocation, InvocationKind, MemoryFiles, NewFile, ReadError, ReaderId, Status, TrapKind,
+    WriterId, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED, FILE_TOO_MANY_NEW,
     FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_NEW_FILES, MAX_OPEN_FILES, MAX_PUBLISHED_BYTES,
     MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
     RUN_PUBLISHED_TOO_MUCH, RUN_WROTE_TOO_MUCH,
 };
 
-struct NoDirectory;
-
-impl Directory for NoDirectory {
-    fn org(&self) -> Option<String> {
-        None
-    }
-    fn app_owner(&self) -> String {
-        "owner".to_owned()
-    }
-    fn org_role(&self, _account: &str) -> Option<OrgRole> {
-        None
-    }
-    fn in_team(&self, _account: &str, _team: &str) -> bool {
-        false
-    }
-    fn team_exists(&self, _team: &str) -> bool {
-        false
-    }
-    fn orgs_of(&self, _account: &str) -> Vec<(String, OrgRole)> {
-        Vec::new()
-    }
-}
+use crate::common::{blob_ref_to, compute_inv, compute_run, denied, empty_host, finish, inv};
 
 /// A provider whose writers count bytes and keep none, so the size limits can be hit.
 struct CountingFiles;
@@ -105,57 +76,17 @@ impl Files for FailingFiles {
     }
 }
 
-fn inv(kind: InvocationKind) -> Invocation {
-    Invocation {
-        kind,
-        method: "m".to_owned(),
-        args: Vec::new(),
-        caller: Caller::Account("ada".to_owned()),
-        entry_ts_ms: 1_000,
-        id_term: 3,
-        id_seq: 42,
-        seed: [7; 32],
-        timer: None,
-        compute: None,
-    }
-}
-
-fn timer_inv() -> Invocation {
-    Invocation {
-        timer: Some(TimerCtx {
-            scheduled_ms: 1,
-            previous_ms: None,
-        }),
-        ..inv(InvocationKind::Timer)
-    }
-}
-
 fn host(inv: Invocation, files: Arc<dyn Files>) -> HostCore {
-    let state: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-    HostCore::new("app", Arc::new(state), 0, inv, Arc::new(NoDirectory))
-        .unwrap()
-        .with_files(files)
+    empty_host(&inv).with_files(files)
 }
 
+/// A compute run `"r"` that may read `inputs`.
 fn run_host(files: Arc<dyn Files>, inputs: &[&str]) -> HostCore {
-    let compute = ComputeCtx {
-        run_id: "r".to_owned(),
-        owner: "owner".to_owned(),
-        inputs: inputs.iter().map(|id| (*id).to_owned()).collect(),
-    };
-    let inv = Invocation {
-        compute: Some(compute),
-        ..inv(InvocationKind::Action)
-    };
-    host(inv, files)
+    host(compute_inv(compute_run("r", inputs)), files)
 }
 
 fn call_host(files: &MemoryFiles) -> HostCore {
     host(inv(InvocationKind::Call), Arc::new(files.clone()))
-}
-
-fn finish(host: HostCore, status: Status) -> Outcome {
-    host.finish(status, Vec::new(), Usage::default())
 }
 
 fn assert_unavailable(h: HostCore) {
@@ -171,10 +102,6 @@ fn assert_unavailable(h: HostCore) {
             ..
         }
     ));
-}
-
-fn denied<T: Debug>(result: Result<T, HostDenied>) {
-    result.expect_err("expected HostDenied");
 }
 
 #[test]
@@ -204,7 +131,7 @@ fn writes_are_logged_kinds_only_and_a_file_opens_only_in_a_compute_run() {
         h.writer_write(w, b"x").unwrap().unwrap();
         h.writer_finish(w).unwrap().unwrap();
     }
-    let mut h = host(timer_inv(), Arc::new(files.clone()));
+    let mut h = host(inv(InvocationKind::Timer), Arc::new(files.clone()));
     let w = h.files_create().unwrap().unwrap();
     h.writer_write(w, b"x").unwrap().unwrap();
     h.writer_finish(w).unwrap().unwrap();
@@ -424,26 +351,12 @@ fn the_outcome_carries_the_new_file_with_its_key_material() {
 
 #[test]
 fn no_files_refuses_everything() {
-    let state: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-    let make = |inv| {
-        HostCore::new(
-            "app",
-            Arc::new(state.clone()),
-            0,
-            inv,
-            Arc::new(NoDirectory),
-        )
-        .unwrap()
-    };
+    let make = |inv| empty_host(&inv);
     let mut h = make(inv(InvocationKind::Call));
     assert_eq!(h.files_create().unwrap().unwrap_err(), FILES_DISABLED);
     assert!(h.files_info("x").unwrap().is_none());
     let run = Invocation {
-        compute: Some(ComputeCtx {
-            run_id: "r".to_owned(),
-            owner: "owner".to_owned(),
-            inputs: vec!["x".to_owned()],
-        }),
+        compute: Some(compute_run("r", &["x"])),
         ..inv(InvocationKind::Action)
     };
     denied(make(run).files_open("x"));
@@ -607,12 +520,6 @@ fn a_provider_failure_in_finish_does_not_read_as_finished() {
     assert!(finish(h, Status::Ok).new_files.is_empty());
 }
 
-fn blob_ref(id: &str) -> Vec<u8> {
-    let mut value = vec![0xD9, 0xCA, 0x1B, 0x58, 0x20];
-    value.extend_from_slice(&parse_blob_id(id).unwrap());
-    value
-}
-
 #[test]
 fn blobs_info_answers_for_a_file_with_an_empty_mime() {
     let files = MemoryFiles::default();
@@ -663,12 +570,16 @@ fn a_blob_ref_to_a_file_may_be_stored_and_one_to_nothing_may_not() {
     let files = MemoryFiles::default();
     let held = files.insert(b"hello");
     let mut h = call_host(&files);
-    h.storage_put(b"held", &blob_ref(&held)).unwrap().unwrap();
+    h.storage_put(b"held", &blob_ref_to(&held))
+        .unwrap()
+        .unwrap();
     let w = h.files_create().unwrap().unwrap();
     h.writer_write(w, b"fresh").unwrap().unwrap();
     let fresh = h.writer_finish(w).unwrap().unwrap();
-    h.storage_put(b"fresh", &blob_ref(&fresh)).unwrap().unwrap();
-    denied(h.storage_put(b"none", &blob_ref(&"0".repeat(64))));
+    h.storage_put(b"fresh", &blob_ref_to(&fresh))
+        .unwrap()
+        .unwrap();
+    denied(h.storage_put(b"none", &blob_ref_to(&"0".repeat(64))));
 }
 
 #[test]
@@ -866,7 +777,7 @@ fn publish_is_a_logged_write_only() {
             plain_blob_id(b"report")
         );
     }
-    let mut h = host(timer_inv(), Arc::new(files.clone()));
+    let mut h = host(inv(InvocationKind::Timer), Arc::new(files.clone()));
     assert!(h.compute_publish(&id).unwrap().is_ok());
     for kind in [
         InvocationKind::View,
@@ -877,11 +788,7 @@ fn publish_is_a_logged_write_only() {
         denied(h.compute_publish(&id));
     }
     let mut run = inv(InvocationKind::Action);
-    run.compute = Some(calimero_app_host::ComputeCtx {
-        run_id: "r".to_owned(),
-        owner: "owner".to_owned(),
-        inputs: vec![id.clone()],
-    });
+    run.compute = Some(compute_run("r", &[&id]));
     let mut h = host(run, Arc::new(files));
     denied(h.compute_publish(&id));
 }
@@ -982,11 +889,7 @@ fn the_uploader_of_a_file_is_known_to_the_app_and_not_to_a_compute_run() {
     }
     denied(host(inv(InvocationKind::Migrate), Arc::new(files.clone())).files_uploader(&uploaded));
     let mut run = inv(InvocationKind::Action);
-    run.compute = Some(calimero_app_host::ComputeCtx {
-        run_id: "r".to_owned(),
-        owner: "owner".to_owned(),
-        inputs: vec![uploaded.clone()],
-    });
+    run.compute = Some(compute_run("r", &[&uploaded]));
     denied(host(run, Arc::new(files)).files_uploader(&uploaded));
 }
 
@@ -1043,9 +946,9 @@ fn a_published_blob_may_be_stored_in_the_run_that_published_it() {
         inv(InvocationKind::Call),
         Arc::new(SealedNames(MemoryFiles::default())),
     );
-    denied(h.storage_put(b"early", &blob_ref(&plain_blob_id(b"report"))));
+    denied(h.storage_put(b"early", &blob_ref_to(&plain_blob_id(b"report"))));
     let blob = h.compute_publish("sealed-name").unwrap().unwrap();
-    h.storage_put(b"published", &blob_ref(&blob))
+    h.storage_put(b"published", &blob_ref_to(&blob))
         .unwrap()
         .unwrap();
 }

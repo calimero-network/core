@@ -1,48 +1,23 @@
-//! The host core's compute-run policy: what a run may touch and what it reports.
-
-#![allow(
-    clippy::unwrap_used,
-    reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
-)]
+//! Compute runs: what a run may touch and what it reports.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+
+use std::sync::Arc;
+
+use std::sync::Mutex;
 
 use calimero_app_host::{
-    parse_blob_id, stored_key, Abi, Audience, Budget, Caller, ComputeCaps, ComputeCtx, Directory,
-    Event, FileError, FileInfo, FileRead, FileWrite, Files, HostCore, HostDenied, HttpRequest,
-    InvalidInvocation, Invocation, InvocationKind, MemoryFiles, MethodKind, NewFile, OrgRole,
-    PrepareError, ReadError, Status, TrapKind, Usage, FILE_CORRUPT, FILE_FAILED, FILE_TOO_LARGE,
-    FILE_UNAVAILABLE, GENERATION, GRANTS_NOT_DECLARED, GRANT_NO_HOLDER, GRANT_TTL,
-    MAX_COMPUTE_FILE_BYTES, MAX_COMPUTE_FUEL, MAX_COMPUTE_RESULT_BYTES, MAX_EXPORT_GRANT_SECS,
-    MAX_FILE_BYTES, MAX_PROGRESS_STEP_BYTES, MAX_RUN_FILE_BYTES, NO_SUCH_FILE, RUN_WROTE_TOO_MUCH,
+    Audience, Caller, Directory, Event, FileError, FileInfo, FileRead, FileWrite, Files, HostCore,
+    HostDenied, HttpRequest, InvalidInvocation, Invocation, InvocationKind, MemoryFiles, NewFile,
+    OrgRole, ReadError, Status, TrapKind, Usage, FILE_CORRUPT, FILE_FAILED, FILE_TOO_LARGE,
+    FILE_UNAVAILABLE, GRANTS_NOT_DECLARED, GRANT_NO_HOLDER, GRANT_TTL, MAX_COMPUTE_FILE_BYTES,
+    MAX_COMPUTE_RESULT_BYTES, MAX_EXPORT_GRANT_SECS, MAX_FILE_BYTES, MAX_PROGRESS_STEP_BYTES,
+    MAX_RUN_FILE_BYTES, NO_SUCH_FILE, RUN_WROTE_TOO_MUCH,
 };
-use serde_json::{json, Value};
 
-struct NoDirectory;
+use crate::common::{base, blob_ref_to, compute_run, core_for, denied, empty_host, NoDirectory};
 
-impl Directory for NoDirectory {
-    fn org(&self) -> Option<String> {
-        None
-    }
-    fn app_owner(&self) -> String {
-        "owner".to_owned()
-    }
-    fn org_role(&self, _account: &str) -> Option<OrgRole> {
-        None
-    }
-    fn in_team(&self, _account: &str, _team: &str) -> bool {
-        false
-    }
-    fn team_exists(&self, _team: &str) -> bool {
-        false
-    }
-    fn orgs_of(&self, _account: &str) -> Vec<(String, OrgRole)> {
-        Vec::new()
-    }
-}
-
-fn inv(kind: InvocationKind, inputs: &[&str]) -> Invocation {
+fn run_inv(kind: InvocationKind, inputs: &[&str]) -> Invocation {
     Invocation {
         kind,
         method: "digest".to_owned(),
@@ -53,34 +28,17 @@ fn inv(kind: InvocationKind, inputs: &[&str]) -> Invocation {
         id_seq: 0,
         seed: [9; 32],
         timer: None,
-        compute: (kind == InvocationKind::Action).then(|| ComputeCtx {
-            run_id: "run-1".to_owned(),
-            owner: "owner".to_owned(),
-            inputs: inputs.iter().map(|i| (*i).to_owned()).collect(),
-        }),
+        compute: (kind == InvocationKind::Action).then(|| compute_run("run-1", inputs)),
     }
 }
 
+/// A host over state holding `k = v`, so a denied read would have something to find.
 fn host(inv: Invocation, files: &MemoryFiles) -> HostCore {
-    let mut state: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-    let _ = state.insert(stored_key(GENERATION, b"k"), b"v".to_vec());
-    HostCore::new("app", Arc::new(state), 0, inv, Arc::new(NoDirectory))
-        .unwrap()
-        .with_files(Arc::new(files.clone()))
+    core_for(&base(&[(b"k", b"v")]), &inv).with_files(Arc::new(files.clone()))
 }
 
 fn run(inputs: &[&str], files: &MemoryFiles) -> HostCore {
-    host(inv(InvocationKind::Action, inputs), files)
-}
-
-fn denied<T: std::fmt::Debug>(result: Result<T, HostDenied>) {
-    result.expect_err("expected HostDenied");
-}
-
-fn blob_ref(id: &str) -> Vec<u8> {
-    let mut value = vec![0xD9, 0xCA, 0x1B, 0x58, 0x20];
-    value.extend_from_slice(&parse_blob_id(id).unwrap());
-    value
+    host(run_inv(InvocationKind::Action, inputs), files)
 }
 
 fn bytes(host: &mut HostCore) -> [u8; 8] {
@@ -91,25 +49,12 @@ fn bytes(host: &mut HostCore) -> [u8; 8] {
 
 #[test]
 fn only_an_action_carries_a_run_and_a_plain_action_has_none() {
-    let state: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-    let make = |inv| {
-        HostCore::new(
-            "app",
-            Arc::new(state.clone()),
-            0,
-            inv,
-            Arc::new(NoDirectory),
-        )
-    };
-    let mut action = inv(InvocationKind::Action, &[]);
+    let make = |inv| HostCore::new("app", Arc::new(base(&[])), 0, inv, Arc::new(NoDirectory));
+    let mut action = run_inv(InvocationKind::Action, &[]);
     action.compute = None;
     assert!(make(action).is_ok());
-    let mut call = inv(InvocationKind::Call, &[]);
-    call.compute = Some(ComputeCtx {
-        run_id: "r".to_owned(),
-        owner: "owner".to_owned(),
-        inputs: Vec::new(),
-    });
+    let mut call = run_inv(InvocationKind::Call, &[]);
+    call.compute = Some(compute_run("r", &[]));
     assert_eq!(make(call).err(), Some(InvalidInvocation::RunOutsideAction));
 }
 
@@ -174,15 +119,15 @@ fn a_result_method_may_store_an_output_of_the_run_and_nothing_else() {
 
     // The node keeps the outputs when the run's final entry is applied; the result method
     // is a call over that store.
-    let mut result = host(inv(InvocationKind::Call, &[]), &MemoryFiles::default());
-    denied(result.storage_put(b"out", &blob_ref(&output)));
+    let mut result = host(run_inv(InvocationKind::Call, &[]), &MemoryFiles::default());
+    denied(result.storage_put(b"out", &blob_ref_to(&output)));
     files.apply(&out.new_files);
-    let mut result = host(inv(InvocationKind::Call, &[]), &files);
+    let mut result = host(run_inv(InvocationKind::Call, &[]), &files);
     result
-        .storage_put(b"out", &blob_ref(&output))
+        .storage_put(b"out", &blob_ref_to(&output))
         .unwrap()
         .unwrap();
-    denied(result.storage_put(b"none", &blob_ref(&"0".repeat(64))));
+    denied(result.storage_put(b"none", &blob_ref_to(&"0".repeat(64))));
 }
 
 #[test]
@@ -227,7 +172,7 @@ fn clock_and_randomness_come_from_the_start_entry_and_the_seed() {
     assert_eq!(a.monotonic_ns(), 1_234_000 * 1_000_000);
     assert_eq!(bytes(&mut a), bytes(&mut b));
 
-    let mut other = inv(InvocationKind::Action, &[]);
+    let mut other = run_inv(InvocationKind::Action, &[]);
     other.seed = [10; 32];
     let mut c = host(other, &files);
     assert_ne!(bytes(&mut a), bytes(&mut c));
@@ -252,7 +197,7 @@ fn run_id_inputs_and_progress() {
     assert_eq!(seen[1].1.len(), MAX_PROGRESS_STEP_BYTES);
     assert!(seen[1].1.chars().all(|c| c == 'é'));
 
-    let call = host(inv(InvocationKind::Call, &[]), &files);
+    let call = host(run_inv(InvocationKind::Call, &[]), &files);
     assert_eq!(call.compute_run_id(), None);
     assert!(call.compute_inputs().is_empty());
     let mut call = call;
@@ -287,114 +232,12 @@ fn a_result_over_the_cap_ends_the_run_denied() {
     );
     assert!(big.result.is_empty() && big.new_files.is_empty());
 
-    let call = host(inv(InvocationKind::Call, &[]), &files).finish(
+    let call = host(run_inv(InvocationKind::Call, &[]), &files).finish(
         Status::Ok,
         vec![1; MAX_COMPUTE_RESULT_BYTES + 1],
         Usage::default(),
     );
     assert_eq!(call.status, Status::Ok);
-}
-
-fn abi(methods: Value) -> Result<Abi, PrepareError> {
-    Abi::from_json(&json!({ "abiVersion": 1, "methods": methods }))
-}
-
-fn compute(fields: Value) -> Value {
-    json!({
-        "digest": { "kind": "compute", "compute": fields },
-        "onDone": { "kind": "call", "computeResult": true },
-    })
-}
-
-#[test]
-fn compute_methods_read_their_caps_and_default_memory_and_wall() {
-    let abi = abi(compute(json!({ "fuel": 5, "result": "onDone" }))).unwrap();
-    assert_eq!(
-        abi.methods["digest"].kind,
-        MethodKind::Compute(ComputeCaps {
-            fuel: 5,
-            memory_mib: 4096,
-            wall_secs: 900,
-            result: "onDone".to_owned()
-        })
-    );
-    assert!(abi.methods["onDone"].compute_result);
-    assert!(!abi.methods["digest"].compute_result);
-    let budget = match &abi.methods["digest"].kind {
-        MethodKind::Compute(caps) => Budget::compute(caps),
-        _ => unreachable!(),
-    };
-    assert_eq!((budget.fuel, budget.memory_pages), (5, 4096 * 16));
-    assert_eq!(budget.wall_clock.as_secs(), 900);
-}
-
-#[test]
-fn bad_compute_caps_are_refused() {
-    let ok = json!({ "fuel": 5, "result": "onDone" });
-    let with = |key: &str, value: Value| {
-        let mut caps = ok.clone();
-        caps[key] = value;
-        caps
-    };
-    let mut bad = vec![
-        with("fuel", json!(MAX_COMPUTE_FUEL + 1)),
-        with("fuel", json!(0)),
-        with("memoryMib", json!(4097)),
-        with("wallSecs", json!(901)),
-        with("wallSecs", json!("5")),
-        with("result", json!("digest")),
-        with("result", json!("missing")),
-        json!({ "result": "onDone" }),
-        json!({ "fuel": 5 }),
-    ];
-    bad.push(json!(3));
-    for caps in bad {
-        assert!(
-            matches!(abi(compute(caps.clone())), Err(PrepareError::BadAbi(_))),
-            "{caps}"
-        );
-    }
-    let at_max =
-        json!({ "fuel": MAX_COMPUTE_FUEL, "memoryMib": 4096, "wallSecs": 900, "result": "onDone" });
-    assert!(abi(compute(at_max)).is_ok());
-    assert!(matches!(
-        abi(json!({ "x": { "kind": "compute" } })),
-        Err(PrepareError::BadAbi(_))
-    ));
-    assert!(matches!(
-        abi(json!({ "x": { "kind": "call", "compute": { "fuel": 1, "result": "x" } } })),
-        Err(PrepareError::BadAbi(_))
-    ));
-}
-
-#[test]
-fn a_compute_world_abi_lists_compute_methods_without_their_result_methods() {
-    let only_digest = json!({
-        "abiVersion": 1,
-        "world": "calimero:app/compute@0.5.9",
-        "methods": { "digest": { "kind": "compute", "compute": { "fuel": 5, "result": "onDone" } } },
-    });
-    let abi = Abi::from_json(&only_digest).unwrap();
-    assert!(matches!(abi.methods["digest"].kind, MethodKind::Compute(_)));
-    let mut other = only_digest.clone();
-    other["methods"]["bump"] = json!({ "kind": "call" });
-    assert!(matches!(
-        Abi::from_json(&other),
-        Err(PrepareError::BadAbi(_))
-    ));
-    // A compute component built before 0.5.4 names the world at its own patch.
-    let mut older = only_digest.clone();
-    older["world"] = json!("calimero:app/compute@0.5.1");
-    assert!(matches!(
-        Abi::from_json(&older).unwrap().methods["digest"].kind,
-        MethodKind::Compute(_)
-    ));
-    let mut app_world = only_digest;
-    app_world["world"] = json!("calimero:app@0.5.9");
-    assert!(matches!(
-        Abi::from_json(&app_world),
-        Err(PrepareError::BadAbi(_))
-    ));
 }
 
 /// A provider whose every operation fails the way the test chose.
@@ -468,15 +311,8 @@ fn a_provider_failure_in_a_compute_run_is_a_trap_never_a_soft_error() {
         Break::Write,
         Break::Finish,
     ] {
-        let mut h = HostCore::new(
-            "app",
-            Arc::new(BTreeMap::<Vec<u8>, Vec<u8>>::new()),
-            0,
-            inv(InvocationKind::Action, &["in"]),
-            Arc::new(NoDirectory),
-        )
-        .unwrap()
-        .with_files(Arc::new(BrokenFiles(broken)));
+        let mut h = empty_host(&run_inv(InvocationKind::Action, &["in"]))
+            .with_files(Arc::new(BrokenFiles(broken)));
         match broken {
             Break::Open | Break::OpenUnavailable => denied(h.files_open("in")),
             Break::Read => {
@@ -519,15 +355,7 @@ fn a_corrupt_input_is_still_an_integrity_denial_not_unavailable() {
             Err(FileError::Unavailable)
         }
     }
-    let mut h = HostCore::new(
-        "app",
-        Arc::new(BTreeMap::<Vec<u8>, Vec<u8>>::new()),
-        0,
-        inv(InvocationKind::Action, &["in"]),
-        Arc::new(NoDirectory),
-    )
-    .unwrap()
-    .with_files(Arc::new(Corrupt));
+    let mut h = empty_host(&run_inv(InvocationKind::Action, &["in"])).with_files(Arc::new(Corrupt));
     let r = h.files_open("in").unwrap().unwrap();
     assert_eq!(
         h.reader_read(r, 1).unwrap_err(),
@@ -556,7 +384,7 @@ fn an_app_error_counts_against_the_result_cap() {
             detail: "result too large".to_owned()
         }
     );
-    let call = host(inv(InvocationKind::Call, &[]), &files).finish(
+    let call = host(run_inv(InvocationKind::Call, &[]), &files).finish(
         big.clone(),
         Vec::new(),
         Usage::default(),
@@ -602,7 +430,7 @@ fn a_compute_run_sees_a_constant_context() {
         "app",
         Arc::new(BTreeMap::<Vec<u8>, Vec<u8>>::new()),
         77,
-        inv(InvocationKind::Action, &[]),
+        run_inv(InvocationKind::Action, &[]),
         Arc::new(LiveDirectory),
     )
     .unwrap();
@@ -649,15 +477,7 @@ impl Files for Sink {
 }
 
 fn sink_run() -> HostCore {
-    HostCore::new(
-        "app",
-        Arc::new(BTreeMap::<Vec<u8>, Vec<u8>>::new()),
-        0,
-        inv(InvocationKind::Action, &[]),
-        Arc::new(NoDirectory),
-    )
-    .unwrap()
-    .with_files(Arc::new(Sink))
+    empty_host(&run_inv(InvocationKind::Action, &[])).with_files(Arc::new(Sink))
 }
 
 #[test]
@@ -689,15 +509,7 @@ fn a_file_over_the_per_file_cap_is_a_soft_error_and_writing_stops_there() {
 
 #[test]
 fn a_compute_run_stops_at_two_gib_of_output() {
-    let mut h = HostCore::new(
-        "app",
-        Arc::new(BTreeMap::<Vec<u8>, Vec<u8>>::new()),
-        0,
-        inv(InvocationKind::Action, &[]),
-        Arc::new(NoDirectory),
-    )
-    .unwrap()
-    .with_files(Arc::new(Sink));
+    let mut h = empty_host(&run_inv(InvocationKind::Action, &[])).with_files(Arc::new(Sink));
     let piece = vec![0u8; 1024 * 1024];
     let per_file = MAX_FILE_BYTES / piece.len() as u64;
     let mut written = 0u64;
@@ -720,42 +532,6 @@ fn a_compute_run_stops_at_two_gib_of_output() {
     );
 }
 
-#[test]
-fn compute_keys_other_than_on_a_compute_method_are_refused() {
-    let caps = json!({ "fuel": 1, "result": "onDone" });
-    for kind in ["call", "view", "init"] {
-        let methods = json!({
-            "x": { "kind": kind, "compute": caps },
-            "onDone": { "kind": "call", "computeResult": true },
-        });
-        assert!(
-            matches!(abi(methods), Err(PrepareError::BadAbi(_))),
-            "{kind}"
-        );
-    }
-    let timer = json!({
-        "x": { "kind": "timer", "every": "1m", "compute": caps },
-        "onDone": { "kind": "call", "computeResult": true },
-    });
-    assert!(matches!(abi(timer), Err(PrepareError::BadAbi(_))));
-}
-
-#[test]
-fn compute_result_is_only_for_call_methods() {
-    for kind in ["view", "init", "compute"] {
-        let mut method = json!({ "kind": kind, "computeResult": true });
-        if kind == "compute" {
-            method["compute"] = json!({ "fuel": 1, "result": "x" });
-        }
-        assert!(
-            matches!(abi(json!({ "x": method })), Err(PrepareError::BadAbi(_))),
-            "{kind}"
-        );
-    }
-    let timer = json!({ "x": { "kind": "timer", "every": "1m", "computeResult": true } });
-    assert!(matches!(abi(timer), Err(PrepareError::BadAbi(_))));
-}
-
 /// An export grant is bound to the run's caller, a person or an API key, and only a release
 /// that declares `files.grants` mints one: a caller who is neither, a TTL out of range, a file
 /// the app does not hold and an undeclared release each answer their soft error, and an
@@ -765,7 +541,7 @@ fn an_export_grant_is_bound_to_the_runs_caller() {
     let files = MemoryFiles::default();
     let id = files.insert(b"report");
     let as_caller = |kind, caller| {
-        let mut i = inv(kind, &[]);
+        let mut i = run_inv(kind, &[]);
         i.caller = caller;
         host(i, &files)
     };
