@@ -1863,6 +1863,29 @@ class CalimeroClientTest {
         }
 
     @Test
+    fun `a signed retry sends the integer version its statement names and leaves a string one alone`() =
+        runBlocking {
+            for ((version, expected) in listOf("7" to "7", "\\\"2.3.0\\\"" to null)) {
+                val cluster =
+                    Cluster({ _, body ->
+                        if (body.contains("\"operatorProof\"")) {
+                            json(200, """{"name":"K"}""")
+                        } else {
+                            refused(
+                                428,
+                                "OPERATOR_SIGNATURE_REQUIRED",
+                                """{"subject":"s","method":"m","args":"{\"name\":\"K\",\"version\":$version}","nonce":"n1","cluster":"c","message":"${base64("m".encodeToByteArray())}"}""",
+                            )
+                        }
+                    })
+                val client = cluster.client()
+                client.operator = SeedSigner(Hex.encode(ByteArray(32) { it.toByte() }))
+                client.ops.secretClear(name = "K")
+                assertEquals(expected, sent(cluster, 1)["version"]?.jsonPrimitive?.content)
+            }
+        }
+
+    @Test
     fun `a generated route takes an id as one path segment and refuses a dot segment before sending`() =
         runBlocking {
             val org =

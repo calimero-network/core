@@ -18,7 +18,7 @@ use axum::Json;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
-use super::files::{files_gate_p, reach_file, reach_segment};
+use super::files::{files_gate_p, reach_file, reach_segment, sealed_file};
 use super::pipeline_receipt::ended_run;
 use super::pipelines::component_app;
 use super::{gate, may_handle_files, parse_blob_id, ApiResult};
@@ -134,21 +134,14 @@ async fn granted(
     Ok(app)
 }
 
-/// The app's file `id` as its leader holds it, else 404.
-async fn sealed_file(
+/// The app's file `id` as its leader holds it, else 404. A run's log an earlier release kept
+/// may hold user data: it leaves the node no more.
+async fn exported_file(
     node: &Node,
     app: &crate::types::AppRecord,
     raw: &[u8; 32],
 ) -> Result<(u64, crate::component::blobs::FileSeal), ApiError> {
-    match node.file_record_strong(app, raw).await {
-        // A run's log an earlier release kept may hold user data: it leaves the node no more.
-        Some(Some((_, seal))) if seal.log || !seal.leaves() => {
-            Err(ApiError::not_found("no such file in this app"))
-        }
-        Some(Some(record)) => Ok(record),
-        Some(None) => Err(ApiError::not_found("no such file in this app")),
-        None => Err(ApiError::unavailable("the app's leader did not answer")),
-    }
+    sealed_file(node, app, raw, |seal| !seal.log && seal.leaves()).await
 }
 
 /// Takes one export from `account`'s budget, else `429 TOO_MANY_EXPORTS`.
@@ -170,7 +163,7 @@ async fn file_export(
     app: &crate::types::AppRecord,
     raw: [u8; 32],
 ) -> Result<FileExport, ApiError> {
-    let (size, seal) = sealed_file(node, app, &raw).await?;
+    let (size, seal) = exported_file(node, app, &raw).await?;
     Ok(FileExport {
         app: app.app_id.clone(),
         id: hex::encode(raw),
@@ -282,7 +275,7 @@ pub async fn segment(
             app
         }
     };
-    let (_, seal) = sealed_file(&node, &app, &raw).await?;
+    let (_, seal) = exported_file(&node, &app, &raw).await?;
     let hash = k
         .parse::<usize>()
         .ok()

@@ -297,8 +297,8 @@ A step that cannot be built fails with `TOO_MANY_ITEMS`, `TOO_MANY_INPUTS` (past
 Only those who may handle the app's files (its owner and its organization's members) start, cancel or retry a run, even where an `anyone` grant admits others (`403`); anyone who reaches the app reads it without results or file hashes.
 A linked app of the same organization starts, reads and cancels runs of its own ([Runs an app starts](#runs-an-app-starts)).
 
-**Step rows.** The pipeline run's record (a hidden row, `rows::CPIPE`) keeps only counters and flags per step, so completing a step rewrites a record whose size does not grow with its fan-out.
-Each step run's outputs, result and cache key live in a hidden row of their own (`rows::CITEM`, keyed `<pipeline run>/<step>/<index>`), written once when that run ends or is answered from the cache; every finished run has one, an empty one for a run that failed.
+**Step rows.** The pipeline run's record (the `pipelines` table of [the app group's tables](/protocol/storage/#an-app-groups-tables)) keeps only counters and flags per step, so completing a step rewrites a record whose size does not grow with its fan-out.
+Each step run's outputs, result and cache key live in a row of their own (the `stepItems` table, keyed `(pipeline run, step, index)`, so a step's rows are one range), written once when that run ends or is answered from the cache; every finished run has one, an empty one for a run that failed.
 The leader keeps each fan-out's runs in memory and reads no row twice.
 A step with fewer readable rows than it finished is flagged, and the leader fails a step that would be built from it with `ITEMS_UNREADABLE` rather than build from part of the data; apply never reads the rows except to drop them with the record.
 A record 1.0.0-rc.19 wrote, with the per-run data inline, is still read.
@@ -722,7 +722,7 @@ Code: `component/runs.rs`.
 - `runs.start` puts `Outcome::compute_starts` (and `compute_cancels`) in the outcome, and the node fills the app's `owner` (`Outcome::name_owner`).
 - The leader reads the payer from fresh system state when it acquires.
 - A read-only member's call that starts or cancels a run is refused like one that writes keys.
-- `apply` (status `Ok` only) writes a `RunRecord` as a hidden row (`rows::CRUN`) and adds the id to `ComponentHead::active_runs`.
+- `apply` (status `Ok` only) writes a `RunRecord` to the `runs` table ([the app group's tables](/protocol/storage/#an-app-groups-tables), indexed by the pipeline run and step it belongs to) and adds the id to `ComponentHead::active_runs`.
 - A start past `MAX_ACTIVE_RUNS`, or of a known id, is dropped; `finished_runs` keeps the last `FINISHED_RUNS_KEPT` ids.
 - `RunRecord::compute_bundle` is `ComponentHead::compute_bundle`, set by the app log's `Init` or `Upgrade` entry; apply never reads system state for it.
 - A record with no `compute_bundle` (from before compute components) means no compute component.
@@ -886,14 +886,14 @@ Code: `component/pipelines.rs` (apply), `node/component/compute/pipelines.rs` (l
 #### Records
 
 A compute-only app's group gets an `init` entry with no outcome (`init_compute_only`), so it has the component executor that holds files.
-`PipelineRun` (`rows::CPIPE`) fixes the release `version`, the pipeline `hash`, the compute component and `modules` at start, with the bound `inputs`, `params`, `caller` and `payer`.
-A start with an idempotency key stores the key's hash (over the caller and the key) as `key`, and `rows::CPKEY` maps it to the run until the run is dropped: another start with that key is refused with `KEY_TAKEN`, which the API answers with the first run. Run ids stay random, so a dropped run's id, whose step runs the app keeps longer, is never reused.
+`PipelineRun` (the `pipelines` table) fixes the release `version`, the pipeline `hash`, the compute component and `modules` at start, with the bound `inputs`, `params`, `caller` and `payer`.
+A start with an idempotency key stores the key's hash (over the caller and the key) as `key`, and the `pipelineKeys` table maps it to the run until the run is dropped: another start with that key is refused with `KEY_TAKEN`, which the API answers with the first run. Run ids stay random, so a dropped run's id, whose step runs the app keeps longer, is never reused.
 It also names its `secretParams`, the params the pipeline declares `secret`: `run_json` and `build_receipt` show each as `{ hmacSha256 }` (`shown_params`), and only the node's own retry and idempotency check read `__pipeline_run` with `secrets: true` for the values.
 Per step a `StepState` keeps counters and flags only (`status`, `started`, `fan`, `finished`, `failed_items`, `cost`, `run_cost`, `capped`, `results_bytes`, `results_too_large`, `reason`).
 The head keeps `active_pipelines` (at most `MAX_ACTIVE_PIPELINE_RUNS`) and the last `FINISHED_PIPELINE_RUNS_KEPT` finished ids.
 A run's `retention` (`Retention`: which holds were released) is set by the leader beside the run's `final_steps` (from the pipeline's `outputs`); `settle_pipeline` releases the intermediates at the run's end, and `ComponentCmd::Sweep` (`sweep_pipelines`) the inputs and the final outputs when their time came (the outputs by `ComponentHead::result_days`, set by `ComponentCmd::ResultDays`).
 
-Item rows (`rows::CITEM`, key `<pipeline run>/<step>/<index as 8 digits>`) hold `ItemRow { cached_key, outputs, result }`.
+Item rows (the `stepItems` table, key `(pipeline run, step, index)`) hold `ItemRow { cached_key, outputs, result }`.
 A run's id is `run_id(pipeline, step, index)` and `RunRecord::pipeline` carries the index, so a run's end finds its row without a search.
 `StepState::cached_count` and `cached_items` are counters.
 
@@ -954,14 +954,14 @@ The only caches are of immutable data: `Node::pipeline_by_hash` and `caps_of_com
 
 #### Receipts
 
-- A linked run's final writes a `StepRunProof` (`component/proofs.rs`, `rows::CPROOF` by step run id); a leader-ended run's proof has no report fields.
+- A linked run's final writes a `StepRunProof` (`component/proofs.rs`, the `stepProofs` table by step run id); a leader-ended run's proof has no report fields.
 - Proofs go with the pipeline run's record (`drop_step_proofs`), so they outlive the `RunRecord`s.
 - A cached run has no proof; its item row keeps its cache key.
 - `PipelineRun::input_files` records each input's size and hash at start.
 - `api/pipeline_receipt.rs` reads both through `__pipeline_run` with `receipt: true` and answers a `calimero_client::receipt::PipelineReceipt` signed by `Node::sign_pipeline_receipt` over `receipt_message`.
-- `?version=2` (`ReceiptQuery`, else `400 BAD_VERSION`) adds each proof's `JobEvidence` (`rows::CREPORT`, kept apart so the proof row keeps its old shape) and `jobAttestations`.
+- `?version=2` (`ReceiptQuery`, else `400 BAD_VERSION`) adds each proof's `JobEvidence` (the `jobReports` table, kept apart so the proof row keeps its old shape) and `jobAttestations`.
 - `computeAttempt` carries `AttemptEntry::job_attestation` only for a pipeline's run, only while `Node::replicas_take_logs`, and only while the run keeps none for that job key.
-- A linked final writes that attestation once per pipeline run and job key (`rows::CJOB`, `<pipeline run>/<job key>`).
+- A linked final writes that attestation once per pipeline run and job key (the `jobAttestations` table, by `(pipeline run, job key)`).
 - The view adds evidence only when asked (`evidence: true`), so an API node on the previous release still reads the answer.
 - The client checks it with `calimero_client::receipt::verify_job_reports` and `Client::verify_receipt`.
 
@@ -977,7 +977,7 @@ A run that started with a `CostCap` (`PipelineRun::cost`) keeps the rules it sta
 
 Code: `component/step_cache.rs`.
 
-- `rows::CCACHE` holds `CacheEntry { outputs, result, ts_ms, source_run }` by key; the head's `step_cache` keeps keys oldest first.
+- The `stepCache` table ([the app group's tables](/protocol/storage/#an-app-groups-tables)) holds `CacheEntry { outputs, result, ts_ms, source_run, seq }` by key; its `age` index orders them by `seq`, which the head's `cache_seq` raises with each write or use, so the oldest is the index's first.
 - `cache_key` is the SHA-256 of the JCS of compute bundle, method, args hash and each input's plaintext SHA-256 in order.
 - `build_step` puts it in `StepRun::cache_key` (none for `cache: false` or an input of unknown content), `RunRecord::cache_key` carries it, and apply never recomputes it.
 - A linked run that ends done writes or refreshes its entry and pins its outputs; a result past `MAX_STEP_RESULT_BYTES` is not cached.

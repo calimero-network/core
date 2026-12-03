@@ -115,6 +115,20 @@ async fn refuse_sealed_file(
     }
 }
 
+/// The app's file `raw` as its leader holds it when `keep` accepts its record, else 404.
+pub(super) async fn sealed_file(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    raw: &[u8; 32],
+    keep: impl Fn(&crate::component::blobs::FileSeal) -> bool,
+) -> Result<(u64, crate::component::blobs::FileSeal), ApiError> {
+    match node.file_record_strong(app, raw).await {
+        Some(Some((size, seal))) if keep(&seal) => Ok((size, seal)),
+        Some(_) => Err(ApiError::not_found("no such file in this app")),
+        None => Err(ApiError::unavailable("the app's leader did not answer")),
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct BlobUploadQuery {
     /// Files have their own route; an old client's `?sealed=` is refused, not ignored.

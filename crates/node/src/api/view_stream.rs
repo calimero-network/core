@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::{debug, warn};
 
+use super::files::sealed_file;
 use super::parse_blob_id;
 use crate::component::blobs::FileSeal;
 use crate::error::ApiError;
@@ -36,6 +37,20 @@ const LOAD_SLACK: u64 = 64 << 20; // what an answer may load beyond the bytes it
 const RECORD_READS: usize = 16; // file records asked of the leader at once
 const LOAD_BUDGET_MIB: u64 = 4096; // MiB an app's streams may load a minute beyond what they send
 const MIB: u64 = 1 << 20; // the unit loads are charged in
+
+/// What a test set in `testing::$hook` for `$node`, else `$default`.
+macro_rules! tuned {
+    ($node:expr, $hook:ident, $default:expr) => {{
+        #[cfg(feature = "testing")]
+        let set = crate::testing::$hook.get(&$node.config.data_dir);
+        #[cfg(not(feature = "testing"))]
+        let set = {
+            let _ = &$node;
+            None
+        };
+        set.unwrap_or($default)
+    }};
+}
 
 /// A part of the answer as the view named it: a file's id and its byte range, if any.
 pub(crate) type Part = (String, Option<(u64, u64)>);
@@ -75,22 +90,15 @@ type Record = (u64, FileSeal);
 
 /// The size and record of `app`'s file `id` as its leader holds it, else 404.
 async fn record_of(node: &Node, app: &AppRecord, id: &str) -> Result<Record, ApiError> {
-    match node.file_record_strong(app, &parse_blob_id(id)?).await {
-        Some(Some((size, seal)))
-            if !seal.log
-                && seal.leaves()
-                && !(seal.scope.is_some() && node.scope_lost(&app.app_id, &seal)) =>
-        {
-            Ok((size, seal))
-        }
-        Some(_) => Err(ApiError::not_found("no such file in this app")),
-        None => Err(ApiError::unavailable("the app's leader did not answer")),
-    }
+    let raw = parse_blob_id(id)?;
+    sealed_file(node, app, &raw, |seal| {
+        !seal.log && seal.leaves() && !(seal.scope.is_some() && node.scope_lost(&app.app_id, seal))
+    })
+    .await
 }
 
-/// The bytes `pieces` load beyond the `size` sent, or `422` past the slack: a few bytes of each
-/// of many segments would load gigabytes. A segment is loaded again whenever it differs from the
-/// previous piece's, as the sender keeps only the last one.
+/// The bytes `pieces` load beyond the `size` sent, or `422` past the slack. A segment loads again
+/// whenever it differs from the previous piece's: the sender keeps only the last one.
 fn excess_loads(pieces: &[StreamPiece], size: u64) -> Result<u64, ApiError> {
     let mut previous = None;
     let loaded: u64 = (pieces.iter())
@@ -111,11 +119,7 @@ fn excess_loads(pieces: &[StreamPiece], size: u64) -> Result<u64, ApiError> {
 /// `429` when `app`'s streams have loaded their budget of bytes beyond what they send this
 /// minute; loads that are sent are free, so dense downloads never count.
 fn charge_loads(node: &Node, app: &str, excess: u64) -> Result<(), ApiError> {
-    #[cfg(feature = "testing")]
-    let budget = crate::testing::view_stream_load_budget_override(&node.config.data_dir)
-        .unwrap_or(LOAD_BUDGET_MIB);
-    #[cfg(not(feature = "testing"))]
-    let budget = LOAD_BUDGET_MIB;
+    let budget = tuned!(node, VIEW_STREAM_LOAD_BUDGET, LOAD_BUDGET_MIB);
     let cost = excess.div_ceil(MIB) as f64;
     if cost > 0.0
         && !(node.api_limits.exports()).take_many(
@@ -136,7 +140,9 @@ fn charge_loads(node: &Node, app: &str, excess: u64) -> Result<(), ApiError> {
 /// Whether a test made every file of the node's streams run-scoped.
 fn scope_forced(node: &Node) -> bool {
     #[cfg(feature = "testing")]
-    return crate::testing::view_stream_scope_forced(&node.config.data_dir);
+    return crate::testing::VIEW_STREAM_SCOPE
+        .get(&node.config.data_dir)
+        .is_some();
     #[cfg(not(feature = "testing"))]
     return {
         let _ = node;
@@ -147,7 +153,11 @@ fn scope_forced(node: &Node) -> bool {
 /// Whether `seal`'s run scope is gone for `app` on this node.
 fn scope_gone(node: &Node, app: &str, seal: &FileSeal) -> bool {
     #[cfg(feature = "testing")]
-    if let Some(lost) = crate::testing::view_stream_scope_check(&node.config.data_dir) {
+    if let Some(lost) = crate::testing::VIEW_STREAM_SCOPE.update(&node.config.data_dir, |left| {
+        let lost = *left == 0;
+        *left = left.saturating_sub(1);
+        lost
+    }) {
         return lost;
     }
     node.scope_lost(app, seal)
@@ -226,8 +236,7 @@ struct Sending {
 }
 
 /// The next chunk: the record, each piece in sub-chunks, the trailer. A segment that cannot be
-/// had ends the body with an error, so the client sees a cut stream and never a short one that
-/// looks whole.
+/// had ends the body in an error, so a cut stream never looks whole.
 async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
     if s.done {
         return None;
@@ -286,9 +295,8 @@ async fn segment(s: &mut Sending, piece: &StreamPiece) -> Result<Bytes, &'static
     Ok(bytes)
 }
 
-/// Sends the stream's chunks as its reader takes them, and stops when the reader leaves, takes
-/// nothing for `idle` or the whole takes longer than `deadline`. `whole` is signalled only when
-/// the trailer went out, so any other end leaves the body ending in an error.
+/// Sends chunks as the reader takes them; stops when it leaves, idles past `idle` or the whole
+/// outlasts `deadline`. `whole` fires only once the trailer went out.
 async fn feed(
     mut s: Sending,
     tx: mpsc::Sender<Result<Bytes, io::Error>>,
@@ -312,12 +320,7 @@ async fn feed(
 
 /// How long a reader may take nothing, and how long a stream of `size` bytes may last.
 fn time_limits(node: &Node, size: u64) -> (Duration, Duration) {
-    #[cfg(feature = "testing")]
-    if let Some(limits) = crate::testing::view_stream_limits_override(&node.config.data_dir) {
-        return limits;
-    }
-    let _ = node;
-    (SEND_IDLE, deadline_for(size))
+    tuned!(node, VIEW_STREAM_LIMITS, (SEND_IDLE, deadline_for(size)))
 }
 
 /// How long a stream of `size` bytes may hold its slot.
@@ -389,122 +392,4 @@ pub(crate) async fn serve(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SEG: u64 = SEGMENT_BYTES as u64;
-
-    fn segments(n: usize) -> Vec<String> {
-        (0..n).map(|k| format!("{k:064x}")).collect()
-    }
-
-    fn spans(pieces: &[StreamPiece]) -> Vec<(String, u64, u64)> {
-        let name = |p: &StreamPiece| p.segment.trim_start_matches('0').to_owned();
-        pieces.iter().map(|p| (name(p), p.offset, p.len)).collect()
-    }
-
-    #[test]
-    fn a_whole_file_is_all_its_segments_and_a_range_only_what_it_covers() {
-        let size = 2 * SEG + 10;
-        let whole = pieces_of(size, &segments(3), None).unwrap();
-        assert_eq!(
-            whole
-                .iter()
-                .map(|p| (p.segment_len, p.offset, p.len))
-                .collect::<Vec<_>>(),
-            [(SEG, 0, SEG), (SEG, 0, SEG), (10, 0, 10)]
-        );
-        let inside = pieces_of(size, &segments(3), Some((5, 9))).unwrap();
-        assert_eq!(spans(&inside), [(String::new(), 5, 4)]);
-        let across = pieces_of(size, &segments(3), Some((SEG - 3, 2 * SEG + 2))).unwrap();
-        assert_eq!(
-            across.iter().map(|p| (p.offset, p.len)).collect::<Vec<_>>(),
-            [(SEG - 3, 3), (0, SEG), (0, 2)]
-        );
-        let last = pieces_of(size, &segments(3), Some((2 * SEG + 9, size))).unwrap();
-        assert_eq!(
-            last.iter()
-                .map(|p| (p.segment_len, p.offset, p.len))
-                .collect::<Vec<_>>(),
-            [(10, 9, 1)]
-        );
-    }
-
-    #[test]
-    fn an_empty_inverted_or_outside_range_and_a_record_that_does_not_fit_are_refused() {
-        let size = SEG + 1;
-        for range in [
-            (3, 3),
-            (4, 3),
-            (0, size + 1),
-            (size, size + 1),
-            (u64::MAX - 1, u64::MAX),
-        ] {
-            let e = pieces_of(size, &segments(2), Some(range)).unwrap_err();
-            assert_eq!(e.status, 500, "{range:?}");
-        }
-        assert!(pieces_of(size, &segments(1), None).is_err());
-        assert!(pieces_of(size, &segments(3), None).is_err());
-    }
-
-    fn piece(segment: usize, len: u64) -> StreamPiece {
-        StreamPiece {
-            segment: format!("{segment:064x}"),
-            segment_len: SEG,
-            offset: 0,
-            len,
-        }
-    }
-
-    #[test]
-    fn an_answer_loading_far_more_than_it_sends_is_refused_and_ordinary_ones_are_served() {
-        let sparse: Vec<_> = (0..1024).map(|k| piece(k, 1)).collect();
-        let e = excess_loads(&sparse, 1024).unwrap_err();
-        assert_eq!((e.status, e.code.as_str()), (422, "STREAM_TOO_SPARSE"));
-        let few: Vec<_> = (0..4).map(|k| piece(k, 1)).collect();
-        excess_loads(&few, 4).expect("within the slack");
-        let whole: Vec<_> = (0..1024).map(|k| piece(k, SEG)).collect();
-        assert_eq!(
-            excess_loads(&whole, 1024 * SEG).unwrap(),
-            0,
-            "a large object sends what it loads"
-        );
-        let one_segment: Vec<_> = (0..1024).map(|k| piece(0, 1 + k)).collect();
-        excess_loads(&one_segment, 1).expect("many ranges of one segment load it once");
-        excess_loads(&[piece(0, 1)], 1).expect("a range inside one segment");
-    }
-
-    #[test]
-    fn ranges_alternating_between_two_segments_are_charged_for_every_load() {
-        let alternating: Vec<_> = (0..1024).map(|k| piece(k % 2, 1)).collect();
-        let e = excess_loads(&alternating, 1024).unwrap_err();
-        assert_eq!((e.status, e.code.as_str()), (422, "STREAM_TOO_SPARSE"));
-        let few: Vec<_> = (0..4).map(|k| piece(k % 2, 1)).collect();
-        excess_loads(&few, 4).expect("a few reloads are within the slack");
-        let runs: Vec<_> = (0..1024).map(|k| piece(k / 512, 1)).collect();
-        excess_loads(&runs, 1024).expect("two runs load two segments");
-    }
-
-    #[test]
-    fn a_segment_of_a_scoped_file_is_cut_when_its_scope_is_gone_and_others_are_not() {
-        let seal: FileSeal = serde_json::from_value(serde_json::json!({
-            "sha256": "", "segments": ["aa"], "scope": "run"
-        }))
-        .unwrap();
-        let scoped = Scoped::from([("aa".to_owned(), Arc::new(seal))]);
-        assert!(scope_cut(&scoped, "aa", |_| true));
-        assert!(!scope_cut(&scoped, "aa", |_| false));
-        assert!(!scope_cut(&scoped, "bb", |_| true), "a file with no scope");
-    }
-
-    #[test]
-    fn no_stream_holds_its_slot_longer_than_the_cap_however_large_it_is() {
-        assert_eq!(deadline_for(0), DEADLINE_FLOOR);
-        assert_eq!(
-            deadline_for(MIN_RATE),
-            DEADLINE_FLOOR + Duration::from_secs(1)
-        );
-        assert_eq!(deadline_for(16 << 30), DEADLINE_CAP);
-        assert_eq!(deadline_for(u64::MAX), DEADLINE_CAP);
-    }
-}
+mod tests;

@@ -425,6 +425,26 @@ final class CalimeroClientTests: XCTestCase {
         }
     }
 
+    func testASignedRetryNamesTheIntegerVersionItsStatementMade() async throws {
+        let signer = try Ed25519OperatorKey(raw: Data(repeating: 9, count: 32))
+        for (args, expected) in [(#"{"version":7}"#, 7), (#"{"version":"2.3.0"}"#, nil)] as [(String, Double?)] {
+            let node = FakeCloudNode { request in
+                if request.json?["operatorProof"] != nil { return .json(["deadlines": []]) }
+                return .error(
+                    428, "OPERATOR_SIGNATURE_REQUIRED",
+                    details: [
+                        "subject": "cluster", "method": "m", "args": .string(args), "nonce": "n1", "cluster": "c",
+                        "message": .string(Data("m".utf8).base64EncodedString()),
+                    ])
+            }
+            node.install()
+            _ = try await client().ops.releaseDeadlineLift(version: "1.0.0", operatorSigner: signer)
+            XCTAssertEqual(node.requests.count, 2)
+            let retry = try XCTUnwrap(node.requests[1].json)
+            XCTAssertEqual(retry["version"], expected.map { JSONValue.number($0) })
+        }
+    }
+
     func testMembershipsCredentialsAndInvitesAreApprovedWithAPasskey() async throws {
         let node = Self.stepUpNode([
             "token": "inv_1", "credentialId": "cred2", "keyId": "k1", "key": "cal_x", "then": [],

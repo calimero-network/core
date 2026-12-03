@@ -76,6 +76,7 @@ pub(crate) mod apps;
 mod auth;
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
 mod backup_keys;
+mod call_body;
 mod calls;
 mod deployments;
 mod deprecation;
@@ -150,7 +151,10 @@ use {
         DeploymentTransferBody, OfferBody,
     },
     files::{BeginUpload, BlobGrant, BlobUploadQuery},
-    ops::{BackupQuery, NodeBody, PoolsBody, PricesBody, ReplicaBody},
+    ops::{
+        BackupQuery, NodeBody, OperatorSecretBody, OperatorSecretChange, PoolsBody, PricesBody,
+        ReplicaBody,
+    },
     orgs::{
         AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgQuery, OrgSettingsBody, RenameOrgBody,
         ScopeAppsBody, TeamBody, TeamDeleteBody, TeamIdsBody, TeamMemberBody, TeamRowsBody,
@@ -3264,10 +3268,11 @@ struct OpsProofBody {
     operator_proof: Option<OperatorProofBody>,
 }
 
-/// [`OpsProofBody`] from a body that may be empty (a `DELETE`).
-fn ops_proof_body(body: &[u8]) -> Result<OpsProofBody, ApiError> {
+/// An operator decision's body ([`OpsProofBody`] or the like) from bytes that may be empty
+/// (a `DELETE`).
+fn ops_proof_body<T: Default + serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
     if body.is_empty() {
-        return Ok(OpsProofBody::default());
+        return Ok(T::default());
     }
     serde_json::from_slice(body).map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))
 }
@@ -3302,6 +3307,20 @@ fn malformed(why: &'static str) -> ApiError {
 /// [`crate::component::MAX_SECRET_VALUE_BYTES`].
 fn bad_secret_value() -> ApiError {
     ApiError::bad_request("BAD_SECRET", crate::component::SECRET_VALUE_SIZE)
+}
+
+/// `400 BAD_SECRET` unless `name` is a secret's name and `value` fits.
+fn check_secret(name: &str, value: &crate::component::SecretValue) -> Result<(), ApiError> {
+    if !calimero_bundle::is_secret_name(name) {
+        return Err(ApiError::bad_request(
+            "BAD_SECRET",
+            "a secret's name is A-Z, 0-9 and _, starting with a letter",
+        ));
+    }
+    if !value.fits() {
+        return Err(bad_secret_value());
+    }
+    Ok(())
 }
 
 /// The node's router: every route the sealed envelope may reach.
@@ -3702,13 +3721,15 @@ mod tests {
         }
     }
 
-    /// An id people type never starts with `-`, which `meroctl` would read as a flag.
+    /// An id people type never starts with `-`, which `meroctl` would read as a flag, and an
+    /// operator secret may be granted to it.
     #[test]
     fn a_typed_id_never_starts_with_a_dash() {
         for _ in 0..10_000 {
             let id = typed_id::<16>();
             assert!(!id.starts_with('-'), "{id}");
-            assert_eq!(id.len(), 22);
+            assert_eq!(id.len(), crate::system::TYPED_ID_CHARS);
+            assert!(crate::system::Grantee::Org(id).is_well_formed());
         }
     }
 

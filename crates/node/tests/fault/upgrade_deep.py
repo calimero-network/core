@@ -505,7 +505,12 @@ def signed_ops(w, method, path, body=None):
         details = e.body["details"]
     seed = bytes.fromhex(OPERATOR_SEED)
     sig = ed25519_sign.sign(seed, base64.b64decode(details["message"])).hex()
-    return ops(w, method, path, {**(body or {}), "operatorProof": {"nonce": details["nonce"], "signature": sig}})
+    signed = {**(body or {}), "operatorProof": {"nonce": details["nonce"], "signature": sig}}
+    # A versioned decision names, beside its proof, the version its statement made.
+    version = json.loads(details["args"]).get("version")
+    if isinstance(version, int) and "version" not in signed:
+        signed["version"] = version
+    return ops(w, method, path, signed)
 
 
 def _http(method, url, body, bearer, timeout):

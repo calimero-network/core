@@ -497,7 +497,7 @@ A row that cannot be read or decoded (`decode_in`, `get_json`) fails the batch (
 Code: `component/action.rs`.
 
 - `abi_check` lets an account or API key start one; the outcome carries `ActionOut { id: a.<term>.<seq>.0 }`.
-- Apply records it pending (`rows::CACT ‖ id`, `ActionsHead::pending`, at most `MAX_PENDING_ACTIONS`) with the starter's `Caller` and the entry time.
+- Apply records it pending (the `actions` table by id, [the app group's tables](/protocol/storage/#an-app-groups-tables), `ActionsHead::pending`, at most `MAX_PENDING_ACTIONS`) with the starter's `Caller` and the entry time.
 - `Node::run_actions` runs pending ones from the leader's timer poll, at most `MAX_ACTION_WORKERS` at once (the `action_slots` semaphore) and, through `action::Runner::admit`, `MAX_RUNNING_PER_OWNER` of one owner's apps (the developer usage is billed to), `MAX_RUNNING_LONG` long ones, and an owner's long actions only while their wall clock in the last hour on this node is under `MAX_ACTION_SECS_PER_OWNER_HOUR`.
 - `attempt_action` runs on a blocking thread with `kind = action`, `Budget::action(wall_secs)` from `MethodKind::Action`, the same timeout for its outbound requests, and a monotonic clock from the start.
 - `NodeAction` serves `view` (`Node::view`, strong, with `ViewRequest::action`) and `call` (`call_component` with the key derived from the action's key, method, arguments and occurrence and `CallRequest::action`); the action's key in either is what alone reaches `allow(action)` methods, and only the node's action runner sets it.

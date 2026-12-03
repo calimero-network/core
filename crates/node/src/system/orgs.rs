@@ -1238,6 +1238,7 @@ fn delete_org(
     for app_id in &apps {
         state.remove_app(app_id);
     }
+    state.forget_operator_grants(&Grantee::Org(org.to_owned()));
     Ok(json!(OrgDeleted { apps }))
 }
 

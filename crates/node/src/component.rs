@@ -36,6 +36,7 @@ pub mod run_scope;
 mod runs;
 pub mod search;
 mod step_cache;
+pub mod tables;
 pub mod xcall;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1150,9 +1151,9 @@ pub struct ComponentHead {
     /// The last finished pipeline runs, oldest first; their records are kept until they leave it.
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub finished_pipelines: VecDeque<String>,
-    /// Keys of the pipeline step cache, oldest first.
-    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
-    pub step_cache: VecDeque<String>,
+    /// The age the next step cache entry written or used takes (`step_cache::CacheEntry::seq`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_seq: u64,
     /// The timestamp of the last applied `componentSweep`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub last_sweep_ms: u64,
@@ -1230,6 +1231,8 @@ pub struct ComponentState {
     pub kv: Kv,
     /// The blobs the app holds, host records.
     pub blobs: BlobTable,
+    /// The node's own records of the app, tables over the group's rows.
+    pub tables: tables::AppTables,
 }
 
 impl ComponentState {
@@ -1335,12 +1338,7 @@ impl AppMachine {
     /// Pending action `id`, if it has not ended.
     #[must_use]
     pub fn action_record(&self, id: &str) -> Option<ActionRecord> {
-        let raw = self
-            .state
-            .kv
-            .group()?
-            .get_hidden(rows::CACT, &action::action_key(id))?;
-        crate::stored::read(&raw).ok()
+        self.state.component.tables.actions().get(id)
     }
 
     /// Days a pipeline run's final outputs are held after it ends.
@@ -1398,24 +1396,17 @@ impl AppMachine {
     /// The outbox's message `seq`, if it is still there.
     #[must_use]
     pub fn outgoing(&self, seq: u64) -> Option<xcall::Outgoing> {
-        let raw = self
-            .state
-            .kv
-            .group()?
-            .get_hidden(rows::COUT, &xcall::outbox_key(seq))?;
-        crate::stored::read(&raw).ok()
+        self.state.component.tables.outbox().get(&seq)
     }
 
     /// The app's dead letters, oldest first.
     #[must_use]
     pub fn dead_letters(&self) -> Vec<xcall::DeadLetter> {
-        let h = &self.state.component.head.xcall;
-        let Some(group) = self.state.kv.group() else {
-            return Vec::new();
-        };
-        (h.dead_first..h.dead_next)
-            .filter_map(|n| group.get_hidden(rows::CDEAD, &xcall::dead_key(n)))
-            .filter_map(|raw| crate::stored::read(&raw).ok())
+        self.state
+            .component
+            .tables
+            .dead_letters()
+            .values()
             .collect()
     }
 
@@ -1527,20 +1518,17 @@ impl AppMachine {
             self.apply_run_changes(tx, ts_ms, starter, outcome);
             self.note_touched(index, touched);
             if !outcome.xcalls.is_empty() {
-                self.state.component.head.xcall.send(
-                    tx,
-                    &outcome.xcalls,
-                    outcome.keep_queue,
-                    ts_ms,
-                );
+                let c = &mut self.state.component;
+                c.head
+                    .xcall
+                    .send(&c.tables, &outcome.xcalls, outcome.keep_queue, ts_ms);
             }
             if !outcome.actions.is_empty() {
-                let refused =
-                    self.state
-                        .component
-                        .head
-                        .actions
-                        .start(tx, &outcome.actions, starter, ts_ms);
+                let c = &mut self.state.component;
+                let refused = c
+                    .head
+                    .actions
+                    .start(&c.tables, &outcome.actions, starter, ts_ms);
                 for a in refused {
                     self.action_failed(
                         tx,
@@ -1959,7 +1947,7 @@ impl AppMachine {
                 host_answer(index, true, "")
             }
             Ok(ComponentCmd::ComputeAttempt(attempt)) => {
-                self.apply_compute_attempt(tx, index, &attempt)
+                self.apply_compute_attempt(index, &attempt)
             }
             Ok(ComponentCmd::ComputeFinal(done)) => self.apply_compute_final(tx, index, &done),
             Ok(ComponentCmd::PipelineStart(start)) => self.apply_pipeline_start(tx, index, &start),
@@ -2009,17 +1997,19 @@ impl AppMachine {
                 let c = &mut self.state.component;
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
                 // Each attempt ends once, so its usage counts once, whichever leaders ran it.
-                let ended = match action_in(tx, &id) {
+                let ended = match c.tables.actions().get(&id) {
                     None => Err("no such pending action"),
                     Some(record) if attempt.is_some_and(|a| a != record.attempts) => {
                         Err("that attempt ended already")
                     }
                     Some(record) if retry => {
-                        self.state.component.head.actions.retried(tx, record);
+                        let c = &mut self.state.component;
+                        c.head.actions.retried(&c.tables, record);
                         Ok(())
                     }
                     Some(record) => {
-                        let _was = self.state.component.head.actions.ended(tx, &id);
+                        let c = &mut self.state.component;
+                        let _was = c.head.actions.ended(&c.tables, &id);
                         if let Some(why) = &failed {
                             self.action_failed(tx, index, &record.caller, &id, &record.method, why);
                         }
@@ -2043,10 +2033,13 @@ impl AppMachine {
                 host_answer(index, true, "")
             }
             Ok(ComponentCmd::XcallDone { seq, dead, ts_ms }) => {
-                let head = outgoing_in(tx, seq);
                 let c = &mut self.state.component;
+                let head = c.tables.outbox().get(&seq);
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                let done = c.head.xcall.done(tx, head, seq, dead.as_deref(), ts_ms);
+                let done = c
+                    .head
+                    .xcall
+                    .done(&c.tables, head, seq, dead.as_deref(), ts_ms);
                 host_answer(index, done, "not the outbox's head")
             }
             Ok(ComponentCmd::Sweep { ts_ms }) => {
@@ -2140,18 +2133,6 @@ fn decode_in<T: serde::de::DeserializeOwned>(
     }
 }
 
-/// The outbox's message `seq` as `tx` leaves it.
-fn outgoing_in(tx: &StateTx<'_>, seq: u64) -> Option<xcall::Outgoing> {
-    let raw = tx.get_hidden(rows::COUT, &xcall::outbox_key(seq))?;
-    decode_in(tx, rows::COUT, &raw)
-}
-
-/// Pending action `id` as `tx` leaves it.
-fn action_in(tx: &StateTx<'_>, id: &str) -> Option<ActionRecord> {
-    let raw = tx.get_hidden(rows::CACT, &action::action_key(id))?;
-    decode_in(tx, rows::CACT, &raw)
-}
-
 /// The answer remembered for `caller`'s key `key` as `tx` leaves it.
 fn replay_in(tx: &StateTx<'_>, caller: &Caller, key: &str) -> Option<Applied> {
     let raw = tx.get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
@@ -2206,9 +2187,15 @@ impl SecretValue {
     /// consent names, to tell values apart without showing one.
     #[must_use]
     pub fn fingerprint(&self) -> String {
-        let mut hex = hex::encode(calimero_identity::sha256(self.0.as_bytes()));
+        let mut hex = self.digest();
         hex.truncate(16);
         hex
+    }
+
+    /// The value's whole SHA-256 in lowercase hex: what a signature over the value binds.
+    #[must_use]
+    pub fn digest(&self) -> String {
+        hex::encode(calimero_identity::sha256(self.0.as_bytes()))
     }
 
     /// Whether it is 1 to [`MAX_SECRET_VALUE_BYTES`] bytes.
@@ -2450,6 +2437,7 @@ pub struct XcallsReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use calimero_collections::encoding::key::KeyPart;
 
     /// A command as its log entry, as a `Result` for the tests' `.unwrap()`s.
     fn enc(cmd: &ComponentCmd) -> Result<Vec<u8>, std::convert::Infallible> {
@@ -2967,12 +2955,15 @@ mod tests {
         let rig = Rig::new();
         let state = rig.engine.group_state(5);
         let mut tx = StateTx::new(&state);
-        tx.put_hidden(rows::CRUN, b"run-1", b"not json");
+        let run_key = tables::record_key("runs", &[KeyPart::Str("run-1".into())]);
+        tx.put_hidden(rows::TABLES, &run_key, b"not cbor");
         tx.put_hidden(rows::CIDEM, b"system|k", b"not json");
         tx.commit().unwrap();
 
-        let tx = StateTx::new(&state);
-        assert!(get_row::<RunRecord>(&tx, rows::CRUN, "run-1").is_none());
+        let opened = tables::AppTables::open(state.clone()).unwrap();
+        assert!(opened.runs().get("run-1").is_none());
+        let mut tx = StateTx::new(&state);
+        opened.flush(&mut tx);
         assert!(
             tx.failed(),
             "an undecodable run record reads as an unknown run"
@@ -2986,8 +2977,10 @@ mod tests {
             "an undecodable idempotency record reads as no record"
         );
 
-        let tx = StateTx::new(&state);
-        assert!(get_row::<RunRecord>(&tx, rows::CRUN, "run-2").is_none());
+        let opened = tables::AppTables::open(state.clone()).unwrap();
+        assert!(opened.runs().get("run-2").is_none());
+        let mut tx = StateTx::new(&state);
+        opened.flush(&mut tx);
         assert!(!tx.failed(), "an absent row is no fault");
     }
 
@@ -3064,6 +3057,7 @@ mod tests {
             let mut tx = StateTx::new(&state);
             let out = calimero_log::Machine::apply(&mut self.machine, index, cmd, &mut tx);
             tx.commit().unwrap();
+            calimero_log::Machine::committed(&mut self.machine);
             serde_json::from_slice(&out).unwrap()
         }
 
@@ -3073,7 +3067,11 @@ mod tests {
             let state = self.engine.group_state(5);
             let mut tx = StateTx::new(&state);
             let _out = calimero_log::Machine::apply(&mut self.machine, index, cmd, &mut tx);
-            tx.commit().is_err()
+            let stops = tx.commit().is_err();
+            if !stops {
+                calimero_log::Machine::committed(&mut self.machine);
+            }
+            stops
         }
 
         /// Applies `cmds`, the first at index `first`, as one batch, the way a replica
@@ -3090,6 +3088,7 @@ mod tests {
                 })
                 .collect();
             tx.commit().unwrap();
+            calimero_log::Machine::committed(&mut self.machine);
             out
         }
     }

@@ -2843,6 +2843,126 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, operator, false).await
     }
 
+    /// One of the operator's secrets.
+    ///
+    /// `GET /ops/secrets/{name}` (`ops_secret`). Who: the ops token.
+    pub async fn secret(self, name: &str) -> Result<OperatorSecretView> {
+        let req = Request::new(Method::GET, format!("ops/secrets/{}", route::segment(name)));
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Remove an operator's secret.
+    ///
+    /// `DELETE /ops/secrets/{name}` (`ops_secret_clear`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn secret_clear(
+        self,
+        name: &str,
+        version: Option<u64>,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<OperatorSecretCleared> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "version", version)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::DELETE,
+            format!("ops/secrets/{}", route::segment(name)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// Grant an operator's secret.
+    ///
+    /// `PUT /ops/secrets/{name}/grants/{grantee}` (`ops_secret_grant`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn secret_grant(
+        self,
+        name: &str,
+        grantee: &str,
+        version: Option<u64>,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<OperatorSecretView> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "version", version)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::PUT,
+            format!(
+                "ops/secrets/{}/grants/{}",
+                route::segment(name),
+                route::segment(grantee)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// Whom an operator's secret is granted to.
+    ///
+    /// `GET /ops/secrets/{name}/grants` (`ops_secret_grants`). Who: the ops token.
+    pub async fn secret_grants(self, name: &str) -> Result<OperatorSecretGrants> {
+        let req = Request::new(
+            Method::GET,
+            format!("ops/secrets/{}/grants", route::segment(name)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Revoke a grant of an operator's secret.
+    ///
+    /// `DELETE /ops/secrets/{name}/grants/{grantee}` (`ops_secret_revoke`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn secret_revoke(
+        self,
+        name: &str,
+        grantee: &str,
+        version: Option<u64>,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<OperatorSecretView> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "version", version)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::DELETE,
+            format!(
+                "ops/secrets/{}/grants/{}",
+                route::segment(name),
+                route::segment(grantee)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// Set an operator's secret.
+    ///
+    /// `PUT /ops/secrets/{name}` (`ops_secret_set`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn secret_set(
+        self,
+        name: &str,
+        body: OpsSecretSetRequest,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<OperatorSecretView> {
+        let body = route::value(&body)?;
+        let req =
+            Request::new(Method::PUT, format!("ops/secrets/{}", route::segment(name))).json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// The operator's secrets.
+    ///
+    /// `GET /ops/secrets` (`ops_secrets`). Who: the ops token.
+    pub async fn secrets(self) -> Result<OperatorSecretList> {
+        let req = Request::new(Method::GET, "ops/secrets");
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Custom domains to serve.
     ///
     /// `GET /ops/served-origins` (`ops_served`). Who: the ops token.

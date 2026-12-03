@@ -17,8 +17,7 @@ use tokio::time::Instant;
 
 use super::compute::path_of;
 use super::files::{
-    files_unavailable, is_key_uploader, owner_of, segment_blob, uploaded, Stored, Upload, Uploaded,
-    FILES_UNAVAILABLE,
+    files_unavailable, is_key_uploader, segment_blob, uploaded, Stored, Upload, Uploaded,
 };
 use crate::app::AppMachine;
 use crate::component::{parse_hex32, FileMark};
@@ -26,6 +25,14 @@ use crate::error::ApiError;
 use crate::files::{file_id, SegmentWriter, PART_BYTES, SEGMENT_BYTES};
 use crate::node::{off_workers, Node};
 use crate::types::{AppRecord, Caller};
+
+mod body;
+
+pub(crate) use self::body::bytes_unavailable;
+pub use self::body::BodyHold;
+use self::body::Unused;
+#[cfg(feature = "testing")]
+pub(super) use self::body::MAX_UNUSED_BODY_BYTES;
 
 /// Sessions one app holds at once on its leader.
 const MAX_UPLOADS_PER_APP: usize = 4;
@@ -35,18 +42,6 @@ const MAX_KEY_UPLOADS: usize = 1_000;
 const MAX_KEY_UPLOAD_BYTES: u64 = 1 << 30;
 /// Request bodies one app may have in flight on its leader, apart from upload sessions.
 const MAX_BODIES_PER_APP: usize = 8;
-/// Request bodies one account may have in flight on an app's leader, its keys together.
-const MAX_CALLER_BODIES: usize = 2;
-/// Plaintext bytes of the bodies one account may have in flight on an app's leader.
-const MAX_CALLER_BODY_BYTES: u64 = 2 * PART_BYTES as u64;
-/// Bytes of one account's bodies, per app, that no file kept in the window: beyond it, no body begins.
-pub(super) const MAX_UNUSED_BODY_BYTES: u64 = 256 << 20;
-/// An app's ceiling over all accounts, in account caps: sign-ups do not multiply it past this.
-const APP_UNUSED_BODY_CAPS: u64 = 16;
-/// The least a body counts toward that cap: it holds a segment and an entry, however short.
-const MIN_UNUSED_BODY_BYTES: u64 = PART_BYTES as u64;
-/// How long an unused body counts: the sweep frees its disk after the same time.
-const UNUSED_BODY_WINDOW_MS: u64 = crate::node::segments::SEGMENT_GRACE.as_millis() as u64;
 /// Sessions one node holds at once.
 const MAX_UPLOADS_PER_NODE: usize = 32;
 /// Plaintext bytes the open sessions of one leader may declare together.
@@ -70,8 +65,6 @@ pub(super) const PART_FORWARD_TIMEOUT: Duration = Duration::from_secs(25);
 const UPLOAD_ID_LEN: usize = 22;
 /// The code of an answer about a session that does not exist.
 const UNKNOWN_CODE: &str = "UPLOAD_UNKNOWN";
-/// The code of a call whose byte body did not reach a majority of the app's replicas.
-const BYTES_UNAVAILABLE: &str = "BYTES_UNAVAILABLE";
 /// The idempotency key `complete` commits its mark under; a retried `complete` replays it.
 const COMPLETE_KEY: &str = "upload-";
 
@@ -108,43 +101,6 @@ fn key_room(files: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
             "this pipeline key has uploaded as much as it may",
         ),
     )
-}
-
-/// What a body of `size` bytes counts as toward the unused-body caps.
-fn unused_cost(size: u64) -> u64 {
-    size.max(MIN_UNUSED_BODY_BYTES)
-}
-
-/// `429` when `unused` bytes no call kept, the `in_flight` bodies and this `size` pass `cap`.
-fn unused_room(cap: u64, unused: u64, in_flight: u64, size: u64) -> Result<(), ApiError> {
-    if unused.saturating_add(in_flight).saturating_add(size) > cap {
-        return Err(ApiError::new(
-            429,
-            "TOO_MANY_UNUSED_BODIES",
-            "this account or app has as many request bodies that no call kept as it may; wait or send fewer",
-        ));
-    }
-    Ok(())
-}
-
-fn body_room(bodies: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
-    room(
-        (bodies, bytes, size),
-        (MAX_CALLER_BODIES, MAX_CALLER_BODY_BYTES),
-        (
-            "TOO_MANY_BODIES",
-            "this caller has as many request bodies in flight as it may",
-        ),
-    )
-}
-
-/// `503 BYTES_UNAVAILABLE`: [`files_unavailable`] for a call's byte body, with `Retry-After`.
-pub(crate) fn bytes_unavailable() -> ApiError {
-    let mut e = files_unavailable();
-    e.code = BYTES_UNAVAILABLE.to_owned();
-    e.message = "the replicas could not take the body; retry with the same key".to_owned();
-    e.retry_after = Some(1);
-    e
 }
 
 /// What an upload request asks, as it travels from the node that got it to the leader.
@@ -238,14 +194,13 @@ impl UploadOp {
     }
 }
 
-/// What an account's bodies came to, as `(app, account)` to `(time ms, bytes, blob id)`: each
-/// counts until the app holds its file, however late the call that records it ends.
-type Unused = HashMap<(String, String), Vec<(u64, u64, [u8; 32])>>;
-
 /// The sessions this node holds as an app leader, and the bodies they carried that no file kept.
 // shortcut: in memory per leader, a leader change resets it; persist it if abuse across elections shows up
 #[derive(Default)]
-pub(crate) struct Uploads(Mutex<HashMap<String, Arc<Session>>>, Mutex<Unused>);
+pub(crate) struct Uploads {
+    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    unused: Mutex<Unused>,
+}
 
 struct Session {
     id: String,
@@ -352,33 +307,6 @@ fn unknown() -> ApiError {
 /// A refusal that names the next part the session expects (`details.next`).
 pub(crate) fn refusal(status: u16, code: &str, message: &str, next: usize) -> ApiError {
     ApiError::new(status, code, message).with_details(json!({ "next": next }))
-}
-
-/// A call's body held on the app's leader; dropping it, on any exit, ends the session.
-pub struct BodyHold {
-    node: Arc<Node>,
-    app: AppRecord,
-    account: String,
-    upload: String,
-}
-
-impl Drop for BodyHold {
-    fn drop(&mut self) {
-        let (node, app, account) = (
-            Arc::clone(&self.node),
-            self.app.clone(),
-            self.account.clone(),
-        );
-        let upload = std::mem::take(&mut self.upload);
-        // Outside a runtime the session lapses on its own.
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            drop(rt.spawn(async move {
-                let _ended = node
-                    .upload_op(&app, &account, UploadOp::Abort { upload })
-                    .await;
-            }));
-        }
-    }
 }
 
 impl Session {
@@ -518,54 +446,6 @@ impl Node {
             }
         }
         Err(ApiError::unavailable("the app's leader kept changing"))
-    }
-
-    /// A call's byte body on a majority of the app's voters, unlogged and uncharged: its mark. It
-    /// stays counted and kept until the hold drops, then goes unless an entry records it.
-    pub async fn store_body(
-        &self,
-        app: &AppRecord,
-        bytes: Bytes,
-        account: &str,
-        content_type: Option<String>,
-    ) -> Result<(FileMark, BodyHold), ApiError> {
-        if bytes.len() > PART_BYTES {
-            return Err(crate::node::part_too_large());
-        }
-        let this = self.this.lock().ok().and_then(|w| w.upgrade());
-        let begin = UploadOp::BeginBody {
-            size: bytes.len() as u64,
-            content_type,
-        };
-        let begun = self.upload_op(app, account, begin).await?;
-        let upload = begun["uploadId"].as_str().unwrap_or_default().to_owned();
-        let hold = BodyHold {
-            node: this.ok_or_else(|| ApiError::unavailable("the node is stopping"))?,
-            app: app.clone(),
-            account: account.to_owned(),
-            upload: upload.clone(),
-        };
-        let part = UploadOp::Part {
-            upload: upload.clone(),
-            k: 0,
-            bytes,
-        };
-        let sealed = async {
-            let _next = self.upload_op(app, account, part).await?;
-            self.upload_op(app, account, UploadOp::Complete { upload })
-                .await
-        }
-        .await
-        .map_err(|e| {
-            if e.code == FILES_UNAVAILABLE {
-                bytes_unavailable()
-            } else {
-                e
-            }
-        })?;
-        let mark =
-            serde_json::from_value(sealed).map_err(|e| ApiError::internal(&e.to_string()))?;
-        Ok((mark, hold))
     }
 
     /// Sends the only part and completes, retrying a `complete` that answered `503` until `deadline`.
@@ -727,7 +607,7 @@ impl Node {
         account: &str,
         now: u64,
     ) -> Result<Arc<Session>, ApiError> {
-        let found = (self.uploads.0.lock())
+        let found = (self.uploads.sessions.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(id)
             .filter(|s| s.app_id == app_id && s.account == account)
@@ -759,7 +639,7 @@ impl Node {
         let (used, quota) = self.sys(|s| (s.file_bytes(&payer), s.payer_quotas(&payer).2));
         let mut open = self
             .uploads
-            .0
+            .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let others: Vec<(&str, u64, bool)> = (open.values())
@@ -781,23 +661,7 @@ impl Node {
             key_room(files, bytes, size)?;
         }
         if body {
-            let mine = || {
-                open.values().filter(|s| {
-                    s.body && s.app_id == app.app_id && owner_of(&s.account) == owner_of(account)
-                })
-            };
-            let (bodies, bytes) = mine().fold((0, 0), |(n, b), s| (n + 1, b + s.size));
-            body_room(bodies, bytes, size)?;
-            let key = (app.app_id.clone(), owner_of(account).to_owned());
-            let in_flight = mine().map(|s| unused_cost(s.size)).sum();
-            let (unused, app_unused) = self.unused_now(&key, now);
-            unused_room(self.unused_cap(), unused, in_flight, unused_cost(size))?;
-            let app_cap = self.unused_cap().saturating_mul(APP_UNUSED_BODY_CAPS);
-            let app_in_flight = (open.values())
-                .filter(|s| s.body && s.app_id == app.app_id)
-                .map(|s| unused_cost(s.size))
-                .sum();
-            unused_room(app_cap, app_unused, app_in_flight, unused_cost(size))?;
+            self.body_quota(&open, app, account, (size, now))?;
         }
         let declared: u64 = (open.values())
             .filter(|s| s.payer == payer)
@@ -881,17 +745,6 @@ impl Node {
         session.wait_until(PART_PUSH_WAIT, in_window).await?;
         st.acked = st.acked.max(k + 1);
         Ok(json!(PartTaken { next: k + 1 }))
-    }
-
-    #[cfg(feature = "testing")]
-    fn unused_cap(&self) -> u64 {
-        self.probes.unused_body_cap.load(Ordering::Relaxed)
-    }
-
-    #[cfg(not(feature = "testing"))]
-    #[allow(clippy::unused_self)]
-    fn unused_cap(&self) -> u64 {
-        MAX_UNUSED_BODY_BYTES
     }
 
     #[cfg(feature = "testing")]
@@ -1110,7 +963,7 @@ impl Node {
     }
 
     fn forget_session(&self, session: &Session) {
-        let _gone = (self.uploads.0.lock())
+        let _gone = (self.uploads.sessions.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&session.id);
     }
@@ -1147,41 +1000,6 @@ impl Node {
         }));
     }
 
-    /// Counts a body against its account's budget until the app holds its file, even one a call
-    /// still running records after the hold ended; the segments are left to the sweep.
-    fn note_unused_body(&self, session: &Session, st: &State) {
-        let Some(id) = mark_of(st).ok().and_then(|m| parse_hex32(&m.id)) else {
-            return;
-        };
-        if st.segments.is_empty() {
-            return;
-        }
-        let key = (
-            session.app_id.clone(),
-            owner_of(&session.account).to_owned(),
-        );
-        let now = self.app_clock().now_ms();
-        let mut unused = (self.uploads.1.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cost = unused_cost(session.size);
-        unused.entry(key).or_default().push((now, cost, id));
-    }
-
-    /// What the bodies no file kept add up to at `now`: `key`'s, and its whole app's.
-    fn unused_now(&self, key: &(String, String), now: u64) -> (u64, u64) {
-        let g = self.hosted(&key.0);
-        let held = |id: &[u8; 32]| {
-            g.as_ref()
-                .is_some_and(|g| g.read_local(|m, _| m.holds_blob(id)))
-        };
-        let mut unused = (self.uploads.1.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mine = unused_bytes(&mut unused, key, now, held);
-        let keys: Vec<_> = (unused.keys().filter(|k| k.0 == key.0)).cloned().collect();
-        let app = (keys.iter())
-            .map(|k| unused_bytes(&mut unused, k, now, held))
-            .sum();
-        (mine, app)
-    }
-
     /// Undoes the charge and the segments of a charged session whose mark did not commit; when
     /// that cannot be told, both stay.
     async fn undo_unmarked(&self, session: &Session, st: &State) {
@@ -1193,24 +1011,17 @@ impl Node {
         }
     }
 
-    /// What `account`'s bodies no file kept add up to on `app_id` now (feature `testing`).
-    #[cfg(feature = "testing")]
-    pub fn unused_body_bytes(&self, app_id: &str, account: &str) -> u64 {
-        let key = (app_id.to_owned(), owner_of(account).to_owned());
-        self.unused_now(&key, self.app_clock().now_ms()).0
-    }
-
     /// How many sessions this node holds (feature `testing`).
     #[cfg(feature = "testing")]
     pub fn open_uploads(&self) -> usize {
-        (self.uploads.0.lock())
+        (self.uploads.sessions.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
     }
 
     /// Ends the sessions of `app_id`: this node no longer leads it.
     fn drop_sessions_of(&self, app_id: &str) {
-        let held: Vec<Arc<Session>> = (self.uploads.0.lock())
+        let held: Vec<Arc<Session>> = (self.uploads.sessions.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .filter(|s| s.app_id == app_id)
@@ -1224,7 +1035,7 @@ impl Node {
     /// Ends the sessions that ran out or whose app this node no longer leads.
     pub(crate) fn expire_uploads(&self) {
         let now = self.app_clock().now_ms();
-        let held: Vec<Arc<Session>> = (self.uploads.0.lock())
+        let held: Vec<Arc<Session>> = (self.uploads.sessions.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .cloned()
@@ -1262,25 +1073,6 @@ fn mark_of(st: &State) -> Result<FileMark, ApiError> {
     })
 }
 
-/// The bytes `key` has in `unused` within the window ending `now` whose file no `held` app
-/// has; the others are dropped.
-fn unused_bytes(
-    unused: &mut Unused,
-    key: &(String, String),
-    now: u64,
-    held: impl Fn(&[u8; 32]) -> bool,
-) -> u64 {
-    let Some(spent) = unused.get_mut(key) else {
-        return 0;
-    };
-    spent.retain(|(at, _, id)| now.saturating_sub(*at) < UNUSED_BODY_WINDOW_MS && !held(id));
-    let total = spent.iter().map(|(_, bytes, _)| bytes).sum();
-    if spent.is_empty() {
-        let _gone = unused.remove(key);
-    }
-    total
-}
-
 /// The answer `key` committed, to the account that uploaded it; else the upload is unknown.
 async fn replayed(g: &Group<AppMachine>, key: &str, account: &str) -> Result<Value, ApiError> {
     let found = g
@@ -1307,6 +1099,7 @@ async fn replayed(g: &Group<AppMachine>, key: &str, account: &str) -> Result<Val
 
 #[cfg(test)]
 mod tests {
+    use super::super::files::owner_of;
     use super::*;
 
     #[test]

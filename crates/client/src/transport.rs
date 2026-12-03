@@ -174,6 +174,12 @@ impl Request {
     }
 }
 
+/// The `version` a `428`'s statement names in its `args` (JSON text), if any.
+fn statement_version(details: &Value) -> Option<Value> {
+    let args: Value = serde_json::from_str(details["args"].as_str()?).ok()?;
+    args.get("version").filter(|v| v.is_u64()).cloned()
+}
+
 /// The error a node's answer `status` with body `v` stands for.
 pub(crate) fn api_error(status: u16, v: &Value) -> Error {
     let code = v["error"].as_str().unwrap_or("ERROR").to_owned();
@@ -708,6 +714,11 @@ impl Transport {
                 return Err(e);
             };
             let _prev = b.insert(field.into(), value);
+            // A versioned decision names, beside its proof, the version the signed statement made.
+            if let Some(version) = statement_version(&details).filter(|_| field == "operatorProof")
+            {
+                let _kept = b.entry("version").or_insert(version);
+            }
         }
     }
 

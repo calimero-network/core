@@ -66,10 +66,12 @@ const PROOFS_EXPIRE: Rejection =
 pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<String>, Rejection> {
     match cmd {
         SystemCmd::RegisterNode { node, proof } => {
-            operator_signed(proofs, proof, "__register_node", &register_node_args(node))
+            proofs.operator_signed(proof, "__register_node", &|a| {
+                *a == register_node_args(node)
+            })
         }
         SystemCmd::RemoveNode { id, proof } => {
-            operator_signed(proofs, proof, "__remove_node", &json!({ "id": id }))
+            proofs.operator_signed(proof, "__remove_node", &|a| *a == json!({ "id": id }))
         }
         // The removal's own signature, judged as `RemoveNode` judges it but not spent: the
         // `RemoveNode` that ends this removal spends it, so the operator signs once.
@@ -81,42 +83,27 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             Ok(None)
         }
         SystemCmd::SetQuotas { quotas, proof } => {
-            operator_signed(proofs, proof, "__set_quotas", &json!({ "quotas": quotas }))
+            proofs.operator_signed(proof, "__set_quotas", &|a| {
+                *a == json!({ "quotas": quotas })
+            })
         }
         SystemCmd::SetOrgQuotas {
             payer,
             quotas,
             proof,
-        } => operator_signed(
-            proofs,
-            proof,
-            "__set_org_quotas",
-            &json!({ "payer": payer, "quotas": quotas }),
-        ),
+        } => proofs.operator_signed(proof, "__set_org_quotas", &|a| {
+            *a == json!({ "payer": payer, "quotas": quotas })
+        }),
         SystemCmd::SetPools { pools, proof } => {
-            operator_signed(proofs, proof, "__set_pools", &json!({ "pools": pools }))
+            proofs.operator_signed(proof, "__set_pools", &|a| *a == json!({ "pools": pools }))
         }
-        SystemCmd::SetPriceTable { table, proof } => operator_signed(
-            proofs,
-            proof,
-            "__set_price_table",
-            &json!({ "table": table }),
-        ),
+        SystemCmd::SetPriceTable { table, proof } => {
+            proofs.operator_signed(proof, "__set_price_table", &|a| {
+                *a == json!({ "table": table })
+            })
+        }
         _ => Ok(None),
     }
-}
-
-/// The operator's signature, not used before, stating `method` on the
-/// cluster with exactly the arguments `stated`.
-fn operator_signed(
-    proofs: &Proofs<'_>,
-    proof: &Value,
-    method: &str,
-    stated: &Value,
-) -> Result<Option<String>, Rejection> {
-    let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
-    proofs.states(&statement, "cluster", method, &|args| args == stated)?;
-    Ok(Some(used))
 }
 
 /// What the operator signs to register a node: its role only when not a

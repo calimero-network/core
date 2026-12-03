@@ -1,6 +1,29 @@
 use super::*;
 use ed25519_dalek::{Signer, SigningKey, Verifier};
 
+#[test]
+fn a_signer_id_is_an_ed25519_did_key_in_one_spelling() {
+    let id = derive_signer_id_did_key(&[7; 32]);
+    assert!(is_signer_id_did_key(&id));
+    assert!(is_signer_id_did_key(DEV_SIGNER_ID));
+    let x25519 = format!(
+        "did:key:z{}",
+        bs58::encode([[0xec, 0x01].as_slice(), &[7; 32]].concat()).into_string()
+    );
+    let over_long = format!("{id}{}", "z".repeat(4096));
+    for bad in [
+        over_long.as_str(),
+        &id[..20],
+        "did:key:z",
+        "did:key:zUpgradeOperator",
+        &id[..id.len() - 1],
+        &id.replacen("did:key:z", "did:key:", 1),
+        &x25519,
+    ] {
+        assert!(!is_signer_id_did_key(bad), "{bad}");
+    }
+}
+
 fn create_test_manifest(
     package: &str,
     version: &str,
