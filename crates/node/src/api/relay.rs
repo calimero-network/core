@@ -35,6 +35,12 @@ use crate::node::Node;
 /// Marks a request one node relayed to another.
 pub const RELAYED_HEADER: &str = "x-calimero-relayed";
 
+/// On a relayed request, the organization the relaying node already chose for it (`POST /apps`
+/// with no `org`: the account's only or personal organization, or one made for the instance),
+/// so the node that holds it does not choose again. Taken only from an identified peer
+/// ([`chosen_org`]); a client's own is never passed on.
+pub const CHOSEN_ORG_HEADER: &str = "x-calimero-relay-org";
+
 /// How long a relayed request may wait for the holder's answer to begin: a write a passkey
 /// approved, or an upload, takes longer than a forwarded call.
 pub const RELAY_TIMEOUT: Duration = Duration::from_secs(120);
@@ -52,6 +58,7 @@ const NOT_RELAYED: &[&str] = &[
     "trailer",
     "x-cluster-auth",
     "x-calimero-node",
+    CHOSEN_ORG_HEADER,
 ];
 
 /// The route layer (`api::router`): relays a request for an organization this node holds no
@@ -112,22 +119,90 @@ fn holders_for(node: &Node, org: Option<&str>, app: Option<&str>) -> Option<Vec<
     Some(replicas).filter(|h| !h.is_empty())
 }
 
+/// From a handler that found what its request is about in the body (a consent request,
+/// `POST /apps`): the request passed whole to a node that holds organization `org`, or to a
+/// replica of app `app`, when this node reads that organization remotely; `None` when this node
+/// answers it itself. `chosen` names `org` to that node as the one this node chose for the
+/// request ([`CHOSEN_ORG_HEADER`]). A request relayed here already is answered `503`, never
+/// relayed on.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a request's parts, as a handler extracted them, and what it is about"
+)]
+pub(crate) async fn for_subject(
+    node: &Node,
+    org: Option<&str>,
+    app: Option<&str>,
+    method: &Method,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+    body: axum::body::Bytes,
+    chosen: bool,
+) -> Option<Response> {
+    let holders = holders_for(node, org, app)?;
+    if headers.contains_key(RELAYED_HEADER) {
+        return Some(
+            ApiError::unavailable("relayed to a node that holds no copy of the organization")
+                .into_response(),
+        );
+    }
+    let mut out = relayed_headers(headers);
+    if let Some(org) = org.filter(|_| chosen) {
+        if let Ok(v) = reqwest::header::HeaderValue::from_str(org) {
+            let _prev = out.insert(
+                reqwest::header::HeaderName::from_static(CHOSEN_ORG_HEADER),
+                v,
+            );
+        }
+    }
+    Some(
+        send(node, &holders, method, uri, out, body)
+            .await
+            .unwrap_or_else(IntoResponse::into_response),
+    )
+}
+
+/// The organization a relaying node chose for this request ([`CHOSEN_ORG_HEADER`]), when an
+/// identified peer of this cluster sent it; `None` from anyone else.
+pub(crate) async fn chosen_org(
+    node: &Node,
+    headers: &HeaderMap,
+    key: Option<axum::Extension<calimero_sealed::PeerKey>>,
+) -> Option<String> {
+    let org = headers.get(CHOSEN_ORG_HEADER)?.to_str().ok()?.to_owned();
+    super::internal::peer(node, headers, key).await.ok()?;
+    Some(org)
+}
+
 /// Send `req` to the first of `holders` that answers, and answer what it answered.
 async fn pass_on(node: &Node, holders: &[u64], req: Request) -> Result<Response, ApiError> {
     let (parts, body) = req.into_parts();
     let body = axum::body::to_bytes(body, calimero_sealed::server::MAX_SEALED_BYTES)
         .await
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
-    let path = parts
-        .uri
+    let headers = relayed_headers(&parts.headers);
+    send(node, holders, &parts.method, &parts.uri, headers, body).await
+}
+
+/// Send a request to the first of `holders` that answers, and answer what it answered: a read
+/// (`GET`, `HEAD`) tries the next holder, any other request only the first, so a write that
+/// may have applied is never sent twice.
+async fn send(
+    node: &Node,
+    holders: &[u64],
+    method: &Method,
+    uri: &axum::http::Uri,
+    headers: reqwest::header::HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Response, ApiError> {
+    let path = uri
         .path_and_query()
-        .map_or_else(|| parts.uri.path(), |p| p.as_str())
+        .map_or_else(|| uri.path(), |p| p.as_str())
         .trim_start_matches('/')
         .to_owned();
-    let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes())
+    let retries = method == Method::GET || method == Method::HEAD;
+    let method = reqwest::Method::from_bytes(method.as_str().as_bytes())
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
-    let headers = relayed_headers(&parts.headers);
-    let retries = parts.method == Method::GET || parts.method == Method::HEAD;
     let mut last = None;
     for id in holders {
         let Some(addr) = node.sys(|s| s.nodes.get(id).map(|n| n.addr.clone())) else {

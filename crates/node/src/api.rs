@@ -99,7 +99,7 @@ pub(crate) mod pipelines;
 pub(crate) mod public_files;
 mod public_links;
 mod recovery;
-mod relay;
+pub(crate) mod relay;
 mod restore;
 mod sign_up;
 mod undo;

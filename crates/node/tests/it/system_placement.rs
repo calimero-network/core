@@ -496,3 +496,158 @@ async fn an_apps_request_through_a_node_without_its_organization_reaches_a_repli
         node.relayed_requests() - before
     );
 }
+
+/// A five-node cluster with placement on, an organization Alice owns, and a node that holds no
+/// copy of it (one of its voters' complement, told to read it as such a node does): the
+/// organization, its owner's client and passkey, and that node's index.
+async fn without_a_copy() -> (
+    Cluster,
+    Client,
+    calimero_identity::testing::SoftAuthenticator,
+    String,
+    usize,
+) {
+    let c = Cluster::start(5).await;
+    placement_on(&c).await;
+    let (alice, alice_pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let voters = voters_of(&c, &org, 3).await;
+    let outside = (0..5).find(|i| !voters.contains(&(*i as u64 + 1))).unwrap();
+    harness::poll::until(FOUNDED, "root records the group's voters", || {
+        c.nodes[outside].as_ref().unwrap().node.sys(|s| {
+            s.tenant_groups
+                .get(&org)
+                .is_some_and(|g| s.group_voters.contains_key(g))
+        })
+    })
+    .await;
+    c.nodes[outside]
+        .as_ref()
+        .unwrap()
+        .node
+        .read_org_remotely(&org, true);
+    (c, alice, alice_pk, org, outside)
+}
+
+/// `POST /apps` names no organization in its path. Through a node that holds no copy of the
+/// instance's organization, it is made on a node that does: at once when the body names the
+/// organization, and once the node chose it (the account's only organization) otherwise, with
+/// the organization it chose. Before, such a node judged the instance on root's mirror of the
+/// organization, which lags it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_instance_made_through_a_node_without_a_copy_is_made_where_its_organization_is() {
+    use calimero_client::types::OrgRole;
+
+    let (c, alice, mut alice_pk, org, outside) = without_a_copy().await;
+    let node = &c.nodes[outside].as_ref().unwrap().node;
+    let (bob, _bob_pk) = signed_up(&c, outside, "bob").await;
+    let bob_id = harness::wire(bob.auth().me().await.unwrap())["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = alice
+        .orgs()
+        .set_member(&org, &bob_id, OrgRole::Admin, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let bundle = bob
+        .packages()
+        .bundle_put(harness::kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+
+    let before = node.relayed_requests();
+    for body in [
+        json!({ "name": "named", "bundle": &bundle, "org": &org }),
+        json!({ "name": "chosen", "bundle": &bundle }),
+    ] {
+        let app = bob
+            .apps()
+            .create(harness::typed(body.clone()))
+            .await
+            .unwrap_or_else(|e| panic!("{body}: {e}"))
+            .app_id;
+        let in_org = node.sys(|s| s.apps.get(&app).map(|a| a.org.clone()));
+        assert_eq!(in_org.as_deref(), Some(org.as_str()), "{body}");
+    }
+    assert_eq!(node.relayed_requests(), before + 2, "both went to a holder");
+    assert_eq!(node.fresh_without_copy(), 0, "no fresh read without a copy");
+}
+
+/// A consent request about an organization (here an invite of it) made through a node that
+/// holds no copy of it is held by a node that does: its page is that node's, approving it
+/// makes the invite, and a sign-up with the invite through the node without a copy judges the
+/// invite on the organization's leader. Before, the request was judged on root's mirror, and
+/// the sign-up refused a valid invite (root holds no organization's invites).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_consent_request_and_an_invite_through_a_node_without_a_copy() {
+    use calimero_client::types::OrgRole;
+    use calimero_identity::testing::SoftAuthenticator;
+
+    let (c, alice, mut alice_pk, org, outside) = without_a_copy().await;
+    let node = &c.nodes[outside].as_ref().unwrap().node;
+    let (bob, bob_pk) = signed_up(&c, outside, "bob").await;
+    let bob_id = harness::wire(bob.auth().me().await.unwrap())["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = alice
+        .orgs()
+        .set_member(&org, &bob_id, OrgRole::Admin, Some(&mut alice_pk))
+        .await
+        .unwrap();
+
+    let before = node.relayed_requests();
+    let made: serde_json::Value = bob
+        .transport()
+        .json(
+            calimero_client::Request::new(reqwest::Method::POST, "consent/requests").json(json!({
+                "kind": "createInvite",
+                "subject": { "org": &org, "role": "member" },
+                "returnTo": format!("{}/back", harness::ORIGIN),
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(node.relayed_requests(), before + 1, "made on a holder");
+    let url = made["url"].as_str().unwrap().to_owned();
+    assert!(
+        !url.starts_with(&c.urls[outside]),
+        "the page is the holder's: {url}"
+    );
+    let page = crate::consent_page::Page::new(&url);
+    let mut on_page =
+        SoftAuthenticator::with_key(&bob_pk, "localhost", &crate::consent_page::origin(&url));
+    let ((code, done), _args) = page.approve(&c, &mut on_page).await;
+    assert_eq!(code, 200, "{done}");
+    let id = made["requestId"].as_str().unwrap();
+    let result: serde_json::Value = bob
+        .transport()
+        .json(calimero_client::Request::new(
+            reqwest::Method::GET,
+            format!("consent/{id}/result"),
+        ))
+        .await
+        .unwrap();
+    let token = result["outcome"]["token"].as_str().unwrap().to_owned();
+
+    let carol = c.client(outside);
+    let mut carol_pk = SoftAuthenticator::new("localhost", harness::ORIGIN);
+    let _s = carol
+        .sign_up_invited(&mut carol_pk, "carol", Some(&token))
+        .await
+        .unwrap();
+    let carol_id = harness::wire(carol.auth().me().await.unwrap())["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let seen = harness::wire(alice.orgs().get(&org, None, None, None).await.unwrap());
+    assert_eq!(seen["members"][&carol_id], "member", "{seen}");
+    assert_eq!(node.fresh_without_copy(), 0, "no fresh read without a copy");
+}

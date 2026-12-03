@@ -111,6 +111,10 @@ that implements it. A module's own detail is in its `//!` doc. Read
   through root's `group_voters`; the answer is `Org::as_seen_by` the accounts asked about.
   Every other route naming such an organization or one of its apps is relayed whole to a node
   that holds it (`api/relay.rs`), which judges it; a relayed request is never relayed on.
+  A route naming its organization in the body relays from its handler (`relay::for_subject`:
+  `POST /apps`, consent requests), and an invite sign-up asks the leader for the invite.
+  `Node::org_fresh` on such a node fails at once and counts (`Node::fresh_without_copy`), so
+  a route that should relay never judges on root's mirror.
 - **One request per leader.** A follower asks a leader about every group it leads in one
   `internal/read-index` (`Node::leader_index`, `node/read_index.rs`), and a leader shares one
   confirmation among the peers asking (`led_read_index`); each index is still from a round begun

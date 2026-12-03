@@ -1086,7 +1086,14 @@ async fn internal_org_read(
             ),
         ));
     }
-    let answer = node.org_read_here(&body.org, &body.accounts).await?;
+    let answer = node
+        .org_read_here(
+            &body.org,
+            &body.accounts,
+            body.invite.as_deref(),
+            body.members,
+        )
+        .await?;
     Ok(Json(json!(answer)))
 }
 

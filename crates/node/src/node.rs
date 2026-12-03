@@ -1421,8 +1421,10 @@ impl Node {
     /// metadata is a same-size placeholder (`tenant_sync::root_view`), never served.
     #[must_use]
     pub(crate) fn tenant_holds(&self, org: &str) -> bool {
-        self.hosted_tenant(org)
-            .is_some_and(|g| g.read_local(|m, _| m.state.orgs.contains_key(org)))
+        !self.told_to_read_remotely(org)
+            && self
+                .hosted_tenant(org)
+                .is_some_and(|g| g.read_local(|m, _| m.state.orgs.contains_key(org)))
     }
 
     /// Read the system state that holds organization `org`'s own data: its
@@ -1441,6 +1443,7 @@ impl Node {
             // it: for a new organization, the record `CreateOrg` wrote.
             if let Some(g) = self
                 .hosted_tenant(org)
+                .filter(|_| !self.told_to_read_remotely(org))
                 .filter(|g| g.read_local(|m, _| m.state.orgs.contains_key(org)))
             {
                 return g.read_local(|m, _| f(&m.state));
@@ -1868,6 +1871,14 @@ impl Node {
     async fn org_fresh_with(&self, org: &str, lease: Duration) -> bool {
         if !self.sys(|s| s.tenant_groups.contains_key(org)) {
             return true;
+        }
+        // An organization this node holds no copy of is never read fresh here: a request about
+        // it is relayed to a node that holds it (`api/relay.rs`), and one that reaches this is
+        // a route that does not relay yet, refused rather than judged on root's mirror.
+        if self.reads_org_remotely(org) {
+            tracing::warn!(target: "calimero::org_read", "fresh read of an organization this node holds no copy of");
+            self.note_fresh_without_copy();
+            return false;
         }
         // A tenant this node does not host or has not seeded yet (an organization made a
         // moment ago) is hosted and waited for now, as a write does, so the read is the
@@ -4326,18 +4337,14 @@ impl Node {
     /// account by a sign-up that never finishes, which keeps every invite of `org` spent
     /// meanwhile bound, is harmless.
     pub(crate) async fn unbind_if_spent(&self, invite_key: &str, org: &str) {
-        let _fresh = self.org_fresh(org).await;
-        let Some(admitted) = self.hosted_tenant(org).and_then(|g| {
-            g.read_local(|m, _| {
-                (!m.state.invites.contains_key(invite_key)).then(|| {
-                    m.state
-                        .orgs
-                        .get(org)
-                        .map(|o| o.members.keys().cloned().collect::<Vec<_>>())
-                        .unwrap_or_default()
-                })
-            })
-        }) else {
+        // A node that holds no copy of the organization asks its leader.
+        let admitted = if self.reads_org_remotely(org) {
+            self.spent_invite_members(org, invite_key).await
+        } else {
+            let _fresh = self.org_fresh(org).await;
+            self.spent_here(invite_key, org)
+        };
+        let Some(admitted) = admitted else {
             return;
         };
         let _caught_up = self.sys_fresh().await;
@@ -4350,6 +4357,22 @@ impl Node {
                 org: org.to_owned(),
             })
             .await;
+    }
+
+    /// [`Node::unbind_if_spent`]'s question, on this node's copy of organization `org`: every
+    /// member's account id once invite `invite_key` is spent; `None` while it is held.
+    fn spent_here(&self, invite_key: &str, org: &str) -> Option<Vec<String>> {
+        self.hosted_tenant(org).and_then(|g| {
+            g.read_local(|m, _| {
+                (!m.state.invites.contains_key(invite_key)).then(|| {
+                    m.state
+                        .orgs
+                        .get(org)
+                        .map(|o| o.members.keys().cloned().collect::<Vec<_>>())
+                        .unwrap_or_default()
+                })
+            })
+        })
     }
 
     /// Bring root's mirror of organization `org`'s records to its tenant group

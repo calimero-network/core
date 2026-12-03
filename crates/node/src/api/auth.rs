@@ -180,6 +180,32 @@ async fn refuse_sign_up(node: &Node, invite: Option<&str>) -> Result<(), ApiErro
             )
         }))
     };
+    // An invite of an organization this node holds no copy of is asked of the organization's
+    // leader, from a round begun after the request arrived: its uses and expiry as they stand,
+    // then root's policy (`internal/org-read`).
+    if let Some((org, k)) = key.as_deref().and_then(|k| {
+        node.sys(|s| s.invite_org.get(k).cloned())
+            .filter(|org| node.reads_org_remotely(org))
+            .map(|org| (org, k))
+    }) {
+        let gone = || {
+            crate::node::rejected(crate::system::Rejection::sign_up(
+                "this invite was used up, revoked or never existed",
+            ))
+        };
+        let invite = node
+            .invite_from_leader(&org, k)
+            .await
+            .ok_or_else(|| ApiError::unavailable("the invite's organization did not answer"))?
+            .ok_or_else(gone)?;
+        if invite.expires_at <= now || invite.uses_left == 0 {
+            return Err(crate::node::rejected(crate::system::Rejection::sign_up(
+                "the invite has expired",
+            )));
+        }
+        let _caught_up = node.sys_fresh().await;
+        return node.sys(judge).map_err(crate::node::rejected);
+    }
     let judged = |node: &Node| on_tenant(node).unwrap_or_else(|| node.sys(judge));
     if judged(node).is_ok() {
         return Ok(());

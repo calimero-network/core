@@ -39,6 +39,14 @@ pub const MAX_ORG_READ_TRIES: usize = 5;
 pub struct OrgReadRequest {
     pub org: String,
     pub accounts: Vec<String>,
+    /// An invite of the organization to answer as well, by its key (`proof::invite_key`):
+    /// a sign-up with it is judged where the invite's uses and expiry are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<String>,
+    /// Answer every member's account id as well (`OrgReadAnswer::members`): whether every
+    /// member a sign-up admitted has an account yet (`Node::unbind_if_spent`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub members: bool,
 }
 
 /// The answer of `internal/org-read`: the organization as the accounts asked see it, at the
@@ -47,6 +55,12 @@ pub struct OrgReadRequest {
 pub struct OrgReadAnswer {
     pub index: u64,
     pub org: Option<Org>,
+    /// The invite asked for, when the organization's group holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<crate::types::Invite>,
+    /// Every member's account id, when asked for (`OrgReadRequest::members`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members: Option<Vec<String>>,
 }
 
 /// The node that last answered for each tenant group, asked first next time.
@@ -57,6 +71,8 @@ pub struct OrgLeaders {
     answered: AtomicU64,
     /// Client requests passed on to a node that holds the organization (`Node::relayed_requests`).
     relayed: AtomicU64,
+    /// Fresh reads of an organization this node holds no copy of (`Node::fresh_without_copy`).
+    fresh_without_copy: AtomicU64,
 }
 
 impl OrgLeaders {
@@ -82,6 +98,16 @@ impl OrgLeaders {
             let _gone = by.remove(&group);
         }
     }
+}
+
+/// Where tenant group `group` votes, as root records it: its voters (`group_voters`, written
+/// by its leader), else, while it is being founded, its founding voters (`founding`), so a
+/// request for an organization made a moment ago finds a node that holds it.
+fn voters_of(s: &crate::system::SystemState, group: u64) -> Option<Vec<u64>> {
+    s.group_voters
+        .get(&group)
+        .or_else(|| s.founding.get(&group))
+        .cloned()
 }
 
 /// The order a read asks nodes in: the last leader, then the voters, each once, never this node.
@@ -112,6 +138,25 @@ impl Node {
         }
     }
 
+    /// Whether a test told this node to read organization `org` as a node without a copy does
+    /// ([`Node::read_org_remotely`]): its own copy is then never read (`Node::sys_org` reads
+    /// root's mirror, as on such a node). Always false outside tests.
+    pub(crate) fn told_to_read_remotely(&self, org: &str) -> bool {
+        #[cfg(feature = "testing")]
+        {
+            self.probes
+                .orgs_read_remotely
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(org)
+        }
+        #[cfg(not(feature = "testing"))]
+        {
+            let _ = org;
+            false
+        }
+    }
+
     /// [`Node::standing`] of `accounts` in `org`, as a governance command carries it, for a
     /// test to read. Tests only.
     #[cfg(feature = "testing")]
@@ -139,6 +184,21 @@ impl Node {
         self.org_leaders.relayed.load(Ordering::Relaxed)
     }
 
+    /// How many times a request asked this node for a fresh read of an organization it holds
+    /// no copy of since it started (`Node::org_fresh`): a request that should have been
+    /// relayed to a node that holds it. Zero on a cluster whose routes all relay.
+    #[must_use]
+    pub fn fresh_without_copy(&self) -> u64 {
+        self.org_leaders.fresh_without_copy.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn note_fresh_without_copy(&self) {
+        let _prev = self
+            .org_leaders
+            .fresh_without_copy
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     pub(crate) fn note_relayed(&self) {
         let _prev = self.org_leaders.relayed.fetch_add(1, Ordering::Relaxed);
     }
@@ -148,7 +208,7 @@ impl Node {
     pub(crate) fn org_holders(&self, org: &str) -> Vec<u64> {
         let Some((group, voters)) = self.sys(|s| {
             let g = *s.tenant_groups.get(org)?;
-            Some((g, s.group_voters.get(&g).cloned().unwrap_or_default()))
+            Some((g, voters_of(s, g).unwrap_or_default()))
         }) else {
             return Vec::new();
         };
@@ -160,14 +220,7 @@ impl Node {
     /// and root records where the group votes. Below the version every node holds every
     /// tenant, so this is never true there.
     pub(crate) fn reads_org_remotely(&self, org: &str) -> bool {
-        #[cfg(feature = "testing")]
-        if self
-            .probes
-            .orgs_read_remotely
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(org)
-        {
+        if self.told_to_read_remotely(org) {
             return true;
         }
         !self.tenant_holds(org)
@@ -175,7 +228,7 @@ impl Node {
                 s.cluster_brings(crate::system::cluster_version::Feature::TenantsOnReplicas)
                     && s.tenant_groups
                         .get(org)
-                        .is_some_and(|g| s.group_voters.contains_key(g))
+                        .is_some_and(|g| voters_of(s, *g).is_some())
             })
     }
 
@@ -188,14 +241,57 @@ impl Node {
         org: &str,
         accounts: &[&str],
     ) -> Option<Option<Org>> {
-        let (group, voters) = self.sys(|s| {
-            let g = *s.tenant_groups.get(org)?;
-            Some((g, s.group_voters.get(&g).cloned().unwrap_or_default()))
-        })?;
-        let body = OrgReadRequest {
+        self.ask_org_leader_for(OrgReadRequest {
             org: org.to_owned(),
             accounts: accounts.iter().map(|a| (*a).to_owned()).collect(),
-        };
+            invite: None,
+            members: false,
+        })
+        .await
+        .map(|a| a.org)
+    }
+
+    /// Organization `org`'s invite `key` (`proof::invite_key`), from its tenant group's leader
+    /// (the module doc): `None` when no node answered, `Some(None)` when the group holds no
+    /// such invite of the organization.
+    pub(crate) async fn invite_from_leader(
+        &self,
+        org: &str,
+        key: &str,
+    ) -> Option<Option<crate::types::Invite>> {
+        self.ask_org_leader_for(OrgReadRequest {
+            org: org.to_owned(),
+            accounts: Vec::new(),
+            invite: Some(key.to_owned()),
+            members: false,
+        })
+        .await
+        .map(|a| a.invite)
+    }
+
+    /// Whether organization `org`'s invite `key` is spent (its group holds it no more), and if
+    /// so every member's account id, from its tenant group's leader: `None` when no node
+    /// answered or the invite is still held.
+    pub(crate) async fn spent_invite_members(&self, org: &str, key: &str) -> Option<Vec<String>> {
+        let a = self
+            .ask_org_leader_for(OrgReadRequest {
+                org: org.to_owned(),
+                accounts: Vec::new(),
+                invite: Some(key.to_owned()),
+                members: true,
+            })
+            .await?;
+        a.invite.is_none().then(|| a.members.unwrap_or_default())
+    }
+
+    /// `body` asked of its organization's tenant group's leader: the leader that last
+    /// answered, then the group's voters, following a `421` to the leader a voter names.
+    async fn ask_org_leader_for(&self, body: OrgReadRequest) -> Option<OrgReadAnswer> {
+        let org = body.org.as_str();
+        let (group, voters) = self.sys(|s| {
+            let g = *s.tenant_groups.get(org)?;
+            Some((g, voters_of(s, g).unwrap_or_default()))
+        })?;
         let mut order = ask_order(self.org_leaders.get(group), &voters, self.config.node_id);
         let mut asked: Vec<u64> = Vec::new();
         let mut next = 0;
@@ -219,7 +315,7 @@ impl Node {
                     if let Ok(a) = serde_json::from_value::<OrgReadAnswer>(v) {
                         self.org_leaders.set(group, id);
                         let _prev = self.org_leaders.answered.fetch_add(1, Ordering::Relaxed);
-                        return Some(a.org);
+                        return Some(a);
                     }
                     self.org_leaders.forget(group, id);
                 }
@@ -245,6 +341,8 @@ impl Node {
         &self,
         org: &str,
         accounts: &[String],
+        invite: Option<&str>,
+        members: bool,
     ) -> Result<OrgReadAnswer, ApiError> {
         let Some(g) = self.hosted_tenant(org) else {
             return Err(ApiError::new(
@@ -271,13 +369,24 @@ impl Node {
                 "the organization's group did not apply its read index in time",
             ));
         }
-        let seen = g.read_local(|m, _| {
-            m.state
-                .orgs
-                .get(org)
-                .map(|o| o.as_seen_by(accounts.iter().map(String::as_str)))
+        let (seen, invite, members) = g.read_local(|m, _| {
+            let o = m.state.orgs.get(org);
+            let seen = o.map(|o| o.as_seen_by(accounts.iter().map(String::as_str)));
+            let members = o
+                .filter(|_| members)
+                .map(|o| o.members.keys().cloned().collect());
+            let invite = invite
+                .and_then(|k| m.state.invites.get(k))
+                .filter(|i| i.org == org)
+                .cloned();
+            (seen, invite, members)
         });
-        Ok(OrgReadAnswer { index, org: seen })
+        Ok(OrgReadAnswer {
+            index,
+            org: seen,
+            invite,
+            members,
+        })
     }
 }
 

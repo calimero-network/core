@@ -487,10 +487,21 @@ Any other request naming such an organization (`{org}`) or one of its apps (`{ap
 passed whole to a node that holds it (`api/relay.rs`): the organization's leader or voters, or
 the app's replicas. That node judges the caller and the request, and its answer streams back; a
 read tries the next holder when one does not answer, a write is sent once, and a relayed request
-that reaches another node without a copy is answered `503`. Regressions:
+that reaches another node without a copy is answered `503`. A request that names its
+organization in the body is relayed from its handler (`relay::for_subject`): a consent request
+about an organization or one of its apps is held by a node that holds it (the request's id names
+that node, and its page is that node's), and `POST /apps` goes to one at once when the body names
+the organization, or once the node chose it (the account's only or personal organization, or a
+new one), with the organization it chose (`x-calimero-relay-org`, taken only from an identified
+peer). A sign-up with an organization invite keeps its passkey ceremony where it began and asks
+the organization's leader for the invite (`internal/org-read` with `invite`), as does unbinding a
+spent invite (with `members`). `Node::org_fresh` never judges such an organization on root's
+mirror: it fails at once and is counted (`Node::fresh_without_copy`). Regressions:
 `a_node_without_a_copy_reads_standing_from_the_organizations_leader`,
-`a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one_that_does` and
-`an_apps_request_through_a_node_without_its_organization_reaches_a_replica`.
+`a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one_that_does`,
+`an_apps_request_through_a_node_without_its_organization_reaches_a_replica`,
+`an_instance_made_through_a_node_without_a_copy_is_made_where_its_organization_is` and
+`a_consent_request_and_an_invite_through_a_node_without_a_copy`.
 
 ### Read-your-writes across nodes
 
