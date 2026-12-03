@@ -264,6 +264,18 @@ impl Pipelines {
         host.remove(&self.key(&["def", hash]));
     }
 
+    pub(crate) fn key_row(
+        &self,
+        host: &impl Host,
+        key: &str,
+    ) -> Result<Option<crate::start::KeyRow>, RowError> {
+        self.get(host, &self.key(&["key", key]))
+    }
+
+    pub(crate) fn put_key_row(&self, host: &mut impl Host, key: &str, row: &crate::start::KeyRow) {
+        self.put(host, &self.key(&["key", key]), row);
+    }
+
     /// A run's bound params, each as its JSON.
     pub(crate) fn params(
         &self,
@@ -326,6 +338,9 @@ impl Pipelines {
             host.remove(&self.key(&["step", &head.id, name]));
         }
         host.remove(&self.key(&["params", &head.id]));
+        if let Some(key) = &head.key {
+            host.remove(&self.key(&["key", key]));
+        }
         host.remove(&self.key(&["head", &head.id]));
     }
 }

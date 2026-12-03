@@ -93,6 +93,33 @@ pub fn compile(source: &str) -> Result<Pipeline, Vec<SpecError>> {
     }
 }
 
+/// Reads a pipeline's canonical JSON, as a release carries it, with every structural check of
+/// [`compile`]; absent fields may be written as `null`.
+pub fn from_canonical(json: &[u8]) -> Result<Pipeline, Vec<SpecError>> {
+    if json.len() > MAX_SOURCE_BYTES {
+        return Err(vec![err(
+            "",
+            "TOO_LARGE",
+            format!("source exceeds {MAX_SOURCE_BYTES} bytes"),
+        )]);
+    }
+    let de = &mut serde_json::Deserializer::from_slice(json);
+    let mut p: Pipeline = serde_path_to_error::deserialize(de).map_err(|e| {
+        vec![err(
+            e.path().to_string(),
+            "INVALID_TYPE",
+            e.inner().to_string(),
+        )]
+    })?;
+    let mut errs = Vec::new();
+    validate(&mut p, &mut errs);
+    if errs.is_empty() {
+        Ok(p)
+    } else {
+        Err(errs)
+    }
+}
+
 fn err(path: impl Into<String>, code: &'static str, message: impl Into<String>) -> SpecError {
     SpecError {
         path: path.into(),

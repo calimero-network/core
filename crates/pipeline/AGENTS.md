@@ -6,7 +6,7 @@ It has no node dependency.
 ## Package Identity
 
 - **Crate**: `calimero-pipeline`
-- **Entry**: `src/lib.rs` (API), `src/model.rs` (typed pipeline), `src/compile.rs` (YAML to typed, structural checks), `src/check.rs` (apply-time checks, fuel)
+- **Entry**: `src/lib.rs` (API), `src/model.rs` (typed pipeline), `src/compile.rs` (YAML to typed, structural checks), `src/check.rs` (apply-time checks, fuel), `src/bind.rs` (a start's inputs and params), `src/bind.rs` (a start's inputs and params)
 - **Key deps**: `serde_norway` (YAML), `serde_json_canonicalizer` (deterministic bytes)
 
 ## Commands
@@ -20,8 +20,11 @@ cargo test -p calimero-pipeline
 | Item | Kind | Purpose |
 | --- | --- | --- |
 | `compile()` | fn | YAML or JSON source to a `Pipeline`; every structural error is returned, each with a path and a stable code |
+| `from_canonical()` | fn | Canonical JSON, as a release carries it, back to a `Pipeline` with every structural check of `compile` |
 | `canonical_json()` | fn | RFC 8785 bytes of a `Pipeline`; the form the API stores and the engine executes |
 | `check()` | fn | Apply-time checks of modules, methods, limits and pools against an `Env`, and each input's `maxItems` against `MAX_RUN_FILES` |
+| `check_inputs()`, `check_params()` | fn | What a start binds: input refs within each input's declaration (`BAD_INPUTS`), params within theirs or their defaults (`BAD_PARAMS`) |
+| `check_inputs()`, `check_params()` | fn | What a start binds: input refs within each input's declaration (`BAD_INPUTS`), params within theirs or their defaults (`BAD_PARAMS`) |
 | `estimate()` | fn | Runs, fuel and cost per step for known input file counts (`Estimate`, `StepEstimate`); a `forEach` over `inputs.x` uses `min(count, maxItems)`, else `maxItems`; cost is `None` without a `PriceTable` |
 | `worst_case_fuel()` | fn | Sum over steps of fuel cap times maximum runs; `estimate` with no counts |
 | `worst_case_cost()`, `run_cost()` | fn | Upper bound of a pipeline (`estimate` with no counts), or of one run, priced by a `PriceTable` (u128, rounded up) |

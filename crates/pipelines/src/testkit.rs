@@ -128,6 +128,30 @@ impl Sim {
         Ok(id)
     }
 
+    /// Puts `yaml`'s canonical JSON in the release, as `pipelines/<name>.json`.
+    pub fn publish(&mut self, yaml: &str) {
+        let p = calimero_pipeline::compile(yaml).unwrap();
+        let path = format!("pipelines/{}.json", p.name);
+        let _prev = self
+            .host
+            .files
+            .insert(path, calimero_pipeline::canonical_json(&p));
+    }
+
+    /// `start` as one call of `caller`.
+    pub fn launch(
+        &mut self,
+        caller: &str,
+        req: &crate::StartRequest,
+    ) -> Result<crate::RunStarted, PipelineError> {
+        let mut out = None;
+        self.decide(|lib, host| {
+            out = Some(lib.start(host, caller, req)?);
+            Ok(())
+        })?;
+        Ok(out.expect("a start that succeeded answers its run"))
+    }
+
     /// What run `index` of `label` was started with.
     pub fn spec(&self, group: &str, label: &str, index: u32) -> crate::host::StartSpec {
         self.host.spec(group, label, index).cloned().unwrap()
