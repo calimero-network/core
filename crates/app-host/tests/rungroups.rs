@@ -75,6 +75,7 @@ fn host(kind: InvocationKind, caller: Caller, open: Result<usize, String>) -> Ho
     HostCore::new("app", Arc::new(state), 0, inv, Arc::new(NoDirectory))
         .unwrap()
         .with_compute(calimero_app_host::Abi::default(), Arc::new(Open(open)))
+        .with_max_usage(Some(BUDGET))
 }
 
 fn person() -> Caller {
@@ -110,17 +111,13 @@ fn a_group_is_created_by_logged_writes_only() {
     }
 }
 
-#[test]
-fn only_a_person_calling_directly_creates_a_group_without_a_budget() {
-    let mut direct = host(InvocationKind::Call, person(), Ok(0));
-    create(&mut direct, None).unwrap();
-
-    let through_app = || {
-        host(InvocationKind::XcallDeliver, person(), Ok(0))
-            .with_via(Some("other-app".to_owned()))
-            .unwrap()
-    };
-    let others = [
+/// Every kind of caller a group could be created for.
+fn callers() -> Vec<HostCore> {
+    let through_app = host(InvocationKind::XcallDeliver, person(), Ok(0))
+        .with_via(Some("other-app".to_owned()))
+        .unwrap();
+    vec![
+        host(InvocationKind::Call, person(), Ok(0)),
         host(
             InvocationKind::Call,
             Caller::ApiKey {
@@ -134,20 +131,59 @@ fn only_a_person_calling_directly_creates_a_group_without_a_budget() {
             Caller::App("a".to_owned()),
             Ok(0),
         ),
-        through_app(),
+        through_app,
         host(InvocationKind::Timer, Caller::System, Ok(0)),
         host(InvocationKind::Init, Caller::System, Ok(0)),
         host(InvocationKind::Call, Caller::Public, Ok(0)),
-    ];
-    for mut h in others {
+        host(
+            InvocationKind::Call,
+            Caller::Visitor {
+                link: "l".to_owned(),
+                key: "v".to_owned(),
+            },
+            Ok(0),
+        ),
+    ]
+}
+
+#[test]
+fn every_group_needs_a_budget_its_caller_stated_a_person_included() {
+    for h in callers() {
+        let mut h = h.with_max_usage(None);
         let who = h.caller().clone();
-        assert_eq!(
-            create(&mut h, None).unwrap_err(),
-            MAX_USAGE_REQUIRED,
-            "{who:?}"
-        );
-        create(&mut h, Some(BUDGET)).unwrap();
+        for asked in [None, Some(BUDGET)] {
+            assert_eq!(
+                create(&mut h, asked).unwrap_err(),
+                MAX_USAGE_REQUIRED,
+                "{who:?}"
+            );
+        }
+        let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+        assert!(out.group_changes.is_empty(), "{who:?}");
     }
+    for mut h in callers() {
+        let who = h.caller().clone();
+        create(&mut h, None).unwrap_or_else(|e| panic!("{who:?}: {e}"));
+        create(&mut h, Some(BUDGET)).unwrap_or_else(|e| panic!("{who:?}: {e}"));
+    }
+}
+
+#[test]
+fn a_visitor_creates_a_group_only_under_the_budget_it_stated() {
+    let visitor = || {
+        host(
+            InvocationKind::Call,
+            Caller::Visitor {
+                link: "l".to_owned(),
+                key: "v".to_owned(),
+            },
+            Ok(0),
+        )
+    };
+    let mut none = visitor().with_max_usage(None);
+    assert_eq!(create(&mut none, None).unwrap_err(), MAX_USAGE_REQUIRED);
+    let mut stated = visitor();
+    create(&mut stated, None).unwrap();
 }
 
 #[test]
