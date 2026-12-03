@@ -624,6 +624,8 @@ pub enum AppSecretsSecretsValueSource {
     App,
     /// `deployment`.
     Deployment,
+    /// `operator`.
+    Operator,
     /// `cluster`.
     Cluster,
     /// A value this client does not know yet.
@@ -637,6 +639,7 @@ impl AppSecretsSecretsValueSource {
         match self {
             Self::App => "app",
             Self::Deployment => "deployment",
+            Self::Operator => "operator",
             Self::Cluster => "cluster",
             Self::Other(s) => s,
         }
@@ -654,6 +657,7 @@ impl<'de> Deserialize<'de> for AppSecretsSecretsValueSource {
         Ok(match String::deserialize(d)?.as_str() {
             "app" => Self::App,
             "deployment" => Self::Deployment,
+            "operator" => Self::Operator,
             "cluster" => Self::Cluster,
             other => Self::Other(other.to_owned()),
         })
@@ -1236,6 +1240,40 @@ pub struct OpsPoolsPoolsValue {
 pub struct OpsPools {
     pub pools: BTreeMap<String, OpsPoolsPoolsValue>,
     pub capacity: BTreeMap<String, u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/secrets`: the operator's secrets by name, never a value.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OperatorSecretList {
+    pub secrets: BTreeMap<String, OperatorSecretView>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`, `org:<id>`; none: no instance gets it).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OperatorSecretView {
+    pub name: String,
+    pub fingerprint: String,
+    #[serde(rename = "setAt")]
+    pub set_at: u64,
+    pub packages: Vec<String>,
+    pub signers: Vec<String>,
+    pub hosts: Vec<String>,
+    pub grants: Vec<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `ClearOperatorSecret` answers.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OperatorSecretCleared {
+    pub name: String,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
