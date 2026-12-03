@@ -36,6 +36,7 @@ fn router() -> Router {
                 required: true,
                 unsealed_paths: vec!["/health".into()],
                 handshakes_per_second: None,
+                post_quantum_only: false,
             }))
         })
         .clone();

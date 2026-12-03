@@ -88,12 +88,8 @@ internal class StandInNode(
         request: Request,
         body: ByteArray,
     ): Response {
-        forgedRefusal?.let { if (body[0].toInt() == HYBRID_VERSION) return refusal(request, 400, it) }
-        if (classicOnly && body.size > OLD_NODE_HANDSHAKE_READ) return refusal(request, 400, "malformed")
         val hybrid = body[0].toInt() == HYBRID_VERSION && !classicOnly
-        if (body[0].toInt() != 2 && !hybrid) return refusal(request, 400, "unsupported_version")
-        if (body.size != 1 + 32 + 48 + (if (hybrid) ENCAPSULATION_KEY_LEN else 0)) return refusal(request, 400, "malformed")
-        if (!body.copyOfRange(1, 33).contentEquals(transport.publicKey)) return refusal(request, 409, "stale_transport_key")
+        refused(request, body, hybrid)?.let { return it }
         handshakes += 1
         if (hybrid) hybridHandshakes += 1
         val message1 = body.copyOfRange(33, body.size)
@@ -122,6 +118,23 @@ internal class StandInNode(
         sessions[Hex.encode(sessionId)] =
             if (encapsulated == null) split else hybridMix(state.handshakeHash(), split.first, split.second, encapsulated.secret)
         return FakeNet.respondBytes(request, 200, concat(byteArrayOf((if (hybrid) HYBRID_VERSION else 2).toByte()), message2), SEALED_CONTENT_TYPE)
+    }
+
+    /** The refusal a node gives the handshake in [body], or `null` when it takes it. */
+    private fun refused(
+        request: Request,
+        body: ByteArray,
+        hybrid: Boolean,
+    ): Response? {
+        val forged = forgedRefusal
+        return when {
+            forged != null && body[0].toInt() == HYBRID_VERSION -> refusal(request, 400, forged)
+            classicOnly && body.size > OLD_NODE_HANDSHAKE_READ -> refusal(request, 400, "malformed")
+            body[0].toInt() != 2 && !hybrid -> refusal(request, 400, "unsupported_version")
+            body.size != 1 + 32 + 48 + (if (hybrid) ENCAPSULATION_KEY_LEN else 0) -> refusal(request, 400, "malformed")
+            !body.copyOfRange(1, 33).contentEquals(transport.publicKey) -> refusal(request, 409, "stale_transport_key")
+            else -> null
+        }
     }
 
     private fun exchange(
