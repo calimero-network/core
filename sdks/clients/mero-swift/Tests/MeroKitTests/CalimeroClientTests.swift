@@ -287,6 +287,26 @@ final class CalimeroClientTests: XCTestCase {
         XCTAssertEqual(confirmed["idempotencyKey"], node.requests.first?.json?["idempotencyKey"])
     }
 
+    func testAnswersTheConfirmRequiredOfAWholeAppExportAndReturnsTheStream() async throws {
+        let node = FakeCloudNode { request in
+            if request.json?["confirm"] == nil {
+                return .error(
+                    412, "CONFIRM_REQUIRED",
+                    details: [
+                        "challengeId": "c9", "challenge": .string(b64url(Data(repeating: 3, count: 32))),
+                        "rpId": "localhost",
+                    ])
+            }
+            return FakeCloudAnswer(
+                status: 200, headers: [("content-type", "application/vnd.calimero.stream")], chunks: [Data([1, 2, 3])])
+        }
+        node.install()
+        let stream = try await client().apps.exportApp(app: "a1", passkey: SoftPasskey())
+        XCTAssertEqual(stream, Data([1, 2, 3]))
+        XCTAssertEqual(node.requests.map(\.path), ["/apps/a1/export", "/apps/a1/export"])
+        XCTAssertEqual(node.requests.last?.json?["confirm"]?["challengeId"], "c9")
+    }
+
     func testADeclinedConfirmationIsConfirmCancelled() async throws {
         struct Declining: PasskeyProvider {
             func create(options: JSONValue) async throws -> RegistrationJSON { throw PasskeyCancelled() }

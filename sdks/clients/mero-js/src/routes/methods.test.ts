@@ -172,6 +172,21 @@ describe('generated methods: refusals and challenges', () => {
     expect(node.requests[1].body).toEqual({ confirm: { challengeId: 'c-1', assertion: ASSERTION } });
   });
 
+  it('answers the 412 of a route that answers a stream and returns the stream', async () => {
+    const stream = new Uint8Array([1, 2, 3]);
+    node.answer = (_, body) =>
+      body.confirm
+        ? { status: 200, bytes: stream, contentType: 'application/vnd.calimero.stream' }
+        : { status: 412, json: { status: 412, error: 'CONFIRM_REQUIRED', message: 'approve', details: CHALLENGE } };
+    const blob = await client().apps.exportApp({ app: 'a-1' }, { confirm: passkeyConfirm(passkey) });
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(stream);
+    expect(sent()).toEqual([
+      ['POST', '/apps/a-1/export'],
+      ['POST', '/apps/a-1/export'],
+    ]);
+    expect(node.requests[1].body).toEqual({ confirm: { challengeId: 'c-1', assertion: ASSERTION } });
+  });
+
   it('throws the 412 as ConfirmRequired with no confirm at all', async () => {
     confirming({});
     await expect(client().orgs.delete({ org: 'o-1' })).rejects.toBeInstanceOf(ConfirmRequired);
