@@ -117,7 +117,7 @@ async fn a_body_over_sixteen_mib_is_refused() {
 async fn without_a_majority_the_call_is_unavailable_logs_nothing_and_keeps_its_key() {
     let f = start().await;
     let leader = f.leader();
-    let (before, applied) = (f.blob_counts(), f.applied());
+    let (before, applied) = (f.segment_counts(), f.applied());
     for i in (0..3).filter(|i| *i != leader) {
         f.node(i).set_peer_blobs(PeerBlobs::Refuse);
     }
@@ -130,8 +130,7 @@ async fn without_a_majority_the_call_is_unavailable_logs_nothing_and_keeps_its_k
     assert_eq!(f.applied(), applied, "nothing was logged");
     assert_eq!(f.charged().await, 0);
     f.until("the bytes of the refused call are gone", || {
-        f.sweep_past_grace();
-        f.blob_counts() == before
+        f.segment_counts() == before
     })
     .await;
 
@@ -179,16 +178,17 @@ async fn two_concurrent_calls_with_the_same_body_charge_and_record_it_once() {
 async fn a_body_past_the_quota_is_refused_and_logs_nothing() {
     let f = start().await;
     f.set_file_quota(10_000).await;
-    let (before, applied) = (f.blob_counts(), f.applied());
+    let (before, applied) = (f.segment_counts(), f.applied());
     let e = f
         .body_call(1, "putBody", None, stream(20_000, 8))
         .await
         .unwrap_err();
     assert_eq!(code(&e), (429, "QUOTA_EXCEEDED".to_owned()));
-    assert_eq!(
-        (f.blob_counts(), f.applied(), f.marks()),
-        (before, applied, 0)
-    );
+    f.until("the refused body's bytes are deleted on every node", || {
+        f.segment_counts() == before
+    })
+    .await;
+    assert_eq!((f.applied(), f.marks()), (applied, 0));
     assert_eq!(f.charged().await, 0);
 
     let _ok = f
@@ -271,36 +271,60 @@ async fn an_oversize_body_is_refused_before_the_caller_is_judged() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_method_that_fails_leaves_no_charge_and_no_record() {
     let f = start().await;
-    let before = f.blob_counts();
+    let before = f.segment_counts();
     let e = f
         .body_call(1, "failBody", None, stream(40_000, 12))
         .await
         .unwrap_err();
     assert_eq!(code(&e), (422, "APP_ERROR".to_owned()), "{e}");
     assert_eq!((f.charged().await, f.marks()), (0, 0));
-    f.until("the failed call's bytes are swept", || {
-        f.sweep_past_grace();
-        f.blob_counts() == before
+    f.until("the failed call's bytes are deleted on every node", || {
+        f.segment_counts() == before
     })
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_spent_key_with_another_body_replays_the_first_and_stores_nothing() {
+async fn a_spent_key_answers_only_the_body_it_was_spent_on() {
     let f = start().await;
+    let bytes = stream(20_000, 13);
     let first = f
-        .body_call(1, "putBody", Some("k3"), stream(20_000, 13))
+        .body_call(1, "putBody", Some("k3"), bytes.clone())
         .await
         .unwrap();
-    let (before, applied) = (f.blob_counts(), f.applied());
-    let again = f
+    let (before, applied) = (f.segment_counts(), f.applied());
+    let again = f.body_call(2, "putBody", Some("k3"), bytes).await.unwrap();
+    assert_eq!((first.index, &first.result), (again.index, &again.result));
+
+    let other = f
         .body_call(2, "putBody", Some("k3"), stream(30_000, 14))
         .await
-        .unwrap();
-    assert_eq!((first.index, &first.result), (again.index, &again.result));
-    assert_eq!(f.blob_counts(), before, "the second body was not stored");
+        .unwrap_err();
+    assert_eq!(
+        code(&other),
+        (409, "KEY_BODY_MISMATCH".to_owned()),
+        "{other}"
+    );
+    let none = f.clients[2]
+        .apps()
+        .call(&f.app, "putBody", Some(json!({})), Some("k3"), None)
+        .await
+        .unwrap_err();
+    assert!(none.to_string().contains("KEY_BODY_MISMATCH"), "{none}");
+    assert_eq!(f.segment_counts(), before, "the second body was not stored");
     assert_eq!(f.applied(), applied);
     assert_eq!(f.charged().await, 20_000);
+
+    let _bare = f.clients[1]
+        .apps()
+        .call(&f.app, "putBody", Some(json!({})), Some("k4"), None)
+        .await
+        .unwrap();
+    let late = f
+        .body_call(1, "putBody", Some("k4"), stream(10_000, 15))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&late), (409, "KEY_BODY_MISMATCH".to_owned()), "{late}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -470,6 +494,13 @@ async fn the_leader_judges_a_forwarded_body_itself() {
         .await
         .unwrap_err();
     assert_eq!(e.code, "NO_BODY_EXPECTED", "{e}");
+    // A method with it and a sound mark that no replica holds the segments of.
+    let e = f
+        .node(follower)
+        .call_component(&forwarded(&f, "putBody", account.clone(), sound.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "BYTES_UNAVAILABLE", "{e}");
     // A method with it, but a mark that is not a file's.
     let broken = FileMark {
         id: "00".repeat(32),
@@ -523,7 +554,7 @@ async fn a_leader_change_between_storing_the_body_and_the_call_still_records_it_
     let (old, account) = (f.leader(), f.account().await);
     let app = f.node(old).sys(|s| s.apps[&f.app].clone());
     let bytes = stream(30_000, 60);
-    let mark = f
+    let (mark, _hold) = f
         .node(old)
         .store_body(&app, axum::body::Bytes::from(bytes), &account)
         .await
@@ -549,4 +580,259 @@ async fn a_leader_change_between_storing_the_body_and_the_call_still_records_it_
     assert!(f.holders(&mark.id).len() >= 2, "{:?}", f.holders(&mark.id));
     let usage = f.clients[new].auth().usage().await.map(wire).unwrap();
     assert_eq!(used(&usage, &f.payer().await), 30_000);
+}
+
+/// A body stored on `node` as the call API stores it: its mark, the hold, the account.
+async fn stored(f: &Fixture, node: usize, bytes: Vec<u8>) -> (FileMark, Box<dyn Send>, String) {
+    let account = f.account().await;
+    let app = f.node(node).sys(|s| s.apps[&f.app].clone());
+    let (mark, hold) = f
+        .node(node)
+        .store_body(&app, axum::body::Bytes::from(bytes), &account)
+        .await
+        .unwrap();
+    (mark, Box::new(hold), account)
+}
+
+fn body_call_of(
+    f: &Fixture,
+    method: &str,
+    key: Option<&str>,
+    body: (FileMark, String),
+) -> CallRequest {
+    let (mark, uploader) = body;
+    CallRequest {
+        idempotency_key: key.map(str::to_owned),
+        body: Some(CallBody {
+            mark,
+            uploader: uploader.clone(),
+        }),
+        ..CallRequest::new(
+            f.app.clone(),
+            method.to_owned(),
+            json!({}),
+            Caller::Account { account: uploader },
+        )
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_the_leader_refuses_deletes_its_body_on_every_node() {
+    let f = start().await;
+    let follower = (f.leader() + 1) % 3;
+    let before = f.segment_counts();
+    let (mark, hold, account) = stored(&f, follower, stream(30_000, 70)).await;
+    assert_ne!(f.segment_counts(), before);
+    let e = f
+        .node(follower)
+        .call_component(&body_call_of(&f, "putFile", None, (mark, account)))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "NO_BODY_EXPECTED", "{e}");
+    drop(hold);
+    f.until("the refused body is deleted on every node", || {
+        f.segment_counts() == before
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replayed_key_deletes_the_body_it_came_with_and_keeps_the_first() {
+    let f = start().await;
+    let first = f
+        .body_call(1, "putBody", Some("kr"), stream(20_000, 71))
+        .await
+        .unwrap();
+    let id = first.result.as_str().unwrap().to_owned();
+    f.until("one file, marked on three replicas", || f.marks() == 3)
+        .await;
+    let before = f.segment_counts();
+    let (mark, hold, account) = stored(&f, 1, stream(25_000, 72)).await;
+    let other = f
+        .node(1)
+        .call_component(&body_call_of(&f, "putBody", Some("kr"), (mark, account)))
+        .await
+        .unwrap_err();
+    assert_eq!(other.code, "KEY_BODY_MISMATCH", "{other}");
+    drop(hold);
+    f.until("the refused body is deleted on every node", || {
+        f.segment_counts() == before
+    })
+    .await;
+
+    let (mark, hold, account) = stored(&f, 1, stream(20_000, 71)).await;
+    let same = f
+        .node(1)
+        .call_component(&body_call_of(&f, "putBody", Some("kr"), (mark, account)))
+        .await
+        .unwrap();
+    assert_eq!(same.index, first.index);
+    drop(hold);
+    f.until("the replay's hold is released", || {
+        f.node(1).open_uploads() == 0 && f.node(f.leader()).open_uploads() == 0
+    })
+    .await;
+    assert_eq!(f.holders(&id).len(), 3, "the recorded body stays");
+    assert_eq!(f.segment_counts(), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hold_of_one_identical_body_never_deletes_another_that_is_in_flight() {
+    let f = start().await;
+    let leader = f.leader();
+    let bytes = stream(30_000, 73);
+    let (mark_a, hold_a, account) = stored(&f, leader, bytes.clone()).await;
+    let (mark_b, hold_b, _) = stored(&f, leader, bytes).await;
+    assert_eq!(mark_a.id, mark_b.id);
+    drop(hold_a);
+    f.until("the first hold's release reached the leader", || {
+        f.node(leader).open_uploads() == 1
+    })
+    .await;
+    let on = |i: usize| f.node(i).engine.get_segment(&mark_b.segments[0]).unwrap();
+    assert!((0..3).all(|i| on(i).is_some()), "the other body is intact");
+    let done = f
+        .node(leader)
+        .call_component(&body_call_of(
+            &f,
+            "putBody",
+            None,
+            (mark_b.clone(), account),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(done.result, json!(mark_b.id));
+    drop(hold_b);
+    f.until("the file is on every node and read back", || f.marks() == 3)
+        .await;
+    for i in 0..3 {
+        assert!(
+            f.read_on(i, &mark_b.id, done.index).await.is_ok(),
+            "node {i}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn identical_bodies_of_a_failing_and_a_succeeding_call_leave_the_successful_one_readable() {
+    let f = start().await;
+    for round in 0..4u8 {
+        let bytes = stream(20_000, 80 + u64::from(round));
+        let (bad, good) = tokio::join!(
+            f.body_call(1, "failBody", None, bytes.clone()),
+            f.body_call(2, "putBody", None, bytes),
+        );
+        assert!(bad.is_err());
+        let good = good.unwrap();
+        let id = good.result.as_str().unwrap().to_owned();
+        for i in 0..3 {
+            assert!(
+                f.read_on(i, &id, good.index).await.is_ok(),
+                "round {round} node {i}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bodies_in_flight_take_no_upload_session_slots() {
+    let f = start().await;
+    let leader = f.leader();
+    let (_a, _hold_a, _) = stored(&f, leader, stream(10_000, 90)).await;
+    let (_b, _hold_b, _) = stored(&f, leader, stream(10_000, 91)).await;
+    let mut open = Vec::new();
+    for _ in 0..4 {
+        open.push(f.begun(1, 1_000).await);
+    }
+    let (status, code, _) = refusal(f.begin(1, 1_000).await.unwrap_err());
+    assert_eq!((status, code.as_str()), (429, "TOO_MANY_UPLOADS"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_keys_of_one_account_share_one_body_budget() {
+    let f = start().await;
+    let leader = f.leader();
+    let account = f.account().await;
+    let app = f.node(leader).sys(|s| s.apps[&f.app].clone());
+    let mut held = Vec::new();
+    for (key, seed) in [("k1", 110), ("k2", 111)] {
+        let who = format!("{account}#{key}");
+        let body = axum::body::Bytes::from(stream(10_000, seed));
+        held.push(f.node(leader).store_body(&app, body, &who).await.unwrap());
+    }
+    let who = format!("{account}#k3");
+    let body = axum::body::Bytes::from(stream(10_000, 112));
+    let e = f
+        .node(leader)
+        .store_body(&app, body, &who)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(e.code, "TOO_MANY_BODIES", "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_stays_counted_until_its_call_is_over_and_a_dropped_request_gives_it_back() {
+    let f = start().await;
+    let leader = f.leader();
+    let node = f.node(leader);
+    let before = (node.pending_file_bytes_left(), f.segment_counts());
+    let (_mark, hold, _) = stored(&f, leader, stream(10_000, 120)).await;
+    assert_eq!(node.open_uploads(), 1, "counted after the bytes are sealed");
+    assert!(node.pending_file_bytes_left() < before.0);
+    drop(hold);
+    f.until("the budget and the bytes come back", || {
+        node.open_uploads() == 0
+            && node.pending_file_bytes_left() == before.0
+            && f.segment_counts() == before.1
+    })
+    .await;
+
+    // A request dropped while its bytes are still on their way to the replicas.
+    node.set_upload_complete_wait(Duration::from_secs(20));
+    for i in (0..3).filter(|i| *i != leader) {
+        f.node(i).set_peer_blobs(PeerBlobs::Refuse);
+    }
+    let account = f.account().await;
+    let app = node.sys(|s| s.apps[&f.app].clone());
+    let body = axum::body::Bytes::from(stream(10_000, 121));
+    let dropped = tokio::time::timeout(
+        Duration::from_millis(600),
+        node.store_body(&app, body, &account),
+    )
+    .await;
+    assert!(dropped.is_err(), "the store was still waiting");
+    f.until(
+        "the dropped request's slot, budget and bytes come back",
+        || {
+            node.open_uploads() == 0
+                && node.pending_file_bytes_left() == before.0
+                && f.segment_counts() == before.1
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_hosts_no_replica_forwards_a_body_the_leader_records() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let app = f.node(0).sys(|s| s.apps[&f.app].clone());
+    let outsider = (1..=4).find(|n| !app.replicas.contains(n)).unwrap() as usize - 1;
+    let account = f.account().await;
+    let (mark, hold) = f
+        .node(outsider)
+        .store_body(&app, axum::body::Bytes::from(stream(20_000, 130)), &account)
+        .await
+        .unwrap();
+    let done = f
+        .node(outsider)
+        .call_component(&body_call_of(&f, "putBody", None, (mark.clone(), account)))
+        .await
+        .unwrap();
+    assert_eq!(done.result, json!(mark.id));
+    drop(hold);
+    f.until("the body is recorded on the app's replicas", || {
+        f.marks() == 3
+    })
+    .await;
 }
