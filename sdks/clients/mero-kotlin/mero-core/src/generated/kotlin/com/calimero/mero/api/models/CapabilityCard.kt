@@ -50,6 +50,7 @@ import kotlinx.serialization.Contextual
  * @param members 
  * @param connect 
  * @param fileGrants 
+ * @param bytesEgress 
  */
 @Serializable
 
@@ -110,7 +111,10 @@ data class CapabilityCard (
     val connect: kotlin.collections.List<kotlin.String>? = null,
 
     @SerialName(value = "fileGrants")
-    val fileGrants: kotlin.collections.List<CapabilityCard.FileGrants>? = null
+    val fileGrants: kotlin.collections.List<CapabilityCard.FileGrants>? = null,
+
+    @SerialName(value = "bytesEgress")
+    val bytesEgress: kotlin.Boolean? = null
 
 ) {
 
