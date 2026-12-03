@@ -73,6 +73,7 @@ mode `0600`.
 | `peer-min-release` | string | `"2.3.109"` | [Security](/operate/security/#peer-and-client-trust) |
 | `registry-url` | string | none | [Registry](#registry) |
 | `allow-unsigned-bundles` | bool | `false` (`true` with `dev`) | Raw WASM uploads. |
+| `post-quantum-only` | bool | `false` | Refuse every classic form the post-quantum migration keeps; for a new cluster, on every node. [Deployment](/operate/deployment/#post-quantum-only) |
 | `release-approvals` | `"owner"` \| `"operator"` | `"owner"` | [Governance](/operate/security/#governance) |
 | `app-upgrades` | `"owner"` \| `"operator"` | `"owner"` | [Governance](/operate/security/#governance) |
 | `outbound-approvals` | `"owner"` \| `"operator"` | `"owner"` | [Governance](/operate/security/#governance) |

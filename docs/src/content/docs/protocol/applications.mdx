@@ -155,6 +155,13 @@ before did. A release before this field ignores it. `meroctl app sign`, `app
 pack` (with `--key` or the development key) and mero-js's `pack` sign hybrid
 from the key file's seed: a publisher keeps the one key it has.
 
+A node started with `--post-quantum-only`
+([Deployment](/operate/deployment/#post-quantum-only)) takes no release without a
+verified hybrid signature, whoever signed it: `403 HYBRID_SIGNATURE_REQUIRED`
+before anything is logged. An import of a holder's apps from the recovery disk
+installs no release (its code comes by hash, under the operator's signature), so
+it is not judged by this rule.
+
 Stripping `hybrid` leaves a valid Ed25519 signature, so the node **pins** a
 publisher to its hybrid key: an install of a release whose hybrid signature
 verified records the key (`PackageVersion::hybrid_key`), and from then on every

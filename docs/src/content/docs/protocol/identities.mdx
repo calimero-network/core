@@ -194,6 +194,11 @@ Code: `calimero_identity::{mint_session_v3, verify_session, cache}`,
   A v2 token, whichever key its issuer was attested with, is still taken until `SESSION_TTL` (15
   minutes, a token's whole life) after this node first saw the feature active;
   after that it is refused `401`, and the client refreshes it into a v3 token.
+- **Post-quantum only.** A node started with `--post-quantum-only`
+  ([Deployment](/operate/deployment/#post-quantum-only)) issues v3 from its
+  start, below the feature too (every node of 1.0.0-rc.41 or later verifies a
+  v3 token from an issuer whose hybrid key it attested), refuses every v2 token
+  `401` with no window, and refuses a peer attestation without a hybrid key.
 
 ### Failover
 
