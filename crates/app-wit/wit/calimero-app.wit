@@ -1,4 +1,4 @@
-package calimero:app@0.5.12;
+package calimero:app@0.5.13;
 
 interface types {
   type account-id = string;
@@ -214,6 +214,9 @@ interface action {
   key: func() -> string;                                                    // this action run's idempotency key
   view: func(method: string, args: list<u8>) -> result<list<u8>, string>;
   call: func(method: string, args: list<u8>) -> result<list<u8>, string>;   // one log entry, key derived from key()
+  // 0.5.13: adds `amount` to the app's usage counter of `unit` ([a-z0-9_:./-], 1 to 128 bytes);
+  // at most 32 units per app, a further one is the error.
+  usage: func(unit: string, amount: u64) -> result<_, string>;
 }
 
 world app {
