@@ -9,7 +9,7 @@
 //! ABI it vendored for a reference in its `uses` (`calimero_app_build::uses`).
 
 use crate::abi::AppAbi;
-use crate::openapi::pascal;
+use crate::names::pascal;
 
 mod ident;
 mod kotlin;
