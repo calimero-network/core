@@ -14,8 +14,6 @@
 //!   that are not one of the others: calls, views, runs, settings.
 //! - `events`: the app's event streams (`/apps/{app}/events`, its presence stream,
 //!   a pipeline run's events), counted as each event goes out.
-//! - `blobs`: the app's files taken out (`/apps/{app}/export` and
-//!   `/apps/{app}/export/{reference}`) and public reads (`GET /apps/{app}/public/{method}`).
 //! - `frontend`: the pages the node serves on an app host (`app_host`), under the
 //!   instance, deployment or package [`frontend_payer`] finds in the request. What
 //!   that amounts to, as browsers load the pages (`/d/{id}/` redirects to the
@@ -60,7 +58,6 @@ use std::task::{Context, Poll};
 
 use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::{MatchedPath, RawPathParams, Request, State};
-use axum::http::Method;
 use axum::middleware::Next;
 use axum::response::Response;
 use calimero_outbound::OutboundBytes;
@@ -75,18 +72,16 @@ use crate::system::{Deployer, Deployment, SystemState};
 pub enum Via {
     Api,
     Events,
-    Blobs,
     Frontend,
 }
 
 impl Via {
-    const ALL: [Self; 4] = [Self::Api, Self::Events, Self::Blobs, Self::Frontend];
+    const ALL: [Self; 3] = [Self::Api, Self::Events, Self::Frontend];
 
     const fn label(self) -> &'static str {
         match self {
             Self::Api => "api",
             Self::Events => "events",
-            Self::Blobs => "blobs",
             Self::Frontend => "frontend",
         }
     }
@@ -238,19 +233,16 @@ pub fn known(s: &SystemState, key: &str) -> bool {
 /// The prefix of a package's frontend series: `:` is in no app or deployment id.
 const PACKAGE: &str = "package:";
 
-/// Where an answer on the app route `route` (a template, `/apps/{app}/...`) to a
-/// `method` request goes; `None` off the app's routes.
+/// Where an answer on the app route `route` (a template, `/apps/{app}/...`) goes;
+/// `None` off the app's routes.
 #[must_use]
-pub fn via_of(method: &Method, route: &str) -> Option<Via> {
+pub fn via_of(route: &str) -> Option<Via> {
     let tail = route.strip_prefix("/apps/{app}")?;
     if !tail.is_empty() && !tail.starts_with('/') {
         return None;
     }
-    let download = method == Method::GET || method == Method::HEAD;
     Some(match tail {
         "/events" | "/presence/stream" | "/pipeline-runs/{run}/events" => Via::Events,
-        "/export" | "/export/{reference}" => Via::Blobs,
-        "/public/{method}" if download => Via::Blobs,
         _ => Via::Api,
     })
 }
@@ -332,7 +324,7 @@ pub async fn meter(
     request: Request,
     next: Next,
 ) -> Response {
-    let via = via_of(request.method(), route.as_str());
+    let via = via_of(route.as_str());
     let named = params
         .iter()
         .find(|(name, _)| *name == "app")
@@ -437,32 +429,24 @@ mod tests {
 
     #[test]
     fn app_routes_are_metered_by_where_their_answer_goes_and_others_are_not() {
-        let get = Method::GET;
-        assert_eq!(via_of(&Method::POST, "/apps/{app}/intents"), Some(Via::Api));
-        assert_eq!(via_of(&Method::POST, "/apps/{app}/views"), Some(Via::Api));
-        assert_eq!(via_of(&get, "/apps/{app}"), Some(Via::Api));
-        assert_eq!(via_of(&get, "/apps/{app}/events"), Some(Via::Events));
+        assert_eq!(via_of("/apps/{app}/intents"), Some(Via::Api));
+        assert_eq!(via_of("/apps/{app}/views"), Some(Via::Api));
+        assert_eq!(via_of("/apps/{app}"), Some(Via::Api));
+        assert_eq!(via_of("/apps/{app}/events"), Some(Via::Events));
+        assert_eq!(via_of("/apps/{app}/presence/stream"), Some(Via::Events));
         assert_eq!(
-            via_of(&get, "/apps/{app}/presence/stream"),
+            via_of("/apps/{app}/pipeline-runs/{run}/events"),
             Some(Via::Events)
         );
-        assert_eq!(
-            via_of(&get, "/apps/{app}/pipeline-runs/{run}/events"),
-            Some(Via::Events)
-        );
-        assert_eq!(
-            via_of(&Method::POST, "/apps/{app}/export/{reference}"),
-            Some(Via::Blobs)
-        );
-        assert_eq!(
-            via_of(&Method::POST, "/apps/{app}/export"),
-            Some(Via::Blobs)
-        );
-        assert_eq!(
-            via_of(&get, "/apps/{app}/public/{method}"),
-            Some(Via::Blobs)
-        );
-        assert_eq!(via_of(&get, "/apps/{app}/export/log"), Some(Via::Api));
+        // The routes that carry file bytes out keep the label they had before the files were removed.
+        for route in [
+            "/apps/{app}/export",
+            "/apps/{app}/export/{reference}",
+            "/apps/{app}/export/log",
+            "/apps/{app}/public/{method}",
+        ] {
+            assert_eq!(via_of(route), Some(Via::Api), "{route}");
+        }
         for route in [
             "/apps",
             "/apps/{app}x",
@@ -475,7 +459,7 @@ mod tests {
             "/health",
             "/deployments/{id}/apps/{app}",
         ] {
-            assert_eq!(via_of(&get, route), None, "{route}");
+            assert_eq!(via_of(route), None, "{route}");
         }
     }
 
@@ -497,7 +481,7 @@ mod tests {
             .collect();
         assert!(app_routes.len() > 30, "{app_routes:?}");
         for t in app_routes {
-            assert!(via_of(&Method::GET, t).is_some(), "{t}");
+            assert!(via_of(t).is_some(), "{t}");
         }
     }
 
@@ -540,7 +524,7 @@ mod tests {
         let _b = u
             .egress("app1", &billed("bob", "bob"), Via::Api, 200)
             .fetch_add(7, Ordering::Relaxed);
-        let _c = u.egress("gone", &billed("o", "o"), Via::Blobs, 200);
+        let _c = u.egress("gone", &billed("o", "o"), Via::Events, 200);
         u.retain_egress(|k| k == "app1");
         let text = rendered(&u);
         assert!(text.contains(
