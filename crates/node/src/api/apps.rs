@@ -2135,7 +2135,7 @@ async fn app_secrets(
             .deployment_secrets_of(&app.app_id, p)
             .map(|h| h.keys().cloned().collect())
             .unwrap_or_default();
-        let Some(signer) = s.packages.get(p).map(|pkg| pkg.signer_id.as_str()) else {
+        let Some(signer) = s.signer_of(p) else {
             return (deployment, BTreeSet::new(), BTreeSet::new());
         };
         let operator: BTreeSet<String> = s
@@ -2193,9 +2193,8 @@ fn operator_covers(node: &Node, app: &crate::types::AppRecord, name: &str) -> bo
         return false;
     };
     node.sys(|s| {
-        s.packages
-            .get(&package)
-            .is_some_and(|p| s.operator_covers(name, (&package, &p.signer_id)))
+        s.signer_of(&package)
+            .is_some_and(|signer| s.operator_covers(name, (&package, signer)))
     })
 }
 
