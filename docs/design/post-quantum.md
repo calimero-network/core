@@ -89,12 +89,20 @@ KMS                   (ct, ss) = ML-KEM-1024.Encaps(ml_kem_ek)
 aead key            = HKDF-SHA256(salt = challenge_nonce,
                                   ikm  = X25519(kms_sk, seal_to) || ss,
                                   info = SEAL_DOMAIN_V3 || kms_pk || seal_to || SHA256(ml_kem_ek) || SHA256(ct) || peer_id)
+sealed              = AES-256-GCM(aead key, 12-byte nonce, aad = peer_id, key hex or v2's record)
+request             adds mlKemEncapsulationKey (base64), and signs mlKemEncapsulationKeySha256Hex
 response            adds mlKemCiphertext (base64)
 ```
 
 `*_V3` domains are `mero-kms/sealed-get-key/v3`, `mero-kms/sealed-key/v3`. A
-KMS without `pq/v1` is spoken to in v2 as before. The KMS client's TLS uses
-rustls' aws-lc-rs provider, which offers `X25519MLKEM768` first.
+v3 release seals what v1 or v2 would (the key hex, or with `rollbackNodeId` the
+record with the counters and the session). The node asks for `pq/v1` with
+`/attest`'s `acceptCapabilities: ["pq/v1"]`; mero-kms reports it only then, so
+a node that predates it still gets `["rollback/v1"]`, and a KMS without `pq/v1`
+is spoken to in v1 or v2 as before. A relay that drops `acceptCapabilities`
+gets the same answer as an older KMS, so a release whose signed policy lists
+`pq/v1` in `kms.required_capabilities` is refused without it. The KMS client's
+TLS uses rustls' aws-lc-rs provider, offering `X25519MLKEM768` first.
 
 ## 4. Signatures
 
