@@ -936,7 +936,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_node_hands_any_request_to_the_next() {
-        let refused = reqwest::Client::new()
+        let refused = calimero_utils_tls::http_client()
+            .build()
+            .unwrap()
             .get("http://127.0.0.1:9/")
             .send()
             .await
@@ -951,7 +953,11 @@ mod tests {
         let answer = nodes
             .run(async |n| {
                 if Arc::ptr_eq(&n, &first) {
-                    let refused = reqwest::Client::new().get("http://127.0.0.1:9/").send();
+                    let refused = calimero_utils_tls::http_client()
+                        .build()
+                        .unwrap()
+                        .get("http://127.0.0.1:9/")
+                        .send();
                     return Err(Error::Transport(refused.await.unwrap_err().into()));
                 }
                 n.ask().await

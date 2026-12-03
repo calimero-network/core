@@ -40,6 +40,8 @@ calimero-identity = { path = "../../../crates/identity", features = ["testing"] 
 # The sealed channel the generated client's requests go through (`SealedClient.request`):
 # core's `Client` answers JSON only, so each node keeps its own channel for them.
 calimero-sealed = { path = "../../../crates/sealed" }
+# The TLS every client of core takes: X25519MLKEM768 first (`client/tls.rs`).
+calimero-utils-tls = { path = "../../../crates/utils/tls" }
 # Signs the operator's decisions (`use_operator_key`); the major core uses.
 ed25519-dalek = "3"
 # Core's client reports transport errors over eyre (`Error::Transport`).
@@ -63,7 +65,8 @@ tokio = { version = "1.0", features = ["rt-multi-thread", "sync", "time"] }
 url = "2.5"
 hex = "0.4"
 # The node directory (`Client.connect`): plain HTTPS, the same 0.12 and TLS
-# stack core's client already pulls in, so it adds no second copy.
+# stack core's client already pulls in (`calimero-utils-tls`), so it adds no
+# second copy.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
 # Core's TDX attestation (`tdx_workload_attestation`, `tdx-linux`) links
@@ -71,6 +74,10 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # headers, so build it from source there.
 [target.'cfg(target_os = "linux")'.dependencies]
 openssl = { version = "0.10", features = ["vendored"] }
+
+[dev-dependencies]
+# A loopback HTTPS server reporting the key exchange it negotiated (`client/tls.rs`).
+calimero-utils-tls = { path = "../../../crates/utils/tls", features = ["testing"] }
 
 [features]
 default = []

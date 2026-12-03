@@ -9,13 +9,13 @@
 //! event streams, `attestation()`, `verify_app_cluster`) builds its HTTP
 //! client inside core and still trusts the public roots only.
 
+use calimero_utils_tls::CertificateDer;
 use pyo3::exceptions::PyValueError;
 use pyo3::PyErr;
-use reqwest::Certificate;
 
 /// The extra roots; none is today's behaviour.
 #[derive(Clone, Default)]
-pub(crate) struct ExtraRoots(Vec<Certificate>);
+pub(crate) struct ExtraRoots(Vec<CertificateDer<'static>>);
 
 impl ExtraRoots {
     /// The roots in the PEM file at `path`, none without one. A file that
@@ -37,27 +37,27 @@ impl ExtraRoots {
     }
 
     /// The roots in a PEM bundle (comments and text between the certificates
-    /// are skipped), checked by building a client with them.
+    /// are skipped), each checked as a trust anchor.
     pub(crate) fn from_pem(pem: &[u8]) -> Result<Self, String> {
-        let certs =
-            Certificate::from_pem_bundle(pem).map_err(|e| format!("not a PEM bundle: {e}"))?;
+        let certs = calimero_utils_tls::pem_certificates(pem)
+            .map_err(|e| format!("not a PEM bundle: {e}"))?;
         if certs.is_empty() {
             return Err("holds no PEM certificate".to_owned());
         }
-        let roots = Self(certs);
-        let _checked = roots
-            .builder()
-            .build()
+        let _checked = calimero_utils_tls::web_roots_and(&certs)
             .map_err(|e| format!("a certificate in it is not a usable root: {e}"))?;
-        Ok(roots)
+        Ok(Self(certs))
     }
 
-    /// A client builder trusting the built-in roots and these.
+    /// A client builder trusting the built-in roots and these, whose TLS
+    /// offers the hybrid post-quantum key exchange `X25519MLKEM768` first
+    /// ([Post-quantum TLS](https://calimero-network.github.io/core/protocol/encryption/#post-quantum-tls)).
     pub(crate) fn builder(&self) -> reqwest::ClientBuilder {
-        self.0.iter().cloned().fold(
-            reqwest::Client::builder(),
-            reqwest::ClientBuilder::add_root_certificate,
-        )
+        let roots = calimero_utils_tls::web_roots_and(&self.0)
+            // SAFETY: guaranteed by `from_pem`, which checked each root, the
+            // one way roots get here.
+            .expect("the extra roots were checked when loaded");
+        calimero_utils_tls::http_client_with(calimero_utils_tls::client_config(roots))
     }
 
     /// How many roots were added.
@@ -80,6 +80,21 @@ mod tests {
     fn text_with_no_certificate_is_refused() {
         let err = ExtraRoots::from_pem(b"not a certificate\n").err().unwrap();
         assert!(err.contains("no PEM certificate"), "{err}");
+    }
+
+    /// A node behind a private CA is reached over the hybrid key exchange,
+    /// and one without ML-KEM over X25519.
+    #[tokio::test]
+    async fn a_node_is_reached_over_x25519mlkem768_or_else_x25519() {
+        use calimero_utils_tls::testing::{Server, CLASSICAL, HYBRID};
+
+        for (offered, expected) in [(HYBRID, "X25519MLKEM768"), (CLASSICAL, "X25519")] {
+            let server = Server::start(offered).await;
+            let roots = ExtraRoots::from_pem(server.root_pem.as_bytes()).unwrap();
+            let client = roots.builder().no_proxy().build().unwrap();
+            let answer = client.get(server.url()).send().await.unwrap();
+            assert_eq!(answer.text().await.unwrap(), expected);
+        }
     }
 
     #[test]
