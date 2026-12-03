@@ -234,6 +234,11 @@ pub struct BlobTable {
 }
 
 impl BlobTable {
+    /// The hashes of the segments the files list.
+    pub fn listed_segments(&self) -> impl Iterator<Item = &String> {
+        self.segments.keys()
+    }
+
     /// Whether `id` is a file that goes with a pipeline run.
     #[must_use]
     pub fn is_scoped(&self, id: &[u8; 32]) -> bool {

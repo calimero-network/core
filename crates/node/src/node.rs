@@ -764,6 +764,9 @@ pub struct Node {
     /// Entries this node appended that applied as conflicts (built on state
     /// that changed before they applied) and were run again.
     pub conflicts: std::sync::atomic::AtomicU64,
+    /// Segments the apps hosted here list that this node did not hold at its last completed repair
+    /// pass (`calimero_segments_missing`).
+    pub segments_missing: std::sync::atomic::AtomicU64,
     /// Per-app usage of the runs this node made, for `/metrics` ([`crate::usage`]).
     pub usage: Usage,
     /// The outbound requests this node's runs made, per instance, for the
@@ -967,6 +970,10 @@ pub enum PeerBlobs {
     StoreThenFail,
     /// Waits this many milliseconds before it stores a segment: a slow replica.
     Delay(u64),
+    /// Waits this many milliseconds before it serves a segment to a peer: a slow source.
+    DelayServe(u64),
+    /// Serves a segment's bytes zeroed: a peer that answers the wrong bytes.
+    ServeWrong,
 }
 
 /// What a view forwarded to a peer answers when the peer did not serve it. A peer's refusal
@@ -1329,6 +1336,7 @@ impl Node {
             app_read_rounds: std::sync::atomic::AtomicU64::new(0),
             replica_strong_views: std::sync::atomic::AtomicU64::new(0),
             conflicts: std::sync::atomic::AtomicU64::new(0),
+            segments_missing: std::sync::atomic::AtomicU64::new(0),
             usage: Usage::default(),
             outbound_audit: Arc::default(),
             starting: tokio::sync::Mutex::new(()),

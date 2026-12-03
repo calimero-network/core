@@ -420,6 +420,27 @@ First-seen times are in memory, so a restart restarts the grace.
 There is no caught-up check, so segments handed to a joining node before it applies survive the grace.
 A node that stops hosting an app deleted everywhere drops its segments at once (`Node::drop_deleted_files`); plain blobs stay.
 
+#### Who repairs segments
+
+A segment is copied to a majority of an app's replicas when it is written, and again only when a read misses it or the app's replicas move.
+`Node::repair_segments` (`node/segments.rs`) runs after each sweep, so every `SWEEP_EVERY` (10 min), and closes the rest of that gap.
+For each app this node hosts a replica of, it compares the segments the app's files list (`BlobTable::listed_segments`) with the segments stored here.
+It fetches up to `REPAIR_PER_PASS` (16) missing ones, one at a time, from the other replicas of that app through `segment_from`, which keeps a segment only if it is the hash asked for.
+A segment is fetched only while a file of a hosted app lists it.
+The pass deletes nothing: a segment fetched for a file collected meanwhile is removed by the sweep after `SEGMENT_GRACE`.
+One segment is tried for up to 30 s per replica, so a stalled replica delays the pass but does not stop it asking the next.
+A segment two apps list is asked of the other replicas of both.
+A segment with no replica to ask does not use up one of the pass's places.
+An app this node holds no replica of is skipped, so a node that only cached segments fetches nothing.
+A segment no replica supplies is tried once a pass and stays missing.
+A pass moves at most 16 segments of 16 MiB, so 256 MiB per node every 10 minutes, roughly 1.5 GiB an hour.
+The serving side has no per-peer throttle: a replica answers each request for a segment it lists, whoever asks.
+A node stopping ends the pass at once.
+`/ops/metrics` carries `calimero_segments_missing`: the segments hosted apps list that this node did not hold at the last completed pass (a pass that could not list its segments, or that a stop cut short, leaves it as it was), counted after that pass's fetches, whether or not a replica could supply them.
+A pass logs one line with the counts when it repaired or still misses a segment.
+Bundles and plain blobs are not part of the pass: `hand_over_bytes` gives a joining replica its bundle and blobs.
+A replica that lost a bundle fetches it from a peer, or from its release's source, the next time the app is prepared (`Node::bundle_wasm`), and one that lost a plain blob fetches it when it is read.
+
 #### Writing in a logged run
 
 1. A run's writers hold only their partial segment in memory, against `MAX_PENDING_FILE_BYTES` (`PendingBytes`).

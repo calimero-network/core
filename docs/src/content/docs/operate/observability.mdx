@@ -48,6 +48,7 @@ A few series keep conventional names (`http_requests_total`,
 | `calimero_bundle_bytes` | | Bytes of uploaded bundles. |
 | `calimero_hosted_groups` | | App groups this node holds a replica of. |
 | `calimero_leading_groups` | | App groups this node leads. |
+| `calimero_segments_missing` | | File segments the apps this node hosts list that it did not store at its last completed repair pass (not updated when a pass ends early), counted after that pass's fetches. It stays above zero while no other replica can supply a segment ([Who repairs segments](/protocol/blobs/#who-repairs-segments)). |
 | `calimero_event_streams` | | Event and presence streams open on this node (the limit is 4096). |
 | `calimero_system_applied` | | The system group's applied index here. |
 | `calimero_system_leader` | | `1` when this node leads the system group. |
