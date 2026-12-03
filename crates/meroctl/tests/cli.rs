@@ -557,20 +557,29 @@ fn scenario(root: &Path, url: &str) {
     let up = alice.run(&["file", "upload", path(&sealed), "--instance", "notes"]);
     let id = s(up.get("id").unwrap());
     let back = root.join("sealed.out");
-    let done = alice.run(&["file", "download", "notes", &id, "--out", path(&back)]);
+    let done = alice.run(&["app", "export", "notes", "--ref", &id, "--out", path(&back)]);
     assert_eq!(done["size"], json!(17));
     assert_eq!(std::fs::read(&back).unwrap(), b"hello sealed file");
     let missing = alice
         .try_run(&[
-            "file",
-            "download",
+            "app",
+            "export",
             "notes",
+            "--ref",
             &"11".repeat(32),
             "--out",
             path(&back),
         ])
         .unwrap_err();
     assert!(missing.contains("NOT_FOUND"), "{missing}");
+    let everything = root.join("everything");
+    let whole = alice.run(&["app", "export", "notes", "--out", path(&everything)]);
+    assert_eq!(whole["files"], json!(1), "{whole}");
+    assert_eq!(
+        std::fs::read(everything.join("refs").join(&id)).unwrap(),
+        b"hello sealed file"
+    );
+    assert!(everything.join("manifest.json").exists());
 
     // pipeline: a release without pipelines has none to run; its list is empty.
     let none = alice

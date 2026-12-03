@@ -64,6 +64,19 @@ pub enum AppCmd {
     /// release gate (exit 1; 2 when it cannot judge). No node with `--against
     /// FILE.mpk`; `--against VERSION` reads the node's installed release.
     Check(Box<check::CheckArgs>),
+    /// Take an app's data out as its owner or an organization member, whatever the app's code
+    /// does: the state and every file into the directory `--out`, or with `--ref` one file into
+    /// the file `--out`. Everything is checked as it arrives; the directory has a
+    /// `manifest.json` once all of it is.
+    Export {
+        /// The app instance (alias or id).
+        app: String,
+        /// One file of the app, by id.
+        #[arg(long = "ref", value_name = "ID")]
+        reference: Option<String>,
+        #[arg(long, short)]
+        out: PathBuf,
+    },
     /// Ship a release in one step: `pack` (build from DIR, default `.`, and
     /// sign), then install it on the cluster, ready for `meroctl deployment
     /// offer`: uploaded (development clusters), or with `--publish` pushed
@@ -263,6 +276,11 @@ pub async fn run(cmd: AppCmd, env: &Env) -> eyre::Result<Value> {
         AppCmd::Package(cmd) => run_package(cmd, env).await?,
         AppCmd::Check(a) => check::run(*a, Some(env)).await?,
         AppCmd::Release(a) => release(&a, env).await?,
+        AppCmd::Export {
+            app,
+            reference,
+            out,
+        } => export(env, &app, reference.as_deref(), &out).await?,
         AppCmd::New(_)
         | AppCmd::Build(_)
         | AppCmd::Codegen { .. }
@@ -274,6 +292,22 @@ pub async fn run(cmd: AppCmd, env: &Env) -> eyre::Result<Value> {
         | AppCmd::Inspect { .. }
         | AppCmd::Publish(_) => unreachable!("runs before connecting (main)"),
     })
+}
+
+/// `app export`: the app's data into `out`, or one file of it.
+async fn export(env: &Env, app: &str, reference: Option<&str>, out: &Path) -> eyre::Result<Value> {
+    let app = env.app(app).await?;
+    let Some(reference) = reference else {
+        let manifest = env.client.export_app(&app, out).await?;
+        let size: u64 = manifest.refs.iter().map(|r| r.size).sum::<u64>() + manifest.state.size;
+        return Ok(json!({
+            "index": manifest.index,
+            "files": manifest.refs.len(),
+            "size": size,
+            "dir": out.display().to_string(),
+        }));
+    };
+    crate::file::download(env, &app, reference, out).await
 }
 
 /// `meroctl package` (and the same commands under `app`).

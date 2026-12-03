@@ -21,15 +21,6 @@ pub enum FileCmd {
         #[arg(value_name = "INSTANCE")]
         context: String,
     },
-    /// Download a sealed file's plaintext to `--out`: the node sends ciphertext and the file's key
-    /// wrapped to a key made here, and `--out` appears only after every byte is checked.
-    Download {
-        /// The app instance (alias or id).
-        app: String,
-        id: String,
-        #[arg(long, short)]
-        out: PathBuf,
-    },
 }
 
 /// A download in progress: written to `<target>.part`, moved onto the target by [`Part::commit`],
@@ -78,7 +69,7 @@ impl Drop for Part {
 /// `out` appears only once every check passed.
 pub async fn download(env: &Env, app: &str, id: &str, out: &Path) -> eyre::Result<Value> {
     let mut part = Part::create(out).await?;
-    let done = env.client.export_file_to(app, id, &mut part.file).await?;
+    let done = env.client.export_ref(app, id, &mut part.file).await?;
     keep(part, id, done, out).await
 }
 
@@ -104,9 +95,6 @@ pub async fn run(cmd: FileCmd, env: &Env) -> eyre::Result<Value> {
             env.client
                 .upload_file(&env.app(&context).await?, reader, size)
                 .await?
-        }
-        FileCmd::Download { app, id, out } => {
-            download(env, &env.app(&app).await?, &id, &out).await?
         }
     })
 }
