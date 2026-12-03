@@ -127,15 +127,12 @@ impl Splitter {
 }
 
 impl Client {
-    /// Writes the content of file `reference` (64 hex characters) of component app `app` to `out`:
-    /// the owner and the organization's members take any file the app holds, whatever the app's
-    /// code does. Whole segments are checked against their hashes as they arrive, the segment
-    /// list against `reference`, and the bytes against the trailer; until this returns `Ok`,
-    /// `out` holds authentic bytes that may be a prefix of the file.
+    /// Writes file `reference` (64 hex characters) of component app `app` to `out`, checking its segments against their hashes, the segment list against `reference` and the bytes against the trailer.
+    /// Until this returns `Ok`, `out` holds authentic bytes that may be a prefix of the file.
     ///
     /// # Errors
-    /// The node's refusal (`401`, `404`, `429 TOO_MANY_EXPORTS`, `503 BUSY`, ...), an answer that
-    /// does not check out or ends early, or a failed write to `out`.
+    /// The node's refusal (`401`, `404`, `429 TOO_MANY_EXPORTS`, `503 BUSY`, ...), an answer that does not check out or ends early,
+    /// or a failed write to `out`.
     pub async fn export_ref<W>(
         &self,
         app: &str,
@@ -163,18 +160,12 @@ impl Client {
         Ok(ExportedFile { size, sha256 })
     }
 
-    /// Writes the whole of component app `app` under `dir`, which must be empty: `state.rows` (the
-    /// app's state as the node holds it at the log index the manifest names), `refs/<id>` for each
-    /// file it holds, and `manifest.json` last. Only the app's owner or an admin of its
-    /// organization exports the whole app, with `passkey` answering the node's step-up. Every
-    /// file is checked against the manifest's SHA-256 and segment hashes, so a directory with a
-    /// `manifest.json` has every file the manifest lists, authentic; the manifest's `complete`
-    /// says whether it also lists nothing the app holds but the export lacks.
+    /// Writes component app `app` under `dir`, which must be empty: `state.rows`, `refs/<id>` for each file and `manifest.json` last, each file checked against the manifest; only the owner or an admin exports it, `passkey` answering the step-up.
+    /// A directory with a `manifest.json` has every file it lists, authentic; the manifest's `complete` says whether it lists all the app holds.
     ///
     /// # Errors
-    /// [`DirNotEmpty`], the node's refusal (`401`, `403`, `404`, `412`, `429
-    /// TOO_MANY_EXPORTS`, `503 BUSY`, ...), an answer that does not check out or ends early (a
-    /// file collected during the export), or a failed write.
+    /// [`DirNotEmpty`], the node's refusal (`401`, `403`, `404`, `412`, `429 TOO_MANY_EXPORTS`, `503 BUSY`, ...),
+    /// an answer that does not check out or ends early, or a failed write.
     pub async fn export_app(
         &self,
         app: &str,
@@ -239,47 +230,4 @@ fn check_ref(record: &StreamRecord, reference: &str) -> eyre::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn empty_part() -> ExportRef {
-        let empty = calimero_identity::sha256(&[]);
-        ExportRef {
-            id: hex::encode(file_id(&[empty])),
-            size: 0,
-            sha256: "00".repeat(32),
-            content_type: None,
-            segments: vec![hex::encode(empty)],
-        }
-    }
-
-    fn manifest(missing: &[&str], complete: bool) -> (StreamRecord, ExportManifest) {
-        let manifest = ExportManifest {
-            app: "app".to_owned(),
-            index: 1,
-            at_ms: 1,
-            state: empty_part(),
-            refs: Vec::new(),
-            missing: missing.iter().map(|m| (*m).to_owned()).collect(),
-            plain_blobs: Vec::new(),
-            complete,
-        };
-        let part = empty_part();
-        let record = StreamRecord {
-            size: 0,
-            pieces: pieces_of(0, &part.segments, None).unwrap(),
-            manifest: Some(manifest.clone()),
-        };
-        (record, manifest)
-    }
-
-    #[test]
-    fn a_manifest_that_says_complete_while_listing_what_is_missing_is_refused() {
-        let (record, honest) = manifest(&["ab"], false);
-        check_manifest(&record, &honest).unwrap();
-        let (record, lying) = manifest(&["ab"], true);
-        assert!(check_manifest(&record, &lying).is_err());
-        let (record, wrong) = manifest(&[], false);
-        assert!(check_manifest(&record, &wrong).is_err());
-    }
-}
+mod tests;

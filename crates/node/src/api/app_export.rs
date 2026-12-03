@@ -1,13 +1,6 @@
-//! `POST /apps/{app}/export`, `POST /apps/{app}/export/{ref}` and `GET /apps/{app}/export/log`:
-//! an app's data leaving with its organization, whatever the app's code does
-//! ([Exports](https://calimero-network.github.io/core/protocol/blobs/#exports)).
+//! `POST /apps/{app}/export`, `POST /apps/{app}/export/{ref}` and `GET /apps/{app}/export/log`: an app's data leaving with its organization ([Exports](https://calimero-network.github.io/core/protocol/blobs/#exports)).
 //!
-//! The app's owner or an organization admin, with a passkey step-up and never through an API
-//! key, exports the whole app: one stream of the views' framing ([`super::view_stream`]) whose
-//! record carries a manifest, the state as the snapshot at one log index holds it (every row
-//! but the secrets and the run scopes), then each file whose bytes may leave. The owner and the
-//! organization's members export one file, held to the files routes' reach rules. No app code
-//! runs and the egress switch does not apply; every export is a row of the export log.
+//! The whole app goes only to its owner or an admin with a passkey step-up, as one stream opened by a manifest; one file goes to any member. No app code runs, the egress switch does not apply, and every export is a row of the export log.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path as FsPath;
@@ -120,9 +113,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/apps/{app}/export/{reference}", post(export_ref))
 }
 
-/// The app, the caller and its account when the caller is the owner's or one of the
-/// organization's members, judged after the organization's state is caught up; a non-member
-/// gets `404`, as does a session on the app's own page, where the release's code runs.
+/// The app, the caller and its account when the caller is the owner or a member of the organization, judged once its state is caught up.
+/// A non-member and a session on the app's own page, where the release's code runs, get `404`.
 async fn exporter(
     node: &Node,
     headers: &HeaderMap,
@@ -302,9 +294,7 @@ fn probe_deadline(node: &Node) -> Duration {
     PROBE_DEADLINE
 }
 
-/// The files of `files` whose every segment is stored here or a replica gives (and this node
-/// keeps) within [`PROBE_DEADLINE`], and the ids of those not: an export lists the second kind
-/// as missing.
+/// The files of `files` whose segments are all stored here or fetched from a replica within [`PROBE_DEADLINE`], and the ids of the rest, which an export lists as missing.
 async fn reachable(
     node: &Node,
     app: &AppRecord,
@@ -465,99 +455,4 @@ fn export_record(manifest: ExportManifest) -> eyre::Result<StreamRecord> {
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn blob_row(seal: serde_json::Value) -> PortableRow {
-        let file = serde_json::from_value(seal).unwrap();
-        let record = BlobRecord {
-            size: 5,
-            mime: String::new(),
-            refs: 1,
-            idle_since_ms: 0,
-            file: Some(file),
-            charged: false,
-            epoch: 0,
-            metered: false,
-        };
-        PortableRow::Hidden {
-            tag: rows::CBLOB,
-            key: vec![7; 32],
-            value: stored::row(&record).unwrap(),
-        }
-    }
-
-    fn kind(row: &PortableRow) -> &'static str {
-        match classify(row).unwrap() {
-            Row::Skip => "skip",
-            Row::State => "state",
-            Row::PlainBlob(_) => "plain",
-            Row::File(_) => "file",
-        }
-    }
-
-    #[test]
-    fn secrets_and_run_scopes_never_leave_and_other_rows_are_state() {
-        let hidden = |tag| PortableRow::Hidden {
-            tag,
-            key: b"k".to_vec(),
-            value: b"v".to_vec(),
-        };
-        assert_eq!(kind(&hidden(rows::CSECRET)), "skip");
-        assert_eq!(kind(&hidden(rows::CRUNSCOPE)), "skip");
-        assert_eq!(kind(&hidden(rows::CKV)), "state");
-        let plain = PortableRow::Plain {
-            key: b"k".to_vec(),
-            value: b"v".to_vec(),
-        };
-        assert_eq!(kind(&plain), "state");
-    }
-
-    #[test]
-    fn a_file_that_may_leave_is_exported_and_a_log_a_held_or_a_scoped_one_is_not() {
-        let seal = |extra: serde_json::Value| {
-            let mut seal = json!({ "sha256": "", "segments": ["aa"] });
-            seal.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            blob_row(seal)
-        };
-        assert_eq!(kind(&seal(json!({}))), "file");
-        assert_eq!(kind(&seal(json!({ "log": true }))), "skip");
-        assert_eq!(kind(&seal(json!({ "held": true }))), "skip");
-        assert_eq!(kind(&seal(json!({ "held": true, "finalRefs": 1 }))), "file");
-        assert_eq!(kind(&seal(json!({ "scope": "run" }))), "skip");
-    }
-
-    #[test]
-    fn a_plain_blob_is_listed_with_its_record_kept_in_the_state() {
-        let record = BlobRecord {
-            size: 5,
-            mime: String::new(),
-            refs: 1,
-            idle_since_ms: 0,
-            file: None,
-            charged: false,
-            epoch: 0,
-            metered: false,
-        };
-        let row = PortableRow::Hidden {
-            tag: rows::CBLOB,
-            key: vec![7; 32],
-            value: stored::row(&record).unwrap(),
-        };
-        assert_eq!(kind(&row), "plain");
-    }
-
-    #[test]
-    fn a_blob_record_that_does_not_read_fails_the_export() {
-        let row = PortableRow::Hidden {
-            tag: rows::CBLOB,
-            key: vec![7; 32],
-            value: b"not a record".to_vec(),
-        };
-        assert!(classify(&row).is_err());
-    }
-}
+mod tests;
