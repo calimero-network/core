@@ -3306,6 +3306,61 @@ fn a_mirror_committed_after_its_organizations_deletion_brings_nothing_back() {
     assert!(!root.state.mirrored.contains_key("acme"));
 }
 
+/// Root drops an instance's grant of an operator secret when its organization's mirror
+/// hands the instance on or moves it out, and an organization's grant when root deletes it.
+#[test]
+fn root_drops_operator_grants_as_mirrors_and_deletions_say() {
+    use crate::system::Grantee;
+    let (mut root, mut tenant) = root_and_acme_tenant();
+    let mirror = |root: &mut SystemMachine, tenant: &SystemState, base: u64| {
+        let records = super::tenant_sync::mirror_diff("acme", &root.state, tenant);
+        let _ok = root
+            .run_unproven(SystemCmd::MirrorTenant {
+                org: "acme".into(),
+                base,
+                through: base + 1,
+                records,
+            })
+            .unwrap();
+    };
+    mirror(&mut root, &tenant, 0);
+    let notes = || Grantee::App("notes".into());
+    let acme = Grantee::Org("acme".into());
+    grant_operator(&mut root, &[notes(), acme.clone()]);
+    tenant.apps.get_mut("notes").unwrap().owner = "bob".into();
+    mirror(&mut root, &tenant, 1);
+    assert_eq!(
+        root.state.operator_secrets["API_KEY"].grants,
+        [acme.clone()].into(),
+        "handed on"
+    );
+
+    let other = root.state.orgs["acme"].clone();
+    let _prev = root.state.orgs.insert("other".into(), other);
+    root.state.orgs.get_mut("other").unwrap().org_id = "other".into();
+    super::orgs::bind_tenant_group(&mut root.state, "other");
+    grant_operator(&mut root, &[notes(), acme.clone()]);
+    let _gone = tenant.apps.remove("notes");
+    let _prev = tenant.moved_out.insert("notes".into(), "other".into());
+    mirror(&mut root, &tenant, 2);
+    assert_eq!(root.state.apps["notes"].org, "other");
+    assert_eq!(
+        root.state.operator_secrets["API_KEY"].grants,
+        [acme].into(),
+        "moved out"
+    );
+
+    let _deleted = root
+        .run_unproven(SystemCmd::DeleteOrg {
+            org: "acme".into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            at: 0,
+        })
+        .unwrap();
+    assert!(root.state.operator_secrets["API_KEY"].grants.is_empty());
+}
+
 /// An app its organization hands to one that root has since deleted is
 /// removed on root, as the deletion would have removed it had the move come
 /// first: root holds no app of an organization that is gone.
