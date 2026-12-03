@@ -118,7 +118,7 @@ pub struct OperatorSecretView {
     pub packages: BTreeSet<String>,
     pub signers: BTreeSet<String>,
     pub hosts: BTreeSet<String>,
-    pub grants: BTreeSet<Grantee>,
+    pub grants: BTreeSet<String>,
 }
 
 impl OperatorSecretView {
@@ -131,7 +131,7 @@ impl OperatorSecretView {
             packages: s.packages.clone(),
             signers: s.signers.clone(),
             hosts: s.hosts.clone(),
-            grants: s.grants.clone(),
+            grants: s.grants.iter().cloned().map(String::from).collect(),
         }
     }
 }
