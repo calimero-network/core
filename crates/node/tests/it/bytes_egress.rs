@@ -974,6 +974,52 @@ async fn a_node_between_the_two_halves_of_a_move_does_not_trust_roots_mirror() {
     got.expect_err("a stream on a node between the halves of the move");
 }
 
+/// A client of node `i` signed in with `pk` on the package's own page, the frontend the
+/// cluster serves (nodes started with `apps_domain` `localhost`).
+pub(crate) async fn on_own_page(c: &Cluster, i: usize, pk: &SoftAuthenticator) -> Client {
+    let port = url::Url::parse(&c.urls[i]).unwrap().port().unwrap();
+    let page = format!(
+        "http://{}.localhost:{port}",
+        calimero_node::app_host::label(PACKAGE)
+    );
+    let client = c.client(i);
+    let mut there = SoftAuthenticator::with_key(pk, "localhost", &page);
+    let _s = client.sign_in_at(&mut there, Some(&page)).await.unwrap();
+    let me = client.auth().me().await.map(wire).unwrap();
+    assert_eq!(me["app"], PACKAGE, "bound to the app's page: {me}");
+    client
+}
+
+/// The app's own page runs the release's code under the member's session, so what it reads
+/// leaves the organization: egress must be declared and on, and each stream is logged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_signed_in_on_the_apps_own_page_streams_as_a_non_member() {
+    let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (dave, mut dave_pk) = signed_up(&w.c, 0, "dave").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "member", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    let dave_id = s(&dave.auth().me().await.map(wire).unwrap()["accountId"]);
+    let (erin, mut erin_pk) = signed_up(&w.c, 0, "erin").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "admin", &erin).await;
+    let _s = erin.sign_in(&mut erin_pk).await;
+    let page = on_own_page(&w.c, 0, &dave_pk).await;
+    let admins = on_own_page(&w.c, 0, &erin_pk).await;
+    not_found(stream(&w, &page).await, "a member on the app's page, off");
+    not_found(stream(&w, &admins).await, "an admin on the app's page, off");
+    assert_eq!(stream(&w, &dave).await.unwrap(), file_bytes(), "console");
+    assert!(log(&w).await.is_empty());
+
+    set(&mut w, true).await;
+    assert_eq!(stream(&w, &page).await.unwrap(), file_bytes(), "on");
+    assert_eq!(stream(&w, &dave).await.unwrap(), file_bytes(), "console");
+    let rows = log(&w).await;
+    assert_eq!(rows.len(), 1, "only the page's stream: {rows:?}");
+    assert_eq!(rows[0].by, format!("account:{dave_id}"));
+
+    set(&mut w, false).await;
+    not_found(stream(&w, &page).await, "off again");
+}
+
 /// `POST /apps/{app}/egress/bytes` with `{ on }` and, if given, a step-up answer.
 #[allow(clippy::result_large_err, reason = "the client's own error type")]
 async fn ask(w: &World, on: bool, confirm: Option<Value>) -> Result<Value, calimero_client::Error> {

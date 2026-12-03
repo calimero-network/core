@@ -18,7 +18,7 @@ use tracing::{debug, warn};
 
 use super::files::sealed_file;
 use super::bytes_egress::EgressWatch;
-use super::{may_handle_files, parse_blob_id};
+use super::{may_handle_files, parse_blob_id, Principal};
 use crate::component::blobs::FileSeal;
 use crate::error::ApiError;
 use crate::event_streams::{EventStreams, Full, StreamSlot};
@@ -376,9 +376,30 @@ pub(crate) async fn serve(
     caller: &Caller,
     parts: &[Part],
 ) -> Result<Response, ApiError> {
+    answer(node, app, caller, parts, false).await
+}
+
+/// [`serve`] for the signed-in `p`. A session opened on the app's own page runs the release's
+/// code, so it is outside the organization whoever signed in.
+pub(super) async fn serve_session(
+    node: &Arc<Node>,
+    app: &AppRecord,
+    p: &Principal,
+    parts: &[Part],
+) -> Result<Response, ApiError> {
+    answer(node, app, &p.caller, parts, p.bound_app().is_some()).await
+}
+
+async fn answer(
+    node: &Arc<Node>,
+    app: &AppRecord,
+    caller: &Caller,
+    parts: &[Part],
+    own_page: bool,
+) -> Result<Response, ApiError> {
     let slot = slot(node, caller.account(), &app.app_id)?;
     require_caught_up(node.org_fresh(&app.org).await)?;
-    let egress = !node.sys(|s| may_handle_files(s, app, caller.account()));
+    let egress = own_page || !node.sys(|s| may_handle_files(s, app, caller.account()));
     if egress && !node.declares_bytes_egress(&app.app_id, &app.bundle) {
         return Err(ApiError::not_found("no such stream"));
     }

@@ -267,9 +267,10 @@ The egress log records streams only.
 
 A streamed view whose caller is neither the app's owner nor a member of its organization is an egress stream.
 An API key is judged by the account that owns it, and a caller with no account is outside.
+A read from the app's own page counts as leaving: a session opened on the app's frontend, one the cluster serves or a registered origin, is outside whoever signed in, the owner included, because the release's code runs there under that sign-in.
 A member is judged as the file routes judge "owner and organization members only", on the state as of the request, so a removed member is outside at once; a node that cannot catch up to decide that answers `503`.
 An egress stream is served only while egress is declared and on, and is otherwise `404`.
-Streams to the owner and to members are never affected by the declaration or the switch, and are not logged.
+Streams to the owner and to members, other than from the app's own page, are never affected by the declaration or the switch, and are not logged.
 The check runs when the stream starts, after the view answered and before any byte is sent.
 A stream to a non-member asks again every 250 ms, without slowing what it sends, and ends without its trailer once the switch is off.
 An ask that gets no answer (a leader election, a node behind) is not an off: the stream goes on and ends only if no answer has confirmed the switch for 5 s.
@@ -428,7 +429,7 @@ A call whose arguments pass `MAX_ARGS_BYTES` (512 KiB) is refused where it arriv
 
 ### Bytes egress
 
-`api/bytes_egress.rs` holds the three routes and `Node::egress_stream`, which `api/view_stream.rs` calls when a stream starts for a caller outside the owner and the organization's members (`may_handle_files` judges membership).
+`api/bytes_egress.rs` holds the three routes and `Node::egress_stream`, which `api/view_stream.rs` calls when a stream starts for a caller outside the owner and the organization's members (`may_handle_files` judges membership), or for a session bound to the app's own page (`view_stream::serve_session`).
 The switch (`EgressSwitch`) and the log (`EgressRow`, at most `MAX_EGRESS_LOG`) are hidden rows of the app's group in `rows::CBLOB`, set by the node's own `componentBytesEgress` and `componentEgressed` commands.
 Both are reserved host methods (`__bytes_egress`, `__egressed`), so no call, view or xcall reaches them.
 `PackageVersion::bytes_egress` records the declaration, and `Node::declares_bytes_egress` reads it for the release the app runs.
