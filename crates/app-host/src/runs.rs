@@ -4,6 +4,8 @@
 use sha2::{Digest, Sha256};
 
 use crate::abi::ComputeCaps;
+use crate::groups::OpenGroups;
+use crate::types::Caller;
 
 /// Input files one run may name.
 pub const MAX_RUN_INPUTS: usize = 64;
@@ -94,8 +96,8 @@ pub trait Runs: Send + Sync {
     /// be read is an error, never a run left out.
     fn active(&self) -> Result<Vec<ActiveRun>, String>;
 
-    /// How many run groups are open.
-    fn open_groups(&self) -> Result<usize, String>;
+    /// How many run groups are open: all, and those `creator` opened.
+    fn open_groups(&self, creator: &Caller) -> Result<OpenGroups, String>;
 }
 
 /// The provider of an app with no run records.
@@ -106,7 +108,7 @@ impl Runs for NoRuns {
         Ok(Vec::new())
     }
 
-    fn open_groups(&self) -> Result<usize, String> {
-        Ok(0)
+    fn open_groups(&self, _creator: &Caller) -> Result<OpenGroups, String> {
+        Ok(OpenGroups::default())
     }
 }
