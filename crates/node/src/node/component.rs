@@ -33,14 +33,12 @@ pub(crate) use self::compute::{RunFileView, RunList, RunView};
 pub(super) use self::files::Probes;
 pub(crate) use self::files::{key_uploader, valid_uploader, Uploaded};
 pub(super) use self::files::{MAX_OPEN_FILE_BYTES, MAX_PENDING_FILE_BYTES, MAX_PUSH_BYTES};
+pub use self::uploads::BodyHold;
+pub(crate) use self::uploads::{bytes_unavailable, UploadOp, Uploads};
 #[cfg(test)]
 pub(crate) use self::uploads::{PartTaken, UploadStatus, UploadView};
-pub(crate) use self::uploads::{UploadOp, Uploads};
 #[cfg(test)]
-pub(crate) use self::{
-    files::files_unavailable,
-    uploads::{bytes_unavailable, refusal as upload_refusal},
-};
+pub(crate) use self::{files::files_unavailable, uploads::refusal as upload_refusal};
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -346,6 +344,20 @@ fn body_refusal(
         .segment_hashes()
         .is_none()
         .then(|| ApiError::bad_request("BAD_BODY", "the body's mark is not a file's"))
+}
+
+/// The hash of the byte body `req` carries, hex.
+pub(crate) fn body_hash(req: &CallRequest) -> Option<String> {
+    req.body.as_ref().map(|b| hex::encode(&b.mark.sha256.0))
+}
+
+/// `409 KEY_BODY_MISMATCH`: an idempotency key that was spent on another body, or on none.
+pub(crate) fn key_body_mismatch() -> ApiError {
+    ApiError::new(
+        409,
+        "KEY_BODY_MISMATCH",
+        "this idempotency key was used with another body: send a new key",
+    )
 }
 
 /// The code of a final entry that is over the log's cap even without its result method's outcome.
@@ -1856,6 +1868,15 @@ impl Node {
             None => self.sys_fresh_index().await.0,
         };
         let app = self.sys(|s| s.apps.get(&req.app_id).cloned());
+        let held = req
+            .body
+            .as_ref()
+            .filter(|b| body_refusal(&prepared, &req.method, b).is_none());
+        if let (Some(app), Some(body)) = (&app, held) {
+            self.hold_body(app, body)
+                .await
+                .map_err(LocalError::Refused)?;
+        }
         // A visitor's link is judged again here, on the state the round covers: revoked,
         // expired or turned off since the gate, it admits nobody.
         let visitor_out = match &req.caller {
@@ -2086,6 +2107,7 @@ impl Node {
                         xcall: req.xcall.clone(),
                         base_digest: pipelined.then(|| hex::encode(basis.digest)),
                         body,
+                        body_hash: body_hash(req),
                     }));
                     // The files are on a majority of the replicas before the entry that marks
                     // them is proposed; if not, nothing is logged and the key is not spent.
@@ -2111,7 +2133,11 @@ impl Node {
             // A retry of a call that committed is its recorded answer, whatever
             // the bundle runs now: the replay comes before the ABI check.
             if let Some(key) = &req.idempotency_key {
-                if let Some(prev) = m.component_replay(&req.caller, key) {
+                if let Some((prev, spent_on)) = m.component_record(&req.caller, key) {
+                    if spent_on != body_hash(req) {
+                        refused = Some(key_body_mismatch());
+                        return Staged::Done(Proposal::Reply(Vec::new()));
+                    }
                     return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
                         prev.index, &prev,
                     )));
@@ -2590,6 +2616,22 @@ impl Node {
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
         Err(ApiError::unavailable("the app has no leader"))
+    }
+
+    /// The body's segments on this node, fetched from a replica when missing: a mark that no
+    /// replica backs is `503 BYTES_UNAVAILABLE`, and nothing is logged.
+    async fn hold_body(
+        &self,
+        app: &AppRecord,
+        body: &crate::component::CallBody,
+    ) -> Result<(), ApiError> {
+        let peers = self.other_replicas(app);
+        for hash in &body.mark.segments {
+            if self.segment_from(hash, &peers).await.is_err() {
+                return Err(bytes_unavailable());
+            }
+        }
+        Ok(())
     }
 
     /// Answer an internal call of a component app (from a peer): run it here,
@@ -4407,6 +4449,7 @@ mod tests {
         let cmd = ComponentCmd::Call(Box::new(crate::component::CallEntry {
             base_digest: None,
             body: None,
+            body_hash: None,
             outcome: Outcome {
                 published: vec![
                     publish("aa", "s1"),

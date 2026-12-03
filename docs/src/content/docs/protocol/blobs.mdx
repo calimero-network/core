@@ -220,14 +220,16 @@ The args travel in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB, 
 Only a method marked `#[app::accepts_body]` (`acceptsBody` in the ABI) takes a body; any other method, a view included, answers `400 NO_BODY_EXPECTED` before any byte is stored, and a method cannot be both `accepts_body` and `confirm`.
 The call's usual gate runs first, so a caller it refuses stores nothing, and only a person or an API key may send a body.
 A body over 16 MiB is `413 TOO_LARGE`, refused as the request is read, before the caller is judged.
-The idempotency key is looked up before the body is uploaded: a key already spent answers the first call's answer, whatever body comes with it, and nothing is stored.
+The idempotency key is looked up before the body is uploaded: a key already spent answers the first call's answer for the same body, and nothing is stored; another body, or none where the first had one (or the reverse), is `409 KEY_BODY_MISMATCH`.
 The node that got the request sends the body to the app's leader, which seals it as one segment and stores it on a majority of the app's voters.
-Nothing is logged or charged yet: a caller may have two bodies in flight on a leader (`429 TOO_MANY_BODIES`), and the segments are swept like an unfinished upload's if no entry takes them.
+Nothing is logged or charged yet: an account (its pipeline keys together) may have two bodies in flight on a leader (`429 TOO_MANY_BODIES`), and an app eight, apart from its upload sessions.
+A body stays counted, against those bounds and the node's pending bytes, until its call returns.
+Then the leader deletes its segments on every replica unless an entry records them or another session of the same bytes holds them, so a refused or failed call leaves nothing behind; a leader that cannot tell leaves them to the sweep.
 The leader runs the method, then proposes one call entry that carries the body's mark and uploader.
 Counting the bytes against the organization's `maxFileBytesPerOrg` happens when that entry is proposed, and is undone with it as for any file a run made; applying the entry records the file.
 A call that is refused, whose method fails, that conflicts, or that carries a body the app holds already, charges nothing for the body and logs no file record.
 In the run `bytes.body` (`files::body` in the Rust SDK) answers the file's id, and none in every other run: a view, a timer, an action, an xcall delivery and a call that carried no body.
-The leader judges the body again: a method without `acceptsBody` in the release it runs answers `400 NO_BODY_EXPECTED`, and a mark that is not a file's `400 BAD_BODY`.
+The leader judges the body again: a method without `acceptsBody` in the release it runs answers `400 NO_BODY_EXPECTED`, a mark that is not a file's `400 BAD_BODY`, and a mark whose segments no replica holds `503 BYTES_UNAVAILABLE`.
 A body no majority took, or that would pass the node's 256 MiB budget for bytes not yet logged, is `503 BYTES_UNAVAILABLE` with `Retry-After`: the call is not run, nothing is logged and its idempotency key is not spent.
 A body past the quota is `429 QUOTA_EXCEEDED`.
 A file is named by its bytes, so a body the app holds already is not stored or charged again, and the file keeps its first uploader.
@@ -432,7 +434,8 @@ Code: `node/component/files.rs`.
 
 #### Who deletes segments
 
-No blob path (`collect_blob`, the blob routes) deletes a `seg.` row, and there is no peer delete.
+No blob path (`collect_blob`, the blob routes) deletes a `seg.` row.
+The one peer delete, `internal/segment/delete`, is the app leader's, for a call body no entry recorded (`Node::discard_body`): a replica deletes only what no hosted app lists and nothing pins.
 Collecting a file's id releases its quota only.
 `Node::sweep_segments` (`node/segments.rs`, every `SWEEP_EVERY`, 10 min) deletes a segment no hosted app lists (`BlobTable::holds_segment`) and nothing pins (`Node::pin_segments`), when:
 
@@ -519,7 +522,7 @@ Code: `node/component/uploads.rs`.
 - Ending a session answers unknown at once, then stops its pushes and deletes its segments here (`Node::end`).
 - A follower forwards session requests one hop over `internal/upload*`, raw bodies, within `PART_FORWARD_TIMEOUT`.
 - The single request is a one-part session run through the same steps (`Node::upload_file`).
-- A call's byte body is one part stored without a commit (`Node::store_body`, `UploadOp::Body`, which answers `BYTES_UNAVAILABLE` where the route answers `FILES_UNAVAILABLE`); `CallRequest::body` carries its mark to the leader's run, `NodeFiles::body` answers `bytes.body` from it, and `CallEntry::body` records and charges it.
+- A call's byte body is one part stored without a commit (`Node::store_body`, `UploadOp::BeginBody`, which answers `BYTES_UNAVAILABLE` where the route answers `FILES_UNAVAILABLE`); its `BodyHold` ends the session when the call returns, and `Node::discard_body` then deletes the unrecorded segments on every replica (`internal/segment/delete`); `CallRequest::body` carries its mark to the leader's run, `NodeFiles::body` answers `bytes.body` from it, and `CallEntry::body` records and charges it.
 - `StorageStats::files` carries each file's id, size and SHA-256, and `internal/storage` sends it to a peer.
 - The uploader comes from the API's `principal` (`Principal::uploader`: the account, or `account#keyId` for a pipeline key); `internal/upload*` refuse anything but printable ASCII of at most 128 bytes (`valid_uploader`).
 - `BlobTable::add_uploaded` stores it as `FileSeal::uploader`, and `NodeFiles::uploader` answers `runs.uploader`.

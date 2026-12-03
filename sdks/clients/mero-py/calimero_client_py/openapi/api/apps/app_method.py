@@ -137,8 +137,9 @@ def sync_detailed(
     method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-
     Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in
     `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is
-    logged and the key is not spent. A body the method does not store is collected as an unreferenced
-    file is.
+    logged and the key is not spent. A key already spent answers only the body it was spent on: another
+    body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
+    unreferenced file is.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -190,8 +191,9 @@ def sync(
     method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-
     Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in
     `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is
-    logged and the key is not spent. A body the method does not store is collected as an unreferenced
-    file is.
+    logged and the key is not spent. A key already spent answers only the body it was spent on: another
+    body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
+    unreferenced file is.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -238,8 +240,9 @@ async def asyncio_detailed(
     method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-
     Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in
     `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is
-    logged and the key is not spent. A body the method does not store is collected as an unreferenced
-    file is.
+    logged and the key is not spent. A key already spent answers only the body it was spent on: another
+    body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
+    unreferenced file is.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -289,8 +292,9 @@ async def asyncio(
     method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-
     Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in
     `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is
-    logged and the key is not spent. A body the method does not store is collected as an unreferenced
-    file is.
+    logged and the key is not spent. A key already spent answers only the body it was spent on: another
+    body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
+    unreferenced file is.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same

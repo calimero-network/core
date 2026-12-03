@@ -846,13 +846,20 @@ impl Node {
     /// nothing pins. A file is named by its content, so the same segment may belong to another
     /// file of this app or of another.
     pub(crate) fn delete_unheld_segments<'h>(&self, hashes: impl IntoIterator<Item = &'h str>) {
-        let unheld: Vec<&str> = hashes
-            .into_iter()
-            .filter(|hash| !self.segment_pinned(hash) && !self.holds_segment(hash))
-            .collect();
+        let unheld = self.unheld_segments(hashes);
         self.disk().delete_segments(unheld, |hash, e| {
             warn!(segment = %hash, error = %e, "file bytes not deleted");
         });
+    }
+
+    /// The `hashes` that no file of an app hosted here lists and nothing pins.
+    pub(crate) fn unheld_segments<'h>(
+        &self,
+        hashes: impl IntoIterator<Item = &'h str>,
+    ) -> Vec<&'h str> {
+        (hashes.into_iter())
+            .filter(|hash| !self.segment_pinned(hash) && !self.holds_segment(hash))
+            .collect()
     }
 
     /// Whether an upload session or a pending entry holds `hash` out of the sweep.
@@ -1376,6 +1383,11 @@ pub(crate) fn key_uploader(account: &str, key_id: &str) -> String {
     format!("{account}{KEY_UPLOADER_SEP}{key_id}")
 }
 
+/// The account behind an uploader name: a pipeline key's name without its key.
+pub(crate) fn owner_of(who: &str) -> &str {
+    who.split(KEY_UPLOADER_SEP).next().unwrap_or(who)
+}
+
 /// Whether `who` is [`key_uploader`]'s name.
 pub(crate) fn is_key_uploader(who: &str) -> bool {
     who.contains(KEY_UPLOADER_SEP)
@@ -1506,7 +1518,7 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::component::FileMark;
+    use crate::component::{CallBody, FileMark};
 
     #[test]
     fn a_file_over_the_blob_cap_is_too_large_to_publish() {
@@ -1731,7 +1743,6 @@ mod tests {
 
     #[test]
     fn the_body_is_answered_from_its_mark_before_the_app_holds_it() {
-        use crate::component::{CallBody, FileMark};
         let (files, _) = files_with(false, 0);
         assert_eq!(files.body(), None);
         let mark = FileMark::fixture(9, 10);

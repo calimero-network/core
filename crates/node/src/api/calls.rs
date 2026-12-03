@@ -25,7 +25,6 @@ pub(super) struct IntentBody {
     idempotency_key: Option<String>,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
-    /// The request's byte body, which only `/methods/{method}` takes.
     #[serde(skip)]
     body: Option<Body>,
 }
@@ -182,12 +181,17 @@ async fn component_intents(
     };
     let unconfirmed = consent_value.is_none();
     let (method_name, args) = (body.method.clone(), body.args.clone());
-    let call_body = match body.body.take() {
-        Some(bytes) => match recorded(node, &app_id, &p, body.idempotency_key.as_deref()).await {
-            Some(done) => return Ok(done),
-            None => Some(store_body(node, app, &p, bytes).await?),
-        },
-        None => None,
+    let (call_body, _hold) = match body.body.take() {
+        Some(bytes) => {
+            let sent = hex::encode(calimero_identity::sha256(&bytes));
+            let key = body.idempotency_key.as_deref();
+            if let Some(done) = recorded(node, &app_id, &p, key, &sent).await? {
+                return Ok(done);
+            }
+            let (call_body, hold) = store_body(node, app, &p, bytes).await?;
+            (Some(call_body), Some(hold))
+        }
+        None => (None, None),
     };
     let applied = match node
         .call_component(&CallRequest {
@@ -219,11 +223,25 @@ async fn component_intents(
     ))
 }
 
-/// The answer a retried body call replays, asked before its body is uploaded: a key already
-/// spent answers whatever body comes with it.
-async fn recorded(node: &Node, app_id: &str, p: &Principal, key: Option<&str>) -> Option<Response> {
-    let applied = node.recorded_call(app_id, &p.caller, key?).await?;
-    Some(component_answer(node, app_id, p, applied))
+/// The answer a retried body call replays, asked before its body is uploaded; `409` when the key
+/// was spent on another body (`sent` is this one's hash).
+async fn recorded(
+    node: &Node,
+    app_id: &str,
+    p: &Principal,
+    key: Option<&str>,
+    sent: &str,
+) -> Result<Option<Response>, ApiError> {
+    let Some(key) = key else {
+        return Ok(None);
+    };
+    let Some((applied, spent_on)) = node.recorded_call(app_id, &p.caller, key).await else {
+        return Ok(None);
+    };
+    if spent_on.as_deref() != Some(sent) {
+        return Err(crate::node::key_body_mismatch());
+    }
+    Ok(Some(component_answer(node, app_id, p, applied)))
 }
 
 /// Stores a call's byte body on a majority of the app's voters, unlogged and uncharged: the call's
@@ -233,13 +251,13 @@ async fn store_body(
     app: &crate::types::AppRecord,
     p: &Principal,
     bytes: Body,
-) -> Result<crate::component::CallBody, ApiError> {
+) -> Result<(crate::component::CallBody, crate::node::BodyHold), ApiError> {
     let uploader = p
         .uploader()
         .ok_or_else(|| ApiError::forbidden("a request body is sent by a person or an API key"))?;
     refuse_full_app(node, app, 0).await?;
-    let mark = node.store_body(app, bytes, &uploader).await?;
-    Ok(crate::component::CallBody { mark, uploader })
+    let (mark, hold) = node.store_body(app, bytes, &uploader).await?;
+    Ok((crate::component::CallBody { mark, uploader }, hold))
 }
 
 /// A confirm method's call under a consent already verified (an API key's
