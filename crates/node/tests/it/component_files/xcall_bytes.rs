@@ -108,11 +108,7 @@ async fn world_with(
 
 /// [`world`] whose peer is the compute fixture, with a job node that serves its runs.
 async fn compute_world() -> World {
-    let configure = |cfg: &mut calimero_node::Config| {
-        more_fuel(cfg);
-        cfg.allow_unsigned_bundles = false;
-    };
-    let mut w = build(true, true, true, configure).await;
+    let mut w = build(true, true, true, more_fuel).await;
     let limits = calimero_node::node::ComputeLimits {
         poll: std::time::Duration::from_millis(200),
         ..calimero_node::node::ComputeLimits::default()
