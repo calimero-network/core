@@ -1287,6 +1287,7 @@ impl Node {
     ) -> Result<crate::app::Applied, WriteError> {
         let retains = self.retains_files();
         let scoped = retains && self.holds_run_scopes();
+        let own_uploads = self.names_own_uploads();
         let p = g
             .propose_led(|m, _, _| {
                 let ts_ms = self.stamp(m);
@@ -1311,6 +1312,7 @@ impl Node {
                                 final_steps,
                                 retention,
                                 run_scope,
+                                own_uploads,
                                 ..e
                             }))
                         })

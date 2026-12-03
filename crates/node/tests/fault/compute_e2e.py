@@ -330,14 +330,16 @@ def unkept_output(cl, rig, in_process):
 def quota(cl, rig):
     say("\n== 9 quota: an output that would pass the organization's file quota")
     key = rig.client.h["authorization"][7:]
-    used = sum(http("GET", cl.url(1) + "auth/usage", headers=rig.client.h)["fileBytes"].values())
-    cap = used + (SMALL_MIB + 1 << 20)
-    cl.operate("set-quotas", json.dumps({"maxFileBytesPerOrg": cap}))
+    # The usage is read after the upload: a file is named by its bytes, so an input of bytes the
+    # app already holds is that file, charged nothing new. The headroom left is below the output.
     file9, _ = upload(cl, key, rig.app, SMALL_MIB)
+    used = sum(http("GET", cl.url(1) + "auth/usage", headers=rig.client.h)["fileBytes"].values())
+    cap = used + (1 << 20)
+    cl.operate("set-quotas", json.dumps({"maxFileBytesPerOrg": cap}))
     run = rig.start("startDigest", {"inputs": [file9]})
     out = rig.outcome(run)
     check("9 quota", out["status"] == "failed" and out["reason"] == "quota" and out["outputs"] == 0,
-          f"{used} bytes charged, quota {cap}, input uploaded, digest started",
+          f"input uploaded, {used} bytes charged, quota {cap}, digest started",
           f"status {out['status']} reason {out['reason']} outputs {out['outputs']}")
     cl.operate("set-quotas", json.dumps({"maxFileBytesPerOrg": ORG_QUOTA}))
 
@@ -595,7 +597,12 @@ def scenarios(cl, rig, in_process):
     out1 = rig.outcome(run)
     rec = rig.record(run)
     say(f"  run record: {json.dumps(rec)[:600]}")
-    series = rig.compute_series()
+    # Every node settles what it owes the meter on its next round of run driving after the final
+    # applies, so the series can trail the outcome by a poll.
+    try:
+        series = rig.until("compute series", rig.compute_series, timeout=30)
+    except TimeoutError:
+        series = []
     for line in series:
         say(f"  series: {line}")
     check("1 happy path", out1["status"] == "done" and out1.get("sha256") and out1["outputs"] == 1
@@ -653,8 +660,10 @@ def scenarios(cl, rig, in_process):
           f"status {out4['status']} fuel {out4['fuel']} load {cl.job_load(node4)}")
 
     say("\n== 5 caps")
-    # A wall clock that ran out is a lost attempt: spin is retried and ends lost after MAX_ATTEMPTS.
-    for method, reason, attempts in (("spin", "lost", 3), ("hog", "memory", None), ("burn", "fuel", None)):
+    # A wall clock that ran out ends the run timeout on its first attempt, charged what its job node
+    # signed and never retried: CA25 in
+    # https://calimero-network.github.io/core/protocol/compute-actions/#decisions
+    for method, reason, attempts in (("spin", "timeout", 1), ("hog", "memory", None), ("burn", "fuel", None)):
         r = rig.start("startRun", {"method": method})
         o = rig.outcome(r)
         made = len(rig.record(r).get("attempts") or [])

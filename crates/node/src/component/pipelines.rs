@@ -692,6 +692,11 @@ pub struct PipelineStartEntry {
     /// brings `Feature::RunScopedFiles`; only with `retention`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_scope: Option<RunScopeGrant>,
+    /// The caller may name its own upload as an input even when a run also made the same bytes
+    /// ([`crate::component::blobs::FileSeal::named_by`]), set by the leader once the cluster
+    /// brings `Feature::OwnUploadsAsInputs`; an entry without it is judged by the earlier rule.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_uploads: bool,
     pub ts_ms: u64,
 }
 
@@ -1016,7 +1021,7 @@ impl AppMachine {
             return no_op(TOO_MANY_PIPELINE_RUNS);
         }
         let files: BTreeSet<&String> = entry.inputs.values().flatten().collect();
-        if !files.iter().all(|f| self.may_name_input(f, &entry.caller)) {
+        if !(files.iter()).all(|f| self.may_name_input(f, &entry.caller, entry.own_uploads)) {
             return no_op(INPUT_NOT_HELD);
         }
         let Some(held) = self.file_refs(files.iter().copied()) else {
@@ -1502,7 +1507,7 @@ impl AppMachine {
     /// ([`crate::component::blobs::FileSeal::named_by`]). A key's uploads carry its name and,
     /// for a key that acts as the person, the account's; apply cannot tell the two apart, so the
     /// API (which can) holds a pipeline key to its own.
-    fn may_name_input(&self, id: &str, caller: &Caller) -> bool {
+    fn may_name_input(&self, id: &str, caller: &Caller, own_outputs: bool) -> bool {
         let keyed = match caller {
             Caller::ApiKey { key, account } => Some(crate::node::key_uploader(account, key)),
             _ => None,
@@ -1516,7 +1521,7 @@ impl AppMachine {
         parse_hex32(id)
             .and_then(|id| blobs.get(&id))
             .and_then(|r| r.file.as_ref())
-            .is_some_and(|f| f.named_by(&names))
+            .is_some_and(|f| f.named_by(&names, own_outputs))
     }
 
     /// Settles the visibility of the files `step` of `pipeline` made: a final step's are counted

@@ -3762,6 +3762,19 @@ impl Node {
         })
     }
 
+    /// Whether a pipeline run's caller may name its own upload a run also made as an output
+    /// (`PipelineStartEntry::own_uploads`): from the logged cluster version that brings
+    /// `Feature::OwnUploadsAsInputs` on.
+    pub(crate) fn names_own_uploads(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::OwnUploadsAsInputs],
+            )
+            .is_ok()
+        })
+    }
+
     /// Whether the leader logs `componentSweep` and a pipeline run follows the file retention
     /// rules: from the logged cluster version that brings `Feature::FileRetention` on.
     pub(super) fn retains_files(&self) -> bool {

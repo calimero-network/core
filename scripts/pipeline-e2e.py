@@ -75,7 +75,7 @@ class Meroctl:
     def __call__(self, *args, timeout=180):
         out = subprocess.run(self.base + list(args), capture_output=True, text=True, timeout=timeout)
         if out.returncode != 0:
-            raise RuntimeError(f"meroctl {' '.join(args[:3])}: {out.stderr.strip()[-400:]}")
+            raise RuntimeError(f"meroctl {' '.join(args[:3])}: {out.stderr.strip()[:400]}")
         return json.loads(out.stdout) if out.stdout.strip() else None
 
 
