@@ -535,7 +535,13 @@ async fn a_delivery_whose_ref_names_another_uploader_or_comes_from_no_source_is_
         w.sender.clone().max(w.peer.clone()),
         w.sender.clone().min(w.peer.clone()),
     ];
+    let mut crowd: Vec<String> = (0..=calimero_node::component::blobs::MAX_REF_SOURCES)
+        .map(|n| format!("app{n:03}"))
+        .collect();
+    crowd.push(w.sender.clone());
+    crowd.sort();
     for req in [
+        delivery((ok.0.clone(), crowd, false), Some(from.clone())),
         delivery(
             ("account:mallory".into(), ok.1.clone(), false),
             Some(from.clone()),
