@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use calimero_log::{GroupId, NodeId};
 use calimero_sealed::client::SealedTransport;
+use calimero_sealed::PostQuantum;
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::Value;
@@ -27,6 +28,7 @@ use url::Url;
 use super::{Node, FORWARD_TIMEOUT};
 use crate::attest::HttpAttestor;
 use crate::error::ApiError;
+use crate::system::cluster_version::Feature;
 use crate::system::normalize_addr;
 use crate::types::NodeRole;
 
@@ -370,14 +372,27 @@ impl Node {
                 seen_release,
                 policy: self.config.peer_policy(),
             });
+            // Once the cluster brings `HybridSignatures` every node runs a release
+            // with the hybrid handshake (it ships in the same release), so a peer's
+            // refusal of it is forged: no classic fallback. Before that the client
+            // prefers hybrid and checks a refusal inside the classic session
+            // ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
+            let post_quantum = if self.sys(|s| s.cluster_brings(Feature::HybridSignatures)) {
+                PostQuantum::Require
+            } else {
+                PostQuantum::Prefer
+            };
             // Identified (Noise IK, with this node's transport key), so the peer
             // knows which node calls and can judge its release.
-            Arc::new(calimero_sealed::client::SealedTransport::identified_as(
-                url,
-                self.http.clone(),
-                Arc::new(attestor),
-                self.transport.static_key(),
-            ))
+            Arc::new(
+                calimero_sealed::client::SealedTransport::identified_as(
+                    url,
+                    self.http.clone(),
+                    Arc::new(attestor),
+                    self.transport.static_key(),
+                )
+                .post_quantum(post_quantum),
+            )
         })
     }
 
@@ -519,7 +534,8 @@ impl Node {
             .map_err(|_| eyre::eyre!("{addr} did not answer {path} within {FORWARD_TIMEOUT:?}"))?
     }
 
-    /// Open a streaming GET to a peer (for events).
+    /// A GET to a peer over its sealed channel, answered as it streams, whatever its status
+    /// (events, a replica's attestation).
     pub async fn peer_stream(
         &self,
         addr: &str,

@@ -1693,6 +1693,7 @@ struct AttestQuery {
 async fn attestation(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    sealed: Option<axum::Extension<calimero_sealed::SealedSession>>,
     Query(q): Query<AttestQuery>,
 ) -> ApiResult {
     let nonce: [u8; 32] = hex::decode(&q.nonce)
@@ -1758,9 +1759,16 @@ async fn attestation(
     let governance = node.sys(crate::system::SystemState::governance);
     let orchestrator = q.purpose.as_deref() == Some("orchestrator");
     #[cfg(feature = "testing")]
-    let hybrid_asked = q.hybrid && !crate::testing::attests_without_hybrid(&node.config.public_url);
+    let hybrid_asked = q.hybrid
+        && !crate::testing::attests_without_hybrid(&node.config.public_url)
+        && !(sealed.is_none()
+            && crate::testing::strips_hybrid_in_the_clear(&node.config.public_url));
     #[cfg(not(feature = "testing"))]
-    let hybrid_asked = q.hybrid;
+    let hybrid_asked = {
+        // Only a test reads how the request came.
+        drop(sealed);
+        q.hybrid
+    };
     let hybrid = hybrid_asked && (receipts || orchestrator);
     let report = if orchestrator && hybrid {
         let mut r = [0; 64];

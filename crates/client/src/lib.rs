@@ -239,8 +239,9 @@ impl Client {
     /// Verify every replica of `app`: each one's quote over a fresh nonce,
     /// held to this client's policy, binding its receipt key, the cluster's
     /// governance, and the cluster and node id the entry node names over the
-    /// attested channel (it fetches the replicas' documents in the clear, so
-    /// their own `cluster` and `node` fields count for nothing). Answers the
+    /// attested channel (it fetches the replicas' documents over its sealed
+    /// channel to each, a node of a release before that in the clear, so their
+    /// own `cluster` and `node` fields count for nothing). Answers the
     /// attested receipt key per node (a receipt from any other key, or from a
     /// node not in this map, is not one to trust) and the governance every
     /// replica attests: who may move the app to new code.

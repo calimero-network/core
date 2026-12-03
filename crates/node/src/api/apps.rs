@@ -33,23 +33,26 @@ async fn app_attestation(
         let Some(addr) = node.sys(|s| s.nodes.get(id).map(|n| n.addr.clone())) else {
             continue;
         };
-        let doc: Result<Value, String> = async {
-            let mut url: url::Url = addr.parse().map_err(|e| format!("{e}"))?;
-            url = url.join("attestation").map_err(|e| format!("{e}"))?;
-            {
-                let mut pairs = url.query_pairs_mut();
-                let _q = pairs
-                    .append_pair("nonce", &q.nonce)
-                    .append_pair("purpose", "receipts");
-                if q.hybrid {
-                    let _q = pairs.append_pair(crate::attest::HYBRID_QUERY, "true");
-                }
+        // Through the replica's sealed channel, not in the clear: there,
+        // anyone on the path could drop `hybrid=true` and pass on a replica's
+        // Ed25519-only attestation, which a client would take for a node
+        // without a hybrid key and so accept Ed25519-only receipts from it
+        // ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
+        let path = {
+            let mut query = url::form_urlencoded::Serializer::new(String::new());
+            let _q = query
+                .append_pair("nonce", &q.nonce)
+                .append_pair("purpose", "receipts");
+            if q.hybrid {
+                let _q = query.append_pair(crate::attest::HYBRID_QUERY, "true");
             }
-            node.http
-                .get(url)
-                .send()
+            format!("attestation?{}", query.finish())
+        };
+        let doc: Result<Value, String> = async {
+            node.peer_stream(&addr, &path)
                 .await
-                .and_then(reqwest::Response::error_for_status)
+                .map_err(|e| format!("{e:#}"))?
+                .error_for_status()
                 .map_err(|e| e.to_string())?
                 .json::<Value>()
                 .await
@@ -68,7 +71,8 @@ async fn app_attestation(
         });
     }
     // The cluster, said over the caller's attested channel: what each
-    // replica's quote must bind, since the documents came in the clear.
+    // replica's quote must bind, since a document's own fields are only what
+    // the replica put in it.
     Ok(Json(AppAttestations {
         app_id,
         cluster: node.config.cluster.clone(),
