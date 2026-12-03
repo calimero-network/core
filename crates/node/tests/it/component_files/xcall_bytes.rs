@@ -919,3 +919,63 @@ async fn a_sender_cannot_fill_the_receiver_with_refs_it_never_references() {
     let _sent = w.send(&peer, "dropBytes", ids).await.unwrap();
     w.until_held(&peer, &second).await;
 }
+
+/// One hour and a little of app time: past the idle time of a blob.
+const PAST_HOUR_MS: i64 = 3_700_000;
+
+/// The sender forgetting its file and the node collecting it keeps the segments the receiver
+/// lists, on the nodes that host both apps; a file nobody else lists goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn collecting_the_senders_file_keeps_the_segments_the_receiver_holds() {
+    let w = world(false, false).await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    let other = stream(LEN, 9);
+    let put = (w.alice)
+        .call_with_body(&sender, "putBody", &json!({}), None, other)
+        .await
+        .unwrap();
+    let alone = id_of(&put.result);
+    w.until_held(&sender, &alone).await;
+    let segments = |file: &str| w.record(0, &sender, file).unwrap().file.unwrap().segments;
+    let (shared, own) = (segments(&id), segments(&alone));
+    for file in [&id, &alone] {
+        let forgot = json!({ "id": file });
+        let _ok = (w.alice.apps())
+            .call(&sender, "forgetFile", Some(forgot), None, None)
+            .await
+            .unwrap();
+    }
+    w.c.advance_all(PAST_HOUR_MS);
+    let unkept = json!({ "len": "8", "seed": "123" });
+    let _ok = (w.alice.apps())
+        .call(&sender, "putUnkept", Some(unkept), None, None)
+        .await
+        .unwrap();
+    let held = |hashes: &[String]| {
+        (0..3).any(|i| (hashes.iter()).any(|h| w.node(i).engine.get_segment(h).unwrap().is_some()))
+    };
+    until(
+        EVENTUALLY,
+        "the sender's unshared file is collected",
+        || {
+            let now = std::time::Instant::now();
+            for i in 0..3 {
+                w.node(i).sweep_segments_at(now);
+                let past =
+                    now + calimero_node::node::SEGMENT_GRACE + std::time::Duration::from_secs(1);
+                w.node(i).sweep_segments_at(past);
+            }
+            !held(&own)
+        },
+    )
+    .await;
+    assert!(!w.holds(0, &sender, &id), "the sender forgot it");
+    assert!((0..3).all(|i| shared.iter().all(|h| w
+        .node(i)
+        .engine
+        .get_segment(h)
+        .unwrap()
+        .is_some())));
+    assert_eq!(w.stream_by(&w.alice, &peer, &id).await.unwrap(), w.bytes);
+}
