@@ -236,6 +236,26 @@ def test_an_operator_signature_is_answered_with_the_operator_key():
     assert native.sent[1]["body"]["replicas"] == [1, 2, 3]
 
 
+def test_an_operator_signature_retry_names_the_integer_version_of_its_statement():
+    def sent_after(version):
+        details = {
+            "args": json.dumps({"name": "K", "version": version}),
+            "nonce": "n-1",
+            "message": base64.b64encode(b"m").decode(),
+        }
+        native = Native(
+            refusal(428, "OPERATOR_SIGNATURE_REQUIRED", details),
+            answer(200, {}),
+            operator_seed="seed",
+        )
+        api = client_on(native).api(operator_signed=True)
+        api.get_httpx_client().put("/ops/secrets/K", json={"value": "v"})
+        return native.sent[1]["body"]
+
+    assert sent_after(7)["version"] == 7
+    assert "version" not in sent_after("2.3.0")
+
+
 def test_without_an_operator_key_the_428_is_the_answer():
     details = {"nonce": "n", "message": base64.b64encode(b"m").decode()}
     native = Native(refusal(428, "OPERATOR_SIGNATURE_REQUIRED", details))
