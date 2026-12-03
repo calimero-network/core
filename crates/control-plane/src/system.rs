@@ -6064,27 +6064,27 @@ impl Proofs<'_> {
 /// judges its proof and applies it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Area {
-    /// The fleet: nodes, quotas, pools, genesis, the cluster version ([`fleet`]).
+    /// The fleet: nodes, quotas, pools, genesis, the cluster version (`system/fleet.rs`).
     Fleet,
-    /// Bundles, package releases, publishers and package origins ([`packages`]).
+    /// Bundles, package releases, publishers and package origins (`system/packages.rs`).
     Packages,
-    /// The app directory: instances, upgrades, transfers, moves, replicas, restores ([`apps`]).
+    /// The app directory: instances, upgrades, transfers, moves, replicas, restores (`system/apps.rs`).
     Apps,
-    /// The compute queue and file-byte charges ([`compute`]).
+    /// The compute queue and file-byte charges (`system/compute.rs`).
     Compute,
-    /// Accounts, passkeys, sessions and API keys ([`accounts`]).
+    /// Accounts, passkeys, sessions and API keys (`system/accounts.rs`).
     Accounts,
-    /// Account and organization recovery ([`recovery`]).
+    /// Account and organization recovery (`system/recovery.rs`).
     Recovery,
-    /// Release approvals, release deadlines and outbound approvals ([`approvals`]).
+    /// Release approvals, release deadlines and outbound approvals (`system/approvals.rs`).
     Approvals,
-    /// Deployers, the cluster's owner and deployments ([`deployments`]).
+    /// Deployers, the cluster's owner and deployments (`system/deployments.rs`).
     Deployments,
-    /// The sign-up policy and sign-up invites ([`sign_up`]).
+    /// The sign-up policy and sign-up invites (`system/sign_up.rs`).
     SignUp,
-    /// Organizations, members, teams and invites ([`orgs`]).
+    /// Organizations, members, teams and invites (`system/orgs.rs`).
     Orgs,
-    /// Update policies and first approvals of red updates ([`updates`]).
+    /// Update policies and first approvals of red updates (`system/updates.rs`).
     Updates,
 }
 

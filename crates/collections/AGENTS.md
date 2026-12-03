@@ -19,8 +19,8 @@ unique constraints and counts, and the nestable collections (`UnorderedMap`, `Se
   that read the run's environment or describe themselves in the ABI (`List`, `PerUser`,
   `RichText`) stay in the SDK, and take their slot in maps and vectors through
   `__collection_value!`.
-- **`calimero-node`** keeps the system state in them over its own store, the system group's
-  rows (`crates/node/src/system/rows.rs`); the layout is the same as an app's.
+- **`calimero-control-plane`** keeps the system state in them over its own store, the system group's
+  rows (`crates/control-plane/src/system/rows.rs`); the layout is the same as an app's.
 
 The SDK's [`AGENTS.md`](../sdk/AGENTS.md) holds the collections' operations and the key
 layout, which is the cross-language contract; it applies here unchanged.

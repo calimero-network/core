@@ -2,7 +2,9 @@
 
 A leaf crate (no other Calimero crate as a dependency) holding the 32-byte ids
 (`ApplicationId`, `BlobId`, `ContextId`, all over `Hash`), the outbound HTTPS
-wire (`outbound`), the search vocabulary (`search`) and `utils::loggable_url`.
+wire (`outbound`), a cluster's governance and recovery-backup holder as quotes attest and
+the system state records them (`governance`; `calimero-client` re-exports them), the search
+vocabulary (`search`) and `utils::loggable_url`.
 That is all of it: the context-era modules (identity keys, aliases, CRDT tags,
 WebSocket events, build metadata) were removed once nothing used them.
 

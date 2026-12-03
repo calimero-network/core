@@ -970,7 +970,7 @@ Nor do they run two releases in one cluster, so they cannot catch an entry an
 older node skips. **A new command or field ships with a feature gate**
 ([The cluster version](/protocol/upgrades/#the-cluster-version)): add a
 `Feature` with the release it ships in, name it in `SystemCmd::features`, and
-give it a case in `uses` in `crates/node/src/system/cluster_version.rs`'s
+give it a case in `uses` in `crates/control-plane/src/system/cluster_version.rs`'s
 tests. There, `a_feature_is_never_proposed_while_an_older_node_holds_the_log`
 replays every feature through the proposal gate on a cluster holding an older
 node (modelled as a release that skips what it cannot decode, as earlier releases
@@ -1174,7 +1174,7 @@ MB are validated separately with the store-growth harness, not here.
   `fuzz/` fuzzes what a node reads from untrusted bytes (`sealed_request`,
   `passkey_verify`, `session_token`, `quote_parse`, `bundle_open`) and the
   system log every replica applies (`system_apply`). Beside it, a property
-  test (`crates/node/src/system/prop_tests.rs`) applies random system logs on
+  test (`crates/control-plane/src/system/prop_tests.rs`) applies random system logs on
   two machines, one restored from a snapshot part way, and requires the same
   answers and the same state.
   `fuzz.yml` runs a changed target for a minute on a PR and

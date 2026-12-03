@@ -76,6 +76,7 @@ flowchart TD
 | `src/manifest.rs` | `BundleManifest`, `BundleArtifact`, `BundleService`, the other nested shapes, `artifacts()`, `wasm_artifacts()`, the package limits |
 | `src/policy.rs` | `UpgradeAuthority`, `InstanceOrg`, `GuestPolicy`, `Lineage`, `FileGrants`/`BundleFiles` and `file_grants` |
 | `src/url.rs` | `is_web_url`, `is_outbound_url`, `outbound_host`, `MAX_OUTBOUND_URL_BYTES` |
+| `src/approval.rs` | `Approval`, `merge_approval`, `MAX_OUTBOUND_APPROVALS`: what an approver approved of the declared prefixes (the control plane keeps it, `calimero-outbound` checks runs against it) |
 | `src/uses.rs` | `BundleUse`, `UseMode`, `BundleManifest::check_uses`, `UsesError` and the name rules |
 | `src/secrets.rs` | `BundleSecret`, `SecretPlacement`, `BundleManifest::check_secrets`, `path_covers`, `describe`/`narrows`, the limits |
 | `src/frontend.rs` | `BundleFrontend::validate`, `verify_frontend_file`, `is_connect_origin`, `mime_type`, `FrontendError` |

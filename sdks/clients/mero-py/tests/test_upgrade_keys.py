@@ -18,7 +18,7 @@ from test_cloud_v2 import KV_STORE_WASM, Cluster, code, person
 from test_cloud_v2 import pytestmark as needs_merod
 from test_cloud_v2_api import mpk
 
-# core: crates/node/src/proof.rs, `API_KEY_DOMAIN`.
+# core: crates/control-plane/src/proof.rs, `API_KEY_DOMAIN`.
 API_KEY_DOMAIN = b"calimero.api-key.v1\0"
 
 

@@ -52,6 +52,9 @@ pub use mem::{MemGroup, MemTx};
 /// The rows a store holds, `(key, value)`.
 pub type RowPairs = Vec<(Vec<u8>, Vec<u8>)>;
 
+/// What a scan hands each row to, `(key, value)`; `Ok(false)` ends the scan.
+pub type RowVisitor<'f> = dyn FnMut(&[u8], &[u8]) -> eyre::Result<bool> + 'f;
+
 /// What a [`Store`] reads of its group's committed rows.
 pub trait GroupRows: Send + Sync {
     /// The group's id, for the log lines of a fault.
@@ -73,21 +76,13 @@ pub trait GroupRows: Send + Sync {
     ///
     /// # Errors
     /// A read the storage failed, or what `f` answered.
-    fn scan(
-        &self,
-        from: &[u8],
-        f: &mut dyn FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
-    ) -> eyre::Result<()>;
+    fn scan(&self, from: &[u8], f: &mut RowVisitor<'_>) -> eyre::Result<()>;
 
     /// Every hidden row under `tag`, in no order, to `f` until it answers `false`.
     ///
     /// # Errors
     /// A read the storage failed, or what `f` answered.
-    fn scan_hidden(
-        &self,
-        tag: u8,
-        f: &mut dyn FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
-    ) -> eyre::Result<()>;
+    fn scan_hidden(&self, tag: u8, f: &mut RowVisitor<'_>) -> eyre::Result<()>;
 }
 
 /// The batch a [`Store`] hands an entry's writes to.

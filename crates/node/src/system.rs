@@ -14,6 +14,7 @@ use tokio::sync::broadcast;
 pub use calimero_control_plane::system::*;
 
 use self::effects::SysEffect;
+use self::rows::RowVisitor;
 
 /// Effects one node's system machine buffers for slow watch streams; one that falls behind
 /// treats what it missed as [`SysEffect::All`].
@@ -132,19 +133,11 @@ impl rows::GroupRows for LogRows {
         self.0.try_get_hidden(tag, key)
     }
 
-    fn scan(
-        &self,
-        from: &[u8],
-        f: &mut dyn FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
-    ) -> eyre::Result<()> {
+    fn scan(&self, from: &[u8], f: &mut RowVisitor<'_>) -> eyre::Result<()> {
         self.0.scan(from, f)
     }
 
-    fn scan_hidden(
-        &self,
-        tag: u8,
-        f: &mut dyn FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
-    ) -> eyre::Result<()> {
+    fn scan_hidden(&self, tag: u8, f: &mut RowVisitor<'_>) -> eyre::Result<()> {
         self.0.scan_hidden(tag, f)
     }
 }

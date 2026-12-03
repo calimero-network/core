@@ -499,7 +499,7 @@ mod tests {
             (&system::LINEAGE_OLDER_RELEASE, 409, "LINEAGE_OLDER_RELEASE"),
         ];
         for (refused, status, code) in named {
-            let api = Rejection::from(refused.clone()).answered();
+            let api = refused.answered();
             assert_eq!((api.status, api.code.as_str()), (status, code), "{refused}");
             assert_eq!(api.message, refused.message());
         }

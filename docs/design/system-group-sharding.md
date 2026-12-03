@@ -72,7 +72,7 @@ across nodes per tenant instead of funnelling through one.
 
 ## Placement of the 11 areas
 
-`crates/node/src/system/shard.rs` encodes this as `area_placement(Area) ->
+`crates/control-plane/src/system/shard.rs` encodes this as `area_placement(Area) ->
 Placement` (`Root`, `Tenant`, or `Scoped`), with `shard_for(area, scope)`
 resolving a specific command to a `ShardId`:
 
@@ -208,7 +208,7 @@ This was the first slice, inert. The merged code has no gate: `shard_for(tenant)
 routes a command whose organization resolves to that organization's tenant
 group, `ShardId` adds `Session(k)`, `Scope` is `Cluster` | `Org` | `OfApp` |
 `OfAppInvite`, and the node maps a shard to its group (`Node::system_shard`).
-As first landed, `crates/node/src/system/shard.rs` was the routing layer, gated off:
+As first landed, `crates/control-plane/src/system/shard.rs` was the routing layer, gated off:
 
 - `ShardId` (`Root` | `Tenant(OrgId)`); `Scope` (`Cluster` | `Org` | `OfApp` |
   `OfAccount`); `Placement` and `area_placement(Area)` (the area table above).

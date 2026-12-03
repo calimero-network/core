@@ -955,7 +955,6 @@ dependencies = [
  "imbl",
  "libc",
  "proptest",
- "psl",
  "rand_chacha 0.10.0",
  "rcgen",
  "reqwest 0.12.28",

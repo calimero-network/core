@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::{GroupRows, RowPairs, RowWrites};
+use super::{GroupRows, RowPairs, RowVisitor, RowWrites};
 
 /// The committed rows of one group: plain rows by key, hidden rows by tag and key.
 #[derive(Default)]
@@ -82,11 +82,7 @@ impl GroupRows for MemGroup {
         Ok(self.lock().hidden.get(&(tag, key.to_vec())).cloned())
     }
 
-    fn scan(
-        &self,
-        from: &[u8],
-        f: &mut dyn FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
-    ) -> eyre::Result<()> {
+    fn scan(&self, from: &[u8], f: &mut RowVisitor<'_>) -> eyre::Result<()> {
         let rows: RowPairs = self
             .lock()
             .plain
@@ -101,11 +97,7 @@ impl GroupRows for MemGroup {
         Ok(())
     }
 
-    fn scan_hidden(
-        &self,
-        tag: u8,
-        f: &mut dyn FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
-    ) -> eyre::Result<()> {
+    fn scan_hidden(&self, tag: u8, f: &mut RowVisitor<'_>) -> eyre::Result<()> {
         let rows: RowPairs = self
             .lock()
             .hidden

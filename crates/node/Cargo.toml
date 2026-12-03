@@ -20,7 +20,6 @@ hex.workspace = true
 http-body.workspace = true
 imbl.workspace = true
 serde_json_canonicalizer.workspace = true
-psl.workspace = true
 reqwest = { workspace = true, features = ["json", "stream"] }
 ring.workspace = true
 semver.workspace = true

@@ -21,7 +21,9 @@ inside a node, and the path a call takes. The full crate list is in the
 | `merod` | `crates/merod` | A thin command line: it turns flags, `MEROD_*` variables and `config.toml` (`node_config::NodeArgs`) into `calimero_node::Config` and calls `calimero_node::run`. Also `local`, `inspect`, `kms disk-key` and `attest`. |
 | `meroctl` | `crates/meroctl` | The command line over `calimero-client`: every request is attested and sealed. |
 
-Everything a node does is in `calimero-node` (`crates/node`).
+Everything a node does is in `calimero-node` (`crates/node`), but the system group's rules:
+its state, commands and `apply` are `calimero-control-plane` (`crates/control-plane`),
+which reaches no clock, peer or log engine, and which the node runs in its log.
 
 ## The crates in layers
 
@@ -39,7 +41,7 @@ the node meet only at the `calimero:app` WIT world (`calimero-app-wit`). The
 | Part | Where | Does |
 | --- | --- | --- |
 | Log engine | `calimero-log` | Multi-group Raft (openraft) over one sealed RocksDB per node: logs, votes, state, blobs and snapshots. |
-| System group | `crates/node/src/system.rs` (group 1), commands by area in `system/<area>.rs` | The fleet, app directory, packages and bundle hashes, accounts, passkeys, API keys, refresh tokens, session keys, organizations, teams, invites, quotas, governance. Commands carry their actor and are authorized in `apply`, so the log decides. Kept as rows of its groups (one per account, passkey, session and used proof; one per small field), written as entries apply. |
+| System group | `calimero-control-plane`: `crates/control-plane/src/system.rs` (group 1), commands by area in `system/<area>.rs`; run as a log machine by `crates/node/src/system.rs` | The fleet, app directory, packages and bundle hashes, accounts, passkeys, API keys, refresh tokens, session keys, organizations, teams, invites, quotas, governance. Commands carry their actor and are authorized in `apply`, so the log decides. Kept as rows of its groups (one per account, passkey, session and used proof; one per small field), written as entries apply. |
 | App groups | `crates/node/src/app.rs`, `component.rs` | One Raft group per app instance on its replicas. State lives on disk as hidden rows of the group; only a small head is in memory. |
 | Engine | `crates/node/src/node/component.rs` over `calimero-app-engine-wasmtime` and `calimero-app-host` | Run a call's component on the leader against the applied state and return `{ result, diff, events }`. |
 | Node | `crates/node/src/node.rs`, `membership.rs`, `placement.rs` | Routing to leaders, placement, system voter promotion, reconciling hosted groups with the directory, xcalls and timers, blob replication, backups. |
