@@ -1762,7 +1762,7 @@ async fn attestation(
         r[..32].copy_from_slice(&nonce);
         r[32..].copy_from_slice(&calimero_client::attest::hybrid_orchestrator_binding(
             &transport_key,
-            &node.cluster_identity_hybrid(),
+            node.cluster_identity_hybrid(),
         ));
         r
     } else if orchestrator {

@@ -1938,6 +1938,7 @@ mod tests {
             node: 2,
             key: hex::encode(key),
             signature: hex::encode(sk.sign(&Receipt::message("app", 7, &hash, 2)).to_bytes()),
+            hybrid_signature: None,
         };
         assert!(r.verify(&key, &result));
         // Key order does not matter (canonical JSON), the values do.
@@ -1978,6 +1979,7 @@ mod tests {
             statement: statement.clone(),
             key: hex::encode(key),
             signature: hex::encode(sk.sign(&message).to_bytes()),
+            hybrid_signature: None,
         };
         assert_eq!(
             proof.signature,
