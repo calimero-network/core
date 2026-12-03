@@ -122,7 +122,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
 
 /// The app, the caller and its account when the caller is the owner's or one of the
 /// organization's members, judged after the organization's state is caught up; a non-member
-/// gets `404`.
+/// gets `404`, as does a session on the app's own page, where the release's code runs.
 async fn exporter(
     node: &Node,
     headers: &HeaderMap,
@@ -141,7 +141,7 @@ async fn exporter(
         ));
     }
     require_caught_up(node.org_fresh(&app.org).await)?;
-    if !may_handle_files(node, &app, Some(&account)) {
+    if p.bound_app().is_some() || !may_handle_files(node, &app, Some(&account)) {
         return Err(ApiError::not_found("no such app"));
     }
     Ok((app, p, account))

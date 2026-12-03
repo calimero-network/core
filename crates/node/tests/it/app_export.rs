@@ -13,7 +13,8 @@ use reqwest::Method;
 use serde_json::json;
 
 use crate::bytes_egress::{
-    file_bytes, hold_mirrors, join, open, open_with, s, set_role, PACKAGE, SHORT_READ_WAIT,
+    file_bytes, hold_mirrors, join, on_own_page, open, open_with, s, set, set_role, PACKAGE,
+    SHORT_READ_WAIT,
 };
 use crate::common::{signed_up, typed, wire, Cluster};
 
@@ -921,4 +922,31 @@ async fn a_member_demoted_to_guest_exports_nothing_before_roots_mirror_has_it() 
     }
     hold_mirrors(&w.c, false);
     assert!(cut, "the export under way was cut");
+}
+
+/// A session on the app's own page takes no file out, whoever signed in and whatever the switch
+/// says, and the whole app neither: the release's code runs there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_session_on_the_apps_own_page_exports_nothing() {
+    let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (dave, mut dave_pk) = signed_up(&w.c, 0, "dave").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "admin", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    assert_eq!(
+        export_ref(&dave, &w.app, &w.file).await.unwrap(),
+        file_bytes(),
+        "from the console"
+    );
+    let page = on_own_page(&w.c, 0, &dave_pk).await;
+    for on in [false, true] {
+        set(&mut w, on).await;
+        let e = export_ref(&page, &w.app, &w.file).await.unwrap_err();
+        assert_eq!(refusal(&e).0, 404, "switch {on}: {e}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let e = export_whole(&page, &w.app, dir.path(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(refusal(&e).0, 403, "the whole app: {e}");
+    assert_eq!(export_rows(&w.alice, &w.app).await, 1, "the console's one");
 }
