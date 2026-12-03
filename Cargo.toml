@@ -41,6 +41,7 @@ members = [
     "./crates/node",
     "./crates/outbound",
     "./crates/pipeline",
+    "./crates/pipelines",
     "./crates/kms-client",
     "./crates/client",
     "./crates/merod",
