@@ -11,7 +11,7 @@ from pathlib import Path
 
 from upgrade_deep import (DeepCase, anyone, check, decision, eq, kv_wasm, new_org, ops, ops_text,
                           person, refused, same_decisions, same_read, scrub, signed_ops, snap, subset, until)
-from upgrade_deep import not_covered
+from upgrade_deep import ROOT, not_covered
 from rv2 import HttpError
 from upgrade_path import case
 
@@ -207,6 +207,39 @@ class BackupKeys(DeepCase):
         rae = person(w, "rae")
         subset(scrub(rae.get(f"orgs/{s['org']}/backup-key")), s["org_key"], "the organization's backup key")
         subset(scrub(rae.get("auth/backup-key")), s["own_key"], "the account's backup key")
+
+
+@case
+class HybridBackupKeys(DeepCase):
+    name = "hybrid-backup-keys"
+    area = "Ops"
+    since = "1.0.0-rc.41"
+    seeds = ("an organization's and an account's X-Wing backup key (2432 hex; the recovery disk seals their "
+             "apps' files to it in format 2)")
+    verifies = ("each key as its holder reads it, or the same refusal where governance gives app upgrades "
+                "to the operator; how many apps each covers")
+
+    @staticmethod
+    def _key():
+        """The X-Wing public key of core's format-2 vector (`crates/client/tests/fixtures/recovery-v2.json`)."""
+        return json.loads((ROOT / "crates/client/tests/fixtures/recovery-v2.json").read_text())["public"]
+
+    def populate(self, w):
+        wes = person(w, "wes")
+        org = new_org(wes, "Hybrid Backup Org")
+        key = self._key()
+        s = {"org": org, "decisions": {
+            "org key": decision(lambda: wes.raw("post", f"orgs/{org}/backup-key", {"publicKey": key})),
+            "own key": decision(lambda: wes.raw("post", "auth/backup-key", {"publicKey": key})),
+        }}
+        s["org_key"] = scrub(wes.get(f"orgs/{org}/backup-key"))
+        s["own_key"] = scrub(wes.get("auth/backup-key"))
+        return s
+
+    def check(self, w, s):
+        wes = person(w, "wes")
+        subset(scrub(wes.get(f"orgs/{s['org']}/backup-key")), s["org_key"], "the organization's X-Wing backup key")
+        subset(scrub(wes.get("auth/backup-key")), s["own_key"], "the account's X-Wing backup key")
 
 
 DIGEST_COMPARE_SECS = 60  # `DIGEST_COMPARE_EVERY`: how often an app's leader compares its replicas' digests

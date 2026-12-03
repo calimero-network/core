@@ -389,6 +389,13 @@ pub enum Feature {
     /// the quiet, wake and alive notices are Raft messages an earlier release cannot decode,
     /// so a node sends them only from this version (`Node::reconcile`). No entry names it.
     QuietGroups,
+    /// `SetBackupKey` and `ImportHolder` naming an X-Wing backup key (2432 hex): the recovery
+    /// disk seals to it in format 2
+    /// ([Recovery files](https://calimero-network.github.io/core/protocol/storage/#recovery-files)).
+    /// An earlier release refuses the key as malformed, so its replicas would keep the old key
+    /// where a later one holds the new. Apply also reads the logged version, so an entry
+    /// before it replays as it applied.
+    HybridBackupKeys,
 }
 
 /// Every feature, oldest first.
@@ -476,6 +483,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::MeteredRuns,
     Feature::IndexedSessions,
     Feature::QuietGroups,
+    Feature::HybridBackupKeys,
 ];
 
 impl Feature {
@@ -566,6 +574,7 @@ impl Feature {
             Self::MeteredRuns => "meteredRuns",
             Self::IndexedSessions => "indexedSessions",
             Self::QuietGroups => "quietGroups",
+            Self::HybridBackupKeys => "hybridBackupKeys",
         }
     }
 
@@ -685,7 +694,8 @@ impl Feature {
             | Self::IndexedSessions
             | Self::FileGrants
             | Self::PublicFiles
-            | Self::QuietGroups => "1.0.0-rc.41",
+            | Self::QuietGroups
+            | Self::HybridBackupKeys => "1.0.0-rc.41",
         }
     }
 }
@@ -909,6 +919,12 @@ fn unclassified(class: &crate::types::UpgradeClass) -> bool {
         .reasons
         .iter()
         .any(|r| matches!(r, calimero_bundle::update::Reason::Unclassified { .. }))
+}
+
+/// A backup key of an X-Wing key's length, which only a release with
+/// [`Feature::HybridBackupKeys`] takes; every other length applies alike everywhere.
+fn hybrid_backup_key(public_key: &str) -> bool {
+    public_key.len() == super::HYBRID_BACKUP_KEY_HEX_LEN
 }
 
 /// Whether `slice` brings a lineage ([`Feature::PinnedLineage`]): an app record pinned, or a
@@ -1172,8 +1188,13 @@ impl SystemCmd {
             Self::AttributeByRelease => vec![Feature::AttributeByRelease],
             Self::RequireCurrentRules => vec![Feature::CurrentRules],
             Self::ExpireProofs => vec![Feature::ExpireProofs],
-            Self::ImportHolder { slice, .. } => {
+            Self::ImportHolder {
+                slice, public_key, ..
+            } => {
                 let mut f = vec![Feature::BackupKeys];
+                if hybrid_backup_key(public_key) {
+                    f.push(Feature::HybridBackupKeys);
+                }
                 if brings_lineage(slice) {
                     f.push(Feature::PinnedLineage);
                 }
@@ -1195,7 +1216,13 @@ impl SystemCmd {
                 }
                 f
             }
-            Self::SetBackupKey { .. } => vec![Feature::BackupKeys],
+            Self::SetBackupKey { public_key, .. } => {
+                let mut f = vec![Feature::BackupKeys];
+                if hybrid_backup_key(public_key) {
+                    f.push(Feature::HybridBackupKeys);
+                }
+                f
+            }
             Self::SetTeamMembers { .. } | Self::RemoveTeamMembers { .. } => {
                 vec![Feature::TeamMembersBatch]
             }
@@ -1622,6 +1649,13 @@ mod tests {
             Feature::BackupKeys => SystemCmd::SetBackupKey {
                 holder: crate::system::BackupHolder::Operator,
                 public_key: "ab".repeat(32),
+                actor: "operator".into(),
+                at: 0,
+                proof: Value::Null,
+            },
+            Feature::HybridBackupKeys => SystemCmd::SetBackupKey {
+                holder: crate::system::BackupHolder::Operator,
+                public_key: "ab".repeat(1216),
                 actor: "operator".into(),
                 at: 0,
                 proof: Value::Null,
@@ -2668,14 +2702,16 @@ mod tests {
         // organization held against its owner's quota), and its group leaders would move a
         // placed tenant or session group back onto the system voters and cannot decode
         // `DrainNode`, and it drops a release's `fileGrants`, so it cannot check the grants
-        // its runs make, nor serve the public files it asks for.
+        // its runs make, nor serve the public files it asks for; it refuses an X-Wing backup
+        // key as malformed.
         assert_eq!(
             rc41,
             [
                 Feature::FileGrants,
                 Feature::PublicFiles,
                 Feature::HeldDeletedOrgs,
-                Feature::PlacedSystemGroups
+                Feature::PlacedSystemGroups,
+                Feature::HybridBackupKeys
             ]
         );
         for &feature in &rc41 {
