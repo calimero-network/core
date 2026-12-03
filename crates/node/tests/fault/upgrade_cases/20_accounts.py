@@ -7,7 +7,7 @@ import time
 
 from upgrade_deep import (DeepCase, anyone, check, decisions, eq, fixture, install, kv_wasm, people, person,
                           refused, same_decisions)
-from upgrade_deep import not_covered
+from upgrade_deep import not_covered, ops, release_key
 from upgrade_path import case
 
 
@@ -115,6 +115,60 @@ class Sessions(DeepCase):
         sam.raw("delete", f"auth/sessions/{sid}", node=w.members()[0])
         refused("UNAUTHENTICATED", lambda: sam.http("GET", "auth/me", token=_tok(mine, "session_token"), node=n),
                 "a session revoked on the new release", retry_for=5)
+
+
+def _hybrid_on(w) -> bool:
+    """Whether the logged cluster version brings `hybridSignatures` (1.0.0-rc.41): nodes issue v3 tokens."""
+    version = ops(w, "GET", "ops/placement").get("clusterVersion")
+    return version is not None and release_key(version) >= release_key("1.0.0-rc.41")
+
+
+@case
+class HybridSessions(DeepCase):
+    name = "account-hybrid-sessions"
+    area = "Accounts"
+    since = "1.0.0-rc.41"
+    seeds = ("a session opened once the cluster brings `hybridSignatures`: a `v3` token, signed by its node's "
+             "hybrid Ed25519 + ML-DSA-65 receipt key")
+    verifies = ("the seeded `v3` token is taken on every node while it lives; its refresh token refreshes on "
+                "every node into a `v3` token every node takes; a sign-in on the new release is `v3`")
+
+    def populate(self, w):
+        hal = person(w, "hal")
+        n = w.members()[0]
+        deadline = time.time() + 60
+        while not _hybrid_on(w):
+            check(time.time() < deadline, "the cluster version never brought hybridSignatures")
+            time.sleep(1)
+        home = hal.home / "hybrid"
+        w.fleet.cli(n, "login", "--dev-passkey", str(hal.passkey), home=home)
+        sess = json.loads((home / "meroctl" / "sessions.json").read_text())[w.fleet.url(n)]
+        check(_tok(sess, "session_token").startswith("v3."), "a session opened with hybridSignatures on is v3")
+        return {"session": sess}
+
+    def check(self, w, s):
+        hal = person(w, "hal")
+        token = _tok(s["session"], "session_token")
+        alive = int(_tok(s["session"], "expires_at")) > time.time() + 10
+        for n in w.members():
+            if alive:
+                eq(hal.http("GET", "auth/me", token=token, node=n)["accountId"], hal.id,
+                   f"the seeded v3 token on node {n}")
+            fresh = hal.http("POST", "auth/refresh", {"refreshToken": _tok(s["session"], "refresh_token")}, node=n)
+            s["session"] = fresh
+            check(_tok(fresh, "session_token").startswith("v3."), f"a refresh on node {n} answers a v3 token")
+            for m in w.members():
+                eq(hal.http("GET", "auth/me", token=_tok(fresh, "session_token"), node=m)["accountId"], hal.id,
+                   f"a v3 token refreshed on node {n}, on node {m}")
+
+    def exercise(self, w, s):
+        hal = person(w, "hal")
+        n = w.members()[-1]
+        home = hal.home / "hybrid-new"
+        w.fleet.cli(n, "login", "--dev-passkey", str(hal.passkey), home=home)
+        mine = json.loads((home / "meroctl" / "sessions.json").read_text())[w.fleet.url(n)]
+        check(_tok(mine, "session_token").startswith("v3."), "a sign-in on the new release is v3")
+        self.check(w, s)
 
 
 @case
