@@ -100,6 +100,7 @@ The hand-written methods: each is more than one route, or a stream.
 | `downloadBlob(app, id)`, `downloadBlobGranted(app, id, grant)` → bytes | `GET apps/{app}/blobs/{id}` |
 | `uploadFile(app, data)` → `FileInfo` | `POST apps/{app}/files`, or a session: `POST .../files/uploads`, `PUT .../uploads/{u}/parts/{k}`, `POST .../uploads/{u}/complete` |
 | `events(app, from?, signal?)`, `presenceStream(app, signal?)` → server-sent events | `GET apps/{app}/events`, `apps/{app}/presence/stream` |
+| `watchView(app, view, args, { onAnswer, onEnded?, onError?, intervalMs?, signal? })` → `{ close() }`: a [live view](/clients/mero-js/guides/apps/#live-views); every watch of an app shares one stream, which resumes after a drop and adds its watches again when the node lost it. `watches.state(app)` and `watches.onState(listener)` say how the stream stands (`idle`, `connecting`, `open`, `reconnecting`) | `GET apps/{app}/events?watch=true`, `POST apps/{app}/watches`, `DELETE apps/{app}/watches/{sub}`, and `POST apps/{app}/views` for an answer too large to push |
 | `appsReportAll(org)`, `pendingApprovals(org?)` | `GET orgs/{org}/apps` or `auth/apps` (every page), `GET releases` |
 | `packageCapabilities(package, version, { service? })` → `PackageCapabilities` (manifest facts and the app's ABI; a multi-service release needs `service`, else `400 NO_SUCH_SERVICE`) | `GET packages/{package}/{version}/capabilities` |
 | `openConsentPage(request, navigate \| { navigate?, confirm? })`, `waitForConsent(requestId, { intervalMs?, signal?, expiresAt? })`, `resumeConsent({ requestId?, href? })` | `POST consent/requests`, `GET consent/{request}/result` |
@@ -124,7 +125,7 @@ await client.orgs.setMember({ org: orgId, account, role: 'member' }, { confirm: 
 The second argument, `{ confirm, operatorProof, signal }`, answers this call's
 `412 CONFIRM_REQUIRED` or `428 OPERATOR_SIGNATURE_REQUIRED`;
 `new CalimeroClient(options, { confirm, operatorProof })` answers every call that
-gives none. Routes the document marks retry-safe are retried on `503` (D70), and
+gives none. Routes the document marks retry-safe are retried on `503`, and
 one that requires an idempotency key gets one. The event streams stay on the transport.
 `createRoutes(createRouteClient(transport))` builds the groups on any
 `NodeTransport`.
@@ -170,6 +171,8 @@ Every generated method, by group (`?` marks an optional argument):
 | `uploadStatus({ app, upload })` | `GET apps/{app}/files/uploads/{upload}` |
 | `usage({ app })` | `GET apps/{app}/usage` |
 | `view({ app, method, args?, consistency?, minIndex? })` (retried on 503) | `POST apps/{app}/views` |
+| `watchAdd({ app, stream, view, args?, intervalMs? })` | `POST apps/{app}/watches` |
+| `watchRemove({ app, sub })` | `DELETE apps/{app}/watches/{sub}` |
 | `xcalls({ app })` | `GET apps/{app}/xcalls` |
 
 ### `client.auth`

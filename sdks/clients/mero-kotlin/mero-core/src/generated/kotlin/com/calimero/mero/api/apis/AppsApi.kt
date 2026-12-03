@@ -5168,7 +5168,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/pipeline-runs/{run}
      * One pipeline run
-     * Its record: &#x60;state&#x60;, &#x60;version&#x60;, &#x60;hash&#x60;, &#x60;computeBundle&#x60;, &#x60;inputs&#x60;, &#x60;params&#x60;, per-step &#x60;status&#x60;, &#x60;runs&#x60;, &#x60;outputs&#x60;, &#x60;result&#x60;, &#x60;reason&#x60; and &#x60;cost&#x60; (&#x60;cost&#x60; and &#x60;costSoFar&#x60; for a run with a cap). Sizes, hashes and results only for callers who may list the app&#39;s files.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Its record: &#x60;state&#x60;, &#x60;version&#x60;, &#x60;hash&#x60;, &#x60;computeBundle&#x60;, &#x60;inputs&#x60;, &#x60;params&#x60;, per-step &#x60;status&#x60;, &#x60;runs&#x60;, &#x60;outputs&#x60;, &#x60;result&#x60;, &#x60;reason&#x60; and &#x60;cost&#x60; (&#x60;usage&#x60; and &#x60;usageSoFar&#x60; for a run with a budget; &#x60;cost&#x60; and &#x60;costSoFar&#x60; for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app&#39;s files.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param run 
      * @return PipelineRunView
@@ -5201,7 +5201,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/pipeline-runs/{run}
      * One pipeline run
-     * Its record: &#x60;state&#x60;, &#x60;version&#x60;, &#x60;hash&#x60;, &#x60;computeBundle&#x60;, &#x60;inputs&#x60;, &#x60;params&#x60;, per-step &#x60;status&#x60;, &#x60;runs&#x60;, &#x60;outputs&#x60;, &#x60;result&#x60;, &#x60;reason&#x60; and &#x60;cost&#x60; (&#x60;cost&#x60; and &#x60;costSoFar&#x60; for a run with a cap). Sizes, hashes and results only for callers who may list the app&#39;s files.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Its record: &#x60;state&#x60;, &#x60;version&#x60;, &#x60;hash&#x60;, &#x60;computeBundle&#x60;, &#x60;inputs&#x60;, &#x60;params&#x60;, per-step &#x60;status&#x60;, &#x60;runs&#x60;, &#x60;outputs&#x60;, &#x60;result&#x60;, &#x60;reason&#x60; and &#x60;cost&#x60; (&#x60;usage&#x60; and &#x60;usageSoFar&#x60; for a run with a budget; &#x60;cost&#x60; and &#x60;costSoFar&#x60; for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app&#39;s files.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param run 
      * @return ApiResponse<PipelineRunView?>
@@ -5325,7 +5325,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/pipeline-runs/{run}/retry
      * Retry a pipeline run
-     * The owner and the organization&#39;s members. A new run of an ended run&#39;s pipeline at the same release, hash and compute component, with the same inputs and params, the &#x60;limits&#x60; applied and &#x60;retryOf&#x60; set. &#x60;maxCost&#x60; and &#x60;idempotencyKey&#x60; as on a start.  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members. A new run of an ended run&#39;s pipeline at the same release, hash and compute component, with the same inputs and params, the &#x60;limits&#x60; applied and &#x60;retryOf&#x60; set. &#x60;maxUsage&#x60; and &#x60;idempotencyKey&#x60; as on a start.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param run 
      * @param pipelinesRetryRequest 
@@ -5359,7 +5359,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/pipeline-runs/{run}/retry
      * Retry a pipeline run
-     * The owner and the organization&#39;s members. A new run of an ended run&#39;s pipeline at the same release, hash and compute component, with the same inputs and params, the &#x60;limits&#x60; applied and &#x60;retryOf&#x60; set. &#x60;maxCost&#x60; and &#x60;idempotencyKey&#x60; as on a start.  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members. A new run of an ended run&#39;s pipeline at the same release, hash and compute component, with the same inputs and params, the &#x60;limits&#x60; applied and &#x60;retryOf&#x60; set. &#x60;maxUsage&#x60; and &#x60;idempotencyKey&#x60; as on a start.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param run 
      * @param pipelinesRetryRequest 
@@ -5405,7 +5405,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/pipelines/{name}/runs
      * Start a pipeline run
-     * The owner and the organization&#39;s members. Starts a run of a pipeline the app&#39;s release registers. &#x60;maxCost&#x60; (micro-units, a decimal string) caps the run, and &#x60;worstCase&#x60; answers it; an API key must give it (&#x60;400 MAX_COST_REQUIRED&#x60;). With an &#x60;idempotencyKey&#x60; a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is &#x60;409 IDEMPOTENCY_KEY_REUSED&#x60;; a key is 1 to 256 bytes (&#x60;400 BAD_IDEMPOTENCY_KEY&#x60;).  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members. Starts a run of a pipeline the app&#39;s release registers. &#x60;maxUsage&#x60; (&#x60;{ fuel, wallMs }&#x60;, each a decimal string above zero) is a budget for all the run&#39;s jobs together: each job is granted what is left of it, and &#x60;worstCase&#x60; answers what the pipeline could use at its caps. An API key or an app must give it (&#x60;400 MAX_USAGE_REQUIRED&#x60;), and it waits for the cluster version that carries it (&#x60;409 FEATURE_NOT_ACTIVE&#x60;). With an &#x60;idempotencyKey&#x60; a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is &#x60;409 IDEMPOTENCY_KEY_REUSED&#x60;; a key is 1 to 256 bytes (&#x60;400 BAD_IDEMPOTENCY_KEY&#x60;).  **Who:** signed in (a session or an API key).
      * @param app 
      * @param name 
      * @param pipelinesStartRequest 
@@ -5439,7 +5439,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/pipelines/{name}/runs
      * Start a pipeline run
-     * The owner and the organization&#39;s members. Starts a run of a pipeline the app&#39;s release registers. &#x60;maxCost&#x60; (micro-units, a decimal string) caps the run, and &#x60;worstCase&#x60; answers it; an API key must give it (&#x60;400 MAX_COST_REQUIRED&#x60;). With an &#x60;idempotencyKey&#x60; a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is &#x60;409 IDEMPOTENCY_KEY_REUSED&#x60;; a key is 1 to 256 bytes (&#x60;400 BAD_IDEMPOTENCY_KEY&#x60;).  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members. Starts a run of a pipeline the app&#39;s release registers. &#x60;maxUsage&#x60; (&#x60;{ fuel, wallMs }&#x60;, each a decimal string above zero) is a budget for all the run&#39;s jobs together: each job is granted what is left of it, and &#x60;worstCase&#x60; answers what the pipeline could use at its caps. An API key or an app must give it (&#x60;400 MAX_USAGE_REQUIRED&#x60;), and it waits for the cluster version that carries it (&#x60;409 FEATURE_NOT_ACTIVE&#x60;). With an &#x60;idempotencyKey&#x60; a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is &#x60;409 IDEMPOTENCY_KEY_REUSED&#x60;; a key is 1 to 256 bytes (&#x60;400 BAD_IDEMPOTENCY_KEY&#x60;).  **Who:** signed in (a session or an API key).
      * @param app 
      * @param name 
      * @param pipelinesStartRequest 

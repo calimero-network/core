@@ -16,7 +16,7 @@ steps:
 ";
 
 /// The compute runs a pipeline run made, by item index.
-fn runs_of(rig: &Rig, run: &str) -> Vec<(u32, RunRecord)> {
+pub(super) fn runs_of(rig: &Rig, run: &str) -> Vec<(u32, RunRecord)> {
     let mut runs: Vec<(u32, RunRecord)> = rig
         .all_records()
         .into_iter()
@@ -135,21 +135,43 @@ async fn a_fuel_failure_is_not_retried_automatically() {
     assert_eq!(runs_of(&rig, &run).len(), 1, "and no second run");
 }
 
-/// An item whose job node goes silent is lost and runs again on another job node, as one run of the
-/// item, and is billed once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_lost_item_is_retried_and_billed_once() {
-    let mut rig = Rig::start(&[JOB_A, JOB_B]).await;
-    // The stopped node's silence is a loss after 3 s here, not the 20 s a cluster waits.
-    for n in rig.c.nodes.iter().flatten() {
-        n.node.set_compute_limits(ComputeLimits {
+/// Stops the job node of each of the first `n` attempts of `item`, once it is assigned. The
+/// stopped node's silence is a loss after 3 s here, not the 20 s a cluster waits.
+async fn lose_attempts(rig: &mut Rig, item: &str, n: usize) {
+    for live in rig.c.nodes.iter().flatten() {
+        live.node.set_compute_limits(ComputeLimits {
             lost_after: Duration::from_secs(3),
             ..test_limits()
         });
     }
-    set_prices(&rig).await;
+    for i in 0..n {
+        rig.until("an attempt is assigned", async || {
+            let records = rig.all_records();
+            records
+                .iter()
+                .any(|r| r.run == item && r.attempts.len() > i)
+        })
+        .await;
+        let node = rig.record(item).attempts[i].node;
+        let at = rig.jobs.iter().position(|j| j.id == node).unwrap();
+        rig.jobs.remove(at).running.stop().await;
+    }
+}
+
+/// The figures of a run's `usageSoFar`.
+fn so_far(done: &Value) -> (u64, u64) {
+    let figure = |k: &str| done["usageSoFar"][k].as_str().unwrap().parse().unwrap();
+    (figure("fuel"), figure("wallMs"))
+}
+
+/// An item whose job node goes silent is lost and runs again on another job node, as one run of the
+/// item. The lost attempt is charged its granted fuel and the wall time it sat there, the second
+/// what it used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lost_item_is_retried_and_both_attempts_are_charged() {
+    let mut rig = Rig::start(&[JOB_A, JOB_B]).await;
     let file = rig.upload(&vec![5u8; INPUT_LEN]).await;
-    let body = json!({ "inputs": { "docs": [file] }, "maxCost": "1000000000" });
+    let body = json!({ "inputs": { "docs": [file] }, "maxUsage": ample_usage() });
     let started = rig
         .alice
         .start_pipeline_run_with(&rig.app, "metered", body)
@@ -157,16 +179,8 @@ async fn a_lost_item_is_retried_and_billed_once() {
         .unwrap();
     let run = started["run"].as_str().unwrap().to_owned();
     let item = format!("{run}.a.0");
-    rig.until("an attempt is assigned", async || {
-        let records = rig.all_records();
-        records
-            .iter()
-            .any(|r| r.run == item && !r.attempts.is_empty())
-    })
-    .await;
+    lose_attempts(&mut rig, &item, 1).await;
     let first = rig.record(&item).attempts[0].node;
-    let at = rig.jobs.iter().position(|j| j.id == first).unwrap();
-    rig.jobs.remove(at).running.stop().await;
 
     let done = rig.ended(&run).await;
     assert_eq!(done["state"], "succeeded", "{done}");
@@ -179,33 +193,143 @@ async fn a_lost_item_is_retried_and_billed_once() {
     assert_ne!(record.attempts[1].node, first);
     assert_eq!(runs_of(&rig, &run).len(), 1, "one run for the item");
     let usage = record.final_.as_ref().unwrap().usage;
-    let table = calimero_pipeline::PriceTable {
-        version: 1,
-        fuel_per_vcpu_second: 1_000_000_000,
-        vcpu_second: 100,
-        gib_second: 10,
-        connector_gib: 0,
-        storage_gib_month: 0,
-        egress_gib: 0,
-    };
-    let caps = calimero_pipeline::Caps {
-        fuel: record.caps.fuel,
-        memory_mib: record.caps.memory_mib,
-        wall_secs: record.caps.wall_secs,
-    };
-    let once = calimero_pipeline::priced_cost(
-        usage.fuel,
-        usage.gib_micros,
-        usage.cpu_micros,
-        caps,
-        &table,
+    assert!(usage.fuel > 0 && usage.cpu_micros > 0);
+    let (fuel, wall_ms) = so_far(&done);
+    assert_eq!(fuel, record.caps.fuel + usage.fuel, "{done}");
+    // The lost attempt waited 3 s for nothing, and the budget counts it.
+    assert!(wall_ms >= 3_000, "{wall_ms} ms: {done}");
+    assert!(
+        wall_ms <= 2 * u64::from(record.caps.wall_secs) * 1000,
+        "{done}"
     );
-    assert!(once > 0);
-    assert_eq!(
-        done["costSoFar"],
-        json!(once.to_string()),
-        "billed once: {done}"
+}
+
+/// Attempts that were lost after waiting, and the third that ran, are all charged; the run never
+/// uses more than its budget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn two_lost_attempts_and_the_one_that_ran_are_charged_within_the_budget() {
+    let mut rig = Rig::start(&[JOB_A, JOB_A + 1, JOB_A + 2]).await;
+    let file = rig.upload(&vec![5u8; INPUT_LEN]).await;
+    // Three grants of 20 billion fuel fit, with some to spare.
+    let budget = 7 * CHECK_FUEL / 2;
+    let body =
+        json!({ "inputs": { "docs": [file] }, "maxUsage": max_usage(budget, AMPLE_WALL_MS) });
+    let started = rig
+        .alice
+        .start_pipeline_run_with(&rig.app, "metered", body)
+        .await
+        .unwrap();
+    let run = started["run"].as_str().unwrap().to_owned();
+    let item = format!("{run}.a.0");
+    lose_attempts(&mut rig, &item, 2).await;
+
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let record = rig.record(&item);
+    assert_eq!(record.attempts.len(), 3, "{done}");
+    let usage = record.final_.as_ref().unwrap().usage;
+    let (fuel, wall_ms) = so_far(&done);
+    assert_eq!(fuel, 2 * record.caps.fuel + usage.fuel, "{done}");
+    assert!(fuel <= budget, "{fuel} of {budget}: {done}");
+    assert!(wall_ms >= 6_000, "two attempts waited 3 s each: {done}");
+}
+
+/// A budget waits for the cluster version that carries it: the route says so, and a leader that
+/// is handed an entry with one anyway logs nothing and answers why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_usage_budget_waits_for_the_cluster_version() {
+    use calimero_node::component::{PipelineStartEntry, Units, UsageCap, BUDGET_NOT_ACTIVE};
+    use calimero_node::node::CallRequest;
+    use calimero_node::types::Caller;
+    let rig = Rig::start_with(&[], |cfg| {
+        if cfg.node_id == 3 {
+            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0-rc.39"));
+        }
+    })
+    .await;
+    let e = start_budgeted(
+        &rig.alice,
+        &rig,
+        "slow",
+        json!({ "maxUsage": ample_usage() }),
+    )
+    .await;
+    let e = e.unwrap_err();
+    assert_eq!(e.code(), Some("FEATURE_NOT_ACTIVE"), "{e}");
+    assert!(
+        e.to_string()
+            .contains("pipelineUsageBudget needs cluster version 1.0.0-rc.41"),
+        "{e}"
     );
+
+    let entry = PipelineStartEntry {
+        id: "early1".into(),
+        pipeline: "slow".into(),
+        version: "1.0.0".into(),
+        hash: "ab".repeat(32),
+        compute_bundle: sha256_hex(&rig.compute),
+        modules: Default::default(),
+        owner: "alice".into(),
+        steps: vec!["a".into(), "b".into()],
+        inputs: Default::default(),
+        params: Default::default(),
+        caller: Caller::System,
+        payer: "account:alice".into(),
+        fail_fast: false,
+        cost: None,
+        usage: Some(UsageCap {
+            max_usage: Units {
+                fuel: 1_000,
+                wall_ms: 1_000,
+            },
+            worst_case: Units::default(),
+        }),
+        retry_of: None,
+        limits: Default::default(),
+        key: None,
+        secret_params: Default::default(),
+        final_steps: None,
+        retention: None,
+        run_scope: None,
+        own_uploads: false,
+        ts_ms: 0,
+    };
+    let req = CallRequest::host(
+        rig.app.clone(),
+        "__pipeline_start",
+        serde_json::to_value(&entry).unwrap(),
+        Caller::System,
+    );
+    let a = rig.leader().call(&req).await.unwrap();
+    assert_eq!(a.error, json!(BUDGET_NOT_ACTIVE), "{a:?}");
+    assert!(rig.runs().await.is_empty(), "the refusal logged nothing");
+}
+
+/// A retry the budget could not hold would take the run past it: the run ends timed out instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lost_attempt_is_not_retried_when_the_budget_cannot_hold_another() {
+    let mut rig = Rig::start(&[JOB_A, JOB_B]).await;
+    let file = rig.upload(&vec![5u8; INPUT_LEN]).await;
+    let budget = 3 * CHECK_FUEL / 2;
+    let body =
+        json!({ "inputs": { "docs": [file] }, "maxUsage": max_usage(budget, AMPLE_WALL_MS) });
+    let started = rig
+        .alice
+        .start_pipeline_run_with(&rig.app, "metered", body)
+        .await
+        .unwrap();
+    let run = started["run"].as_str().unwrap().to_owned();
+    let item = format!("{run}.a.0");
+    lose_attempts(&mut rig, &item, 1).await;
+
+    let done = rig.ended(&run).await;
+    assert_eq!(done["state"], "failed", "{done}");
+    assert_eq!(done["steps"]["a"]["reason"], "timeout", "{done}");
+    let record = rig.record(&item);
+    assert_eq!(record.attempts.len(), 1, "no second attempt: {done}");
+    let (fuel, _) = so_far(&done);
+    assert_eq!(fuel, record.caps.fuel, "the lost attempt's grant: {done}");
+    assert!(fuel <= budget, "{done}");
 }
 
 /// A retry of a run that has not ended is refused `409 STILL_RUNNING`.

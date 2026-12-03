@@ -24,6 +24,7 @@ use calimero_sdk::prelude::*;
 | `#[app::logic]` | `impl` of the state | Every `pub fn` becomes a method; generates the `handle` export and the ABI. |
 | `#[app::init]` | method | The constructor, run once when the app is created (as the owner). |
 | `#[app::view]` | `&self` method | A read: runs as a view, never as a write. |
+| `#[app::view(subscribable)]` / `subscribable(interval = "500ms")` | `&self` method | A view clients may watch: the node pushes its new answer when what it read changes, at most once per the interval. |
 | `#[app::confirm]` | method | The caller confirms with a fresh passkey assertion. |
 | `#[app::public]` / `#[app::public(rate = "10/min")]` | method | Callable without signing in, where the instance admits a caller without an account (no access grant does), optionally rate-limited. |
 | `#[app::every("1m")]` | method | A timer the node runs on that interval (`<n>s`, `<n>m` or `<n>h`). |
@@ -194,6 +195,14 @@ The generated `handle`:
 - `#[app::init]` runs once, as the owner, with the app's `initArgs`, and takes
   no other attribute.
 - `#[app::view]` makes the method a read.
+- `#[app::view(subscribable)]` lets clients watch the view: the ABI says
+  `"subscribable": true`, and the node runs the view again when an entry
+  changes what it read, pushing the answer when it differs.
+  `subscribable(interval = "<n>ms|<n>s")` sets the most often one watch gets a
+  new answer (`"watchIntervalMs"`), 250 ms to 10 s; without it, 1 s. Any other
+  interval, or another key than `interval`, does not compile. A view that calls
+  another app's view, or reads more than 4,096 keys, 64 ranges or 256 KiB of
+  keys, cannot be watched. See [Keep a view live](/build/guides/live-views/).
 - `#[app::confirm]` asks the node to require a fresh passkey assertion for the
   call.
 - `#[app::public]` lets a caller who is not signed in reach the method where the

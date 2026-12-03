@@ -570,7 +570,7 @@ impl Client {
             .await
     }
 
-    /// [`Client::start_pipeline_run`] with the whole request body, `maxCost` and `idempotencyKey`
+    /// [`Client::start_pipeline_run`] with the whole request body, `maxUsage` and `idempotencyKey`
     /// included; without a key one is made, so a retry of this call is the same run.
     pub async fn start_pipeline_run_with(
         &self,
@@ -578,7 +578,6 @@ impl Client {
         name: &str,
         body: Value,
     ) -> Result<Value> {
-        let max_cost: Option<String> = body_field(&body, "maxCost")?;
         let key: Option<String> = body_field(&body, "idempotencyKey")?;
         let answer = self
             .apps()
@@ -587,7 +586,7 @@ impl Client {
                 name,
                 body_field(&body, "inputs")?,
                 body_field(&body, "params")?,
-                max_cost.as_deref(),
+                body_field(&body, "maxUsage")?,
                 key.as_deref(),
             )
             .await?;
@@ -692,9 +691,8 @@ impl Client {
     }
 
     /// Starts a new run of an ended pipeline run's pipeline, release, inputs and params; `body` is
-    /// `{ limits?, maxCost?, idempotencyKey? }`.
+    /// `{ limits?, maxUsage?, idempotencyKey? }`.
     pub async fn retry_pipeline_run(&self, app: &str, run: &str, body: Value) -> Result<Value> {
-        let max_cost: Option<String> = body_field(&body, "maxCost")?;
         let key: Option<String> = body_field(&body, "idempotencyKey")?;
         let answer = self
             .apps()
@@ -702,7 +700,7 @@ impl Client {
                 app,
                 run,
                 body_field(&body, "limits")?,
-                max_cost.as_deref(),
+                body_field(&body, "maxUsage")?,
                 key.as_deref(),
             )
             .await?;

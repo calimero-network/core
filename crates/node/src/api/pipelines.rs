@@ -13,8 +13,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use calimero_identity::sha256;
 use calimero_pipeline::{
-    estimate, worst_case_cost, Caps, Env, InputKind, Limits, Param, ParamType, Pipeline,
-    PriceTable, MAX_RUN_FILES,
+    estimate, worst_case_fuel, worst_case_wall_ms, Caps, Env, InputKind, Limits, Param, ParamType,
+    Pipeline, PriceTable, MAX_RUN_FILES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,8 +25,8 @@ use super::{
 };
 use crate::app::Status;
 use crate::component::{
-    idem_key, parse_hex32, CostCap, FanOut, PipelineStartEntry, PipelineState, Retention,
-    StepStatus, INPUT_NOT_HELD, KEY_TAKEN, TOO_MANY_PIPELINE_RUNS,
+    idem_key, parse_hex32, FanOut, PipelineStartEntry, PipelineState, Retention, StepStatus, Units,
+    UsageCap, INPUT_NOT_HELD, KEY_TAKEN, TOO_MANY_PIPELINE_RUNS,
 };
 use crate::error::ApiError;
 use crate::node::{Node, PIPELINE_VIEW};
@@ -42,15 +42,14 @@ const BAD_INPUTS: &str = "BAD_INPUTS";
 const INPUT_EXPIRED: &str = "INPUT_EXPIRED";
 const BAD_PARAMS: &str = "BAD_PARAMS";
 const ONE_SERVICE: &str = "PIPELINES_NEED_ONE_SERVICE";
-const NO_PRICE_TABLE: &str = "NO_PRICE_TABLE";
-const BAD_MAX_COST: &str = "BAD_MAX_COST";
+const BAD_MAX_USAGE: &str = "BAD_MAX_USAGE";
 const BAD_LIMITS: &str = "BAD_LIMITS";
 const LIMIT_EXCEEDS_CAP: &str = "LIMIT_EXCEEDS_CAP";
 const STILL_RUNNING: &str = "STILL_RUNNING";
 const KEY_REUSED: &str = "IDEMPOTENCY_KEY_REUSED";
 const BAD_KEY: &str = "BAD_IDEMPOTENCY_KEY";
 const BAD_APP_CALL: &str = "BAD_PIPELINE_CALL"; // an app's pipeline call of the wrong kind or shape
-const MAX_COST_REQUIRED: &str = "MAX_COST_REQUIRED"; // a start by no person without `maxCost`
+const MAX_USAGE_REQUIRED: &str = "MAX_USAGE_REQUIRED"; // a start by no person without `maxUsage`
 const MAX_IDEMPOTENCY_KEY_BYTES: usize = 256; // a CI job or request id fits; the key is only hashed
 
 /// An input that is a file id the app does not hold: a file is forgotten once nothing refers to
@@ -72,11 +71,35 @@ pub(super) struct StartBody {
     inputs: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     params: BTreeMap<String, Value>,
-    /// Micro-units, a decimal string: the run starts no step run that could take it past this.
+    /// What all the run's jobs may use together; each job is granted what is left of it.
     #[serde(default)]
-    max_cost: Option<String>,
+    max_usage: Option<MaxUsageBody>,
     #[serde(default)]
     idempotency_key: Option<String>,
+}
+
+/// `maxUsage` as a request writes it: decimal strings, checked by [`max_usage`].
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct MaxUsageBody {
+    fuel: String,
+    wall_ms: String,
+}
+
+/// The budget a request asks for: both figures, whole numbers above zero.
+fn max_usage(body: Option<MaxUsageBody>) -> Result<Option<Units>, ApiError> {
+    let Some(body) = body else { return Ok(None) };
+    let bad = || {
+        ApiError::bad_request(
+            BAD_MAX_USAGE,
+            "maxUsage is { fuel, wallMs }, each a whole number above zero as a decimal string",
+        )
+    };
+    let figure = |v: String| v.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(bad);
+    Ok(Some(Units {
+        fuel: figure(body.fuel)?,
+        wall_ms: figure(body.wall_ms)?,
+    }))
 }
 
 /// The compute methods of each module a pipeline names, by the name as written.
@@ -101,26 +124,19 @@ async fn module_methods(
     Ok(out)
 }
 
-/// The cost cap of a start: the operator's price table read fresh, the pipeline's worst case
-/// under it, and the cap. A cap with no table is refused.
-async fn cost_cap(
+/// The usage budget of a start: the cap, and the pipeline's worst case at its caps. A budget
+/// waits for the cluster version that carries it, as a run it would not bind could overspend.
+async fn usage_cap(
     node: &Node,
     pipeline: &Pipeline,
     modules: &Methods,
-    max_cost: Option<&str>,
-) -> Result<Option<CostCap>, ApiError> {
-    let Some(max) = max_cost else { return Ok(None) };
-    let max_cost = max.parse::<u64>().map_err(|_| {
-        ApiError::bad_request(BAD_MAX_COST, "maxCost is a whole number of micro-units")
-    })?;
-    let _caught_up = node.sys_fresh().await;
-    let Some(table) = node.sys(|s| *s.price_table) else {
-        return Err(ApiError::new(
-            409,
-            NO_PRICE_TABLE,
-            "the operator has not set a price table, so a cost cap cannot be priced",
-        ));
+    max_usage: Option<Units>,
+) -> Result<Option<UsageCap>, ApiError> {
+    let Some(max_usage) = max_usage else {
+        return Ok(None);
     };
+    node.require_features(&[Feature::PipelineUsageBudget])
+        .await?;
     let env = Env {
         default_module: modules
             .contains_key(SELF_MODULE)
@@ -128,12 +144,13 @@ async fn cost_cap(
         modules: modules.clone(),
         pools: BTreeMap::new(),
     };
-    let worst = worst_case_cost(pipeline, &env, &table);
-    Ok(Some(CostCap {
-        max_cost,
-        price_version: table.version,
-        table,
-        worst_case: u64::try_from(worst).unwrap_or(u64::MAX),
+    let saturate = |n: u128| u64::try_from(n).unwrap_or(u64::MAX);
+    Ok(Some(UsageCap {
+        max_usage,
+        worst_case: Units {
+            fuel: saturate(worst_case_fuel(pipeline, &env)),
+            wall_ms: saturate(worst_case_wall_ms(pipeline, &env)),
+        },
     }))
 }
 
@@ -539,7 +556,7 @@ async fn launch_of(
         params,
         limits: BTreeMap::new(),
         retry_of: None,
-        max_cost: body.max_cost,
+        max_usage: max_usage(body.max_usage)?,
     })
 }
 
@@ -557,10 +574,10 @@ struct Launch {
     params: BTreeMap<String, Value>,
     limits: BTreeMap<String, Limits>,
     retry_of: Option<String>,
-    max_cost: Option<String>,
+    max_usage: Option<Units>,
 }
 
-/// Checks the inputs are held, prices the cost cap and logs the start on the app's leader. A
+/// Checks the inputs are held, bounds the usage budget and logs the start on the app's leader. A
 /// run an idempotency key already started is answered again while the app keeps it.
 async fn start_launch(
     node: &Node,
@@ -571,10 +588,10 @@ async fn start_launch(
     key: Option<&str>,
     launch: Launch,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    if launch.max_cost.is_none() && !matches!(caller, Caller::Account { .. }) {
+    if launch.max_usage.is_none() && !matches!(caller, Caller::Account { .. }) {
         return Err(ApiError::bad_request(
-            MAX_COST_REQUIRED,
-            "a pipeline run started by an API key or an app needs maxCost",
+            MAX_USAGE_REQUIRED,
+            "a pipeline run started by an API key or an app needs maxUsage",
         ));
     }
     if key.is_some_and(|k| k.is_empty() || k.len() > MAX_IDEMPOTENCY_KEY_BYTES) {
@@ -604,7 +621,7 @@ async fn start_launch(
     }
     let priced = with_limits(&launch.pipeline, &launch.limits);
     let methods = module_methods(node, &launch.compute_bundle, &launch.modules).await?;
-    let cost = cost_cap(node, &priced, &methods, launch.max_cost.as_deref()).await?;
+    let usage = usage_cap(node, &priced, &methods, launch.max_usage).await?;
     let retry_of = launch.retry_of.clone();
     // A keyed start that loses a race is answered against the same request.
     let raced = key.is_some().then(|| launch.clone());
@@ -622,7 +639,8 @@ async fn start_launch(
         caller: caller.clone(),
         payer: crate::usage::payer(app),
         fail_fast: launch.pipeline.fail_fast,
-        cost,
+        cost: None,
+        usage,
         retry_of: launch.retry_of,
         limits: launch.limits,
         key: key.clone(),
@@ -646,7 +664,7 @@ async fn start_launch(
         (Status::Ok, _) => {
             let answer = PipelineStarted {
                 run,
-                worst_case: cost.map(|cap| cap.worst_case.to_string()),
+                worst_case: usage.map(|cap| UsageView::of(cap.worst_case)),
                 retry_of,
             };
             Ok((StatusCode::OK, Json(json!(answer))))
@@ -709,20 +727,18 @@ async fn started_before(
     }
     let limits: BTreeMap<String, Limits> =
         serde_json::from_value(known["limits"].clone()).unwrap_or_default();
-    let max_cost = known["cost"]["maxCost"].as_str();
     let same = known["pipeline"] == launch.name.as_str()
         && known["inputs"] == json!(launch.inputs)
         && known["params"] == json!(launch.params)
         && known["retryOf"].as_str() == launch.retry_of.as_deref()
         && limits == launch.limits
-        && max_cost.and_then(|m| m.parse::<u64>().ok())
-            == launch.max_cost.as_deref().and_then(|m| m.parse().ok());
+        && Units::from_view(&known["usage"]["maxUsage"]) == launch.max_usage;
     if !same {
         return Err(key_reused());
     }
     Ok(Some(PipelineStarted {
         run: known["id"].as_str().unwrap_or_default().to_owned(),
-        worst_case: known["cost"]["worstCase"].as_str().map(str::to_owned),
+        worst_case: Units::from_view(&known["usage"]["worstCase"]).map(UsageView::of),
         retry_of: launch.retry_of.clone(),
     }))
 }
@@ -945,7 +961,7 @@ pub(super) struct RetryBody {
     #[serde(default)]
     limits: BTreeMap<String, Limits>,
     #[serde(default)]
-    max_cost: Option<String>,
+    max_usage: Option<MaxUsageBody>,
     #[serde(default)]
     idempotency_key: Option<String>,
 }
@@ -1011,7 +1027,7 @@ pub(super) async fn retry(
         params: serde_json::from_value(original["params"].clone()).map_err(unreadable)?,
         limits: body.limits,
         retry_of: Some(run),
-        max_cost: body.max_cost,
+        max_usage: max_usage(body.max_usage)?,
     };
     let key = body.idempotency_key.as_deref();
     start_launch(
@@ -1156,9 +1172,35 @@ pub(super) struct StepEstimate {
 pub(super) struct PipelineStarted {
     run: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    worst_case: Option<String>,
+    worst_case: Option<UsageView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retry_of: Option<String>,
+}
+
+/// Fuel and wall time as the API shows them: decimal strings.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct UsageView {
+    fuel: String,
+    wall_ms: String,
+}
+
+impl UsageView {
+    fn of(u: Units) -> Self {
+        Self {
+            fuel: u.fuel.to_string(),
+            wall_ms: u.wall_ms.to_string(),
+        }
+    }
+}
+
+/// The usage budget of a [`PipelineRunView`].
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(dead_code)] // read only as a schema and by tests
+pub(crate) struct PipelineUsageView {
+    max_usage: UsageView,
+    worst_case: UsageView,
 }
 
 /// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), reshaped
@@ -1192,9 +1234,14 @@ pub(crate) struct PipelineRunView {
     end_ts_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cost: Option<PipelineCostView>,
-    /// A decimal string, only under a cost cap.
+    /// A decimal string, only under a cost cap of a run that started before usage budgets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cost_so_far: Option<String>,
+    /// Under a usage budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage: Option<PipelineUsageView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage_so_far: Option<UsageView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retry_of: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1204,7 +1251,8 @@ pub(crate) struct PipelineRunView {
     secret_params: BTreeSet<String>,
 }
 
-/// The cost cap of a [`PipelineRunView`], its figures decimal strings.
+/// The cost cap of a [`PipelineRunView`] that started before usage budgets, its figures decimal
+/// strings.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[allow(dead_code)] // read only as a schema and by tests

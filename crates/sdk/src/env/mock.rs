@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use rand::Rng;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::env::{Audience, Caller, OrgRole};
 use crate::error::{AppError, Result};
@@ -188,6 +189,16 @@ pub fn blob_grant(id: &str, ttl_seconds: u32) -> String {
         "host denied: unknown blob or grant ttl out of range"
     );
     format!("grant:{id}:{ttl_seconds}")
+}
+
+/// `"tag:<app id>:<hex SHA-256 of data>"`, so a tag is of its data and its app.
+pub fn crypto_sign(data: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    let app = read(|s| s.app_id.clone());
+    Ok(format!("tag:{app}:{}", hex::encode(Sha256::digest(data))).into_bytes())
+}
+
+pub fn crypto_verify(data: &[u8], tag: &[u8]) -> std::result::Result<bool, String> {
+    Ok(crypto_sign(data)? == tag)
 }
 
 pub fn search_query(

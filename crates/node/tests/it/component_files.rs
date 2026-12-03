@@ -24,6 +24,8 @@ use common::{signed_up, typed, wire, Cluster};
 use serde_json::{json, Value};
 
 const MIB: usize = 1024 * 1024;
+const SLOW_SERVE_MS: u64 = 2_000; // a slow replica the pass waits on
+const STALLED_SERVE_MS: u64 = 5_000; // outlasts the test's 2 s peer timeout
 /// Not a multiple of the 64 KiB chunk, so the last chunk is a short one.
 const LEN: usize = 3 * MIB + MIB / 2 + 1000;
 
@@ -3093,5 +3095,310 @@ async fn a_blob_upload_past_the_quota_is_refused_and_stores_nothing() {
         listed["blobs"].as_array().map(Vec::len),
         Some(1),
         "{listed}"
+    );
+}
+
+/// The segments node `i` is missing, as its last repair pass left `/ops/metrics`.
+async fn segments_missing(f: &Fixture, i: usize) -> u64 {
+    let ops = f.c.client(i);
+    ops.use_api_key("ops-secret").await;
+    let text = ops.ops().metrics().await.unwrap();
+    text.lines()
+        .find_map(|l| l.strip_prefix("calimero_segments_missing "))
+        .expect("no calimero_segments_missing line")
+        .parse()
+        .unwrap()
+}
+
+fn forget_segments(f: &Fixture, i: usize, id: &str) {
+    for h in f.segments_of(id) {
+        f.node(i).engine.delete_segment(&h).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repair_pass_restores_the_segments_a_follower_lost_and_it_serves_the_file_alone() {
+    let mut f = start().await;
+    let (id, sha, index) = f.put(500_000, 5).await;
+    f.read_on(2, &id, index).await.unwrap();
+    forget_segments(&f, 2, &id);
+    assert!(!f.holders(&id).contains(&2));
+    f.node(2).repair_segments().await;
+    assert!(f.holders(&id).contains(&2), "the pass restored nothing");
+    f.c.stop(0).await;
+    f.c.stop(1).await;
+    let bytes = f.node(2).read_sealed_file(&f.app, &id, 1).unwrap();
+    assert_eq!(sha256_hex(&bytes), sha);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_that_applied_the_record_but_never_got_the_segments_is_repaired() {
+    let f = start().await;
+    let follower = (0..3).find(|i| *i != f.leader()).unwrap();
+    f.node(follower).set_peer_blobs(PeerBlobs::Refuse);
+    let (id, _sha, index) = f.put(500_000, 6).await;
+    applied_on(&f, follower, index).await;
+    f.node(follower).set_peer_blobs(PeerBlobs::Accept);
+    assert!(f.mark(follower, &id).is_some());
+    assert!(!f.holders(&id).contains(&follower), "the push got through");
+    f.node(follower).repair_segments().await;
+    assert!(f.holders(&id).contains(&follower));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_segment_no_replica_can_supply_stays_missing_and_is_counted_without_stalling_the_pass() {
+    let f = start().await;
+    let (id, _sha, index) = f.put(500_000, 7).await;
+    f.read_on(1, &id, index).await.unwrap();
+    for i in 0..3 {
+        forget_segments(&f, i, &id);
+    }
+    let n = f.segments_of(&id).len() as u64;
+    for _ in 0..2 {
+        let pass = f.node(1).repair_segments();
+        tokio::time::timeout(Duration::from_secs(10), pass)
+            .await
+            .expect("the pass stalled");
+        assert!(!f.holders_of_any(&id).contains(&1));
+        assert_eq!(segments_missing(&f, 1).await, n);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_hosts_no_replica_fetches_nothing() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let app = f.node(0).sys(|s| s.apps[&f.app].clone());
+    let outsider = (1..=4).find(|n| !app.replicas.contains(n)).unwrap() as usize - 1;
+    let (_id, _sha, index) = f.put(500_000, 9).await;
+    applied_on(&f, f.leader(), index).await;
+    f.node(outsider).repair_segments().await;
+    assert!(f.node(outsider).engine.list_segments().unwrap().is_empty());
+    assert_eq!(segments_missing(&f, outsider).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_fetches_at_most_its_limit_and_the_next_one_continues() {
+    let f = start_with(Cluster::start_with(3, more_time).await).await;
+    let (id, _sha, index) = f.put(20 * MIB, 10).await;
+    f.read_on(2, &id, index).await.unwrap();
+    forget_segments(&f, 2, &id);
+    let all = f.segments_of(&id);
+    assert!(all.len() >= 2);
+    let held = || {
+        (all.iter())
+            .filter(|h| f.node(2).engine.get_segment(h).unwrap().is_some())
+            .count()
+    };
+    f.node(2).repair_segments_up_to(1).await;
+    assert_eq!(held(), 1);
+    assert_eq!(segments_missing(&f, 2).await, all.len() as u64 - 1);
+    f.node(2).repair_segments_up_to(1).await;
+    assert_eq!(held(), 2.min(all.len()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_missing_count_is_on_ops_metrics_and_returns_to_zero_after_repair() {
+    let f = start().await;
+    let (id, _sha, index) = f.put(500_000, 11).await;
+    f.read_on(2, &id, index).await.unwrap();
+    assert_eq!(segments_missing(&f, 2).await, 0);
+    forget_segments(&f, 2, &id);
+    f.node(2).repair_segments_up_to(0).await;
+    assert_eq!(
+        segments_missing(&f, 2).await,
+        f.segments_of(&id).len() as u64
+    );
+    f.node(2).repair_segments().await;
+    assert_eq!(segments_missing(&f, 2).await, 0);
+}
+
+impl Fixture {
+    /// Runs node `r`'s repair pass while `during` runs, the other replicas slow to serve a segment.
+    async fn repair_while(&self, r: usize, during: impl std::future::Future<Output = ()>) {
+        let others = || (0..3).filter(|i| *i != r);
+        for i in others() {
+            self.node(i)
+                .set_peer_blobs(PeerBlobs::DelayServe(SLOW_SERVE_MS));
+        }
+        tokio::join!(self.node(r).repair_segments(), async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            during.await;
+        });
+        for i in others() {
+            self.node(i).set_peer_blobs(PeerBlobs::Accept);
+        }
+    }
+
+    /// Forgets files `ids` and passes the idle time, until node `i` applied the collection.
+    async fn collect(&self, i: usize, ids: &[&str]) {
+        for id in ids {
+            let _forgot = self.clients[0]
+                .apps()
+                .call(
+                    &self.app,
+                    "forgetFile",
+                    Some(json!({ "id": id })),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        let index = self.pass_the_idle_time().await;
+        applied_on(self, i, index).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_never_deletes_the_segments_an_upload_stores_meanwhile() {
+    let f = start().await;
+    let r = (f.leader() + 1) % 3;
+    let (a, _, ia) = f.put(200_000, 21).await;
+    let (b, _, ib) = f.put(200_000, 22).await;
+    f.read_on(r, &a, ia).await.unwrap();
+    f.read_on(r, &b, ib).await.unwrap();
+    let held: Vec<(String, Vec<u8>)> = [&a, &b]
+        .iter()
+        .flat_map(|id| f.segments_of(id))
+        .map(|h| {
+            let bytes = f.node(f.leader()).engine.get_segment(&h).unwrap().unwrap();
+            (h, bytes)
+        })
+        .collect();
+    forget_segments(&f, r, &a);
+    forget_segments(&f, r, &b);
+    f.repair_while(r, async {
+        f.collect(r, &[&a, &b]).await;
+        // What an upload of the same bytes stores meanwhile: no file lists it, nothing pins it.
+        for (h, bytes) in &held {
+            f.node(r).engine.put_segment(h, bytes).unwrap();
+        }
+    })
+    .await;
+    for (h, _) in &held {
+        assert!(
+            f.node(r).engine.get_segment(h).unwrap().is_some(),
+            "the pass deleted a segment an upload stored"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_collected_while_the_pass_fetches_leaves_its_segment_to_the_sweep() {
+    let f = start().await;
+    let r = (f.leader() + 1) % 3;
+    let (id, _sha, index) = f.put(200_000, 23).await;
+    f.read_on(r, &id, index).await.unwrap();
+    forget_segments(&f, r, &id);
+    f.repair_while(r, f.collect(r, &[&id])).await;
+    assert!(
+        f.holders_of_any(&id).contains(&r),
+        "the pass fetched nothing or deleted it"
+    );
+    let now = std::time::Instant::now();
+    f.node(r).sweep_segments_at(now);
+    f.node(r)
+        .sweep_segments_at(now + SEGMENT_GRACE - Duration::from_secs(1));
+    assert!(f.holders_of_any(&id).contains(&r), "swept before its grace");
+    f.node(r)
+        .sweep_segments_at(now + SEGMENT_GRACE + Duration::from_secs(1));
+    assert!(
+        !f.holders_of_any(&id).contains(&r),
+        "the sweep kept the segment of a collected file"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_collected_file_a_lagging_peer_still_serves_is_not_fetched_back() {
+    let f = start().await;
+    let leader = f.leader();
+    let (r, lagging) = ((leader + 1) % 3, (leader + 2) % 3);
+    let (id, _sha, index) = f.put(200_000, 24).await;
+    f.read_on(r, &id, index).await.unwrap();
+    f.read_on(lagging, &id, index).await.unwrap();
+    let url = f.node(lagging).config.public_url.clone();
+    let group = f.node(leader).sys(|s| s.apps[&f.app].group);
+    calimero_node::testing::hold_raft(&url, group, true);
+    f.collect(r, &[&id]).await;
+    assert!(f.mark(lagging, &id).is_some(), "the peer already collected");
+    forget_segments(&f, r, &id);
+    f.node(r).repair_segments().await;
+    calimero_node::testing::hold_raft(&url, group, false);
+    assert!(
+        !f.holders_of_any(&id).contains(&r),
+        "a collected file came back"
+    );
+}
+
+/// A client timeout well under `STALLED_SERVE_MS`, so a stalled peer fails inside the test.
+fn short_peer_timeout(cfg: &mut calimero_node::Config) {
+    more_fuel(cfg);
+    calimero_node::testing::shared_http_timeout(&cfg.data_dir, Duration::from_secs(2));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_that_stalls_does_not_keep_the_pass_from_asking_the_next() {
+    let f = start_with(Cluster::start_with(3, short_peer_timeout).await).await;
+    let r = (f.leader() + 1) % 3;
+    let (id, _sha, index) = f.put(200_000, 26).await;
+    f.read_on(r, &id, index).await.unwrap();
+    // Either peer may be asked first: each takes a turn at stalling.
+    for stalled in (0..3).filter(|i| *i != r) {
+        forget_segments(&f, r, &id);
+        f.node(stalled)
+            .set_peer_blobs(PeerBlobs::DelayServe(STALLED_SERVE_MS));
+        f.node(r).repair_segments().await;
+        f.node(stalled).set_peer_blobs(PeerBlobs::Accept);
+        assert!(
+            f.holders(&id).contains(&r),
+            "peer {stalled} stalled and the pass gave up on the file"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_that_answers_the_wrong_bytes_is_skipped_for_the_next() {
+    let f = start().await;
+    let r = (f.leader() + 1) % 3;
+    let (id, _sha, index) = f.put(200_000, 27).await;
+    f.read_on(r, &id, index).await.unwrap();
+    for wrong in (0..3).filter(|i| *i != r) {
+        forget_segments(&f, r, &id);
+        f.node(wrong).set_peer_blobs(PeerBlobs::ServeWrong);
+        f.node(r).repair_segments().await;
+        f.node(wrong).set_peer_blobs(PeerBlobs::Accept);
+        assert!(
+            f.holders(&id).contains(&r),
+            "peer {wrong} answered wrong bytes and the pass gave up on the file"
+        );
+    }
+    let other = (0..3).filter(|i| *i != r);
+    other.for_each(|i| f.node(i).set_peer_blobs(PeerBlobs::ServeWrong));
+    forget_segments(&f, r, &id);
+    f.node(r).repair_segments().await;
+    assert!(!f.holders_of_any(&id).contains(&r), "wrong bytes were kept");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_ends_a_pass_that_waits_on_a_slow_replica() {
+    let f = start().await;
+    let r = (f.leader() + 1) % 3;
+    let (id, _sha, index) = f.put(200_000, 25).await;
+    f.read_on(r, &id, index).await.unwrap();
+    forget_segments(&f, r, &id);
+    for i in (0..3).filter(|i| *i != r) {
+        f.node(i).set_peer_blobs(PeerBlobs::DelayServe(8_000));
+    }
+    let stop = tokio_util::sync::CancellationToken::new();
+    let later = stop.clone();
+    drop(tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        later.cancel();
+    }));
+    let began = std::time::Instant::now();
+    f.node(r).repair_segments_until(&stop).await;
+    assert!(
+        began.elapsed() < Duration::from_secs(3),
+        "the pass ignored the stop"
     );
 }

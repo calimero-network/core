@@ -110,6 +110,7 @@ export default defineConfig({
                 'build/guides',
                 'build/guides/collaborative-text',
                 'build/guides/events',
+                'build/guides/live-views',
                 'build/guides/presence',
                 'build/guides/cross-context',
                 'build/guides/blobs',

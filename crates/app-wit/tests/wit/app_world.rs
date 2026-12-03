@@ -12,7 +12,7 @@ fn the_world_is_named_at_the_package_version() {
 #[test]
 fn imports_exactly_the_allow_list() {
     assert_eq!(Wit::load().imports("app"), set(allowed_imports()));
-    assert_eq!(allowed_imports().len(), 23);
+    assert_eq!(allowed_imports().len(), 24);
 }
 
 #[test]
