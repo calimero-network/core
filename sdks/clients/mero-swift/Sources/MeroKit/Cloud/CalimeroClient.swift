@@ -1037,6 +1037,14 @@ public actor CalimeroClient {
     public func startRecovery(_ org: String, seed: RecoverySeed) async throws -> RecoveryTimes {
         let account = try await auth.me().accountId
         let nonce = b64url(randomBytes(16))
+        // Hybrid (v2) first, which an organization with either kind of key takes;
+        // Ed25519 (v1) without ML-DSA-65 here, or when the cluster does not take v2 yet.
+        if let hybrid = try seed.signV2(org: org, account: account, nonce: nonce) {
+            do {
+                return try Self.reading(
+                    RecoveryTimes.self, try await orgs.recoveryStart(org: org, nonce: nonce, signature: hybrid))
+            } catch is FeatureNotActive {}
+        }
         let signature = try seed.sign(org: org, account: account, nonce: nonce)
         return try Self.reading(
             RecoveryTimes.self, try await orgs.recoveryStart(org: org, nonce: nonce, signature: signature))

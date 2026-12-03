@@ -2,7 +2,9 @@
 //! organization's recovery key is an Ed25519 key whose seed the owner keeps
 //! offline; the node stores the public half. The seed signs here, never on a
 //! node, byte-for-byte with core's `calimero_identity::recovery` (pinned in
-//! `tests/test_org_recovery.py`).
+//! `tests/test_org_recovery.py`). The same seed makes a hybrid key
+//! `ed25519+ml-dsa-65` and v2 signatures, which core's own functions make here
+//! ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
 
 use ed25519_dalek::{Signer, SigningKey};
 
@@ -66,15 +68,44 @@ impl PyCloudClient {
     }
 
     /// The seed's signature (base64url) handing `org` to `account` under
-    /// `nonce`, as `start_recovery` sends it.
+    /// `nonce`: Ed25519 over the v1 message, what a cluster before
+    /// 1.0.0-rc.41 takes.
     #[staticmethod]
     fn sign_recovery(seed: &str, org: &str, account: &str, nonce: &str) -> PyResult<String> {
-        if nonce.is_empty() || nonce.len() > 64 {
-            return Err(PyValueError::new_err("a recovery nonce is 1 to 64 bytes"));
-        }
+        check_nonce(nonce)?;
         let sig = parse_seed(seed)?.sign(&recovery_message(org, account, nonce));
         Ok(calimero_identity::b64url(&sig.to_bytes()))
     }
+
+    /// The hybrid public key (`ed25519+ml-dsa-65`, 1984 bytes, base64url) of
+    /// a recovery seed: stored instead of `recovery_public_key(seed)`, the
+    /// organization takes only hybrid (v2) signatures.
+    #[staticmethod]
+    fn recovery_hybrid_public_key(seed: &str) -> PyResult<String> {
+        Ok(calimero_identity::recovery::recovery_hybrid_public(
+            &parse_seed(seed)?.to_bytes(),
+        ))
+    }
+
+    /// The seed's hybrid (v2) signature (base64url) handing `org` to
+    /// `account` under `nonce`, as `start_recovery` sends it first.
+    #[staticmethod]
+    fn sign_recovery_v2(seed: &str, org: &str, account: &str, nonce: &str) -> PyResult<String> {
+        check_nonce(nonce)?;
+        Ok(calimero_identity::recovery::sign_recovery_v2(
+            &parse_seed(seed)?.to_bytes(),
+            org,
+            account,
+            nonce,
+        ))
+    }
+}
+
+fn check_nonce(nonce: &str) -> PyResult<()> {
+    if nonce.is_empty() || nonce.len() > 64 {
+        return Err(PyValueError::new_err("a recovery nonce is 1 to 64 bytes"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -99,5 +130,32 @@ mod tests {
         assert_eq!(text.len(), 71);
         assert_eq!(parse_seed(&text.to_uppercase()).unwrap().to_bytes(), s);
         assert!(parse_seed(&text[..70]).is_err());
+    }
+
+    /// Core's `crates/identity/tests/fixtures/org-recovery-v2.json`: the seed
+    /// makes its hybrid key, and a v2 signature made here verifies under it.
+    #[test]
+    fn the_v2_bytes_match_core() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../crates/identity/tests/fixtures/org-recovery-v2.json"
+        );
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let f = |k: &str| v[k].as_str().unwrap();
+        let key = PyCloudClient::recovery_hybrid_public_key(f("seedText")).unwrap();
+        assert_eq!(key, f("publicKey"));
+        let sig =
+            PyCloudClient::sign_recovery_v2(f("seedText"), f("org"), f("account"), f("nonce"))
+                .unwrap();
+        calimero_identity::recovery::verify_recovery(
+            &key,
+            f("org"),
+            f("account"),
+            f("nonce"),
+            &sig,
+        )
+        .unwrap();
+        assert!(PyCloudClient::sign_recovery_v2(f("seedText"), "o", "a", "").is_err());
     }
 }

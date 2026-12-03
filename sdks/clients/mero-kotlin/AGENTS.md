@@ -24,6 +24,10 @@ Gradle (Kotlin DSL), `rootProject.name = "mero-kotlin"` (`settings.gradle.kts`):
 
 - `mero-core/`: `CalimeroClient`, attestation, sealed transport, passkeys, sealed files
   (`Files.kt`, `tee/SealedFile.kt`), pipeline receipts (`Receipts.kt`, `crypto/Jcs.kt`), the app layer.
+  The organization recovery seed (`Recovery.kt`) also makes a hybrid key and v2 signatures through
+  `crypto/HybridSigner.kt` (BouncyCastle's `MLDSAPrivateKeyParameters(ml_dsa_65, seed)` from the
+  HKDF seed); its vectors `src/test/resources/fixtures/hybrid-signature-v1.json` and
+  `org-recovery-v2.json` are copies of core's `crates/identity/tests/fixtures/` files.
   `mero-core/src/generated/kotlin/` is **generated, do not edit** (see below).
 - `mero-compose/`: Compose session, platform passkeys, consent launcher, theme.
 - `mero-testkit/`: in-memory app backend for tests with no cluster.

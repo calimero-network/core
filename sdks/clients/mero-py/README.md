@@ -159,7 +159,8 @@ passkey)` and `finish_account_recovery(passkey, account_id=None)`; an
 organization's `start_recovery(org, seed)`; the streams `events` and
 `presence_stream`; `verify_app_cluster`, `attestation`; the key helpers
 (`api_key_public`, `normalize_recovery_code`, `recovery_code_key`,
-`new_recovery_seed`, `recovery_public_key`, `sign_recovery`,
+`new_recovery_seed`, `recovery_public_key`, `recovery_hybrid_public_key`,
+`sign_recovery`, `sign_recovery_v2`,
 `operator_public_key`); and, for any path, `get`, `get_text`, `post`, `put`,
 `delete`, `post_confirmed`, `delete_confirmed`, `post_operator_signed`,
 `delete_operator_signed`. The method per route of 1.0.0rc3 and earlier is gone in 1.0.0rc4;
