@@ -197,6 +197,35 @@ async fn export_app(
     )
     .await?;
     spend_export(&node, &account)?;
+    let (record, dir) = build_manifest(&node, &app).await?;
+    let manifest = record.manifest.as_ref().expect("export_record sets it");
+    let named = std::iter::once(manifest.state.sha256.clone())
+        .chain(manifest.refs.iter().map(|r| r.id.clone()))
+        .collect();
+    node.log_export(&app, &account, named, record.size).await?;
+    let local = dir.path().to_path_buf();
+    let holder = Holder {
+        app: app.clone(),
+        account,
+        whole: true,
+    };
+    serve_export(
+        &node,
+        &app,
+        slot,
+        record,
+        Some(local),
+        holder,
+        Box::new((running, dir)),
+    )
+}
+
+/// The record that opens `app`'s whole export, read from its latest snapshot, and the directory
+/// holding the state's segments.
+async fn build_manifest(
+    node: &Node,
+    app: &AppRecord,
+) -> Result<(StreamRecord, tempfile::TempDir), ApiError> {
     let group = node
         .hosted(&app.app_id)
         .filter(|g| g.id() == app.group)
@@ -225,7 +254,7 @@ async fn export_app(
         Ok::<_, eyre::Report>((dir, collected))
     })
     .map_err(|e| ApiError::internal(&format!("the app's state was not read: {e:#}")))?;
-    let (refs, missing) = reachable(&node, &app, collected.files).await;
+    let (refs, missing) = reachable(node, app, collected.files).await;
     let manifest = ExportManifest {
         app: app.app_id.clone(),
         index,
@@ -238,26 +267,7 @@ async fn export_app(
     };
     let record = export_record(manifest)
         .map_err(|e| ApiError::internal(&format!("the app's state was not read: {e:#}")))?;
-    let manifest = record.manifest.as_ref().expect("export_record sets it");
-    let named = std::iter::once(manifest.state.sha256.clone())
-        .chain(manifest.refs.iter().map(|r| r.id.clone()))
-        .collect();
-    node.log_export(&app, &account, named, record.size).await?;
-    let local = dir.path().to_path_buf();
-    let holder = Holder {
-        app: app.clone(),
-        account,
-        whole: true,
-    };
-    serve_export(
-        &node,
-        &app,
-        slot,
-        record,
-        Some(local),
-        holder,
-        Box::new((running, dir)),
-    )
+    Ok((record, dir))
 }
 
 /// The export log, for the app's owner and admins: who exported, the whole app or which files,
