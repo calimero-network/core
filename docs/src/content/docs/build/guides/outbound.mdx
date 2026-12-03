@@ -163,8 +163,9 @@ by a release that one references in its `uses` (for the apps an instance creates
 with it). The value is kept in the system group's state and read by the outbound
 gate on the node that runs the request.
 
-A request gets the instance's own value, else its deployment's, else the
-operator's, each only for a name the release binds and only where it binds it.
+A request gets the instance's own value, else its deployment's, else the cluster
+operator's value granted to it, else a node's operator value, each only for a name
+the release binds and only where it binds it.
 The deployment's applies only to a release of a package the deployment offers.
 An instance's `GET /apps/{app}/secrets` then says `source: deployment`, nothing
 more of it. See [Deployments](/protocol/governance/#deployments).
@@ -384,6 +385,8 @@ it can make any request the key allows to that host (spend credits, delete what
 the key may delete). Scope it to the signers you trust and give it the least
 privilege that works; for an app you do not trust, let its owner supply their
 own key (`PUT /apps/{app}/secrets/{name}`).
+
+The cluster operator can also keep a value once for the whole cluster, with the ops token and the operator key's signature (`PUT /ops/secrets/{name}`), scoped the same way and sent only to the instances it grants; see [The cluster operator's secrets](/protocol/secrets/#the-cluster-operators-secrets).
 
 Instead of `env_secrets`, a node can ask a secrets service beside it
 (exclusive with `env_secrets`):
