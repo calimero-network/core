@@ -74,6 +74,7 @@ pub(crate) mod apps;
 mod auth;
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
 mod backup_keys;
+mod call_body;
 mod calls;
 mod deployments;
 mod deprecation;
