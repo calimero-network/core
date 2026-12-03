@@ -1873,7 +1873,7 @@ impl Node {
             .as_ref()
             .filter(|b| body_refusal(&prepared, &req.method, b).is_none());
         if let (Some(app), Some(body)) = (&app, held) {
-            self.hold_body(app, body)
+            self.hold_body(app, &req.caller, body)
                 .await
                 .map_err(LocalError::Refused)?;
         }
@@ -2618,20 +2618,33 @@ impl Node {
         Err(ApiError::unavailable("the app has no leader"))
     }
 
-    /// The body's segments on this node, fetched from a replica when missing: a mark that no
-    /// replica backs is `503 BYTES_UNAVAILABLE`, and nothing is logged.
+    /// The body's segment on this node, fetched from a replica when missing, and the mark checked
+    /// against it: a body is one segment of the mark's size and hash, uploaded by the caller
+    /// (`400 BAD_BODY` otherwise). A mark that no replica backs is `503 BYTES_UNAVAILABLE`.
     async fn hold_body(
         &self,
         app: &AppRecord,
+        caller: &Caller,
         body: &crate::component::CallBody,
     ) -> Result<(), ApiError> {
-        let peers = self.other_replicas(app);
-        for hash in &body.mark.segments {
-            if self.segment_from(hash, &peers).await.is_err() {
-                return Err(bytes_unavailable());
-            }
-        }
-        Ok(())
+        let bad = || ApiError::bad_request("BAD_BODY", "the body's mark is not the call's body");
+        let mark = &body.mark;
+        let [hash] = mark.segments.as_slice() else {
+            return Err(bad());
+        };
+        let bytes = self
+            .segment_from(hash, &self.other_replicas(app))
+            .await
+            .map_err(|_| bytes_unavailable())?;
+        let uploader = |who: &str| match caller {
+            Caller::Account { account } => who == account,
+            Caller::ApiKey { key, account } => who == account || who == key_uploader(account, key),
+            _ => false,
+        };
+        let sound = mark.size == bytes.len() as u64
+            && hex::encode(&mark.sha256.0) == *hash
+            && uploader(&body.uploader);
+        sound.then_some(()).ok_or_else(bad)
     }
 
     /// Answer an internal call of a component app (from a peer): run it here,

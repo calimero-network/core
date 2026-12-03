@@ -24,7 +24,7 @@ use crate::app::AppMachine;
 use crate::component::{parse_hex32, FileMark};
 use crate::error::ApiError;
 use crate::files::{file_id, SegmentWriter, PART_BYTES, SEGMENT_BYTES};
-use crate::node::{off_workers, Node, SegmentPin};
+use crate::node::{off_workers, Node};
 use crate::types::{AppRecord, Caller};
 
 /// Sessions one app holds at once on its leader.
@@ -39,8 +39,10 @@ const MAX_BODIES_PER_APP: usize = 8;
 const MAX_CALLER_BODIES: usize = 2;
 /// Plaintext bytes of the bodies one account may have in flight on an app's leader.
 const MAX_CALLER_BODY_BYTES: u64 = 2 * PART_BYTES as u64;
-/// The longest a leader waits for the replicas to delete a body's segments.
-const PURGE_WAIT: Duration = Duration::from_secs(5);
+/// Bytes of one account's bodies, per app, that no file kept in the window: beyond it, no body begins.
+const MAX_UNUSED_BODY_BYTES: u64 = 256 << 20;
+/// How long an unused body counts: the sweep frees its disk after the same time.
+const UNUSED_BODY_WINDOW_MS: u64 = crate::node::segments::SEGMENT_GRACE.as_millis() as u64;
 /// Sessions one node holds at once.
 const MAX_UPLOADS_PER_NODE: usize = 32;
 /// Plaintext bytes the open sessions of one leader may declare together.
@@ -77,7 +79,7 @@ const _: () = assert!(
 // A failed push is tried again within one `complete` wait: once the replicas take segments,
 // one retried `complete` lands.
 const _: () = assert!(PUSH_RETRY_MAX.as_millis() < COMPLETE_WAIT.as_millis());
-// The sweep's grace must outlive any session, whatever pins it.
+// Session segments are not pinned: the sweep's grace must outlive any session.
 const _: () = assert!(UPLOAD_TTL.as_secs() < crate::node::segments::SEGMENT_GRACE.as_secs());
 
 /// `429 code` when a caller that has `files` files and `bytes` bytes may not add one of `size`
@@ -102,6 +104,17 @@ fn key_room(files: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
             "this pipeline key has uploaded as much as it may",
         ),
     )
+}
+
+fn unused_room(bytes: u64) -> Result<(), ApiError> {
+    if bytes >= MAX_UNUSED_BODY_BYTES {
+        return Err(ApiError::new(
+            429,
+            "TOO_MANY_UNUSED_BODIES",
+            "this account sent as many request bodies that no call kept as it may; wait or send fewer",
+        ));
+    }
+    Ok(())
 }
 
 fn body_room(bodies: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
@@ -213,13 +226,13 @@ impl UploadOp {
     }
 }
 
-/// The sessions this node holds as an app leader, and the gate between a part being sealed (read)
-/// and a purge of unrecorded segments (write): a purge never deletes what a part just stored.
+/// What an account's bodies that no file kept came to, as `(app, account)` to `(time ms, bytes)`.
+type Unused = HashMap<(String, String), Vec<(u64, u64)>>;
+
+/// The sessions this node holds as an app leader, and the bodies they carried that no file kept.
+// shortcut: in memory per leader, a leader change resets it; persist it if abuse across elections shows up
 #[derive(Default)]
-pub(crate) struct Uploads(
-    Mutex<HashMap<String, Arc<Session>>>,
-    tokio::sync::RwLock<()>,
-);
+pub(crate) struct Uploads(Mutex<HashMap<String, Arc<Session>>>, Mutex<Unused>);
 
 struct Session {
     id: String,
@@ -255,12 +268,8 @@ struct State {
     finished: Option<Finished>,
     /// The quota was charged; a retried `complete` must not charge again.
     charged: bool,
-    /// A body's mark was answered, so a call may name it.
-    handed: bool,
     /// The content type the session began with, which the file's mark carries.
     content_type: Option<String>,
-    /// Keeps the session's segments out of the sweep and of a purge until it is dropped.
-    pins: Vec<SegmentPin>,
     /// A body's share of the node's pending bytes, held until the call is over.
     budget: Option<tokio::sync::OwnedSemaphorePermit>,
 }
@@ -334,8 +343,7 @@ pub(crate) fn refusal(status: u16, code: &str, message: &str, next: usize) -> Ap
     ApiError::new(status, code, message).with_details(json!({ "next": next }))
 }
 
-/// A call's body held on the app's leader; dropping it, on any exit, ends the session and
-/// deletes the bytes no entry recorded.
+/// A call's body held on the app's leader; dropping it, on any exit, ends the session.
 pub struct BodyHold {
     node: Arc<Node>,
     app: AppRecord,
@@ -351,11 +359,14 @@ impl Drop for BodyHold {
             self.account.clone(),
         );
         let upload = std::mem::take(&mut self.upload);
-        drop(tokio::spawn(async move {
-            let _ended = node
-                .upload_op(&app, &account, UploadOp::Abort { upload })
-                .await;
-        }));
+        // Outside a runtime the session lapses on its own.
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            drop(rt.spawn(async move {
+                let _ended = node
+                    .upload_op(&app, &account, UploadOp::Abort { upload })
+                    .await;
+            }));
+        }
     }
 }
 
@@ -761,6 +772,10 @@ impl Node {
             });
             let (bodies, bytes) = mine.fold((0, 0), |(n, b), s| (n + 1, b + s.size));
             body_room(bodies, bytes, size)?;
+            let key = (app.app_id.clone(), owner_of(account).to_owned());
+            let mut unused =
+                (self.uploads.1.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+            unused_room(unused_bytes(&mut unused, &key, now))?;
         }
         let declared: u64 = (open.values())
             .filter(|s| s.payer == payer)
@@ -829,10 +844,7 @@ impl Node {
                     "part is not the length it must be",
                 ));
             }
-            {
-                let _sealing = self.uploads.1.read().await;
-                self.seal_part(session, &mut st, bytes, hash)?;
-            }
+            self.seal_part(session, &mut st, bytes, hash)?;
             self.spawn_push(session, &mut st, k);
         } else {
             return Err(refusal(
@@ -918,7 +930,6 @@ impl Node {
             self.end(session);
             ApiError::internal(&e.to_string())
         })?;
-        st.pins.push(self.pin_segments(&[hex::encode(sealed)]));
         st.budget = session.body.then_some(budget);
         st.segments.push(sealed);
         st.part_hashes.push(hash);
@@ -978,7 +989,7 @@ impl Node {
         let Ok(session) = self.session(upload, &app.app_id, account, now) else {
             return replayed(g, &key, account).await;
         };
-        let mut st = session.state.lock().await;
+        let st = session.state.lock().await;
         if session.ended.load(Ordering::SeqCst) {
             drop(st);
             return replayed(g, &key, account).await;
@@ -995,7 +1006,6 @@ impl Node {
             .wait_until(self.complete_wait(), |pushed| pushed.iter().all(|p| *p))
             .await?;
         if session.body {
-            st.handed = true;
             return Ok(json!(mark_of(&st)?));
         }
         self.finish_upload(g, &session, st, &key).await
@@ -1061,32 +1071,6 @@ impl Node {
             .remove(&session.id);
     }
 
-    /// Deletes `segments` that no file and no open session holds, here and on the app's other
-    /// replicas, while no part is being sealed.
-    async fn purge_segments(&self, app_id: &str, segments: Vec<String>) {
-        let _gate = self.uploads.1.write().await;
-        let unheld: Vec<String> = self
-            .unheld_segments(segments.iter().map(String::as_str))
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        if unheld.is_empty() {
-            return;
-        }
-        self.delete_unheld_segments(unheld.iter().map(String::as_str));
-        let peers = self.sys(|s| {
-            let app = s.apps.get(app_id)?;
-            Some(self.other_replicas(app))
-        });
-        let body = json!({ "app": app_id, "hashes": unheld });
-        let body = &body;
-        let sent =
-            futures_util::future::join_all((peers.into_iter().flatten()).map(|addr| async move {
-                self.peer_post(&addr, "internal/segment/delete", body).await
-            }));
-        let _sent = tokio::time::timeout(PURGE_WAIT, sent).await;
-    }
-
     /// Ends `session`: it answers as unknown at once, and once its pushes stopped its segments
     /// are deleted here; replicas sweep theirs. A charged session's go only if its mark is absent.
     fn end(&self, session: &Arc<Session>) {
@@ -1104,10 +1088,9 @@ impl Node {
             for task in std::mem::take(&mut st.tasks) {
                 let _stopped = task.await;
             }
-            st.pins.clear();
             st.budget = None;
             if session.body {
-                node.discard_body(&session, &st).await;
+                node.note_unused_body(&session, &st);
             } else if st.charged {
                 node.undo_unmarked(&session, &st).await;
             } else {
@@ -1121,25 +1104,26 @@ impl Node {
         }));
     }
 
-    /// Deletes a body's segments, here and on the replicas, unless an entry records them or another
-    /// session holds them; when the leader cannot tell whether one does, they stay for the sweep.
-    async fn discard_body(&self, session: &Session, st: &State) {
-        let segments: Vec<String> = st.segments.iter().map(hex::encode).collect();
-        if let (true, Ok(mark)) = (st.handed, mark_of(st)) {
-            let (Some(g), Some(id)) = (self.hosted(&session.app_id), parse_hex32(&mark.id)) else {
-                return;
-            };
-            if g.read_local(|m, _| m.holds_blob(&id)) {
-                return;
-            }
-            if !matches!(
-                self.marked_after_barrier(&g, &mark.id).await,
-                Some((false, _))
-            ) {
-                return;
-            }
+    /// Counts a body against its account's budget unless the app holds its file; the segments
+    /// are left to the sweep, as a node decides from its own state.
+    fn note_unused_body(&self, session: &Session, st: &State) {
+        let held = mark_of(st)
+            .ok()
+            .zip(self.hosted(&session.app_id))
+            .is_some_and(|(mark, g)| {
+                parse_hex32(&mark.id).is_some_and(|id| g.read_local(|m, _| m.holds_blob(&id)))
+            });
+        if held || st.segments.is_empty() {
+            return;
         }
-        self.purge_segments(&session.app_id, segments).await;
+        let key = (
+            session.app_id.clone(),
+            owner_of(&session.account).to_owned(),
+        );
+        let now = self.app_clock().now_ms();
+        let mut unused = (self.uploads.1.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _prior = unused_bytes(&mut unused, &key, now);
+        unused.entry(key).or_default().push((now, session.size));
     }
 
     /// Undoes the charge and the segments of a charged session whose mark did not commit; when
@@ -1151,6 +1135,14 @@ impl Node {
         if let Some((false, _)) = self.marked_after_barrier(&g, &mark.id).await {
             self.undo_upload(&session.app_id, &mark).await;
         }
+    }
+
+    /// What `account`'s bodies no file kept add up to on `app_id` now (feature `testing`).
+    #[cfg(feature = "testing")]
+    pub fn unused_body_bytes(&self, app_id: &str, account: &str) -> u64 {
+        let key = (app_id.to_owned(), owner_of(account).to_owned());
+        let mut unused = (self.uploads.1.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        unused_bytes(&mut unused, &key, self.app_clock().now_ms())
     }
 
     /// How many sessions this node holds (feature `testing`).
@@ -1213,6 +1205,19 @@ fn mark_of(st: &State) -> Result<FileMark, ApiError> {
         scope: None,
         content_type: st.content_type.clone(),
     })
+}
+
+/// The bytes `key` has in `unused` within the window ending `now`; spent entries are dropped.
+fn unused_bytes(unused: &mut Unused, key: &(String, String), now: u64) -> u64 {
+    let Some(spent) = unused.get_mut(key) else {
+        return 0;
+    };
+    spent.retain(|(at, _)| now.saturating_sub(*at) < UNUSED_BODY_WINDOW_MS);
+    let total = spent.iter().map(|(_, bytes)| bytes).sum();
+    if spent.is_empty() {
+        let _gone = unused.remove(key);
+    }
+    total
 }
 
 /// The answer `key` committed, to the account that uploaded it; else the upload is unknown.
