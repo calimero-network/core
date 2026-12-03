@@ -21,32 +21,39 @@
  * `@noble/post-quantum`'s `ml_kem768_x25519`), `info` {@link HPKE_INFO_V2},
  * `aad` {@link HPKE_AAD_V2}, header `kem: "x-wing"`. The header is JSON signed
  * by the node's Ed25519 receipt key over its format's signing label
- * ({@link SIGNING_LABEL}, {@link SIGNING_LABEL_V2}) and its bytes. The tests
- * open what core sealed, in both formats. {@link verifyRecoveryAttestation} checks, as
+ * ({@link SIGNING_LABEL}, {@link SIGNING_LABEL_V2}) and its bytes. Format 3
+ * seals as format 2 and is signed by the receipt key's hybrid
+ * `ed25519+ml-dsa-65` form ({@link SIGNING_LABEL_V3}), which the header names
+ * (`signingKeyHybrid`) and its attestation binds (`receipt-key.v4`). The tests
+ * open what core sealed, in all three formats. {@link verifyRecoveryAttestation} checks, as
  * core's `verify_attestation` does, that the signing key is an attested node's
  * receipt key: give it the quote verifier the client trusts nodes with.
  */
 
 import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
 
+import { HYBRID_PUBLIC_KEY_BYTES, HYBRID_SIGNATURE_BYTES, verifyHybrid } from '../crypto/hybrid-signature.js';
 import { concat, fromHex, hex } from '../crypto/internal.js';
 import { dh, x25519KeyPair } from '../sealed/noise.js';
 import type { Governance } from '../client/approvals.js';
 import type { VerifyTransportQuote } from '../sealed/sealed.js';
 
 /** The newest format this release reads. */
-export const RECOVERY_FORMAT = 2;
+export const RECOVERY_FORMAT = 3;
 /** The format of a file sealed to an X25519 key. */
 export const FORMAT_X25519 = 1;
 /** The format of a file sealed to an X-Wing key. */
 export const FORMAT_X_WING = 2;
+/** The format of a file sealed as format 2 and signed by the hybrid receipt key. */
+export const FORMAT_HYBRID = 3;
 export const SIGNING_LABEL = new TextEncoder().encode('calimero.recovery-backup.v1\0');
 export const SIGNING_LABEL_V2 = new TextEncoder().encode('calimero.recovery-backup.v2\0');
+export const SIGNING_LABEL_V3 = new TextEncoder().encode('calimero.recovery-backup.v3\0');
 export const HPKE_INFO = new TextEncoder().encode('calimero.recovery-backup.v1');
 export const HPKE_AAD = new TextEncoder().encode('calimero.recovery-backup.key.v1');
 export const HPKE_INFO_V2 = new TextEncoder().encode('calimero.recovery-backup.v2');
 export const HPKE_AAD_V2 = new TextEncoder().encode('calimero.recovery-backup.key.v2');
-/** A format-2 header's `kem`. */
+/** A format-2 or format-3 header's `kem`. */
 export const KEM_X_WING = 'x-wing';
 /** X-Wing's HPKE `kem_id` (draft-connolly-cfrg-xwing-kem, "Use in HPKE"). */
 export const X_WING_KEM_ID = 0x647a;
@@ -87,13 +94,15 @@ export interface RecoveryHeader {
   recipient: string;
   enc: string;
   wrappedKey: string;
-  /** `x-wing` in format 2; absent in format 1. */
+  /** `x-wing` in formats 2 and 3; absent in format 1. */
   kem?: string;
   size: number;
   sha256: string;
   bodyBytes: number;
   bodySha256: string;
   signingKey: string;
+  /** In format 3, the receipt key's hybrid form (hex), whose Ed25519 half is `signingKey`. */
+  signingKeyHybrid?: string;
   attestation: unknown;
 }
 
@@ -102,7 +111,7 @@ export interface ListedRecoveryFile {
   name: string;
   /** The header as signed (JSON text). */
   header: string;
-  /** The node's Ed25519 signature, hex. */
+  /** The node's signature, hex: Ed25519's 64 bytes, or in format 3 the hybrid one's 3373. */
   signature: string;
 }
 
@@ -134,7 +143,8 @@ export async function backupPublicKey(secret: Uint8Array, kind: BackupKeyKind): 
 /**
  * Check a header against the node's signature and read it. Refuses a format
  * newer than this release reads, a KEM that is not its format's, and a
- * signature that does not hold.
+ * signature that does not hold (in format 3, either half of the hybrid key the
+ * header names).
  */
 export async function verifyRecoveryHeader(file: Pick<ListedRecoveryFile, 'header' | 'signature'>): Promise<RecoveryHeader> {
   const bytes = utf8(file.header);
@@ -142,8 +152,23 @@ export async function verifyRecoveryHeader(file: Pick<ListedRecoveryFile, 'heade
   if (typeof header.format !== 'number' || header.format > RECOVERY_FORMAT || header.format < FORMAT_X25519) {
     throw new Error(`recovery file format ${header.format} is not one this release reads (${RECOVERY_FORMAT})`);
   }
-  const kemFits = header.format === FORMAT_X_WING ? header.kem === KEM_X_WING : header.kem === undefined;
+  const kemFits = header.format === FORMAT_X25519 ? header.kem === undefined : header.kem === KEM_X_WING;
   if (!kemFits) throw new Error(`recovery file format ${header.format} does not seal with KEM ${String(header.kem)}`);
+  if (header.format === FORMAT_HYBRID) {
+    if (typeof header.signingKeyHybrid !== 'string') throw new Error('a format-3 header names no hybrid signing key');
+    const hybridKey = fromHex(header.signingKeyHybrid, 'hybrid signing key', HYBRID_PUBLIC_KEY_BYTES);
+    if (hex(hybridKey.subarray(0, 32)) !== header.signingKey) {
+      throw new Error("the hybrid signing key's Ed25519 half is not the signing key");
+    }
+    const signature = fromHex(file.signature, 'signature', HYBRID_SIGNATURE_BYTES);
+    if (!(await verifyHybrid(hybridKey, concat(SIGNING_LABEL_V3, bytes), signature))) {
+      throw new Error("the node's signature over the header does not hold");
+    }
+    return header;
+  }
+  if (header.signingKeyHybrid !== undefined) {
+    throw new Error(`a format-${header.format} header names a hybrid signing key, which only format 3 has`);
+  }
   const key = await crypto.subtle.importKey(
     'raw',
     fromHex(header.signingKey, 'signing key', 32),
@@ -213,11 +238,11 @@ async function openBase(
 
 /**
  * Open a file's data key (32 bytes) with the holder's secret (the X25519
- * private key in format 1, the X-Wing seed in format 2): HPKE base mode.
+ * private key in format 1, the X-Wing seed in formats 2 and 3): HPKE base mode.
  */
 export async function openDataKey(header: RecoveryHeader, secret: Uint8Array): Promise<Uint8Array> {
   const wrapped = fromHex(header.wrappedKey, 'wrapped key', 48);
-  if (header.format === FORMAT_X_WING && header.kem === KEM_X_WING) {
+  if ((header.format === FORMAT_X_WING || header.format === FORMAT_HYBRID) && header.kem === KEM_X_WING) {
     const recipient = fromHex(header.recipient, 'recipient', X_WING_PUBLIC_KEY_BYTES);
     if ((await backupPublicKey(secret, 'x-wing')) !== hex(recipient)) {
       throw new Error('this key is not the one the file was sealed to');
@@ -375,13 +400,15 @@ interface ReceiptAttestation {
   cluster: string;
   node: number;
   receiptKey?: string;
+  receiptKeyHybrid?: string;
   governance?: Governance;
 }
 
 /**
  * Check that the key that signed `header` is a node's receipt key, attested
  * (`purpose=receipts`) by a quote `verifyQuote` accepts: attested hardware
- * wrote the file. Rejects with the reason.
+ * wrote the file; in format 3, that the quote binds the hybrid key that
+ * signed it (`receipt-key.v4`). Rejects with the reason.
  */
 export async function verifyRecoveryAttestation(
   header: RecoveryHeader,
@@ -398,12 +425,25 @@ export async function verifyRecoveryAttestation(
   const nonce = await recoveryAttestationNonce(header.cluster, header.node);
   if (doc.nonce !== nonce) throw new Error('the attestation is not over the recovery nonce');
   if (!doc.governance) throw new Error('the attestation names no governance');
-  const reportDataSuffix = await receiptKeyBinding(
-    fromHex(header.signingKey, 'signing key', 32),
-    doc.governance,
-    header.cluster,
-    header.node,
-  );
+  let reportDataSuffix: string;
+  if (header.format === FORMAT_HYBRID) {
+    if (typeof header.signingKeyHybrid !== 'string' || doc.receiptKeyHybrid !== header.signingKeyHybrid) {
+      throw new Error('the attestation does not bind the hybrid key that signed the file');
+    }
+    reportDataSuffix = await hybridReceiptKeyBinding(
+      fromHex(header.signingKeyHybrid, 'hybrid signing key', HYBRID_PUBLIC_KEY_BYTES),
+      doc.governance,
+      header.cluster,
+      header.node,
+    );
+  } else {
+    reportDataSuffix = await receiptKeyBinding(
+      fromHex(header.signingKey, 'signing key', 32),
+      doc.governance,
+      header.cluster,
+      header.node,
+    );
+  }
   const ok = await verifyQuote({ quoteB64: doc.quote, nonce, reportDataSuffix });
   if (!ok) throw new Error('the quote was not accepted');
 }

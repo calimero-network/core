@@ -6,6 +6,7 @@ import { hex } from '../crypto/internal.js';
 import {
   backupPublicKey,
   holderRecoveryBody,
+  hybridReceiptKeyBinding,
   newBackupKeyPair,
   openDataKey,
   receiptKeyBinding,
@@ -16,6 +17,7 @@ import {
 import binding from './rust-binding.json';
 import fixture from './rust-fixture.json';
 import fixtureV2 from './rust-fixture-v2.json';
+import fixtureV3 from './rust-fixture-v3.json';
 import xWingVectors from './x-wing-vectors.json';
 
 const fromHexStr = (s: string) => new Uint8Array(s.match(/../g)!.map((b) => parseInt(b, 16)));
@@ -95,6 +97,60 @@ describe('format 2 recovery files sealed to an X-Wing key', () => {
       expect(hex(sharedSecret)).toBe(v.ss);
       expect(hex(ml_kem768_x25519.decapsulate(fromHexStr(v.ct), fromHexStr(v.sk)))).toBe(v.ss);
     }
+  });
+});
+
+// Core's format-3 vector: the format-2 file's header with the node key's
+// hybrid form (`signingKeyHybrid`), signed by both halves under the v3 label.
+describe('format 3 recovery files signed by the hybrid receipt key', () => {
+  it('checks both halves of the signature and opens the data key with the X-Wing seed', async () => {
+    const header = await verifyRecoveryHeader(fixtureV3);
+    expect(header.format).toBe(3);
+    expect(header.kem).toBe('x-wing');
+    expect(header.signingKeyHybrid?.slice(0, 64)).toBe(header.signingKey);
+    const key = await openDataKey(header, fromHexStr(fixtureV3.secret));
+    expect(hex(key)).toBe(fixtureV3.dataKey);
+  });
+
+  it('refuses a spoiled half, the Ed25519 half alone, and a header without its hybrid key', async () => {
+    const sig = fixtureV3.signature;
+    const flip = (at: number) => sig.slice(0, at) + (sig[at] === '0' ? '1' : '0') + sig.slice(at + 1);
+    for (const at of [0, 128, sig.length - 1]) {
+      await expect(verifyRecoveryHeader({ ...fixtureV3, signature: flip(at) })).rejects.toThrow(/signature/);
+    }
+    await expect(verifyRecoveryHeader({ ...fixtureV3, signature: sig.slice(0, 128) })).rejects.toThrow();
+    const noHybrid = fixtureV3.header.replace(/,"signingKeyHybrid":"[0-9a-f]+"/, '');
+    await expect(verifyRecoveryHeader({ ...fixtureV3, header: noHybrid })).rejects.toThrow(/hybrid signing key/);
+    // Claimed as format 2, the header names a key only format 3 has.
+    const asV2 = fixtureV3.header.replace('"format":3', '"format":2');
+    await expect(verifyRecoveryHeader({ ...fixtureV3, header: asV2 })).rejects.toThrow(/only format 3/);
+  });
+
+  it('asks the quote verifier for the hybrid binding, and refuses an attestation of another key', async () => {
+    const header = await verifyRecoveryHeader(fixtureV3);
+    const governance = binding.governance as Governance;
+    const nonce = await recoveryAttestationNonce(header.cluster, header.node);
+    const attestation = {
+      quote: 'cXVvdGU=',
+      nonce,
+      cluster: header.cluster,
+      node: header.node,
+      receiptKey: header.signingKey,
+      receiptKeyHybrid: header.signingKeyHybrid,
+      governance,
+    };
+    const asked: unknown[] = [];
+    const verifyQuote = async (args: unknown) => {
+      asked.push(args);
+      return true;
+    };
+    await verifyRecoveryAttestation({ ...header, attestation }, verifyQuote);
+    const suffix = await hybridReceiptKeyBinding(fromHexStr(header.signingKeyHybrid!), governance, header.cluster, header.node);
+    expect(asked).toEqual([{ quoteB64: 'cXVvdGU=', nonce, reportDataSuffix: suffix }]);
+    const { receiptKeyHybrid: _h, ...ed25519Only } = attestation;
+    await expect(verifyRecoveryAttestation({ ...header, attestation: ed25519Only }, verifyQuote)).rejects.toThrow(
+      /hybrid key/,
+    );
   });
 });
 

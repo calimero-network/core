@@ -144,3 +144,69 @@ def test_the_quote_verifier_is_asked_for_that_nonce_and_binding():
     header["attestation"]["receiptKey"] = "00" * 32
     with pytest.raises(ValueError, match="signed"):
         recovery.verify_attestation(header, lambda q, n, s: True)
+
+
+# Format 3, core's format-2 vector signed by the node key's hybrid form
+# (`signingKeyHybrid`, both halves under the v3 label): the interop vector.
+FIXTURE_V3 = json.loads(
+    (Path(__file__).parent / "fixtures" / "recovery-v3-rust.json").read_text()
+)
+
+
+def test_a_format_3_header_core_signed_holds_both_halves_and_opens():
+    header = recovery.verify_header(FIXTURE_V3["header"], FIXTURE_V3["signature"])
+    assert header["format"] == 3 and header["kem"] == "x-wing"
+    assert header["signingKeyHybrid"][:64] == header["signingKey"]
+    key = recovery.open_data_key(header, bytes.fromhex(FIXTURE_V3["secret"]))
+    assert key.hex() == FIXTURE_V3["dataKey"]
+
+
+def test_a_format_3_header_is_refused_with_a_spoiled_half_or_without_its_hybrid_key():
+    sig = FIXTURE_V3["signature"]
+    for at in (0, 128, len(sig) - 1):
+        bad = sig[:at] + ("1" if sig[at] == "0" else "0") + sig[at + 1 :]
+        with pytest.raises(ValueError, match="signature"):
+            recovery.verify_header(FIXTURE_V3["header"], bad)
+    with pytest.raises(ValueError, match="signature"):
+        recovery.verify_header(FIXTURE_V3["header"], sig[:128])
+    header = json.loads(FIXTURE_V3["header"])
+    no_hybrid = FIXTURE_V3["header"].replace(
+        ',"signingKeyHybrid":"' + header["signingKeyHybrid"] + '"', ""
+    )
+    with pytest.raises(ValueError, match="hybrid signing key"):
+        recovery.verify_header(no_hybrid, sig)
+    as_v2 = FIXTURE_V3["header"].replace('"format":3', '"format":2')
+    with pytest.raises(ValueError, match="only format 3"):
+        recovery.verify_header(as_v2, sig)
+
+
+def test_a_format_3_attestation_must_bind_the_hybrid_key():
+    header = dict(recovery.verify_header(FIXTURE_V3["header"], FIXTURE_V3["signature"]))
+    nonce = recovery.recovery_attestation_nonce(header["cluster"], header["node"])
+    header["attestation"] = {
+        "quote": "cXVvdGU=",
+        "nonce": nonce,
+        "cluster": header["cluster"],
+        "node": header["node"],
+        "receiptKey": header["signingKey"],
+        "receiptKeyHybrid": header["signingKeyHybrid"],
+        "governance": BINDING["governance"],
+    }
+    asked = []
+    recovery.verify_attestation(header, lambda q, n, s: asked.append((q, n, s)) or True)
+    suffix = recovery.hybrid_receipt_key_binding(
+        bytes.fromhex(header["signingKeyHybrid"]),
+        BINDING["governance"],
+        header["cluster"],
+        header["node"],
+    )
+    assert asked == [("cXVvdGU=", nonce, suffix)]
+    assert suffix != recovery.receipt_key_binding(
+        bytes.fromhex(header["signingKey"]),
+        BINDING["governance"],
+        header["cluster"],
+        header["node"],
+    )
+    del header["attestation"]["receiptKeyHybrid"]
+    with pytest.raises(ValueError, match="hybrid key"):
+        recovery.verify_attestation(header, lambda q, n, s: True)
