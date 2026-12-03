@@ -715,8 +715,8 @@ pub struct Node {
     pub runs_kick: Arc<tokio::sync::Notify>,
     /// Event and presence streams this node is serving, in total, by account and by app.
     pub event_streams: std::sync::Arc<crate::event_streams::EventStreams>,
-    /// Free slots for views answered as byte streams (`api::view_stream`).
-    pub(crate) view_streams: Arc<tokio::sync::Semaphore>,
+    /// Views answered as byte streams this node serves, in total, by account and by app (`api::view_stream`).
+    pub(crate) view_streams: Arc<crate::event_streams::EventStreams>,
     /// The view watches of the streams this node serves.
     pub watches: crate::watch::Watches,
     /// The live text of the actions this node runs, for their starters to watch.
@@ -1323,9 +1323,7 @@ impl Node {
             peers: peers::Peers::default(),
             challenges: Mutex::new(crate::api::Ceremonies::default()),
             event_streams: std::sync::Arc::default(),
-            view_streams: Arc::new(tokio::sync::Semaphore::new(
-                crate::api::view_stream::MAX_CONCURRENT_STREAMS,
-            )),
+            view_streams: Arc::new(crate::api::view_stream::streams()),
             watches: crate::watch::Watches::default(),
             action_streams: Arc::default(),
             pipeline_subscribers: Mutex::new(HashMap::new()),
@@ -5096,6 +5094,8 @@ impl Node {
     /// The bytes of segment `hash` stored here, read off the async workers; one that is not its
     /// hash is dropped.
     pub(crate) fn local_segment(&self, hash: &str) -> Option<Vec<u8>> {
+        #[cfg(feature = "testing")]
+        let _n = (self.probes.segment_reads).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match off_workers(|| self.engine.get_segment(hash)) {
             Ok(Some(bytes))
                 if off_workers(|| hex::encode(calimero_identity::sha256(&bytes))) == hash =>

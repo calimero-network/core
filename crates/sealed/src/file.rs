@@ -408,9 +408,8 @@ impl SegmentReader {
     }
 }
 
-/// The part of one segment a stream sends: `len` bytes from `offset` of a segment of `segment_len`
-/// bytes whose SHA-256 is `segment`. A piece that is the whole segment is checked against it; a
-/// partial one is covered by the trailer alone, as the rest of its segment is never sent.
+/// The part of one segment a stream sends: `len` bytes from `offset` of a segment of `segment_len` bytes whose SHA-256 is `segment`.
+/// A whole-segment piece is checked against it; a partial one only by the trailer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamPiece {
@@ -466,9 +465,8 @@ impl StreamRecord {
     }
 }
 
-/// Reads a streamed answer as it arrives: the record, each piece checked before it is passed on
-/// (a whole segment against its hash), then the trailer against the SHA-256 of what was passed on.
-/// Memory stays at one segment.
+/// Reads a streamed answer as it arrives: a whole segment is checked against its stored hash, a ranged piece
+/// only by the closing trailer, which must match every byte passed on. Memory stays at one segment.
 pub struct StreamReader {
     buf: Vec<u8>,
     record: Option<StreamRecord>,

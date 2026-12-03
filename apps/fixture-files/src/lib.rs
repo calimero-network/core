@@ -241,6 +241,16 @@ impl Files {
         read_rounds(&id, max, rounds)
     }
 
+    /// Opens the file, reads one byte and closes it, `times` times.
+    #[app::view]
+    pub fn reopen_sum(&self, id: BlobRef, times: u64) -> app::Result<u64> {
+        let mut total = 0;
+        for _ in 0..times {
+            total += read_rounds(&id, 1, 1)?;
+        }
+        Ok(total)
+    }
+
     /// `readSum` as a call.
     pub fn touch_sum(&mut self, id: BlobRef, max: u64, rounds: u64) -> app::Result<u64> {
         self.puts.add(1)?;

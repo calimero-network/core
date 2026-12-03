@@ -9,7 +9,7 @@ use reqwest::Method;
 
 use super::bytes_bodies::{code, shared_app, BODY_MAX};
 
-const MAX_STREAMS: usize = 16; // the node's cap on streams at once
+const MAX_STREAMS_PER_ACCOUNT: usize = 4; // the node's share of streams for one account
 
 /// What a stream of `parts` of the view `streamParts` delivered to a client, and what reached
 /// its writer on the way.
@@ -251,40 +251,51 @@ async fn a_caller_who_may_not_call_the_view_gets_no_bytes() {
     }
 }
 
+/// Opens `parts` of `streamParts` on `client` and answers the response without reading its body.
+async fn open_stream(client: &Client, app: &str, parts: &Value) -> reqwest::Response {
+    let req = Request::new(Method::POST, format!("apps/{app}/views"))
+        .json(json!({ "method": "streamParts", "args": { "parts": parts } }));
+    client.transport().send(req).await.unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_node_serves_a_bounded_number_of_streams_and_frees_a_slot_when_a_client_leaves() {
+async fn one_account_holds_only_its_share_of_streams_and_another_still_gets_one() {
     let f = start_with(Cluster::start_with(3, more_time).await).await;
     let (id, index) = f.kept_body(BODY_MAX, 51).await;
     f.node_applied(1, index).await;
-    let open = |parts: Value| {
-        let req = Request::new(Method::POST, format!("apps/{}/views", f.app))
-            .json(json!({ "method": "streamParts", "args": { "parts": parts } }));
-        let client = &f.clients[1];
-        async move { client.transport().send(req).await.unwrap() }
-    };
     let parts = json!(vec![whole(&id); 3]);
     let mut held = Vec::new();
-    for _ in 0..MAX_STREAMS {
-        let resp = open(parts.clone()).await;
+    for _ in 0..MAX_STREAMS_PER_ACCOUNT {
+        let resp = open_stream(&f.clients[1], &f.app, &parts).await;
         assert_eq!(resp.status().as_u16(), 200);
         held.push(resp);
     }
-    let refused = open(parts.clone()).await;
-    assert_eq!(refused.status().as_u16(), 503);
-    assert_eq!(refused.headers()["retry-after"], "1");
+    let refused = open_stream(&f.clients[1], &f.app, &parts).await;
+    assert_eq!(refused.status().as_u16(), 429);
     let body: Value = refused.json().await.unwrap();
-    assert_eq!(body["error"], "BUSY");
+    assert_eq!(body["error"], "RATE_LIMITED");
+    let (bob, _bob_id, _org, shared) = shared_app(&f).await;
+    let (shared_id, shared_index) = {
+        let r = f.clients[0]
+            .call_with_body(&shared, "putBody", &json!({}), None, stream(5000, 52))
+            .await
+            .unwrap();
+        (r.result.as_str().unwrap().to_owned(), r.index)
+    };
+    f.until("the shared app's replica applied the body's call", || {
+        f.c.applied_on(1, &shared) >= shared_index
+    })
+    .await;
+    let (got, out) = streamed(&bob, &shared, json!([whole(&shared_id)]), None).await;
+    got.unwrap();
+    assert_eq!(out, stream(5000, 52), "another account is served");
     drop(held);
     let mut freed = false;
     for _ in 0..100 {
-        let (got, out) = streamed(&f.clients[1], &f.app, json!([whole(&id)]), None).await;
-        match got {
-            Ok(_) => {
-                assert_eq!(out.len(), BODY_MAX);
-                freed = true;
-                break;
-            }
-            Err(e) => is_error(&e, 503, "BUSY"),
+        let resp = open_stream(&f.clients[1], &f.app, &json!([whole(&id)])).await;
+        if resp.status().as_u16() == 200 {
+            freed = true;
+            break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -292,11 +303,61 @@ async fn the_node_serves_a_bounded_number_of_streams_and_frees_a_slot_when_a_cli
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reader_that_takes_no_bytes_is_dropped_and_its_slot_serves_another_stream() {
+    let f = start_with(
+        Cluster::start_with(3, |cfg| {
+            more_time(cfg);
+            calimero_node::testing::view_stream_idle(&cfg.data_dir, Duration::from_secs(1));
+        })
+        .await,
+    )
+    .await;
+    let (id, index) = f.kept_body(BODY_MAX, 53).await;
+    f.node_applied(1, index).await;
+    let parts = json!(vec![whole(&id); 3]);
+    let mut stalled = Vec::new();
+    for _ in 0..MAX_STREAMS_PER_ACCOUNT {
+        stalled.push(open_stream(&f.clients[1], &f.app, &parts).await);
+    }
+    let refused = open_stream(&f.clients[1], &f.app, &parts).await;
+    assert_eq!(
+        refused.status().as_u16(),
+        429,
+        "the account is at its share"
+    );
+    let mut served = false;
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (got, out) = streamed(&f.clients[1], &f.app, json!([whole(&id)]), None).await;
+        if got.is_ok() {
+            assert_eq!(out.len(), BODY_MAX);
+            served = true;
+            break;
+        }
+    }
+    assert!(served, "a stalled reader kept its slots");
+    drop(stalled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_small_ranges_of_one_segment_load_it_once() {
+    let f = start_with(Cluster::start_with(3, more_time).await).await;
+    let (id, index) = f.kept_body(3 * MIB, 54).await;
+    f.node_applied(1, index).await;
+    let parts: Vec<Value> = (0..200).map(|k| ranged(&id, k, k + 1)).collect();
+    let before = f.node(1).segment_reads();
+    let (got, out) = streamed(&f.clients[1], &f.app, json!(parts), None).await;
+    got.unwrap();
+    assert_eq!(out, stream(3 * MIB, 54)[..200]);
+    assert_eq!(f.node(1).segment_reads() - before, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stream_that_ends_frees_its_slot() {
     let f = start().await;
     let (id, index) = f.kept_body(5000, 61).await;
     f.node_applied(1, index).await;
-    for _ in 0..=MAX_STREAMS + 2 {
+    for _ in 0..=MAX_STREAMS_PER_ACCOUNT + 2 {
         let (got, _out) = streamed(&f.clients[1], &f.app, json!([whole(&id)]), None).await;
         got.unwrap();
     }
@@ -377,6 +438,28 @@ async fn a_call_and_a_view_read_a_file_within_the_bounds_and_are_refused_past_th
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn opening_a_file_to_read_one_byte_again_and_again_is_charged_for_the_segments_it_loads() {
+    let f = start().await;
+    let (id, _sha, index) = f.put(4 * MIB, 9).await;
+    f.node_applied(1, index).await;
+    let reopen = |times: &str| {
+        f.clients[1].apps().view(
+            &f.app,
+            "reopenSum",
+            Some(json!({ "id": id, "times": times })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+    };
+    assert_eq!(reopen("10").await.unwrap().result, json!("10"));
+    let e = reopen("100").await.unwrap_err();
+    assert!(
+        format!("{:?}", e.details()).contains("run read too much"),
+        "{e}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_view_that_streams_is_not_answered_through_a_route_that_cannot_serve_it() {
     let f = start().await;
     let (id, index) = f.kept_body(5000, 71).await;
@@ -397,4 +480,80 @@ async fn a_view_that_streams_is_not_answered_through_a_route_that_cannot_serve_i
         .await
         .unwrap_err();
     assert_eq!(e.code, "STREAM_NOT_SERVED");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_view_cannot_stream_a_file_only_another_app_of_the_cluster_holds() {
+    let f = start().await;
+    let alice = &f.clients[0];
+    let bundle = alice
+        .packages()
+        .bundle_put(common::component("fixture-files"))
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let other = alice
+        .apps()
+        .create(typed(json!({ "name": "files-b", "bundle": bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let r = alice
+        .call_with_body(&other, "putBody", &json!({}), None, stream(5000, 81))
+        .await
+        .unwrap();
+    let foreign = r.result.as_str().unwrap().to_owned();
+    let (got, out) = streamed(&f.clients[1], &f.app, json!([whole(&foreign)]), None).await;
+    is_error(&got.unwrap_err(), 422, "APP_ERROR");
+    assert!(out.is_empty());
+    let app = f.node(0).app(&f.app).await.unwrap();
+    let id = <[u8; 32]>::try_from(hex::decode(&foreign).unwrap()).unwrap();
+    let held = f.node(0).file_record_strong(&app, &id).await;
+    assert!(
+        held.is_some_and(|record| record.is_none()),
+        "the leader holds no such file for this app"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_methods_route_streams_a_view_as_the_views_route_does() {
+    let f = start().await;
+    let (id, index) = f.kept_body(5000, 82).await;
+    f.node_applied(1, index).await;
+    let args = json!({ "parts": [ranged(&id, 10, 4000)] });
+    let via = |path: String, body: Value| {
+        let req = Request::new(Method::POST, path).json(body);
+        let client = &f.clients[1];
+        async move {
+            let resp = client.transport().send(req).await.unwrap();
+            assert_eq!(resp.status().as_u16(), 200);
+            resp.bytes().await.unwrap()
+        }
+    };
+    let by_views = via(
+        format!("apps/{}/views", f.app),
+        json!({ "method": "streamParts", "args": args }),
+    )
+    .await;
+    let by_methods = via(
+        format!("apps/{}/methods/streamParts", f.app),
+        json!({ "args": args }),
+    )
+    .await;
+    assert_eq!(by_views, by_methods);
+    assert!(by_views.ends_with(&hex::decode(sha256_hex(&stream(5000, 82)[10..4000])).unwrap()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_hosts_no_replica_serves_a_stream_as_a_replica_does() {
+    let f = start_with(Cluster::start_with(4, more_time).await).await;
+    let (id, index) = f.kept_body(5000, 83).await;
+    let app = f.node(0).app(&f.app).await.unwrap();
+    let outsider = (1..=4).find(|n| !app.replicas.contains(n)).unwrap() as usize - 1;
+    f.node_applied(app.replicas[0] as usize - 1, index).await;
+    let client = f.c.client(outsider);
+    let _s = client.sign_in(&mut *f.passkey.lock().await).await;
+    let (got, out) = streamed(&client, &f.app, json!([ranged(&id, 5, 4000)]), None).await;
+    got.unwrap();
+    assert_eq!(out, stream(5000, 83)[5..4000]);
 }

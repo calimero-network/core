@@ -1,15 +1,10 @@
-//! A view answered as a stream of byte parts (`bytes.answer-stream`): the answer to `/views` and
-//! `/methods/{view}` is a chunked body of the record (length and pieces, with each segment's
-//! stored hash), the bytes, then the SHA-256 of the bytes sent
-//! ([Byte streams of views](https://calimero-network.github.io/core/protocol/blobs/#byte-streams-of-views)).
-//!
-//! Nothing here judges the caller: the view ran for whoever the route admitted, as for its value.
-//! Records are read when the stream starts; a segment is read, checked and sent one at a time, so
-//! a range never sends a byte outside it and no object is read whole before the first byte.
+//! A view answered as a stream of byte parts (`bytes.answer-stream`), as the chunked body of
+//! the record, the bytes and their SHA-256 ([Byte streams of views](https://calimero-network.github.io/core/protocol/blobs/#byte-streams-of-views)).
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::header;
@@ -17,15 +12,20 @@ use axum::response::{IntoResponse, Response};
 use calimero_sealed::file::{StreamPiece, StreamRecord, SEGMENT_BYTES, STREAM_CONTENT_TYPE};
 use futures_util::{stream, StreamExt};
 use ring::digest::{Context, SHA256};
-use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
 use tracing::warn;
 
 use super::parse_blob_id;
 use crate::error::ApiError;
-use crate::node::Node;
+use crate::event_streams::{EventStreams, Full, StreamSlot};
+use crate::node::{Node, FORWARD_TIMEOUT};
 use crate::types::AppRecord;
 
 pub(crate) const MAX_CONCURRENT_STREAMS: usize = 16; // streams one node serves at once
+const MAX_STREAMS_PER_ACCOUNT: usize = 4; // one account's share of them
+const MAX_STREAMS_PER_APP: usize = 8; // one app's share of them
+const SEND_IDLE: Duration = Duration::from_secs(30); // a reader that takes nothing this long is dropped
 const RECORD_READS: usize = 16; // file records asked of the leader at once
 
 /// A part of the answer as the view named it: a file's id and its byte range, if any.
@@ -64,7 +64,13 @@ fn pieces_of(
 /// The size and segments of `app`'s file `id` as its leader holds it, else 404.
 async fn record_of(node: &Node, app: &AppRecord, id: &str) -> Result<(u64, Vec<String>), ApiError> {
     match node.file_record_strong(app, &parse_blob_id(id)?).await {
-        Some(Some((size, seal))) if !seal.log && seal.leaves() => Ok((size, seal.segments)),
+        Some(Some((size, seal)))
+            if !seal.log
+                && seal.leaves()
+                && !(seal.scope.is_some() && node.scope_lost(&app.app_id, &seal)) =>
+        {
+            Ok((size, seal.segments))
+        }
         Some(_) => Err(ApiError::not_found("no such file in this app")),
         None => Err(ApiError::unavailable("the app's leader did not answer")),
     }
@@ -98,8 +104,17 @@ async fn plan(node: &Node, app: &AppRecord, parts: &[Part]) -> Result<StreamReco
     Ok(StreamRecord { size, pieces })
 }
 
-/// What a stream still has to send; the permit frees its slot when the body drops, whether it
-/// ended or the client left.
+/// The streams a node serves, with its shares for one account and one app.
+pub(crate) fn streams() -> EventStreams {
+    EventStreams::with_limits(
+        MAX_CONCURRENT_STREAMS,
+        MAX_STREAMS_PER_ACCOUNT,
+        MAX_STREAMS_PER_APP,
+    )
+}
+
+/// What a stream still has to send; the slot frees when it drops, whether the stream ended, the
+/// client left or its reader stalled.
 struct Sending {
     node: Arc<Node>,
     peers: Vec<String>,
@@ -107,7 +122,8 @@ struct Sending {
     pieces: VecDeque<StreamPiece>,
     hasher: Context,
     done: bool,
-    _slot: OwnedSemaphorePermit,
+    last: Option<(String, Bytes)>,
+    _slot: StreamSlot,
 }
 
 /// The next chunk: the record, each piece, the trailer. A segment that cannot be had ends the
@@ -126,18 +142,9 @@ async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
     };
     let from = usize::try_from(piece.offset).unwrap_or(usize::MAX);
     let to = from.saturating_add(usize::try_from(piece.len).unwrap_or(usize::MAX));
-    let sent = match s.node.segment_from(&piece.segment, &s.peers).await {
-        Ok(bytes) if bytes.len() as u64 == piece.segment_len => Ok(bytes),
-        Ok(_) => Err("a segment is not the length its file lists"),
-        Err(_) => Err("a segment of the stream could not be had"),
-    };
-    match sent {
+    match segment(&mut s, &piece).await {
         Ok(bytes) => {
-            let chunk = if from == 0 && to == bytes.len() {
-                Bytes::from(bytes)
-            } else {
-                Bytes::copy_from_slice(&bytes[from..to])
-            };
+            let chunk = bytes.slice(from..to);
             s.hasher.update(&chunk);
             Some((Ok(chunk), s))
         }
@@ -149,16 +156,74 @@ async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
     }
 }
 
-/// The streamed answer for `parts` of `app`: refused before any byte if a ref is not held or the
-/// node is serving as many streams as it will (`503 BUSY`).
+/// The segment `piece` names: the one the last piece loaded, else read, checked and kept.
+async fn segment(s: &mut Sending, piece: &StreamPiece) -> Result<Bytes, &'static str> {
+    if let Some((hash, bytes)) = &s.last {
+        if *hash == piece.segment {
+            return Ok(bytes.clone());
+        }
+    }
+    let loading = s.node.segment_from(&piece.segment, &s.peers);
+    let bytes = match tokio::time::timeout(FORWARD_TIMEOUT, loading).await {
+        Ok(Ok(bytes)) if bytes.len() as u64 == piece.segment_len => Bytes::from(bytes),
+        Ok(Ok(_)) => return Err("a segment is not the length its file lists"),
+        _ => return Err("a segment of the stream could not be had"),
+    };
+    s.last = Some((piece.segment.clone(), bytes.clone()));
+    Ok(bytes)
+}
+
+/// Sends the stream's chunks as its reader takes them, and stops when the reader leaves or
+/// takes nothing for `idle`.
+async fn feed(mut s: Sending, tx: mpsc::Sender<Result<Bytes, io::Error>>, idle: Duration) {
+    while let Some((chunk, rest)) = next(s).await {
+        s = rest;
+        let failed = chunk.is_err();
+        if !matches!(tokio::time::timeout(idle, tx.send(chunk)).await, Ok(Ok(()))) || failed {
+            return;
+        }
+    }
+}
+
+fn send_idle(node: &Node) -> Duration {
+    #[cfg(feature = "testing")]
+    if let Some(idle) = crate::testing::view_stream_idle_override(&node.config.data_dir) {
+        return idle;
+    }
+    let _ = node;
+    SEND_IDLE
+}
+
+/// A slot for one stream of `account` on `app`, or the share it would go past.
+fn slot(node: &Node, account: Option<&str>, app: &str) -> Result<StreamSlot, ApiError> {
+    node.view_streams
+        .take(account, app)
+        .map_err(|full| {
+            match full {
+        Full::Node => ApiError::busy("this node serves as many streams as it can; try again"),
+        Full::Account => ApiError::new(
+            429,
+            "RATE_LIMITED",
+            "this account has reached its share of streams on this node; close one or try later",
+        ),
+        Full::App => ApiError::new(
+            429,
+            "RATE_LIMITED",
+            "this app has reached its share of streams on this node; try another node or later",
+        ),
+    }
+        })
+}
+
+/// The streamed answer for `parts` of `app` to `account`: refused before any byte if a ref is
+/// not held or a share of the node's streams is taken (`429 RATE_LIMITED`, `503 BUSY`).
 pub(crate) async fn serve(
     node: &Arc<Node>,
     app: &AppRecord,
+    account: Option<&str>,
     parts: &[Part],
 ) -> Result<Response, ApiError> {
-    let slot = Arc::clone(&node.view_streams)
-        .try_acquire_owned()
-        .map_err(|_| ApiError::busy("this node serves as many streams as it can; try again"))?;
+    let slot = slot(node, account, &app.app_id)?;
     let record = plan(node, app, parts).await?;
     let head = record
         .head()
@@ -170,11 +235,14 @@ pub(crate) async fn serve(
         pieces: record.pieces.into(),
         hasher: Context::new(&SHA256),
         done: false,
+        last: None,
         _slot: slot,
     };
+    let (tx, rx) = mpsc::channel(1);
+    let _feeder = tokio::spawn(feed(sending, tx, send_idle(node)));
     Ok((
         [(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)],
-        Body::from_stream(stream::unfold(sending, next)),
+        Body::from_stream(ReceiverStream::new(rx)),
     )
         .into_response())
 }
