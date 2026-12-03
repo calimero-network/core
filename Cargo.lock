@@ -838,6 +838,7 @@ dependencies = [
 name = "calimero-kms-client"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "calimero-primitives",
@@ -850,8 +851,10 @@ dependencies = [
  "hex",
  "libp2p-identity",
  "rand 0.10.4",
+ "rcgen",
  "reqwest 0.12.28",
  "ring",
+ "rustls",
  "semver",
  "serde",
  "serde_json",
@@ -859,8 +862,10 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
+ "webpki-roots",
  "zeroize",
 ]
 

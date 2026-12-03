@@ -80,6 +80,17 @@ K_r = HKDF-SHA256(ikm = KMS key, salt = "calimero.cloud.storage.v1", info = clus
   release the environment names (`MERO_TEE_VERSION`, `MERO_KMS_VERSION`,
   `MERO_KMS_RELEASE_TAG`); its request carries this TD's quote over the KMS's
   challenge, and the key comes back sealed to that request.
+- **Sealed against a later quantum computer.** The release is sealed to a
+  one-time X25519 key the node's quote commits to, so whatever terminates TLS
+  in front of the KMS cannot read it; but whoever records the exchange could
+  open it once X25519 falls. A mero-kms that reports `pq/v1` seals it under a one-time
+  ML-KEM-1024 key as well (`sealed-key/v3`, the formats in `docs/design/post-quantum.md`), and the
+  client's TLS offers `X25519MLKEM768` first. mero-kms reports `pq/v1` only to
+  a node that asks for it, so an older node is answered as before; a newer
+  node speaks v1 or v2 to a KMS that does not report it. A relay can edit the
+  node's request so the KMS does not report it, which nothing in the quote
+  catches, so a release whose signed policy lists `pq/v1` in
+  `kms.required_capabilities` is refused without it.
 - **Never from the host.** Without `--dev`, `--storage-key` and
   `--storage-key-file` are refused (`kms::key_source`): a key the host could
   hand the node would let whoever runs the host read the disks.

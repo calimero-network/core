@@ -9,6 +9,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+aws-lc-rs.workspace = true
 base64.workspace = true
 camino = { workspace = true, features = ["serde1"] }
 clap = { workspace = true, features = ["derive"] }
@@ -19,6 +20,10 @@ libp2p-identity = { workspace = true, features = ["ed25519", "peerid", "rand"] }
 rand.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 ring.workspace = true
+# The KMS client's TLS runs on aws-lc-rs, for X25519MLKEM768. merod's graph
+# already enables rustls' `aws_lc_rs` (through dcap-qvl's reqwest 0.13), so
+# naming it here turns on nothing new for any other crate.
+rustls = { workspace = true, features = ["aws_lc_rs"] }
 semver = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -27,6 +32,7 @@ subtle.workspace = true
 tokio = { workspace = true, features = ["fs"] }
 tracing.workspace = true
 url = { workspace = true, features = ["serde"] }
+webpki-roots.workspace = true
 zeroize.workspace = true
 
 calimero-primitives.workspace = true
@@ -36,8 +42,10 @@ calimero-tee-release.workspace = true
 [dev-dependencies]
 axum.workspace = true
 libp2p-identity = { workspace = true, features = ["rand"] }
+rcgen.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
+tokio-rustls.workspace = true
 
 [features]
 # DEV/TEST ONLY: accept mock KMS attestation. Default off.

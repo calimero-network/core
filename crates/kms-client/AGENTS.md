@@ -48,6 +48,23 @@ The mero-kms client a TEE node fetches its keys with. It was merod's (`src/kms`,
   `counters: None`. Vectors shared with mero-kms: `the_v2_wire_format_matches_the_published_vectors`,
   `the_rollback_macs_match_the_published_vectors`. `disk_key::fetch_disk_key_and_counters`
   is what merod calls.
+- **Post-quantum release** (`kms/sealed.rs`, `docs/design/post-quantum.md` section 3):
+  `/attest` sends `acceptCapabilities: ["pq/v1"]`; a mero-kms that has it answers
+  `["rollback/v1", "pq/v1"]` (committed by `attest_binding_v2`, which hashes the
+  list as reported), one that does not answers as before. With it, every fetch and
+  probe also makes a one-time ML-KEM-1024 key (`MlKemSealKey`), binds it
+  (`request_binding_v3`), signs its SHA-256, sends it (`mlKemEncapsulationKey`) and
+  opens a v3 release (`open_v3`, the KMS's `mlKemCiphertext`): the key hex, or v2's
+  record. A v3 request refuses an answer without the ciphertext. The signed policy's
+  `kms.required_capabilities` (`KmsAttestationPolicy::required_capabilities`) is
+  enforced against the attested list, so a relay that drops `acceptCapabilities`
+  cannot downgrade a release that lists `pq/v1`. Vector shared with mero-kms:
+  `the_v3_wire_format_matches_the_published_vectors`.
+- **TLS** (`build_kms_http_client`): reqwest over a preconfigured rustls
+  `ClientConfig` on the aws-lc-rs provider, offering `X25519MLKEM768` first, then
+  X25519, P-256, P-384; web roots plus `tee.kms.tls.ca_cert_path`, the client
+  identity, HTTP/1.1, the 10 s connect and 30 s request timeouts. Test:
+  `the_kms_client_negotiates_x25519mlkem768_with_its_ca_and_identity`.
 - **Config** (`config.rs`): `TeeConfig` / `KmsConfig` (the KMS URL and TLS
   settings). An `attestation` table under `[tee.kms]` still parses and is
   ignored. merod's `config.toml` has no `[tee]` section at all and refuses one.
