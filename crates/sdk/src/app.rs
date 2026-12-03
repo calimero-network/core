@@ -24,7 +24,7 @@
 
 pub use calimero_sdk_macros::{
     accepts_body, allow, compute, compute_result, confirm, error, event, every, init, logic,
-    public, state, view,
+    public, public_view, state, view,
 };
 
 pub use crate::__app_bail as bail;

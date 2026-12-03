@@ -69,6 +69,9 @@ pub struct MethodAbi {
     pub compute_result: bool,
     /// A call that takes the byte body of the request that calls it (`acceptsBody`).
     pub accepts_body: bool,
+    /// A view served to anyone, with no credentials, at `GET /apps/{app}/public/{method}`
+    /// (`publicView`).
+    pub public_view: bool,
     /// A view clients may watch for its answer to change; views only.
     pub subscribable: bool,
     /// The most often a watch of it is sent a new answer (`watchIntervalMs`), set by the
@@ -181,6 +184,13 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
             "{name}: a `confirm` method takes no body, which would be lost across the step-up"
         )));
     }
+    let public_view = flag(fields, "publicView", name)?;
+    if public_view && kind != MethodKind::View {
+        return Err(bad(format!("{name}: `publicView` is only for views")));
+    }
+    if public_view && flag(fields, "confirm", name)? {
+        return Err(bad(format!("{name}: a `confirm` method is never a view")));
+    }
     if subscribable && kind != MethodKind::View {
         return Err(bad(format!("{name}: `subscribable` is only for views")));
     }
@@ -232,6 +242,7 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
         },
         compute_result,
         accepts_body,
+        public_view,
         subscribable,
         watch_interval,
     })

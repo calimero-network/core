@@ -100,6 +100,7 @@ method_attribute!(
     confirm,
     accepts_body,
     public,
+    public_view,
     every,
     allow,
     compute,
