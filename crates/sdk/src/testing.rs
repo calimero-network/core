@@ -264,8 +264,6 @@ pub struct TestApp {
     /// Set while an action's sub-calls run: `allow(action)` methods are reachable.
     in_action: bool,
     files: MemoryFiles,
-    /// Files committed runs asked to make public and no run has made private since.
-    public_requests: std::collections::BTreeSet<String>,
 }
 
 /// What `mock_app` answers another app's synchronous xcalls with: the JSON result, or
@@ -545,7 +543,6 @@ impl TestApp {
             apps: BTreeMap::new(),
             in_action: false,
             files: MemoryFiles::default(),
-            public_requests: std::collections::BTreeSet::new(),
         };
         let owner = HostCaller::Account(OWNER.to_owned());
         let res = app.run(InvocationKind::Init, owner, "init", Vec::new(), None);
@@ -969,7 +966,6 @@ impl TestApp {
             apps: BTreeMap::new(),
             in_action: false,
             files: MemoryFiles::default(),
-            public_requests: std::collections::BTreeSet::new(),
         }
     }
 
@@ -1005,22 +1001,6 @@ impl TestApp {
     /// `account:<id>` or `key:<id>` as on a node) instead of refusing.
     pub fn grant_exports(&self) {
         self.files.grant_exports();
-    }
-
-    /// Plays a release whose manifest declares `files.grants = ["public"]`: from then on
-    /// `files::request_public` and `files::make_private` record instead of refusing.
-    pub fn declare_public_files(&self) {
-        self.files.declare_public();
-    }
-
-    /// The files committed runs asked to make public, pending a person's approval on a node,
-    /// less those a later run made private.
-    #[must_use]
-    pub fn public_requests(&self) -> Vec<BlobRef> {
-        self.public_requests
-            .iter()
-            .filter_map(|id| BlobRef::parse(id))
-            .collect()
     }
 
     /// The content of a file the app holds.
@@ -1210,13 +1190,6 @@ impl TestApp {
                 if !is_view {
                     self.outbox.extend(sent);
                     self.files.apply(&out.new_files);
-                    for change in &out.public_changes {
-                        if change.public {
-                            let _new = self.public_requests.insert(change.id.clone());
-                        } else {
-                            let _had = self.public_requests.remove(&change.id);
-                        }
-                    }
                     for p in &out.published {
                         let _id = self.upload_blob(&p.bytes, "");
                     }

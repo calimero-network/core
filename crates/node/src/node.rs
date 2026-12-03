@@ -101,8 +101,6 @@ struct StatsWire {
     #[serde(default)]
     files: Vec<(String, u64, String)>,
     #[serde(default)]
-    public: Vec<crate::app::PublicRow>,
-    #[serde(default)]
     content_types: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     hidden_files: u64,
@@ -131,7 +129,6 @@ impl From<StatsWire> for crate::app::StorageStats {
                     Some((id, size, hex::decode(sha256).ok()?.try_into().ok()?))
                 })
                 .collect(),
-            public: w.public,
             content_types: w.content_types,
         }
     }
@@ -443,10 +440,8 @@ pub const HOST_METHODS: &[&str] = &[
     "__blob",
     "__blob_forget",
     "__blob_revoke",
-    "__file_public",
     "__bytes_egress",
     "__egressed",
-    "__file_private",
     "__pipeline_start",
     "__pipeline_cancel",
     "__secret_set",
@@ -534,6 +529,10 @@ pub struct ViewRequest {
     /// by the node's action runner; peers pass it along on `internal/view`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    /// Served at `GET /apps/{app}/public/{method}`: the anonymous caller reaches a `publicView`
+    /// only through here, and the API judged the egress first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public_view: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -5687,13 +5686,7 @@ impl Node {
             && req.host
             && matches!(
                 req.method.as_str(),
-                "__blob"
-                    | "__blob_forget"
-                    | "__blob_revoke"
-                    | "__file_public"
-                    | "__file_private"
-                    | "__bytes_egress"
-                    | "__egressed"
+                "__blob" | "__blob_forget" | "__blob_revoke" | "__bytes_egress" | "__egressed"
             )
         {
             return self.component_blob_cmd(g, req).await;
@@ -6104,15 +6097,7 @@ impl Node {
             && req.method != SECRETS_VIEW
             && req.method != PIPELINE_SETTINGS_VIEW
         {
-            self.abi_gate(
-                &app,
-                &req.method,
-                &req.caller,
-                true,
-                false,
-                req.action.is_some(),
-            )
-            .await?;
+            self.abi_gate_view(&app, req).await?;
         }
         // Like calls, ride out an election (e.g. right after the leader moved off).
         let mut last = None;

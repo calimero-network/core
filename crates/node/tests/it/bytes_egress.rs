@@ -15,11 +15,11 @@ use serde_json::{json, Value};
 use crate::common;
 use common::{signed_up, typed, wire, Cluster};
 
-const PACKAGE: &str = "com.test.egress-files";
-const FILE_LEN: usize = 5000; // one small file, streamed whole
+pub(crate) const PACKAGE: &str = "com.test.egress-files";
+pub(crate) const FILE_LEN: usize = 5000; // one small file, streamed whole
 const SHORT_READ_WAIT: Duration = Duration::from_millis(500); // a lagging node's answer, not the 2 s default
 
-fn s(v: &Value) -> String {
+pub(crate) fn s(v: &Value) -> String {
     v.as_str()
         .unwrap_or_else(|| panic!("not a string: {v}"))
         .to_owned()
@@ -33,26 +33,26 @@ fn refusal(e: &calimero_client::Error) -> (u16, String) {
     }
 }
 
-fn file_bytes() -> Vec<u8> {
+pub(crate) fn file_bytes() -> Vec<u8> {
     (0..FILE_LEN).map(|n| (n % 251) as u8).collect()
 }
 
-struct World {
-    c: Cluster,
-    alice: Client,
-    alice_pk: SoftAuthenticator,
-    org: String,
-    app: String,
-    file: String,
+pub(crate) struct World {
+    pub(crate) c: Cluster,
+    pub(crate) alice: Client,
+    pub(crate) alice_pk: SoftAuthenticator,
+    pub(crate) org: String,
+    pub(crate) app: String,
+    pub(crate) file: String,
     /// Bob is a member of alice's organization.
-    bob: Client,
-    bob_id: String,
+    pub(crate) bob: Client,
+    pub(crate) bob_id: String,
     /// Carol is signed in on every node and is no member.
-    carol: Vec<Client>,
-    carol_pk: SoftAuthenticator,
+    pub(crate) carol: Vec<Client>,
+    pub(crate) carol_pk: SoftAuthenticator,
 }
 
-async fn applied_everywhere(c: &Cluster, app: &str, index: u64) {
+pub(crate) async fn applied_everywhere(c: &Cluster, app: &str, index: u64) {
     for _ in 0..100 {
         if (0..c.nodes.len()).all(|i| c.applied_on(i, app) >= index) {
             return;
@@ -78,7 +78,7 @@ async fn join(alice: &Client, pk: &mut SoftAuthenticator, org: &str, role: &str,
 
 /// An app of alice's organization anyone signed in reaches, from a release that declares
 /// `bytes.egress` when `declared`, holding one file.
-async fn open(declared: bool) -> World {
+pub(crate) async fn open(declared: bool) -> World {
     open_with(declared, |_| {}).await
 }
 
@@ -159,7 +159,7 @@ async fn stream(w: &World, client: &Client) -> Result<Vec<u8>, calimero_client::
         .map(|_done| out)
 }
 
-async fn set(w: &mut World, on: bool) {
+pub(crate) async fn set(w: &mut World, on: bool) {
     let _logged = w
         .alice
         .apps()
@@ -168,7 +168,7 @@ async fn set(w: &mut World, on: bool) {
         .unwrap();
 }
 
-async fn log(w: &World) -> Vec<calimero_client::types::BytesEgressLogRowsItem> {
+pub(crate) async fn log(w: &World) -> Vec<calimero_client::types::BytesEgressLogRowsItem> {
     w.alice.apps().bytes_egress_log(&w.app).await.unwrap().rows
 }
 
@@ -854,8 +854,8 @@ async fn log_switch_off(w: &World) -> bool {
     state.switch.is_none_or(|sw| !sw.on)
 }
 
-const BIG_LEN: usize = 8 << 20; // a file that cannot sit in the socket buffers
-const BIG_PARTS: usize = 6; // times the stream names it
+pub(crate) const BIG_LEN: usize = 8 << 20; // a file that cannot sit in the socket buffers
+pub(crate) const BIG_PARTS: usize = 6; // times the stream names it
 
 /// Opens a stream of the big file `BIG_PARTS` times on `client` without reading its body.
 async fn open_big(w: &World, client: &Client, file: &str) -> reqwest::Response {
@@ -865,7 +865,7 @@ async fn open_big(w: &World, client: &Client, file: &str) -> reqwest::Response {
     client.transport().send(req).await.unwrap()
 }
 
-async fn big_file(w: &World) -> String {
+pub(crate) async fn big_file(w: &World) -> String {
     let body: Vec<u8> = (0..BIG_LEN).map(|n| (n % 253) as u8).collect();
     let put = w
         .alice

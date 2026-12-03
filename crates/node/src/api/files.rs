@@ -425,6 +425,7 @@ pub(super) async fn key_files(
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?;
     // `pipelineKeyScope` is active, so every leader answers the ask; a missing list reaches none.
@@ -765,14 +766,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             "/apps/{app}/files/uploads/{upload}/complete",
             post(upload_complete),
         )
-        .route("/apps/{app}/files/public", get(public_files::list))
         .route("/apps/{app}/files/{id}", get(file_info))
-        .route(
-            "/apps/{app}/files/{id}/public",
-            get(public_files::read)
-                .post(public_files::approve)
-                .delete(public_files::make_private),
-        )
         .route("/apps/{app}/files/{id}/export", post(exports::export))
         .route("/apps/{app}/files/{id}/segments/{k}", get(exports::segment))
         .route(

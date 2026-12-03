@@ -501,7 +501,6 @@ mod segment_tests {
                 final_refs: 0,
                 uploader: None,
                 scope: scope.map(str::to_owned),
-                public: None,
                 content_type: None,
             }),
             charged: false,

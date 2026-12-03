@@ -121,10 +121,6 @@ pub fn reason_words(r: &Reason) -> String {
             "{}Lets {package} choose who may take a copy of your files out of the cluster, besides you and your organization's members.",
             of(member)
         ),
-        Reason::GrantsPublicFiles { member, package } => format!(
-            "{}Lets {package} ask that one of your files be readable by anyone; you or an admin of your organization approves each request.",
-            of(member)
-        ),
         Reason::Unclassified {
             member,
             package,

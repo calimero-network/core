@@ -8,7 +8,7 @@
 
 ## What This Crate Does
 
-Holds the `calimero:app@0.5.12` world: 0.5.0 plus `search`, below, plus the additive `files`, `runs` and `job` interfaces (0.5.1), `context.via` (0.5.2), `context.linked` (0.5.3), `xcall.batch` (0.5.4), `context.unit-of` (0.5.5), `context.visitor` and `context.grant-scope` (0.5.6) `storage.put-checked`, `delete-checked` and `add-checked` (0.5.7) `runs.grant-export` (0.5.8), `files.create-typed`, `runs.request-public` and `runs.make-private` (0.5.9), `crypto` (0.5.10), and `bytes.body` (0.5.11), `bytes.open` and `bytes.answer-stream` (0.5.12), and exposes `WIT_DIR`, `WORLD`, `COMPUTE_WORLD`, `allowed_imports()` (what the app world imports), `compute_allowed_imports()` (what the compute world imports) and `stubbed_imports()` (the nine WASI interfaces accepted at install and served by stubs that refuse). Anything in neither list is refused.
+Holds the `calimero:app@0.5.13` world: 0.5.0 plus `search`, below, plus the additive `files`, `runs` and `job` interfaces (0.5.1), `context.via` (0.5.2), `context.linked` (0.5.3), `xcall.batch` (0.5.4), `context.unit-of` (0.5.5), `context.visitor` and `context.grant-scope` (0.5.6) `storage.put-checked`, `delete-checked` and `add-checked` (0.5.7) `runs.grant-export` (0.5.8), `files.create-typed`, `runs.request-public` and `runs.make-private` (0.5.9), `crypto` (0.5.10), and `bytes.body` (0.5.11), `bytes.open` and `bytes.answer-stream` (0.5.12), and exposes `WIT_DIR`, `WORLD`, `COMPUTE_WORLD`, `allowed_imports()` (what the app world imports), `compute_allowed_imports()` (what the compute world imports) and `stubbed_imports()` (the nine WASI interfaces accepted at install and served by stubs that refuse). Anything in neither list is refused.
 
 ## The compute world
 
@@ -16,7 +16,7 @@ Holds the `calimero:app@0.5.12` world: 0.5.0 plus `search`, below, plus the addi
 `world compute` is the compute methods of an app built as their own component for job nodes: it imports `types`, `files`, `job` (`run-id`, `inputs`, `progress`) and the WASI set a Rust guest needs, and exports `run(method, args)`.
 `runs.uploader(id) -> option<string>` answers who uploaded a file (none for a file a call or a run made); it is in `runs` because the compute world imports `files` whole and must not see it, and it adds no field to `blob-info`.
 `runs.grant-export(id, ttl-seconds) -> result<string, string>` (0.5.8) answers an export grant of a file for the run's caller ([Export grants](https://calimero-network.github.io/core/protocol/blobs/#export-grants)); in `runs` for the same reason.
-`runs.request-public(id)` and `runs.make-private(id)` (0.5.9) ask that a file be readable by anyone, once a person approves, or make it private again ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)); logged writes only, in `runs` for the same reason.
+`runs.request-public` and `runs.make-private` (0.5.9) were removed in 0.5.13, when public views replaced public files ([Public views](https://calimero-network.github.io/core/protocol/blobs/#public-views)).
 The app world imports `runs` (`start`, `cancel`: logged writes only) and not `job`, so it has 25 imports.
 It cannot be named `compute`, which is the world's name; the compute world does not import `runs`, so a run cannot start runs.
 The compute world imports no state, xcall, context, events, blobs, search, action or `wasi:http`, so a compute component cannot even ask for them: the install-time import check is the enforcement.

@@ -575,6 +575,7 @@ async fn a_view_that_streams_is_not_answered_through_a_route_that_cannot_serve_i
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await
         .unwrap_err();
