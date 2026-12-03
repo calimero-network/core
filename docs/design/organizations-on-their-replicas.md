@@ -26,6 +26,33 @@ the tenant (`await_tenant_ready`). Root keeps a mirror of each organization (`Mi
 authority is never judged on it: it can lag the tenant (the mirror is written after the tenant
 applies, with the reconcile loop as a backstop).
 
+## Roles: who votes where
+
+Every group is its own Raft log with its own members, and a member's role is per group:
+
+- A **voter** has a vote in that group. A write commits once a majority of the voters (2 of 3)
+  stored it, and a voter can be elected leader. At any moment each voter is the **leader** (one
+  per group: takes every write, orders it, confirms fresh reads) or a **follower** (stores what
+  the leader sends, votes in elections, forwards a write it receives to the leader).
+- A **learner** receives the same entries and keeps a full copy, but never votes and is never
+  elected; its copy may be a moment behind. It exists so its node reads the group locally.
+
+Voters and learners are set by placement; leader and follower change with elections. Each kind
+of group has its own three voters, and votes only on its own log:
+
+| Group | Its log | Its voters |
+|---|---|---|
+| Root | the fleet, packages, accounts, where each group is | `membership::SYSTEM_VOTERS` (3) |
+| Tenant (one per organization) | members, roles, invites, teams | `placement::FAMILY_VOTERS` (3) |
+| Session (`SESSION_SHARDS`) | sign-ins and tokens | 3 each |
+| App instance (one each) | the app's data | its replicas (`--replicas`, default 3) |
+
+An organization's voters never vote on its apps' data, and an app's replicas never vote on the
+organization: a chat message commits among the chat app's three replicas, a new member among the
+tenant's three voters. A node plays many roles at once (the leader of one tenant, a follower of
+an app, a learner of another tenant). Every write involves three nodes whatever the cluster's
+size, which is what lets it grow.
+
 ## Who reads an organization, and why
 
 | Reader | Where it runs | What it reads |
@@ -63,6 +90,13 @@ So a node holds the tenants it votes in plus those whose apps it runs: about `3/
 organizations, plus the ones its apps belong to. App runs keep reading the organization locally,
 with no new round trip on the hot path.
 
+A tenant always has three voters; how many learners it has depends on its apps. Each app has
+three replicas, and a replica on one of the tenant's voters adds nothing, while one elsewhere adds
+that node as a learner: an organization with no apps, or with apps only on its voters, has none;
+one whose apps are spread over 40 nodes is held on about 43. Those nodes run its apps, so they
+need its record at hand anyway; placement preferring an organization's voters for its apps would
+keep the count low (see open questions).
+
 ### 2. Root records where each tenant lives
 
 Root keeps `tenant_groups: org → group` and, while a group is being founded, its founding
@@ -71,34 +105,102 @@ row per group), written by a tenant or session group's leader when its voters ch
 (`NoteGroupVoters`, like an app's replica move), so a node that holds no copy knows where to ask. A node keeps the leader it last heard from each group and
 follows `NotLeader` redirects.
 
-### 3. Reads from a node that holds no copy: ask a member, one round trip
+### 3. A node that holds no copy: ask the leader, or send the client to a holder
 
-A new peer route, `internal/org-read`, answers a small typed question about one organization
-together with the read index it answered at:
+Every node still answers every request. A request for organization X that reaches a node holding
+no copy of X is answered one of two ways: the node asks X's leader a question, or it passes the
+whole request to a node that holds X.
+
+**Ask the leader (`internal/org-read`).** A new peer route answers a small typed question about
+one organization, with the read index it answered at:
 
 ```text
 OrgQuery::Role { account }               -> Option<OrgRole>
 OrgQuery::Standing { accounts }          -> standing_of(accounts)
-OrgQuery::MayGrant { account, bits }     -> bool
-OrgQuery::Invite { key }                 -> Option<Invite>
-OrgQuery::Record                         -> Option<Org>   (pages that list members, teams)
 ```
 
+- The asking node finds the leader locally: root names X's tenant group (`tenant_groups`) and its
+  voters (`group_voters`, step 1), every node holds root, and the node keeps the leader it last
+  heard from each group, following a `NotLeader` redirect when leadership moved.
 - The tenant's leader answers after it confirms leadership, in a round shared with the others
-  asking (`led_read_index`), so the answer is as fresh as `org_fresh` is today.
-- It rides the batched `internal/read-index` request when the asking node asks the same leader
-  about other groups (`Node::leader_index`).
-- The asking node caches answers for `Config::sys_read_lease`, keyed by organization and query:
-  the same freshness today's lease gives a reused index. A write to the organization through
-  this node drops its cache entries for that organization.
-- `OrgQuery::Record` is the whole record, for pages that list members or teams; a page asks
-  once per request. No constant caps an organization's members today, so a very large
-  organization's record is a large answer (see open questions).
+  asking (`led_read_index`), so the answer is as fresh as `org_fresh` is today. It rides the
+  batched `internal/read-index` request when the asking node asks the same leader about other
+  groups (`Node::leader_index`).
+- An answer is reused within `Config::sys_read_lease`, as an index is today (zero by default:
+  each request asks), and a write to X through this node drops X's answers.
 
-`Node::sys_org`, `org_of`, `standing` and `org_fresh` keep their signatures where they can.
-The 15 callers that pass a closure over the whole `SystemState` (`sys_org(org, |s| ...)`) and
-the callers of `org_of` that only need a role or a standing move to these queries; each reads
-one of the shapes above.
+**Pass the request to a holder (`api/relay.rs`).** A route naming X (`{org}`) or one of its
+apps (`{app}`) goes whole to a node that holds X: the method, path, query, headers and body over
+the peer channel, and the answer streams back, so an event stream passes through. For `{org}`
+that is the leader that last answered for X's tenant group, then its voters; for `{app}`, the
+app's replicas, each of which holds X. The holder judges the caller's credential (a bearer token
+every node reads) and the request as if the client had reached it, and a passkey challenge it
+begins is taken from it by whichever node the approval reaches (`internal/challenge/take`). A
+read that reaches no holder tries the next; any other request is sent once, so a write that may
+have applied is never sent twice. A relayed request is marked (`x-calimero-relayed`), and a node
+that receives one for an organization it holds no copy of answers `503` rather than relay it on.
+`internal/` and `ops/` routes are never relayed.
+
+Why relay rather than answer `421` naming a holder: the clients follow `421 NOT_LEADER` only for
+an app's calls, and only when asked to (`Transport::follow_leaders`, mero-js `followLeaders`);
+mero-js moves on only on `421 WRONG_NODE`. A `421` for organization pages would have needed every
+client changed and released. A relay changes no client, and it is how an app's calls already
+reach its leader.
+
+**Which cases take which path.** With mdma sending clients to a holder, these remain:
+
+| Case | Why no single node fits | Path |
+|---|---|---|
+| A page across organizations | a person in five organizations; no node holds all five | org-read |
+| A governance command judged in several organizations (`Node::standing`: approvals, undo, update policies, deployments) | the actor's standing in each organization the rules name | org-read |
+| Account and session routes | any node serves them, and they read the person's standing | org-read |
+| Any route naming one organization or one app (`{org}`, `{app}`) | the client reached a node without a copy | relay |
+| A copy just moved | an app moved or a voter was drained after the client was routed | relay |
+| Sign-up with an invite | the client arrives before it knows the organization; root's `invite_org` names it | relay (later) |
+
+An xcall needs nothing new: it reaches only apps of the calling app's organization
+(`same_boundary`), and the calling app's leader runs an app of that organization, so it holds a
+copy (section 1).
+
+**Why a client reaches a node without a copy.** A client attests a node and keeps its sealed
+channel, since a new one costs a new attestation check, so it stays on the node it signed in
+through when it opens an organization; account routes have no right node; copies move after mdma
+routed the client (rebalancing, a drain, an app's replica move); a holder fails and the client
+reconnects to whichever node answers; and one session spans several organizations.
+
+**Event streams need nothing new.** `/apps/{app}/events?watch=true` on a node that does not run
+the app is relayed from one of its replicas (`internal/events`, `Node::peer_stream`), and the
+replica judges each event against its own state. Every replica of an app holds its organization
+(a voter or a learner, section 1), so a removed member stops receiving at once, as today; the
+node the client reached only passes the bytes on.
+
+**Latency is unchanged for a fresh read.** An access check on a node that is not the tenant's
+leader already asks the leader for a read index and waits until its copy applied it
+(`org_fresh`), one round trip per request with the default lease of zero:
+
+| Where the request lands | Now | After |
+|---|---|---|
+| The tenant's leader | local | local |
+| Another voter, or a learner | one round trip to the leader | the same |
+| A node with no copy | (none now) | one round trip, which carries the answer |
+
+A node with no copy pays what a follower pays now, and gets the answer instead of an index to
+wait for. The costs: a round trip inside the cluster (about a millisecond in one datacenter, tens
+between regions), more questions on tenant leaders (those that arrive together share one
+confirmation), and one extra hop after a leader moves.
+
+`Node::sys_org`, `org_of`, `standing` and `org_fresh` keep their signatures where they can. A
+caller that only needs a role or a standing (governance standings, account routes, pages across
+organizations) moves to the queries; the callers that pass a closure over the whole
+`SystemState` (`sys_org(org, |s| ...)`) are on routes that name the organization, so the request
+is relayed before they run.
+
+The answer is the organization as the accounts asked about see it (`Org::as_seen_by`): every
+field as it stands, each roster (members, capabilities, member metadata, each team's rows) cut to
+those accounts, so every check that judges one of them (a role, a team, an app team, the
+organization's mode) answers on it as on the whole record, and its size is that of the accounts
+asked about (at most `MAX_ORG_READ_ACCOUNTS`, 16), not of the organization. `Role` and
+`Standing` are both read from it.
 
 **Why not forward the whole request** to a member, as app calls are forwarded? The request's
 other reads (root, the caller's session) are on the node the client reached, an org page mixes
@@ -153,6 +255,9 @@ is the exception.
   `a_member_removed_from_the_org_does_not_reach_its_app_on_a_follower_behind`, run against a
   non-holder).
 - **Leader moves:** the tenant's leader changes; node 5's next query follows the redirect.
+- **Relay:** a read, a write and a passkey-confirmed write of an organization through a node
+  without a copy are answered by a holder; an app's call and strong view likewise reach a
+  replica; and with no holder left a relayed request answers `503`, never relayed on.
 - **Rollout:** a cluster below the version keeps every learner; raising it removes them, and
   every org route still answers on every node.
 - **Upgrade case:** `group_voters` is a new kind of stored data: a case in
@@ -163,13 +268,20 @@ is the exception.
 ## Steps
 
 1. `NoteGroupVoters` and `group_voters` on root (gated), written by each tenant and session
-   group's leader.
-2. `internal/org-read` with the queries, the answer cache, and the callers moved to the queries
-   (behaviour-preserving: a node that holds the tenant answers locally).
+   group's leader Done:
+   [calimero-network/core#5816](https://github.com/calimero-network/core/pull/5816).
+2. `internal/org-read` for `Node::standing`, and a relay of every route naming an organization
+   or an app to a node that holds it (behaviour-preserving: a node that holds the tenant answers
+   locally, and every node holds every tenant until step 3). Left for later: requests that read
+   several organizations without naming one (`/orgs` listings, `auth/me`, `scope_report`,
+   `release_org_view`) and invite redemption, which still read root's mirror on a node without
+   a copy.
 3. `tend_tenant_learners` (voters plus app replica nodes) behind the version; drop a tenant's data
    when the node leaves it.
 4. Tests above, docs ([replication](https://calimero-network.github.io/core/protocol/replication/),
-   [reads](https://calimero-network.github.io/core/protocol/reads/)), mdma routing to a holder.
+   [reads](https://calimero-network.github.io/core/protocol/reads/)), mdma routing to a holder, and
+   a count of the requests that reach a node without a copy (by path), which decides whether
+   `MayGrant`, `Invite` and `Record` become queries.
 
 ## Open questions
 
@@ -178,6 +290,6 @@ is the exception.
   putting an organization's apps on fewer nodes.
 - **Invites looked up by key** (sign-up, `api/auth.rs`): root's `invite_org` maps the invite to
   its organization, so the node knows whom to ask. Confirm every invite path goes through it.
-- **Very large organizations:** `OrgQuery::Record` returns the whole member list. A member cap,
+- **Very large organizations:** an `OrgQuery::Record`, if added, would return the whole member list. A member cap,
   or paged member queries, before an organization reaches hundreds of thousands of members.
 - **Root's mirror size** at 1M people: measure, then decide whether the mirror drops member lists.

@@ -1724,6 +1724,31 @@ impl Org {
         }
     }
 
+    /// This organization as `accounts` see it: every field as it stands, but each roster
+    /// (members, capabilities, member metadata, the all-apps list, and each team's members,
+    /// read-only rows, capabilities and removals) cut to those accounts. Every check that
+    /// judges one of them (a role, a team, an app team, the organization's mode) answers on
+    /// this as on the whole record, and the answer of `internal/org-read` stays the size of
+    /// the accounts asked about, not of the organization
+    /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+    #[must_use]
+    pub fn as_seen_by<'a>(&self, accounts: impl IntoIterator<Item = &'a str>) -> Self {
+        let keep: std::collections::BTreeSet<&str> = accounts.into_iter().collect();
+        let mut seen = self.clone();
+        seen.members.retain(|a, _| keep.contains(a.as_str()));
+        seen.capabilities.retain(|a, _| keep.contains(a.as_str()));
+        seen.member_metadata
+            .retain(|a, _| keep.contains(a.as_str()));
+        seen.all_apps.retain(|a| keep.contains(a.as_str()));
+        for t in seen.teams.values_mut() {
+            t.members.retain(|a, _| keep.contains(a.as_str()));
+            t.read_only.retain(|a| keep.contains(a.as_str()));
+            t.capabilities.retain(|a, _| keep.contains(a.as_str()));
+            t.removed.retain(|a| keep.contains(a.as_str()));
+        }
+        seen
+    }
+
     #[must_use]
     pub fn role(&self, account: &str) -> Option<OrgRole> {
         self.members.get(account).copied()

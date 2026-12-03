@@ -469,6 +469,29 @@ The owner, admin and read-only checks made after `gate` (`manages_app`, `may_han
 `read_only_in`) read the app's record again from that state (`api::fresh_record`), never the one the
 handler read before the round, so a transfer or move committed elsewhere holds too.
 
+### An organization a node holds no copy of
+
+Once the cluster version brings `tenantsOnReplicas`, a node that holds no copy of an
+organization's tenant group reads the standing a governance command carries (`Node::standing`)
+from the group's leader: `internal/org-read` names the organization and at most
+`org_read::MAX_ORG_READ_ACCOUNTS` (16) accounts, and the leader answers the organization as those
+accounts see it (`Org::as_seen_by`, every roster cut to them) once it confirmed it leads, from a
+round begun after the request arrived (`Node::tenant_read_index`), so the answer is as fresh as
+`org_fresh` is on a node with a copy. The asking node finds the leader without a round trip:
+root names the group and its voters (`group_voters`), and the node keeps the leader that last
+answered (`node/org_read.rs`); a voter that does not lead answers `421 NOT_LEADER` naming the
+leader it knows. No answer judges as no organization, never from root's mirror. It costs the one
+round trip a follower's access check already pays
+([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+Any other request naming such an organization (`{org}`) or one of its apps (`{app}`) is
+passed whole to a node that holds it (`api/relay.rs`): the organization's leader or voters, or
+the app's replicas. That node judges the caller and the request, and its answer streams back; a
+read tries the next holder when one does not answer, a write is sent once, and a relayed request
+that reaches another node without a copy is answered `503`. Regressions:
+`a_node_without_a_copy_reads_standing_from_the_organizations_leader`,
+`a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one_that_does` and
+`an_apps_request_through_a_node_without_its_organization_reaches_a_replica`.
+
 ### Read-your-writes across nodes
 
 Lookups of system objects (`Node::sys_until`) wait up to `Config::read_wait` (2 s) for the local
