@@ -59,9 +59,9 @@ pub use secrets::{
 };
 pub use signature::{
     canonicalize_manifest, compute_bundle_hash, compute_signing_payload, decode_public_key,
-    decode_signature, derive_signer_id_did_key, format_bundle_hash, sign_manifest_json,
-    verify_ed25519, verify_manifest_signature, ManifestVerification, DEV_SIGNER_ID,
-    MANIFEST_SIGNING_DOMAIN,
+    decode_signature, derive_signer_id_did_key, format_bundle_hash, is_signer_id_did_key,
+    sign_manifest_json, verify_ed25519, verify_manifest_signature, ManifestVerification,
+    DEV_SIGNER_ID, MANIFEST_SIGNING_DOMAIN,
 };
 pub use url::{is_outbound_url, is_web_url, outbound_host, MAX_OUTBOUND_URL_BYTES};
 pub use uses::{
