@@ -1908,8 +1908,6 @@ mod tests {
             Feature::PublicFiles => install(json!({ "fileGrants": ["public"] })),
             Feature::HeldDeletedOrgs => entry(json!({ "op": "deleteOrg", "args": { "org": "org",
                 "actor": "alice", "at": 1 } })),
-            Feature::TenantsOnReplicas => entry(json!({ "op": "noteGroupVoters", "args": {
-                "group": 7, "voters": [1, 2, 3] } })),
             Feature::Pipelines => install(json!({
                 "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
             })),

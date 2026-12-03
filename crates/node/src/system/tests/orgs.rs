@@ -3431,7 +3431,7 @@ fn root_records_a_formed_groups_voters_until_its_organization_goes() {
     );
 
     assert!(root.run_unproven(note(group, Vec::new())).is_err());
-    let many: Vec<u64> = (1..=super::MAX_GROUP_VOTERS as u64 + 1).collect();
+    let many: Vec<u64> = (1..=super::super::MAX_GROUP_VOTERS as u64 + 1).collect();
     assert!(root.run_unproven(note(group, many)).is_err());
     // An app group, formed or not, is no family group.
     let _new = root.state.formed_groups.insert(5);
