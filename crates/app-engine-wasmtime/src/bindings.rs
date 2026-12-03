@@ -3,6 +3,8 @@
 //! WASI interfaces are not linked from here: `with` points io, clocks, random and cli at
 //! wasmtime-wasi's bindings, and `wasi.rs` links the implementations. `wasi:http`'s
 //! resources are `http.rs`'s buffered types, linked here.
+//!
+//! Spec: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run).
 
 use calimero_app_host::{self as host, CursorId, ReaderId, WriterId};
 use wasmtime::component::HasSelf;
@@ -11,7 +13,7 @@ use wasmtime::component::Resource;
 use wasmtime::Result;
 
 use crate::errors::denied;
-use crate::StoreData;
+use crate::store::StoreData;
 
 wasmtime::component::bindgen!({
     // The same directory as `calimero_app_wit::WIT_DIR`; bindgen needs a literal.

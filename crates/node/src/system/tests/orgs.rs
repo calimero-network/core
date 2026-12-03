@@ -3403,3 +3403,54 @@ fn a_deleted_organization_counts_against_its_owner_while_its_group_is_dropped() 
     let _ok = m.run_unproven(delete("loop2", 0)).unwrap();
     let _ok = m.run_unproven(create("loop3", 0)).unwrap();
 }
+
+/// Root records a formed tenant or session group's voters (`NoteGroupVoters`), sorted and each
+/// once, and refuses a group it does not know as formed, an empty or oversized list, and a
+/// write to a tenant group; an organization's deletion drops its group's record, and a note
+/// computed before the deletion never puts it back
+/// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+#[test]
+fn root_records_a_formed_groups_voters_until_its_organization_goes() {
+    use super::shard::SESSION_GROUP_BASE;
+    let (mut root, _tenant) = root_and_acme_tenant();
+    let group = root.state.tenant_groups["acme"];
+    let note = |group: u64, voters: Vec<u64>| SystemCmd::NoteGroupVoters { group, voters };
+
+    // Not formed yet: nobody knows it as a group that votes.
+    assert!(root.run_unproven(note(group, vec![1, 2, 3])).is_err());
+    let _new = root.state.formed_groups.insert(group);
+    let _new = root.state.formed_groups.insert(SESSION_GROUP_BASE);
+    let _ok = root.run_unproven(note(group, vec![3, 1, 2, 1])).unwrap();
+    assert_eq!(root.state.group_voters.get(&group), Some(&vec![1, 2, 3]));
+    let _ok = root
+        .run_unproven(note(SESSION_GROUP_BASE, vec![4]))
+        .unwrap();
+    assert_eq!(
+        root.state.group_voters.get(&SESSION_GROUP_BASE),
+        Some(&vec![4])
+    );
+
+    assert!(root.run_unproven(note(group, Vec::new())).is_err());
+    let many: Vec<u64> = (1..=super::super::MAX_GROUP_VOTERS as u64 + 1).collect();
+    assert!(root.run_unproven(note(group, many)).is_err());
+    // An app group, formed or not, is no family group.
+    let _new = root.state.formed_groups.insert(5);
+    assert!(root.run_unproven(note(5, vec![1])).is_err());
+    assert_eq!(root.state.group_voters.get(&group), Some(&vec![1, 2, 3]));
+
+    let mut tenant =
+        SystemMachine::new(String::new(), super::shard::ShardId::Tenant("acme".into()));
+    assert!(tenant.run_unproven(note(group, vec![1])).is_err());
+
+    let _deleted = root
+        .run_unproven(SystemCmd::DeleteOrg {
+            org: "acme".into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            at: 0,
+        })
+        .unwrap();
+    assert!(root.state.group_voters.get(&group).is_none());
+    assert!(root.run_unproven(note(group, vec![1, 2, 3])).is_err());
+    assert!(root.state.group_voters.get(&group).is_none());
+}

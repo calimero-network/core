@@ -1,0 +1,84 @@
+use serde_json::json;
+
+use super::*;
+
+#[test]
+fn reads_the_node_answer_and_the_bare_abi() {
+    let abi = json!({
+        "abiVersion": 1,
+        "methods": { "get": { "kind": "view", "params": [["key", "string"]], "returns": "option<string>" } },
+    });
+    let bare = AppAbi::from_json(&abi).unwrap();
+    let wrapped = AppAbi::from_json(&json!({ "bundle": "ab", "abi": abi })).unwrap();
+    assert_eq!(bare, wrapped);
+    assert!(bare.methods["get"].runs_as_view());
+    assert!(AppAbi::from_json(&json!({ "bundle": "ab", "abi": null })).is_err());
+}
+
+#[test]
+fn node_only_methods_are_not_client_methods() {
+    let abi = AppAbi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "a": { "kind": "call", "params": [] },
+            "b": { "kind": "call", "params": [], "computeResult": true },
+            "c": { "kind": "call", "params": [], "allowAction": true },
+            "d": { "kind": "timer", "params": [], "every": "30s" },
+            "e": { "kind": "init", "params": [] },
+            "f": { "kind": "view", "params": [], "confirm": true },
+        },
+    }))
+    .unwrap();
+    let names: Vec<_> = abi.client_methods().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["a", "f"]);
+    assert!(!abi.methods["f"].runs_as_view());
+}
+
+#[test]
+fn types_are_read_and_an_unreadable_entry_is_left_out() {
+    let abi = AppAbi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": { "page": { "kind": "view", "returns": "Page<Item>" } },
+        "types": {
+            "Item": { "kind": "record", "fields": [["id", "u64"], ["note", "option<string>", { "optional": true }]] },
+            "Page": { "kind": "record", "params": ["T"], "fields": [["items", "list<T>"]] },
+            "Status": {
+                "kind": "enum", "tag": "type",
+                "variants": [{ "name": "open" }, { "name": "at", "fields": [["t", "u32"]] }],
+            },
+            "Broken": { "kind": "record", "fields": "nope" },
+            "Future": { "kind": "intersection" },
+        },
+    }))
+    .unwrap();
+    assert_eq!(
+        abi.types.keys().collect::<Vec<_>>(),
+        ["Item", "Page", "Status"]
+    );
+    let (name, def, args) = abi.shape_of(&abi.methods["page"].returns).unwrap();
+    assert_eq!(name, "Page");
+    assert_eq!(
+        def.instantiate(&args),
+        Shape::Record(vec![Field {
+            name: "items".to_owned(),
+            ty: Type::List(Box::new(Type::Named("Item".to_owned()))),
+            optional: false,
+        }])
+    );
+    assert!(matches!(
+        &abi.types["Status"].shape,
+        Shape::Enum { repr: EnumRepr::Internal { tag }, variants } if tag == "type" && variants.len() == 2
+    ));
+    assert!(abi.types["Item"].shape != Shape::Unit);
+    // An ABI without `types` reads, with no type described.
+    let old = AppAbi::from_json(&json!({ "abiVersion": 1, "methods": {} })).unwrap();
+    assert!(old.types.is_empty());
+}
+
+#[test]
+fn a_wrong_shape_is_refused() {
+    let bad = json!({ "abiVersion": 1, "methods": { "a": { "kind": "call", "params": [["x"]] } } });
+    assert!(AppAbi::from_json(&bad).is_err());
+    let bad = json!({ "abiVersion": 1, "methods": { "a": { "kind": "call", "confirm": "yes" } } });
+    assert!(AppAbi::from_json(&bad).is_err());
+}

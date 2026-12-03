@@ -1,17 +1,23 @@
 //! Fetches a signed release (`.mpk`) by `package@version` from the operator's package
-//! registry (`source::http::HttpRegistry`, behind the node's `--registry-url`). The bytes
-//! come back unverified: the node checks the signature and digests before installing.
+//! registry (the node's `--registry-url`). The bytes come back unverified: the node
+//! checks the publisher's signature and every digest before it installs anything.
+//!
+//! ```text
+//! HttpRegistry::new(base)            base checked once: http(s), plain http only if local
+//!   .with_header(name, value)        optional, sent with every fetch
+//!   .fetch(package, version)         GET {base}/artifacts/{p}/{v}/{p}-{v}.mpk
+//!     -> Ok(Some(bytes))             200, body at most MAX_ARTIFACT_BYTES
+//!     -> Ok(None)                    404, not published there
+//!     -> Err(RegistryStatus | ..)    any other status, unreachable, too large, bad coordinates
+//! ```
 //!
 //! Spec: [Installing a release](https://calimero-network.github.io/core/protocol/applications/#installing-a-release).
 //! Crate guide: [`crates/app-downloader/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/app-downloader/AGENTS.md).
 
-pub mod port;
-pub mod registry;
-pub mod source;
+mod artifact;
+mod base;
+mod registry;
+mod status;
 
-mod downloader;
-
-pub use downloader::{ApplicationDownloader, Outcome};
-pub use port::{ApplicationStore, InstalledApplication};
-pub use registry::{RegistryConfig, RegistryCoords, RegistryCoordsBuf, RegistryMode};
-pub use source::{app_source, AppRequest, AppSource};
+pub use registry::HttpRegistry;
+pub use status::RegistryStatus;

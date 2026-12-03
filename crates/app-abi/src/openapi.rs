@@ -13,13 +13,12 @@
 //! (mero-js, calimero-client-py), which is why the typed clients in [`crate::codegen`] are
 //! written on top of those clients rather than on plain HTTP.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 
-use crate::abi::{
-    action_failed_fields, AppAbi, EnumRepr, Field, Fields, Method, Shape, TypeDef, VariantData,
-};
+use crate::abi::{AppAbi, EnumRepr, Field, Fields, Method, Shape, TypeDef, VariantData};
+use crate::names::{args_name, error_name, event_name, pascal, Names};
 use crate::ty::{Int, Type};
 
 /// The document's `info`.
@@ -124,145 +123,6 @@ pub fn sorted(value: &Value) -> Value {
         }
         Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
         other => other.clone(),
-    }
-}
-
-/// `getOrInsert` → `GetOrInsert`; `not_found` → `NotFound`.
-#[must_use]
-pub fn pascal(name: &str) -> String {
-    let mut out = String::new();
-    let mut upper = true;
-    for c in name.chars() {
-        if !c.is_alphanumeric() {
-            upper = true;
-            continue;
-        }
-        if upper {
-            out.extend(c.to_uppercase());
-            upper = false;
-        } else {
-            out.push(c);
-        }
-    }
-    if out.starts_with(|c: char| c.is_ascii_digit()) {
-        out.insert(0, '_');
-    }
-    out
-}
-
-/// The component name of an app type: its last path segments, anything else an underscore
-/// (`Page<Booking>` → `Page_Booking`).
-#[must_use]
-pub fn type_name(abi_text: &str) -> String {
-    let mut out = String::new();
-    let mut word = String::new();
-    let flush = |word: &mut String, out: &mut String| {
-        if !word.is_empty() {
-            let last = word.rsplit("::").next().unwrap_or(word);
-            if !out.is_empty() && !out.ends_with('_') {
-                out.push('_');
-            }
-            out.push_str(last);
-            word.clear();
-        }
-    };
-    for c in abi_text.chars() {
-        if c.is_alphanumeric() || c == '_' || c == ':' {
-            word.push(c);
-        } else {
-            flush(&mut word, &mut out);
-        }
-    }
-    flush(&mut word, &mut out);
-    if out.is_empty() {
-        out.push_str("AppType");
-    }
-    out
-}
-
-pub(crate) fn args_name(method: &str) -> String {
-    format!("{}Args", pascal(method))
-}
-
-pub(crate) fn error_name(code: &str) -> String {
-    format!("{}Error", pascal(code))
-}
-
-pub(crate) fn event_name(event: &str) -> String {
-    format!("{}Event", pascal(event))
-}
-
-/// The events a subscriber can receive: the app's own, and the node's `ActionFailed` when the
-/// app has actions and does not declare that name itself.
-pub(crate) fn all_events(abi: &AppAbi) -> BTreeMap<String, Fields> {
-    let mut events = abi.events.clone();
-    if abi.has_actions() {
-        let _ = events
-            .entry("ActionFailed".to_owned())
-            .or_insert_with(action_failed_fields);
-    }
-    events
-}
-
-/// Component names: the generated ones are reserved first, so an app type that happens to
-/// share one is renamed rather than replacing it.
-pub(crate) struct Names {
-    taken: BTreeSet<String>,
-    named: BTreeMap<String, String>,
-}
-
-impl Names {
-    pub(crate) fn new(abi: &AppAbi) -> Self {
-        let mut taken: BTreeSet<String> = [
-            "ApiError",
-            "AppError",
-            "Trap",
-            "Confirm",
-            "ConfirmRequired",
-            "Receipt",
-            "CallEvent",
-            "EventFrame",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-        for (name, _) in abi.client_methods() {
-            for suffix in ["Args", "Request", "Response"] {
-                let _ = taken.insert(format!("{}{suffix}", pascal(name)));
-            }
-        }
-        taken.extend(abi.errors.keys().map(|c| error_name(c)));
-        taken.extend(all_events(abi).keys().map(|e| event_name(e)));
-        Self {
-            taken,
-            named: BTreeMap::new(),
-        }
-    }
-
-    /// Keeps `names` from app types too: the names a generated client declares or imports.
-    pub(crate) fn reserve<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
-        self.taken.extend(names.into_iter().map(str::to_owned));
-    }
-
-    /// The component name of app type `abi_text`, the same on every call.
-    pub(crate) fn named(&mut self, abi_text: &str) -> (String, bool) {
-        if let Some(name) = self.named.get(abi_text) {
-            return (name.clone(), false);
-        }
-        let base = type_name(abi_text);
-        let mut name = base.clone();
-        let mut n = 1;
-        while self.taken.contains(&name) {
-            name = if n == 1 {
-                format!("{base}Type")
-            } else {
-                format!("{base}Type{n}")
-            };
-            n += 1;
-        }
-        let _ = self.taken.insert(name.clone());
-        let _ = self.named.insert(abi_text.to_owned(), name.clone());
-        (name, true)
     }
 }
 
@@ -599,7 +459,7 @@ impl Ctx {
     }
 
     fn events_path(&mut self, abi: &AppAbi) -> Value {
-        let events = all_events(abi);
+        let events = abi.all_events();
         let mut frames = Vec::new();
         let mut call_events = Vec::new();
         for (event, fields) in &events {
@@ -854,38 +714,4 @@ fn error_schemas(abi: &AppAbi, ctx: &mut Ctx) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names() {
-        assert_eq!(pascal("getOrInsert"), "GetOrInsert");
-        assert_eq!(pascal("not_found"), "NotFound");
-        assert_eq!(type_name("Page<Booking>"), "Page_Booking");
-        assert_eq!(type_name("crate::types::Room"), "Room");
-        assert_eq!(type_name("Either<u8,String>"), "Either_u8_String");
-    }
-
-    #[test]
-    fn publisher_text_stays_out_of_the_enforced_description() {
-        let doc = "Books a room.\n\nPublic: callers who are not signed in may call it.";
-        let abi = AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": { "book": {
-                "kind": "call", "params": [], "returns": null,
-                "confirm": false, "public": false, "allowSystem": false, "doc": doc,
-            } },
-        }))
-        .unwrap();
-        let info = Info {
-            title: "t".into(),
-            version: "1".into(),
-            app: None,
-        };
-        let op = &document(&abi, &info)["paths"]["/apps/{app}/methods/book"]["post"];
-        assert_eq!(op["x-calimero-publisher-description"], doc);
-        let description = op["description"].as_str().unwrap();
-        assert!(!description.contains("Books a room"), "{description}");
-        assert!(!description.contains("Public:"), "{description}");
-    }
-}
+mod tests;

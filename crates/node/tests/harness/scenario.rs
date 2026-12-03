@@ -121,11 +121,9 @@ fn app_dir_of_crate(krate: &str) -> Option<PathBuf> {
         .find(|d| crate_name(d).is_some_and(|n| n.replace('-', "_") == want))
 }
 
-/// Whether the crate at `dir` is a `calimero:app` component: it depends on `calimero-sdk`
-/// (or on `calimero-app-sdk`, the SDK's old name, kept while apps move over).
+/// Whether the crate at `dir` is a `calimero:app` component: it depends on `calimero-sdk`.
 fn is_component(dir: &Path) -> bool {
-    std::fs::read_to_string(dir.join("Cargo.toml"))
-        .is_ok_and(|t| t.contains("calimero-sdk") || t.contains("calimero-app-sdk"))
+    std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|t| t.contains("calimero-sdk"))
 }
 
 /// The app at `dir` (relative to the repository root or absolute) as WASM: a component built
@@ -148,18 +146,9 @@ pub fn build_app(dir: &Path) -> Result<Vec<u8>, String> {
             dir.display()
         ));
     }
-    let sdk = root.join("crates/sdk");
-    let macros = root.join("crates/sdk-macros");
-    let alias = root.join("crates/app-sdk");
-    let wit = root.join("crates/app-wit");
-    let target =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
-    calimero_app_build::build_component_cached(
-        &dir,
-        &[&sdk, &macros, &alias, &wit],
-        &target.join("app-components"),
-    )
-    .map_err(|e| format!("build {}: {e}", dir.display()))
+    calimero_app_build::build_bytes_in_repo_cache(&dir)
+        .map(|built| built.app)
+        .map_err(|e| format!("build {}: {e}", dir.display()))
 }
 
 /// The bytes of a file a scenario names, made first when it is a fixture that is missing:

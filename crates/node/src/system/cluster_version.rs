@@ -389,6 +389,10 @@ pub enum Feature {
     /// the quiet, wake and alive notices are Raft messages an earlier release cannot decode,
     /// so a node sends them only from this version (`Node::reconcile`). No entry names it.
     QuietGroups,
+    /// `NoteGroupVoters`: root records each formed tenant and session group's voters, so a node
+    /// that holds no copy of a group knows whom to ask; an earlier release cannot decode it
+    /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+    TenantsOnReplicas,
     /// `ownUploads` on a `pipelineStart`: a caller names a file it uploaded as an input even when
     /// a run also made the same bytes as a held output (a file is named by its bytes). An earlier
     /// release refuses such an input, so the app's leader sets the flag only from this version,
@@ -483,6 +487,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::MeteredRuns,
     Feature::IndexedSessions,
     Feature::QuietGroups,
+    Feature::TenantsOnReplicas,
     Feature::OwnUploadsAsInputs,
 ];
 
@@ -574,6 +579,7 @@ impl Feature {
             Self::MeteredRuns => "meteredRuns",
             Self::IndexedSessions => "indexedSessions",
             Self::QuietGroups => "quietGroups",
+            Self::TenantsOnReplicas => "tenantsOnReplicas",
             Self::OwnUploadsAsInputs => "ownUploadsAsInputs",
         }
     }
@@ -696,6 +702,7 @@ impl Feature {
             | Self::FileGrants
             | Self::PublicFiles
             | Self::QuietGroups
+            | Self::TenantsOnReplicas
             | Self::OwnUploadsAsInputs => "1.0.0-rc.41",
         }
     }
@@ -984,6 +991,7 @@ impl SystemCmd {
         match self {
             Self::SetClusterVersion { .. } => vec![Feature::ClusterVersion],
             Self::DrainNode { .. } => vec![Feature::PlacedSystemGroups],
+            Self::NoteGroupVoters { .. } => vec![Feature::TenantsOnReplicas],
             Self::StartUpgradeRun {
                 by_release,
                 run,
@@ -1789,6 +1797,10 @@ mod tests {
             Feature::PlacedSystemGroups => SystemCmd::DrainNode {
                 id: 2,
                 proof: Value::Null,
+            },
+            Feature::TenantsOnReplicas => SystemCmd::NoteGroupVoters {
+                group: 7,
+                voters: vec![1, 2, 3],
             },
             Feature::TeamCloseDropsBelow => SystemCmd::UpdateTeam {
                 org: "org".into(),
@@ -2687,7 +2699,8 @@ mod tests {
                 Feature::FileGrants,
                 Feature::PublicFiles,
                 Feature::HeldDeletedOrgs,
-                Feature::PlacedSystemGroups
+                Feature::PlacedSystemGroups,
+                Feature::TenantsOnReplicas
             ]
         );
         for &feature in &rc41 {
