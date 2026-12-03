@@ -1,8 +1,8 @@
 //! The `app` attributes expand to paths through the name the app depends on the SDK by:
-//! `calimero-sdk` (the sample guest, `tests/harness.rs`), the old name `calimero-app-sdk`, or
-//! a name the app chose. Each guest uses every attribute and derive, including the paths the
-//! macros write as strings (`serde(crate = ..)`, `serde(with = ..)`), and runs on the real
-//! engine, and the two stand in for two releases of one app in the upgrade tests.
+//! `calimero-sdk` (the `plain` guest) or a name the app chose (the `renamed` guest). Each
+//! guest uses every attribute and derive, including the paths the macros write as strings
+//! (`serde(crate = ..)`, `serde(with = ..)`), and runs on the real engine, and the two stand
+//! in for two releases of one app in the upgrade tests.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -46,8 +46,8 @@ fn round_trip(guest: &str) {
 }
 
 #[test]
-fn an_app_on_the_old_name_builds_and_runs() {
-    round_trip("old-name");
+fn an_app_on_the_sdk_name_builds_and_runs() {
+    round_trip("plain");
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn an_app_that_renamed_the_sdk_builds_and_runs() {
 /// it and carries on from it.
 #[test]
 fn an_upgrade_switches_the_code_and_keeps_the_state() {
-    let (old, new) = (build("old-name"), build("renamed"));
+    let (old, new) = (build("plain"), build("renamed"));
     let mut t = TestApp::new(&old, Org::new().members(["ada"]), 1_700_000_000_000);
     let item = json!({ "id": "a", "size": "7", "data": "AQI" });
     assert_eq!(t.as_("ada").call("put", item.clone()), Ok(json!("1")));
@@ -91,7 +91,7 @@ fn scenario(name: &str, steps: &serde_json::Value) -> PathBuf {
 
 #[test]
 fn a_migration_scenario_writes_with_the_old_release_and_reads_with_the_new() {
-    let (old, new) = (build("old-name"), build("renamed"));
+    let (old, new) = (build("plain"), build("renamed"));
     let org = || Org::new().members(["ada"]);
     let put = json!({ "as": "ada", "op": "call", "method": "put",
         "args": { "id": "a", "size": "7", "data": "AQI" }, "save": "n" });

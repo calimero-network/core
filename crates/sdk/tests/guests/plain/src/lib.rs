@@ -1,6 +1,7 @@
-//! Test guest for `tests/names.rs`: an app that depends on the SDK by its old name.
+//! Test guest for `tests/names.rs`: an app that depends on `calimero-sdk` by its own name;
+//! the `renamed` guest is the same app with the dependency renamed.
 
-use calimero_app_sdk::prelude::*;
+use calimero_sdk::prelude::*;
 
 #[derive(Record)]
 #[table(key = "id")]

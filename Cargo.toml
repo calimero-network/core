@@ -23,7 +23,6 @@ members = [
     "./crates/app-engine-wasmtime",
     "./crates/app-abi",
     "./crates/app-host",
-    "./crates/app-sdk",
     "./crates/sdk",
     "./crates/sdk-macros",
     "./crates/app-wit",
@@ -165,7 +164,6 @@ calimero-app-build = { path = "./crates/app-build" }
 calimero-app-engine-wasmtime = { path = "./crates/app-engine-wasmtime" }
 calimero-app-abi = { path = "./crates/app-abi" }
 calimero-app-host = { path = "./crates/app-host" }
-calimero-app-sdk = { path = "./crates/app-sdk" }
 calimero-sdk = { path = "./crates/sdk" }
 calimero-sdk-macros = { path = "./crates/sdk-macros" }
 calimero-build-utils = { path = "./crates/build-utils" }
