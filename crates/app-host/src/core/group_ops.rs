@@ -7,11 +7,16 @@ use super::HostCore;
 use crate::groups::{
     label_fits, GroupChange, GroupInfo, GroupInput, GroupLink, GroupPolicy, Limits, BAD_LABEL,
     BAD_MAX_USAGE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, GROUP_RECORDS_UNREADABLE,
-    GROUP_RUN_NO_ROOM, GROUP_RUN_TOO_MANY_STARTS, INDEX_TAKEN, MAX_GROUP_LABELS, MAX_GROUP_RUNS,
-    MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD,
-    NO_SUCH_GROUP, ONE_GROUP_PER_CALL, TOO_MANY_GROUPS, TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
+    GROUP_RUN_NO_ROOM, GROUP_RUN_TOO_MANY_STARTS, INDEX_TAKEN, INPUT_NOT_NAMEABLE,
+    MAX_GROUP_INPUTS, MAX_GROUP_LABELS, MAX_GROUP_RUNS, MAX_GROUP_RUN_INPUTS, MAX_OPEN_GROUPS,
+    MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP,
+    ONE_GROUP_PER_CALL, TOO_MANY_GROUPS, TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS,
+    TOO_MANY_LABELS,
 };
-use crate::runs::{StartedRun, RUN_TOO_MANY_STARTS};
+use crate::runs::{
+    StartedRun, MAX_RUN_INPUTS, MAX_RUN_INPUT_BYTES, RUN_INPUTS_TOO_LARGE, RUN_TOO_MANY_INPUTS,
+    RUN_TOO_MANY_STARTS,
+};
 use crate::types::{Caller, HostDenied, InvocationKind};
 
 impl HostCore {
@@ -43,6 +48,13 @@ impl HostCore {
         {
             return Ok(Err(BAD_MAX_USAGE.to_owned()));
         }
+        self.burn_bytes(policy.inputs.iter().map(String::len).sum());
+        if policy.inputs.len() > MAX_GROUP_INPUTS {
+            return Ok(Err(TOO_MANY_GROUP_INPUTS.to_owned()));
+        }
+        if !(policy.inputs.iter()).all(|id| self.provider.nameable(id, &self.inv.caller)) {
+            return Ok(Err(INPUT_NOT_NAMEABLE.to_owned()));
+        }
         let open = self
             .runs
             .open_groups(&self.inv.caller)
@@ -72,7 +84,9 @@ impl HostCore {
         limits: Option<Limits>,
     ) -> Result<Result<String, String>, HostDenied> {
         self.burn_bytes(link.group.len().saturating_add(link.label.len()));
-        let _ = inputs;
+        if inputs.len() > MAX_RUN_INPUTS {
+            return Ok(Err(RUN_TOO_MANY_INPUTS.to_owned()));
+        }
         let (mut caps, files) = match self.run_spec("runs.start-in", method, args, &[])? {
             Ok(spec) => spec,
             Err(e) => return Ok(Err(e.to_owned())),
@@ -89,6 +103,9 @@ impl HostCore {
             return Ok(Err(NO_SUCH_GROUP.to_owned()));
         };
         if let Some(refused) = self.not_next_in(&link, &group) {
+            return Ok(Err(refused.to_owned()));
+        }
+        if let Some(refused) = self.unfit_inputs(&link.group, inputs)? {
             return Ok(Err(refused.to_owned()));
         }
         if group.left.fuel == 0 || group.left.wall_ms < 1000 {
@@ -115,6 +132,25 @@ impl HostCore {
             group_inputs: inputs.to_vec(),
         });
         Ok(Ok(run))
+    }
+
+    /// Why the files `inputs` expand to now cannot be a run's inputs; the node's expansion is
+    /// judged here and again at apply, and the outcome carries the positions, never the ids.
+    fn unfit_inputs(
+        &self,
+        group: &str,
+        inputs: &[GroupInput],
+    ) -> Result<Option<&'static str>, HostDenied> {
+        let files = match self.runs.expand(group, inputs) {
+            Err(_) => return Err(HostDenied::new(GROUP_RECORDS_UNREADABLE)),
+            Ok(Err(code)) => return Ok(Some(code)),
+            Ok(Ok(files)) => files,
+        };
+        if files.len() > MAX_GROUP_RUN_INPUTS {
+            return Ok(Some(RUN_TOO_MANY_INPUTS));
+        }
+        let bytes = files.iter().fold(0u64, |n, f| n.saturating_add(f.size));
+        Ok((bytes > MAX_RUN_INPUT_BYTES).then_some(RUN_INPUTS_TOO_LARGE))
     }
 
     /// Whether this invocation may act on group `id`: its creator's own call or xcall delivery,

@@ -581,6 +581,22 @@ impl Files for NodeFiles {
         }
     }
 
+    fn nameable(&self, id: &str, caller: &calimero_app_host::Caller) -> bool {
+        let keyed = match caller {
+            calimero_app_host::Caller::ApiKey { key_id, account } => {
+                Some(key_uploader(account, key_id))
+            }
+            _ => None,
+        };
+        let names: Vec<&str> = keyed
+            .as_deref()
+            .into_iter()
+            .chain(caller.account())
+            .collect();
+        (parse_blob_id(id).and_then(|raw| self.blobs.get(&raw)))
+            .is_some_and(|r| !r.file.log && r.file.named_by(&names, true))
+    }
+
     fn body(&self) -> Option<String> {
         self.body.as_ref().map(|(id, _)| hex::encode(id))
     }

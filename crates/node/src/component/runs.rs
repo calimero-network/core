@@ -528,10 +528,25 @@ impl host::Runs for NodeRuns {
 
     fn expand(
         &self,
-        _id: &str,
-        _inputs: &[host::GroupInput],
+        id: &str,
+        inputs: &[host::GroupInput],
     ) -> Result<Result<Vec<host::RunInput>, &'static str>, String> {
-        Ok(Ok(Vec::new()))
+        let group =
+            (self.tables.run_groups().get(id)).ok_or_else(|| format!("no record of group {id}"))?;
+        let specs: Vec<GroupInput> = inputs.iter().cloned().map(GroupInput::from).collect();
+        let items = self.tables.group_items();
+        let item = |run: &str| items.get(run);
+        Ok(
+            super::run_groups::expand_inputs(&group, &specs, item).map(|files| {
+                (files.into_iter())
+                    .map(|f| host::RunInput {
+                        sha256: hex::decode(&f.sha256).unwrap_or_default(),
+                        id: f.id,
+                        size: f.size,
+                    })
+                    .collect()
+            }),
+        )
     }
 
     fn ending_group(&self) -> Option<String> {
@@ -687,7 +702,7 @@ impl AppMachine {
         let Some(bundle) = self.state.bundle.clone() else {
             return false;
         };
-        if !self.holds_files(&start.inputs) {
+        if !self.holds_files(&start.inputs, start.group.is_some()) {
             return false;
         }
         let record = RunRecord {
@@ -817,6 +832,7 @@ impl AppMachine {
             .runs()
             .insert(record.run.clone(), record.clone());
         self.settle_group_run(&record);
+        self.end_group_item(&record, &entry.outputs);
         self.finish_run(tx, &entry.run, entry.ts_ms);
         self.pin_inputs(tx, &record.inputs, -1, entry.ts_ms);
         // Registered before the result method's diff, so a `BlobRef` it stores is counted.
@@ -876,13 +892,14 @@ impl AppMachine {
     }
 
     /// Whether every input is a sealed file the app holds and may let a run read, as the app's code
-    /// sees it ([`crate::component::blobs::FileSeal::leaves`]).
-    fn holds_files(&self, inputs: &[RunInputRef]) -> bool {
+    /// sees it ([`crate::component::blobs::FileSeal::leaves`]); a group run's may be `held`, since
+    /// only its group names them, by position.
+    fn holds_files(&self, inputs: &[RunInputRef], held: bool) -> bool {
         let blobs = &self.state.component.blobs.records;
         inputs.iter().all(|i| {
             parse_hex32(&i.id)
                 .and_then(|id| blobs.get(&id))
-                .is_some_and(|r| !r.file.log && r.file.leaves())
+                .is_some_and(|r| !r.file.log && (held || r.file.leaves()))
         })
     }
 

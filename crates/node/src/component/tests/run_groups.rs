@@ -975,3 +975,60 @@ fn a_group_runs_final_ends_its_item_with_its_outputs() {
     let kept: Vec<String> = it.outputs.into_iter().map(|o| o.id).collect();
     assert_eq!(kept, outputs);
 }
+
+#[test]
+fn a_run_reads_at_most_its_file_and_byte_bounds_after_expansion() {
+    let one = |size| crate::component::runs::RunInputRef {
+        id: super::fid(1),
+        size,
+        sha256: String::new(),
+    };
+    let wide = vec![one(1); host::MAX_GROUP_RUN_INPUTS + 1];
+    assert_eq!(
+        run_groups::fit_inputs(wide).unwrap_err(),
+        host::RUN_TOO_MANY_INPUTS
+    );
+    let heavy = vec![one(host::MAX_RUN_INPUT_BYTES), one(1)];
+    assert_eq!(
+        run_groups::fit_inputs(heavy).unwrap_err(),
+        host::RUN_INPUTS_TOO_LARGE
+    );
+    let full = vec![one(host::MAX_RUN_INPUT_BYTES)];
+    assert_eq!(run_groups::fit_inputs(full).unwrap().len(), 1);
+}
+
+#[test]
+fn a_group_declares_at_most_its_input_limit_at_apply() {
+    let mut w = world_with_files(&[1]);
+    let many = vec![super::fid(1); host::MAX_GROUP_INPUTS + 1];
+    call_with(&mut w, person(), None, vec![create_with_inputs("g", many)]);
+    assert!(w.r.machine.run_group("g").is_none());
+}
+
+#[test]
+fn the_host_sees_the_expansion_apply_makes() {
+    let mut w = world_with_files(&[1, 2]);
+    let ids = vec![super::fid(1), super::fid(2)];
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", ids.clone())],
+    );
+    let seen =
+        w.r.machine
+            .runs_provider(None)
+            .expand("g", &[host::GroupInput::Declared(1)])
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        seen.iter().map(|f| f.id.clone()).collect::<Vec<_>>(),
+        [ids[1].clone()]
+    );
+    let missing =
+        w.r.machine
+            .runs_provider(None)
+            .expand("g", &[host::GroupInput::Declared(2)])
+            .unwrap();
+    assert_eq!(missing, Err(host::INPUT_NOT_IN_GROUP));
+}
