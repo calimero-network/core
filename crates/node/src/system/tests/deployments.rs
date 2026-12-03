@@ -2981,7 +2981,67 @@ fn an_instance_deleted_handed_on_or_moved_loses_its_operator_grant() {
         m.state.operator_secrets["API_KEY"].grants,
         [Grantee::Org("org".into())].into_iter().collect()
     );
+    assert_eq!(
+        *m.state.operator_secrets_version, 1,
+        "the move's drop moved it"
+    );
     assert_eq!(reaches(&m), 0, "its old organization's grant");
+}
+
+/// Deleting, handing on or moving an instance that holds no grant moves no version, and with
+/// no operator secret the state writes as before them, so an older log replays as it did.
+#[test]
+fn an_instance_without_an_operator_grant_leaves_the_version_as_it_was() {
+    use crate::system::Grantee;
+    for held in [false, true] {
+        let mut m = machine_with_apps(1_000, &[("a", Some("org")), ("c", None)]);
+        let _ok = m.run_unproven(genesis(all(Authority::Owner))).unwrap();
+        let _ok = m.run_unproven(account("bob")).unwrap();
+        if held {
+            grant_operator(&mut m, &[Grantee::App("elsewhere".into())]);
+        }
+        let _ok = m
+            .run_unproven(SystemCmd::TransferApp {
+                app_id: "c".into(),
+                to: "bob".into(),
+                actor: "alice".into(),
+                consent: Value::Null,
+                owner_in_org: true,
+                owner_in_team: true,
+                org: None,
+            })
+            .unwrap();
+        let _ok = m
+            .run_unproven(SystemCmd::DeleteApp {
+                app_id: "a".into(),
+                actor: "alice".into(),
+                owner_in_org: true,
+                owner_in_team: true,
+                members: None,
+            })
+            .unwrap();
+        assert_eq!(
+            *m.state.operator_secrets_version, 0,
+            "held elsewhere: {held}"
+        );
+        let written = serde_json::to_value(&m.state).unwrap();
+        assert_eq!(written.get("operatorSecretsVersion"), None, "{held}");
+    }
+
+    let (mut m, _alice, _bob) = moving();
+    let _prev = m
+        .state
+        .orgs
+        .get_mut("new")
+        .unwrap()
+        .members
+        .insert("bob".into(), OrgRole::Member);
+    let _ok = m
+        .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
+        .unwrap();
+    assert_eq!(*m.state.operator_secrets_version, 0);
+    let written = serde_json::to_value(&m.state).unwrap();
+    assert_eq!(written.get("operatorSecretsVersion"), None);
 }
 
 /// A run gets the operator's value of a name its release declares only for a release of a
