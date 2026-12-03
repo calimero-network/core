@@ -441,6 +441,13 @@ pub(crate) async fn eventually(
 /// What `app`'s next enrich request sent for `ECHO_KEY`: the lengths of the values the echo
 /// saw filled in (`secretBytes`), each redacted from what came back.
 async fn echoed_secret(cl: &Client, app: &str, round: &mut u32) -> Value {
+    let got = echo_answer(cl, app, round).await;
+    let echo: Value = serde_json::from_str(&got[4..]).unwrap();
+    echo["secretBytes"].clone()
+}
+
+/// The answer `app` kept of its next enrich request to the echo: its status, then the echo.
+async fn echo_answer(cl: &Client, app: &str, round: &mut u32) -> String {
     *round += 1;
     let key = format!("k{round}");
     let _r = cl
@@ -468,8 +475,7 @@ async fn echoed_secret(cl: &Client, app: &str, round: &mut u32) -> Value {
         got.starts_with("200 ") && got.contains("[redacted]"),
         "{got}"
     );
-    let echo: Value = serde_json::from_str(&got[4..]).unwrap();
-    echo["secretBytes"].clone()
+    got.to_owned()
 }
 
 /// `wasm` with a custom section named `tag`: another module that runs the same.
