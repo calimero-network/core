@@ -595,23 +595,25 @@ class CalimeroClient(
         while (true) {
             val sent = json
             val binary = current != null && sent == null
-            val field: Pair<String, JsonElement> =
+            val fields: Map<String, JsonElement> =
                 try {
                     return if (retriable) retriedExchange(method, path, current, once = sent?.containsKey("confirm") == true) else exchange(method, path, current)
                 } catch (e: ConfirmRequired) {
                     val passkey = stepUp.passkey ?: throw e
                     if (binary || sent?.containsKey("confirm") == true) throw e
-                    "confirm" to assertionFor(passkey, e.details)
+                    mapOf("confirm" to assertionFor(passkey, e.details))
                 } catch (e: OperatorSignatureRequired) {
                     val signer = stepUp.operator ?: throw e
                     if (binary || sent?.containsKey("operatorProof") == true) throw e
-                    "operatorProof" to
+                    val proof =
                         buildJsonObject {
                             put("nonce", e.nonce)
                             put("signature", Hex.encode(signer.sign(fromBase64(e.statement))))
                         }
+                    val version = e.version?.takeIf { sent?.containsKey("version") != true }
+                    mapOf<String, JsonElement>("operatorProof" to proof) + listOfNotNull(version?.let { "version" to it })
                 }
-            val next = JsonObject(sent.orEmpty() + field)
+            val next = JsonObject(sent.orEmpty() + fields)
             json = next
             current = jsonBody(next)
         }

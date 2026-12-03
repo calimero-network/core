@@ -183,6 +183,45 @@ def _one_leader_each(w, org):
     return len(leaders) >= 6 and all(v == 1 for v in leaders.values())
 
 
+OPERATOR_SCOPE = {"packages": ["com.calimero.upgrade.kv-secret"],
+                  "signers": ["did:key:z6MkezcQjeyX4vsHEDqmAxaCB6j6mqxToPjvAHFBJKKottN3"],
+                  "hosts": ["api.example.com"]}
+OPERATOR_GRANTEE = "org:UpgradeCaseGrantee0000"
+
+
+@case
+class OperatorSecrets(DeepCase):
+    name = "ops-operator-secrets"
+    area = "Ops"
+    since = "1.0.0-rc.41"
+    seeds = ("the cluster operator's secret `API_KEY`, scoped to a package, a signer and a host and granted to "
+             "an organization; it waits for the cluster version that brings it, so it is made after the roll")
+    verifies = ("`GET /ops/secrets/API_KEY`, `GET /ops/secrets` and `GET /ops/secrets/API_KEY/grants` answer its "
+                "fingerprint, scope and grant, never the value; set again with a new value it has a new "
+                "fingerprint and keeps its grant")
+
+    def populate(self, w):
+        set_ = until("the cluster version takes an operator secret",
+                     lambda: signed_ops(w, "PUT", "ops/secrets/API_KEY", {"value": "operator-key-1", **OPERATOR_SCOPE}),
+                     timeout=120)
+        signed_ops(w, "PUT", f"ops/secrets/API_KEY/grants/{OPERATOR_GRANTEE}")
+        return {"fingerprint": set_["fingerprint"]}
+
+    def check(self, w, s):
+        one = ops(w, "GET", "ops/secrets/API_KEY")
+        subset(one, {"name": "API_KEY", "fingerprint": s["fingerprint"], "grants": [OPERATOR_GRANTEE],
+                     **OPERATOR_SCOPE}, "the operator's secret")
+        eq(ops(w, "GET", "ops/secrets")["secrets"].get("API_KEY"), one, "the operator's secret, listed")
+        eq(ops(w, "GET", "ops/secrets/API_KEY/grants"), {"grants": [OPERATOR_GRANTEE]}, "its grants")
+        check("operator-key" not in json.dumps(one), f"an operator secret's value in its answer: {one}")
+
+    def exercise(self, w, s):
+        set_ = signed_ops(w, "PUT", "ops/secrets/API_KEY", {"value": "operator-key-2", **OPERATOR_SCOPE})
+        check(set_["fingerprint"] != s["fingerprint"], f"a new value has a new fingerprint: {set_}")
+        s["fingerprint"] = set_["fingerprint"]
+        self.check(w, s)
+
+
 @case
 class BackupKeys(DeepCase):
     name = "backup-keys"
@@ -540,3 +579,9 @@ not_covered("Operations", "Peers attest each other with a quote over their own n
             "has no data to carry and attests across both releases. "
             "`a_peer_is_attested_with_a_quote_over_its_own_nonce` (`attest.rs`) and "
             "`a_flood_of_attestations_does_not_keep_peers_from_attesting` (`cluster/attestation.rs`) cover it on one build")
+
+not_covered("Ops", "A granted run receiving the operator's secret value across the roll (`AppIdentity::operator`)",
+            "a value is seen only in a run's outbound request, and the process suite's nodes run without an outbound "
+            "echo host to receive one; `ops-operator-secrets` carries the secret, its scope and its grant across the "
+            "roll, and `an_operator_secret_reaches_the_instances_its_grants_name` (`component_cluster/secrets.rs`) "
+            "covers the value reaching a granted run on one build")

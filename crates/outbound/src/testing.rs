@@ -261,6 +261,7 @@ mod tests {
             )]
             .into(),
             own: crate::OwnSecrets::default(),
+            operator: BTreeMap::new(),
         };
         let run = service
             .for_run(
@@ -328,6 +329,7 @@ mod tests {
             )]
             .into(),
             own: crate::OwnSecrets::default(),
+            operator: BTreeMap::new(),
         };
         let texts = Arc::new(Texts::default());
         let run = service
@@ -422,6 +424,7 @@ mod tests {
                     )]
                     .into(),
                     own: crate::OwnSecrets::default(),
+                    operator: BTreeMap::new(),
                 },
                 vec![url.clone()],
                 Some(Approval {

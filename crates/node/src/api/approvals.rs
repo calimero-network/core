@@ -504,7 +504,7 @@ async fn ops_release_deadline_lift(
     body: axum::body::Bytes,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let body = ops_proof_body(&body)?;
+    let body = ops_proof_body::<OpsProofBody>(&body)?;
     set_release_deadline(&node, version, None, body.operator_proof).await
 }
 

@@ -624,6 +624,8 @@ pub enum AppSecretsSecretsValueSource {
     App,
     /// `deployment`.
     Deployment,
+    /// `operator`.
+    Operator,
     /// `cluster`.
     Cluster,
     /// A value this client does not know yet.
@@ -637,6 +639,7 @@ impl AppSecretsSecretsValueSource {
         match self {
             Self::App => "app",
             Self::Deployment => "deployment",
+            Self::Operator => "operator",
             Self::Cluster => "cluster",
             Self::Other(s) => s,
         }
@@ -654,6 +657,7 @@ impl<'de> Deserialize<'de> for AppSecretsSecretsValueSource {
         Ok(match String::deserialize(d)?.as_str() {
             "app" => Self::App,
             "deployment" => Self::Deployment,
+            "operator" => Self::Operator,
             "cluster" => Self::Cluster,
             other => Self::Other(other.to_owned()),
         })
@@ -683,6 +687,8 @@ pub struct AppSecretsSecretsValue {
     #[serde(rename = "setAt")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1236,6 +1242,49 @@ pub struct OpsPoolsPoolsValue {
 pub struct OpsPools {
     pub pools: BTreeMap<String, OpsPoolsPoolsValue>,
     pub capacity: BTreeMap<String, u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/secrets`: the operator's secrets by name, never a value.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OperatorSecretList {
+    pub secrets: BTreeMap<String, OperatorSecretView>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`, `org:<id>`; none: no instance gets it).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OperatorSecretView {
+    pub name: String,
+    pub fingerprint: String,
+    #[serde(rename = "setAt")]
+    pub set_at: u64,
+    pub packages: Vec<String>,
+    pub signers: Vec<String>,
+    pub hosts: Vec<String>,
+    pub grants: Vec<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/secrets/{name}/grants`: the instances and organizations it is granted to (`app:<id>`, `org:<id>`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OperatorSecretGrants {
+    pub grants: Vec<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `ClearOperatorSecret` answers.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OperatorSecretCleared {
+    pub name: String,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -7440,6 +7489,17 @@ pub struct ProofOnly {
     pub operator_proof: Option<OperatorProof>,
 }
 
+/// A change of the operator's secrets that names nothing else: none at first, then the operator's proof and the `version` the `428` named (its `args.version`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorSecretChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    #[serde(rename = "operatorProof")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_proof: Option<OperatorProof>,
+}
+
 /// The body of a step-up that names nothing else: none (or `{}`) at first, the passkey assertion after the `412`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ConfirmOnly {
@@ -8559,6 +8619,17 @@ pub struct OpsRecoverRequestSystem {
 pub struct OpsRecoverRequestCodeItem {
     pub file: String,
     pub key: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpsSecretSetRequest {
+    pub value: String,
+    pub packages: Vec<String>,
+    pub signers: Vec<String>,
+    pub hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

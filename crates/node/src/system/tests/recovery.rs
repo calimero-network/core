@@ -730,6 +730,7 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
             registration: "r".into(),
         },
     );
+    grant_operator(&mut m, &[crate::system::Grantee::App("app".into())]);
     let done = m
         .run(finish(
             "carol",
@@ -738,6 +739,11 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
         ))
         .unwrap();
     assert_eq!(done["previousOwners"], json!(["alice"]));
+    assert!(
+        m.state.operator_secrets["API_KEY"].grants.is_empty(),
+        "an operator secret granted to the previous owner's instance"
+    );
+    assert_eq!(*m.state.operator_secrets_version, 1, "the drop moved it");
     let o = &m.state.orgs["org"];
     assert_eq!(o.role("carol"), Some(OrgRole::Owner));
     assert_eq!(o.role("alice"), None, "the previous owner left");

@@ -4922,19 +4922,41 @@ impl Node {
                 Some((
                     calimero_outbound::AppIdentity {
                         package: release.at.package.clone(),
-                        signer,
+                        signer: signer.clone(),
                         // The credentials the release binds: the outbound gate attaches each
                         // to its host's requests itself; a release binding none sends none.
                         secrets: release.version.secrets.clone(),
                         // The owner's own values, then the deployment's (read from this
                         // node's system state at run time), for names the release still
-                        // binds; the deployment's only for a release of a package it
-                        // offers, whatever the record says the instance runs.
-                        own: crate::component::run_secrets(
-                            own,
-                            s.deployment_secrets_of(app_id, &release.at.package),
-                            &release.version.secrets,
-                        ),
+                        // binds and no operator's secret covers; the deployment's only for a
+                        // release of a package it offers, whatever the record says it runs.
+                        own: {
+                            let mut own = crate::component::run_secrets(
+                                own,
+                                s.deployment_secrets_of(app_id, &release.at.package),
+                                &release.version.secrets,
+                            );
+                            own.0.retain(|name, _| {
+                                !s.operator_covers(name, (&release.at.package, &signer))
+                            });
+                            own
+                        },
+                        // Then the cluster operator's, for an instance it grants; then this
+                        // node's own operator values.
+                        operator: s
+                            .operator_secrets_for(
+                                app_id,
+                                (release.at.package.as_str(), signer.as_str()),
+                                &release.version.secrets,
+                            )
+                            .map(|(name, o)| {
+                                let secret = calimero_outbound::Secret {
+                                    value: zeroize::Zeroizing::new(o.value.0.clone()),
+                                    hosts: o.hosts.iter().cloned().collect(),
+                                };
+                                (name.clone(), secret)
+                            })
+                            .collect(),
                     },
                     approval,
                 ))

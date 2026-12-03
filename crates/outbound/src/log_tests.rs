@@ -69,6 +69,7 @@ fn app() -> AppIdentity {
         signer: "did:key:zApp".to_owned(),
         secrets: BTreeMap::new(),
         own: OwnSecrets::default(),
+        operator: BTreeMap::new(),
     }
 }
 

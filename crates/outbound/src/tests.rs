@@ -27,6 +27,7 @@ fn forms() -> AppIdentity {
             BundleSecret::body_field(HOST, &["/turnstile/"], "secret"),
         )]),
         own: OwnSecrets::default(),
+        operator: BTreeMap::new(),
     }
 }
 
@@ -376,6 +377,7 @@ fn a_secret_goes_only_to_its_bound_host_and_only_for_its_own_app() {
             },
         )]),
         own: OwnSecrets::default(),
+        operator: BTreeMap::new(),
     };
     let stolen = s
         .prepare(
@@ -1251,6 +1253,52 @@ fn an_instances_own_value_wins_for_its_bound_name_only() {
     assert!(!format!("{owned:?}").contains("owners-own"));
 }
 
+/// The cluster operator's value goes after the instance's own and ahead of this node's
+/// provider, and only to a host its own list names, as the provider's.
+#[test]
+fn the_cluster_operators_value_sits_between_the_instances_and_the_nodes() {
+    let fake = Arc::new(Fake::default());
+    let s = service(&fake);
+    let prepare = |app: &AppIdentity| {
+        s.prepare(
+            app,
+            &declared(),
+            Some(&approving(&declared())),
+            post(VERIFY, ""),
+        )
+    };
+    let cluster = |hosts: &[&str]| {
+        BTreeMap::from([(
+            "TURNSTILE_SECRET".to_owned(),
+            Secret {
+                value: Zeroizing::new("clusters".to_owned()),
+                hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
+            },
+        )])
+    };
+    let granted = AppIdentity {
+        operator: cluster(&[HOST]),
+        ..forms()
+    };
+    let p = prepare(&granted).unwrap();
+    assert_eq!(&*p.body, b"secret=clusters");
+    let owned = AppIdentity {
+        own: OwnSecrets(BTreeMap::from([(
+            "TURNSTILE_SECRET".to_owned(),
+            Zeroizing::new("owners-own".to_owned()),
+        )])),
+        ..granted.clone()
+    };
+    assert_eq!(&*prepare(&owned).unwrap().body, b"secret=owners-own");
+    let elsewhere = AppIdentity {
+        operator: cluster(&["api.example.com"]),
+        ..forms()
+    };
+    let err = prepare(&elsewhere).unwrap_err().to_string();
+    assert!(err.contains("other hosts than"), "{err}");
+    assert!(!format!("{granted:?}").contains("clusters"));
+}
+
 /// Every request a run hands the node lands in its instance's audit, sent or refused,
 /// with the host, the path without its query, the name of the credential binding the
 /// node attached (or refused) and the sizes: never the secret's value, a body, a query
@@ -1632,6 +1680,7 @@ fn streaming_app(secrets: &[(&str, BundleSecret)]) -> AppIdentity {
                 .map(|(n, _)| ((*n).to_owned(), Zeroizing::new(STREAM_KEY.to_owned())))
                 .collect(),
         ),
+        operator: BTreeMap::new(),
     }
 }
 
