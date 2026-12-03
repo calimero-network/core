@@ -5,7 +5,7 @@ is declared in one WIT file, and this crate tells the engine which of those inte
 component may import.
 
 - **Crate**: `calimero-app-wit` (`publish = false`)
-- **WIT**: `wit/calimero-app.wit` (package `calimero:app@0.5.13`); vendored WASI 0.2.12 in `wit/deps/`
+- **WIT**: `wit/calimero-app.wit` (package `calimero:app@0.6.0`); vendored WASI 0.2.12 in `wit/deps/`
 - **Rust**: `src/lib.rs`, the version constants and the import allow-lists
 - **Spec**: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run), [Kinds of run](https://calimero-network.github.io/core/protocol/execution/#kinds-of-run); the WIT is the authority, the docs explain it
 
@@ -88,7 +88,7 @@ Nor can a run start runs: `start` and `cancel` are in `runs` too.
 ## How the allow-lists are enforced
 
 `src/lib.rs` exports three lists, spelled the way a component names its imports
-(`calimero:app/storage@0.5.13`, `wasi:io/poll@0.2.12`):
+(`calimero:app/storage@0.6.0`, `wasi:io/poll@0.2.12`):
 
 | Function | Holds |
 | --- | --- |
@@ -100,7 +100,7 @@ Nor can a run start runs: `start` and `cancel` are in `runs` too.
 flowchart TD
     I["a component import<br/>name@version"] --> Q{"in its world's list<br/>or stubbed_imports()?"}
     Q -- "yes, same version" --> OK["linked"]
-    Q -- "yes, older patch<br/>(0.5.z / 0.2.z, z ≤ current)" --> OK
+    Q -- "yes, older patch<br/>(0.6.z / 0.2.z, z ≤ current)" --> OK
     Q -- "no (wasi:sockets, unknown,<br/>newer patch, other minor)" --> NO["refused at install<br/>400 BAD_BUNDLE"]
     OK --> R{"stubbed?"}
     R -- "no" --> H["served by the host"]
@@ -109,8 +109,8 @@ flowchart TD
 
 The engine (`import_allowed` in `crates/app-engine-wasmtime/src/lib.rs`) does the check;
 this crate only supplies the lists. A component's ABI names its world, and
-`names_compute_world` takes the compute world at the current patch or any older `0.5`
-patch, so a compute component built before an upgrade still prepares on a job node.
+`names_compute_world` takes the compute world at the current patch or any older `0.6`
+patch, so a compute component built before a patch bump still prepares on a job node; one of the earlier minor does not.
 
 ## How `src/lib.rs` is built
 
@@ -120,7 +120,7 @@ is built from them, so a version bump touches one line:
 ```rust
 const COMPUTE_ALLOWED_IMPORTS: &[&str] =
     with_guest_wasi![app!("types"), app!("files"), app!("job")];
-// = ["calimero:app/types@0.5.13", …, "wasi:io/error@0.2.12", …]
+// = ["calimero:app/types@0.6.0", …, "wasi:io/error@0.2.12", …]
 ```
 
 `with_guest_wasi!` appends the WASI set both worlds share, so the two lists cannot drift
@@ -147,6 +147,7 @@ Each patch only adds; nothing existing changes.
 | 0.5.11 | `bytes.body`: the ref of the byte body the call being run carried, none in every other run; not in the compute world |
 | 0.5.12 | `bytes.open` (`files.open` in a call, a view or a timer: a read of at most 1 MiB, at most 64 MiB a run, while the node's file provider says the app's bytes egress is declared and on, else the soft error `EGRESS_OFF`) and `bytes.answer-stream` (a view answers with byte ranges of files the app holds, for the node to send) |
 | 0.5.13 | `action.usage`: an action adds to its app's counter of a unit it names (`MAX_USAGE_UNITS`, `MAX_USAGE_UNIT_BYTES` in `src/lib.rs`, which the host and SDK read) |
+| 0.6.0 | A minor bump: `runs.request-public` and `runs.make-private` removed, as public views replaced public files ([Public views](https://calimero-network.github.io/core/protocol/blobs/#public-views)); the `0.5.z` worlds are refused at install and a component must be rebuilt with this release's SDK |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
 (`crates/app-host/src/types.rs`), which answers none by default.
@@ -154,7 +155,7 @@ Each patch only adds; nothing existing changes.
 ## Changing the WIT
 
 - **A patch bump is additive only.** Add interfaces or functions; never change an existing
-  type or function, so a component built against an older 0.5.z still links.
+  type or function, so a component built against an older 0.6.z still links. **Removing or changing a function is a minor bump** and a hard cutover: components of the earlier minor are refused.
 - **Bump the version** in `package calimero:app@…;` and in `app_version!` (`src/lib.rs`).
   CI's `Compatibility` job fails a WIT change without it (`scripts/check-api-compat.py`).
 - **A new interface** goes in its world's list in `src/lib.rs`; the `wit` tests fail until
