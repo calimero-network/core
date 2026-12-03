@@ -22,11 +22,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{key, Done, Edit, Plan, LEN, NEXT};
-use crate::commons::{bounds, key_after, read_count, KeyPath};
+use crate::commons::{key_after, read_count, scan, KeyPath};
 use crate::encoding::key::{self as tuple, KeyPart};
 use crate::encoding::value;
 use crate::error::StorageError;
-use crate::store::{RangeCursor, Store, MAX_RANGE_BATCH};
+use crate::store::{RangeCursor, Store};
 
 /// Where a run is stored.
 pub(super) const RUN: &str = "r";
@@ -241,12 +241,11 @@ impl<'a, S: Store> Doc<'a, S> {
             plan.put(node_key(self.path, *r)?, value::to_vec(node)?);
         }
         if self.minted > 0 {
-            plan.add(key(self.path, NEXT, None)?, self.minted)?;
+            let minted = i64::try_from(self.minted).map_err(too_long)?;
+            plan.add(key(self.path, NEXT, None)?, minted);
         }
-        match u64::try_from(self.live_delta) {
-            Ok(0) => {}
-            Ok(n) => plan.add(key(self.path, LEN, None)?, n)?,
-            Err(_) => plan.sub(key(self.path, LEN, None)?, self.live_delta.unsigned_abs())?,
+        if self.live_delta != 0 {
+            plan.add(key(self.path, LEN, None)?, self.live_delta);
         }
         Ok(plan)
     }
@@ -759,17 +758,15 @@ pub(super) fn sequence<S: Store>(
     let mut nodes = BTreeMap::new();
     if !root.leaf {
         let base = key(path, NODE, None)?;
-        scan(store, &base, |k, v| {
-            let _old = nodes.insert(run_start(k, &base)?, value::from_slice::<Node>(v)?);
-            Ok(())
-        })?;
+        for (k, v) in scan(store, &base) {
+            let _old = nodes.insert(run_start(&k, &base)?, value::from_slice::<Node>(&v)?);
+        }
     }
     let mut runs = BTreeMap::new();
     let base = key(path, RUN, None)?;
-    scan(store, &base, |k, v| {
-        let _old = runs.insert(run_start(k, &base)?, Run::decode(v)?);
-        Ok(())
-    })?;
+    for (k, v) in scan(store, &base) {
+        let _old = runs.insert(run_start(&k, &base)?, Run::decode(&v)?);
+    }
     let mut out = Vec::with_capacity(runs.len());
     // Depth-first, a stack of (node, next item).
     let mut stack: Vec<(&Node, usize)> = vec![(&root, 0)];
@@ -789,24 +786,6 @@ pub(super) fn sequence<S: Store>(
         }
     }
     Ok(out)
-}
-
-fn scan<S: Store>(
-    store: &S,
-    base: &[u8],
-    mut each: impl FnMut(&[u8], &[u8]) -> Result<(), StorageError>,
-) -> Result<(), StorageError> {
-    let (start, end) = bounds(base);
-    let mut cursor = store.range(&start, &end, false);
-    loop {
-        let batch = cursor.next(MAX_RANGE_BATCH);
-        if batch.is_empty() {
-            return Ok(());
-        }
-        for (k, v) in batch {
-            each(&k, &v)?;
-        }
-    }
 }
 
 fn node_key(path: &KeyPath, r: NodeRef) -> Result<Vec<u8>, StorageError> {

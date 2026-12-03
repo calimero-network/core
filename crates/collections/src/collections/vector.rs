@@ -6,15 +6,20 @@ use core::marker::PhantomData;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use crate::collections::StateField;
-use crate::commons::{collection_key, iter_entries, read_count, read_page, KeyPath};
-use crate::encoding::key::KeyPart;
+use crate::collections::{Nestable, StateField};
+use crate::commons::{
+    add_count, collection_key, encode, entries, iter_entries, read_count, read_page, read_value,
+    removed_delta, Entries, KeyPath,
+};
 use crate::encoding::value;
 use crate::error::StorageError;
-use crate::store::{DefaultStore, RangeCursor, Store, MAX_RANGE_BATCH};
+use crate::store::{DefaultStore, Store};
 use crate::table::{FindOpts, Iter, Page, Progress};
 
-use super::slots::VecElement;
+use super::slots::{position, VecElement};
+
+#[cfg(test)]
+mod tests;
 
 /// A list of values by position; it grows and shrinks at the end.
 pub struct Vector<T, S: Store = DefaultStore> {
@@ -37,15 +42,11 @@ impl<T, S: Store + Default> Vector<T, S> {
 impl<T, S: Store> Vector<T, S> {
     /// A vector on a given store.
     pub fn with_store(name: impl Into<String>, store: S) -> Self {
-        Self {
-            name: KeyPath::root(name),
-            store,
-            _type: PhantomData,
-        }
+        Self::at(KeyPath::root(name), store)
     }
 
     fn storage_key(&self, index: u64) -> Result<Vec<u8>, StorageError> {
-        collection_key(&self.name, "e", &[KeyPart::Int(index.into())])
+        collection_key(&self.name, "e", &[position(index)])
     }
 
     fn base(&self) -> Result<Vec<u8>, StorageError> {
@@ -93,13 +94,13 @@ impl<T: VecElement<S>, S: Store> Vector<T, S> {
     }
 }
 
-impl<C: crate::collections::Nestable<S>, S: Store + Clone> Vector<C, S> {
+impl<C: Nestable<S>, S: Store + Clone> Vector<C, S> {
     /// For a vector of collections: append an empty collection and return its position and
     /// the collection. One write (the length); the collection writes as it is filled.
     pub fn push_new(&mut self) -> Result<(u64, C), StorageError> {
         let index = self.len()?;
-        let path = self.name.child(&[KeyPart::Int(index.into())]);
-        let _fits = crate::commons::encode(path.parts())?;
+        let path = self.name.child(&[position(index)]);
+        let _fits = encode(path.parts())?;
         self.store.add(&self.len_key()?, 1)?;
         Ok((index, C::at(path, self.store.clone())))
     }
@@ -108,10 +109,7 @@ impl<C: crate::collections::Nestable<S>, S: Store + Clone> Vector<C, S> {
 impl<T: Serialize + DeserializeOwned, S: Store> Vector<T, S> {
     /// The plain element at `index`; `None` past the end.
     fn read(&self, index: u64) -> Result<Option<T>, StorageError> {
-        self.store
-            .get(&self.storage_key(index)?)
-            .map(|bytes| value::from_slice(&bytes))
-            .transpose()
+        read_value(&self.store, &self.storage_key(index)?)
     }
 
     /// Append `v`; returns its position.
@@ -144,11 +142,15 @@ impl<T: Serialize + DeserializeOwned, S: Store> Vector<T, S> {
         }
     }
 
-    /// One cursor over the stored elements at positions `[from, to)`.
-    fn positions(&self, from: u64, to: u64, reverse: bool) -> Result<S::Range, StorageError> {
-        Ok(self
-            .store
-            .range(&self.storage_key(from)?, &self.storage_key(to)?, reverse))
+    /// The stored elements at positions `[from, to)`, through one cursor.
+    fn positions(
+        &self,
+        from: u64,
+        to: u64,
+        reverse: bool,
+    ) -> Result<Entries<S::Range>, StorageError> {
+        let (start, end) = (self.storage_key(from)?, self.storage_key(to)?);
+        Ok(entries(self.store.range(&start, &end, reverse)))
     }
 
     /// Elements in position order (last first with `reverse`), one page of at most 1,000;
@@ -213,9 +215,8 @@ impl<T: Serialize + DeserializeOwned, S: Store> Vector<T, S> {
             }
         }
         // The length covers what was written even when a value failed to encode.
-        if n > 0 {
-            self.store.add(&self.len_key()?, n as i64)?;
-        }
+        let len_key = self.len_key()?;
+        add_count(&mut self.store, &len_key, n as i64)?;
         match failed {
             Some(e) => Err(e),
             None => Ok(n),
@@ -265,9 +266,8 @@ impl<T: Serialize + DeserializeOwned, S: Store> Vector<T, S> {
             self.store.delete(&self.storage_key(index)?)?;
         }
         let removed = have.saturating_sub(len);
-        if removed > 0 {
-            self.store.add(&self.len_key()?, -(removed as i64))?;
-        }
+        let len_key = self.len_key()?;
+        add_count(&mut self.store, &len_key, removed_delta(removed))?;
         Ok(removed)
     }
 
@@ -308,19 +308,12 @@ impl<T: Serialize + DeserializeOwned, S: Store> Vector<T, S> {
         }
         let bytes = value::to_vec(v)?;
         // Last first: each write lands above every position not yet read.
-        let mut tail = self.positions(index, len, true)?;
-        let mut position = len;
-        loop {
-            let batch = tail.next(MAX_RANGE_BATCH);
-            if batch.is_empty() {
-                break;
-            }
-            for (_, moved) in batch {
-                self.store.put(&self.storage_key(position)?, &moved)?;
-                position -= 1;
-            }
+        let mut to = len;
+        for (_, moved) in self.positions(index, len, true)? {
+            self.store.put(&self.storage_key(to)?, &moved)?;
+            to -= 1;
         }
-        if position != index {
+        if to != index {
             return Err(StorageError::Dangling);
         }
         self.store.put(&self.storage_key(index)?, &bytes)?;
@@ -338,21 +331,12 @@ impl<T: Serialize + DeserializeOwned, S: Store> Vector<T, S> {
             return Err(StorageError::OutOfBounds { index, len });
         }
         // First first: each write lands below every position not yet read.
-        let mut tail = self.positions(index, len, false)?;
         let mut removed = None;
-        let mut position = index;
-        loop {
-            let batch = tail.next(MAX_RANGE_BATCH);
-            if batch.is_empty() {
-                break;
-            }
-            for (_, bytes) in batch {
-                if position == index {
-                    removed = Some(value::from_slice(&bytes)?);
-                } else {
-                    self.store.put(&self.storage_key(position - 1)?, &bytes)?;
-                }
-                position += 1;
+        for (at, (_, bytes)) in (index..).zip(self.positions(index, len, false)?) {
+            if at == index {
+                removed = Some(value::from_slice(&bytes)?);
+            } else {
+                self.store.put(&self.storage_key(at - 1)?, &bytes)?;
             }
         }
         let removed = removed.ok_or(StorageError::Dangling)?;
@@ -366,31 +350,21 @@ impl<T: Serialize + DeserializeOwned, S: Store> Vector<T, S> {
     /// it moves down, a removed one costs a delete, and the length one `add`.
     pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) -> Result<u64, StorageError> {
         let len = self.len()?;
-        let mut all = self.positions(0, len, false)?;
-        let mut read = 0;
         let mut kept = 0;
-        loop {
-            let batch = all.next(MAX_RANGE_BATCH);
-            if batch.is_empty() {
-                break;
-            }
-            for (_, bytes) in batch {
-                if keep(&value::from_slice(&bytes)?) {
-                    if kept != read {
-                        self.store.put(&self.storage_key(kept)?, &bytes)?;
-                    }
-                    kept += 1;
+        for (read, (_, bytes)) in (0..).zip(self.positions(0, len, false)?) {
+            if keep(&value::from_slice(&bytes)?) {
+                if kept != read {
+                    self.store.put(&self.storage_key(kept)?, &bytes)?;
                 }
-                read += 1;
+                kept += 1;
             }
         }
         for index in kept..len {
             self.store.delete(&self.storage_key(index)?)?;
         }
         let removed = len - kept;
-        if removed > 0 {
-            self.store.add(&self.len_key()?, -(removed as i64))?;
-        }
+        let len_key = self.len_key()?;
+        add_count(&mut self.store, &len_key, removed_delta(removed))?;
         Ok(removed)
     }
 
@@ -408,73 +382,12 @@ impl<T: Serialize + DeserializeOwned, S: Store> Vector<T, S> {
     }
 }
 
-impl<T, S: Store> crate::collections::Nestable<S> for Vector<T, S> {
+impl<T, S: Store> Nestable<S> for Vector<T, S> {
     fn at(path: KeyPath, store: S) -> Self {
         Self {
             name: path,
             store,
             _type: PhantomData,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::store::MemStore;
-
-    fn vector() -> (Vector<String, MemStore>, MemStore) {
-        let store = MemStore::new();
-        (Vector::with_store("v", store.clone()), store)
-    }
-
-    #[test]
-    fn push_get_set_pop() {
-        let (mut v, _) = vector();
-        assert_eq!(v.pop().unwrap(), None);
-        assert_eq!(v.push(&"a".into()).unwrap(), 0);
-        assert_eq!(v.push(&"b".into()).unwrap(), 1);
-        assert_eq!(v.len().unwrap(), 2);
-        assert_eq!(v.get(1).unwrap().as_deref(), Some("b"));
-        assert_eq!(v.get(2).unwrap(), None);
-        assert_eq!(v.set(0, &"A".into()).unwrap(), "a");
-        assert_eq!(
-            v.set(2, &"c".into()).unwrap_err(),
-            StorageError::OutOfBounds { index: 2, len: 2 }
-        );
-        assert_eq!(v.pop().unwrap().as_deref(), Some("b"));
-        assert_eq!(v.len().unwrap(), 1);
-        assert_eq!(v.push(&"c".into()).unwrap(), 1);
-        assert_eq!(v.page(FindOpts::default()).unwrap().items, ["A", "c"]);
-    }
-
-    #[test]
-    fn positions_sort_numerically_past_nine() {
-        let (mut v, _) = vector();
-        for i in 0..12 {
-            let _ = v.push(&format!("{i}")).unwrap();
-        }
-        let items = v.page(FindOpts::default()).unwrap().items;
-        assert_eq!(items[10], "10");
-        let tail = v
-            .page(FindOpts::default().from(vec![KeyPart::Int(9)]))
-            .unwrap()
-            .items;
-        assert_eq!(tail, ["9", "10", "11"]);
-        let back = v.page(FindOpts::default().reverse().limit(2)).unwrap();
-        assert_eq!(back.items, ["11", "10"]);
-    }
-
-    #[test]
-    fn the_length_is_kept_with_add_and_clear_resets_it() {
-        let (mut v, store) = vector();
-        for i in 0..1_100 {
-            let _ = v.push(&format!("{i}")).unwrap();
-        }
-        assert_eq!(store.op_counts(&v.len_key().unwrap()), (0, 1_100));
-        assert_eq!(v.clear().unwrap(), 1_100);
-        assert_eq!(v.len().unwrap(), 0);
-        assert!(store.is_empty());
-        assert_eq!(v.push(&"again".into()).unwrap(), 0);
     }
 }

@@ -1,6 +1,8 @@
 //! The API's routes for calls, views, events, compute runs and presence.
 
-use super::files::refuse_full_app;
+use super::call_body::{
+    body_call, body_content_type, is_byte_body, recorded, refused_body, store_body,
+};
 #[allow(
     clippy::wildcard_imports,
     reason = "the handlers moved here from `api.rs` read its items"
@@ -10,10 +12,6 @@ use super::*;
 use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
 use axum::extract::FromRequest;
-
-const ARGS_HEADER: &str = "x-calimero-args"; // a byte-body call's args: base64url JSON
-const KEY_HEADER: &str = "idempotency-key"; // a byte-body call's idempotency key
-const MAX_ARGS_HEADER_BYTES: usize = 8 * 1024; // bounds the args a byte-body call carries
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,7 +78,7 @@ fn applied_refusal(a: &crate::component::Applied) -> Option<ApiError> {
 
 /// A component call's answer. Its events are the ones the caller is in the
 /// audience of (a team or org audience is resolved at delivery).
-fn component_answer(
+pub(super) fn component_answer(
     node: &Node,
     app_id: &str,
     p: &Principal,
@@ -224,44 +222,6 @@ async fn component_intents(
         app,
         component_answer(node, &app_id, &p, applied),
     ))
-}
-
-/// The answer a retried body call replays, asked before its body is uploaded; `409` when the key
-/// was spent on another body (`sent` is this one's hash).
-async fn recorded(
-    node: &Node,
-    app_id: &str,
-    p: &Principal,
-    key: Option<&str>,
-    sent: &str,
-) -> Result<Option<Response>, ApiError> {
-    let Some(key) = key else {
-        return Ok(None);
-    };
-    let Some((applied, spent_on)) = node.recorded_call(app_id, &p.caller, key).await else {
-        return Ok(None);
-    };
-    if spent_on.as_deref() != Some(sent) {
-        return Err(crate::node::key_body_mismatch());
-    }
-    Ok(Some(component_answer(node, app_id, p, applied)))
-}
-
-/// Stores a call's byte body on a majority of the app's voters, unlogged and uncharged: the call's
-/// entry records it. Only a person or an API key sends one.
-async fn store_body(
-    node: &Node,
-    app: &crate::types::AppRecord,
-    p: &Principal,
-    bytes: Body,
-    content_type: Option<String>,
-) -> Result<(crate::component::CallBody, crate::node::BodyHold), ApiError> {
-    let uploader = p
-        .uploader()
-        .ok_or_else(|| ApiError::forbidden("a request body is sent by a person or an API key"))?;
-    refuse_full_app(node, app, 0).await?;
-    let (mark, hold) = node.store_body(app, bytes, &uploader, content_type).await?;
-    Ok((crate::component::CallBody { mark, uploader }, hold))
 }
 
 /// A confirm method's call under a consent already verified (an API key's
@@ -605,77 +565,15 @@ async fn presence_stream(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct MethodBody {
     #[serde(default)]
-    args: Value,
+    pub(super) args: Value,
     #[serde(default)]
-    idempotency_key: Option<String>,
+    pub(super) idempotency_key: Option<String>,
     #[serde(default)]
-    confirm: Option<ConfirmBody>,
+    pub(super) confirm: Option<ConfirmBody>,
     #[serde(default)]
-    consistency: Option<String>,
+    pub(super) consistency: Option<String>,
     #[serde(default)]
-    min_index: u64,
-}
-
-/// Whether a request names a body that is not JSON: its bytes are the call's byte body.
-fn is_byte_body(headers: &HeaderMap) -> bool {
-    let Some(named) = headers.get(axum::http::header::CONTENT_TYPE) else {
-        return false;
-    };
-    let named = named.to_str().unwrap_or_default();
-    let mime = named.split(';').next().unwrap_or_default().trim();
-    !(mime.eq_ignore_ascii_case("application/json") || mime.to_ascii_lowercase().ends_with("+json"))
-}
-
-/// The type a file made of the request's body keeps, as an upload names it: none for the generic
-/// `application/octet-stream` or a value no file may carry.
-fn body_content_type(headers: &HeaderMap) -> Option<String> {
-    let named = headers
-        .get(axum::http::header::CONTENT_TYPE)?
-        .to_str()
-        .ok()?;
-    (!named.eq_ignore_ascii_case("application/octet-stream")
-        && calimero_app_host::is_content_type(named))
-    .then(|| named.to_owned())
-}
-
-/// The args and idempotency key a byte-body call carries in its headers.
-fn body_call(headers: &HeaderMap) -> Result<MethodBody, ApiError> {
-    let bad = |what: &str| ApiError::bad_request("BAD_ARGS_HEADER", what);
-    let args = match headers.get(ARGS_HEADER) {
-        None => Value::Null,
-        Some(v) if v.len() > MAX_ARGS_HEADER_BYTES => {
-            return Err(bad("the args header is too large"))
-        }
-        Some(v) => {
-            let raw = v.to_str().map_err(|_| bad("the args header is not text"))?;
-            let json = calimero_identity::from_b64url(raw)
-                .map_err(|_| bad("the args header is not base64url"))?;
-            serde_json::from_slice(&json).map_err(|_| bad("the args header is not JSON"))?
-        }
-    };
-    let idempotency_key = headers
-        .get(KEY_HEADER)
-        .map(|k| k.to_str().map(str::to_owned))
-        .transpose()
-        .map_err(|_| bad("the idempotency key is not text"))?;
-    Ok(MethodBody {
-        args,
-        idempotency_key,
-        confirm: None,
-        consistency: None,
-        min_index: 0,
-    })
-}
-
-/// A body the route could not read: past the route's limit it is the repo's `TOO_LARGE`.
-fn refused_body(
-    status: axum::http::StatusCode,
-    rejection: impl IntoResponse,
-) -> Result<Response, ApiError> {
-    if status == axum::http::StatusCode::PAYLOAD_TOO_LARGE {
-        return Err(crate::node::part_too_large());
-    }
-    Ok(rejection.into_response())
+    pub(super) min_index: u64,
 }
 
 /// One route per method: a view goes to [`views`], anything else to [`intents`], so both
