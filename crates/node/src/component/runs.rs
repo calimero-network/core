@@ -446,6 +446,7 @@ struct NodeRuns {
     /// A copy of the app's tables: a fault met here is not an entry's.
     tables: AppTables,
     ids: Vec<String>,
+    open_groups: usize,
 }
 
 impl host::Runs for NodeRuns {
@@ -467,6 +468,10 @@ impl host::Runs for NodeRuns {
                 })
             })
             .collect()
+    }
+
+    fn open_groups(&self) -> Result<usize, String> {
+        Ok(self.open_groups)
     }
 }
 
@@ -547,6 +552,7 @@ impl AppMachine {
                     .into_iter()
                     .filter(|id| Some(id.as_str()) != ending)
                     .collect(),
+                open_groups: self.state.component.head.open_groups.len(),
             }),
             None => Arc::new(host::NoRuns),
         }
@@ -740,7 +746,7 @@ impl AppMachine {
             entry.base_index,
             entry.ts_ms,
             &entry.result,
-            (&Caller::System, None, &[], taint),
+            (super::run_groups::Acting::RESULT_METHOD, None, &[], taint),
         )
     }
 
