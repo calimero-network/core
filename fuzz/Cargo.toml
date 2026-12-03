@@ -26,7 +26,6 @@ semver = { version = "*", optional = true }
 serde_json = { version = "*", optional = true }
 sha2 = { version = "*", optional = true }
 tar = { version = "*", optional = true }
-tempfile = { version = "*", optional = true }
 tokio = { version = "*", features = ["rt"], optional = true }
 tower = { version = "*", features = ["util"], optional = true }
 
