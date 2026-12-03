@@ -28,7 +28,6 @@ use serde_json::{json, Value};
 mod apps;
 mod backups;
 mod caching;
-mod cost;
 mod events;
 mod exports;
 mod fan_out;
@@ -39,6 +38,7 @@ mod retention;
 mod retries;
 mod runs;
 mod starts;
+mod usage_budget;
 mod validation;
 
 const JOB_A: u64 = 4;
@@ -51,7 +51,15 @@ const QUEUED_TIMEOUT: Duration = Duration::from_secs(3); // far below the 10 min
 
 const INPUT_LEN: usize = 3 * 1024 * 1024 + 512 * 1024; // 3.5 MiB
 
-const AMPLE_COST: u64 = 1_000_000_000; // a cap no test run reaches
+const AMPLE_FUEL: u64 = 1_000_000_000_000_000; // a budget no test run reaches
+
+const AMPLE_WALL_MS: u64 = 1_000_000_000_000; // likewise
+
+const CHECK_FUEL: u64 = 20_000_000_000; // the fuel cap of the fixture's `check` method
+
+const BURN_FUEL: u64 = 1_000_000; // the fuel cap of the fixture's `burn` method
+
+const SPIN_WALL_SECS: u64 = 2; // the wall cap of the fixture's `spin` method
 
 const CHAIN: &str = "apiVersion: compute.calimero.network/v1
 kind: Pipeline
@@ -174,6 +182,25 @@ inputs:
   docs: { kind: files }
 steps:
   each: { method: check, forEach: inputs.docs, maxItems: 20 }
+outputs: [each.outputs]
+";
+
+const BURNT: &str = "apiVersion: compute.calimero.network/v1
+kind: Pipeline
+name: burnt
+inputs:
+  docs: { kind: files }
+steps:
+  each: { method: burn, forEach: inputs.docs, maxItems: 20, allowFailures: 20 }
+";
+
+const SPUN: &str = "apiVersion: compute.calimero.network/v1
+kind: Pipeline
+name: spun
+inputs:
+  docs: { kind: files }
+steps:
+  each: { method: spin, forEach: inputs.docs, maxItems: 20, allowFailures: 20 }
 ";
 
 const RAISE: &str = "apiVersion: compute.calimero.network/v1
@@ -227,6 +254,25 @@ fn test_limits() -> ComputeLimits {
     }
 }
 
+const DEFAULT_PIPELINES: [(&str, &str); 16] = [
+    ("pipelines/chain.yaml", CHAIN),
+    ("pipelines/broken.yaml", BROKEN),
+    ("pipelines/slow.yaml", SLOW),
+    ("pipelines/lots.yaml", LOTS),
+    ("pipelines/batched.yaml", BATCHED),
+    ("pipelines/empty.yaml", EMPTY),
+    ("pipelines/small.yaml", SMALL),
+    ("pipelines/eager.yaml", EAGER),
+    ("pipelines/resume.yaml", RESUME),
+    ("pipelines/partial.yaml", PARTIAL),
+    ("pipelines/fresh.yaml", FRESH),
+    ("pipelines/costed.yaml", COSTED),
+    ("pipelines/raise.yaml", RAISE),
+    ("pipelines/strict.yaml", STRICT),
+    ("pipelines/metered.yaml", METERED),
+    ("pipelines/placed.yaml", PLACED),
+];
+
 struct Rig {
     c: Cluster,
     alice: Client,
@@ -242,15 +288,35 @@ impl Rig {
         Self::start_with(job_ids, |_| {}).await
     }
 
+    /// A rig whose app registers only the pipelines the budget tests run (a bundle holds at most
+    /// 16 pipelines, and the default set is full).
+    async fn start_budgeted(job_ids: &[u64]) -> Self {
+        let set = [
+            ("pipelines/burnt.yaml", BURNT),
+            ("pipelines/spun.yaml", SPUN),
+            ("pipelines/costed.yaml", COSTED),
+        ];
+        Self::start_set(job_ids, false, &set, |_| {}).await
+    }
+
     async fn start_with(job_ids: &[u64], configure: impl Fn(&mut calimero_node::Config)) -> Self {
         Self::start_full(job_ids, false, configure).await
     }
 
-    /// [`Rig::start_with`]; `with_app_code` also ships the fixture app, whose methods publish a
-    /// run's output and grant a download.
     async fn start_full(
         job_ids: &[u64],
         with_app_code: bool,
+        configure: impl Fn(&mut calimero_node::Config),
+    ) -> Self {
+        Self::start_set(job_ids, with_app_code, &DEFAULT_PIPELINES, configure).await
+    }
+
+    /// [`Rig::start_with`]; `with_app_code` also ships the fixture app, whose methods publish a
+    /// run's output and grant a download.
+    async fn start_set(
+        job_ids: &[u64],
+        with_app_code: bool,
+        pipelines: &[(&str, &str)],
         configure: impl Fn(&mut calimero_node::Config),
     ) -> Self {
         let c = Cluster::start_with(3, |cfg| {
@@ -267,24 +333,6 @@ impl Rig {
         let both = common::components("fixture-compute");
         let compute = both.compute.expect("a compute component");
         let wasm = with_app_code.then_some(both.app);
-        let pipelines = [
-            ("pipelines/chain.yaml", CHAIN),
-            ("pipelines/broken.yaml", BROKEN),
-            ("pipelines/slow.yaml", SLOW),
-            ("pipelines/lots.yaml", LOTS),
-            ("pipelines/batched.yaml", BATCHED),
-            ("pipelines/empty.yaml", EMPTY),
-            ("pipelines/small.yaml", SMALL),
-            ("pipelines/eager.yaml", EAGER),
-            ("pipelines/resume.yaml", RESUME),
-            ("pipelines/partial.yaml", PARTIAL),
-            ("pipelines/fresh.yaml", FRESH),
-            ("pipelines/costed.yaml", COSTED),
-            ("pipelines/raise.yaml", RAISE),
-            ("pipelines/strict.yaml", STRICT),
-            ("pipelines/metered.yaml", METERED),
-            ("pipelines/placed.yaml", PLACED),
-        ];
         let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
         let _installed = alice
             .packages()
@@ -294,7 +342,7 @@ impl Rig {
                     "1.0.0",
                     wasm.as_deref(),
                     Some(&compute),
-                    &pipelines,
+                    pipelines,
                     &key,
                 ),
                 None,
@@ -427,7 +475,6 @@ impl Rig {
 
     /// Publishes `package`, an app that `uses` `jobs`, and creates an instance of it.
     async fn app_using(&self, package: &str, jobs: Value, name: &str) -> Value {
-        set_prices(self).await; // an app's start is capped
         let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
         let wasm = common::component("fixture-kv");
         let mpk = mpk_using(package, "1.0.0", &wasm, &key, &[], json!({ "jobs": jobs }));
@@ -458,7 +505,7 @@ impl Rig {
     ) -> Result<String, calimero_client::Error> {
         let args = json!({
             "app": self.app, "pipeline": pipeline, "inputs": inputs, "key": key,
-            "maxCost": AMPLE_COST.to_string()
+            "maxUsage": ample_usage()
         });
         let answer = self
             .alice
@@ -620,6 +667,43 @@ impl Rig {
 
 fn cached(v: &Value, step: &str) -> bool {
     v["steps"][step]["cached"] == json!(true)
+}
+
+fn ample_usage() -> Value {
+    max_usage(AMPLE_FUEL, AMPLE_WALL_MS)
+}
+
+/// `maxUsage` as a request carries it: decimal strings.
+fn max_usage(fuel: u64, wall_ms: u64) -> Value {
+    json!({ "fuel": fuel.to_string(), "wallMs": wall_ms.to_string() })
+}
+
+/// What a request body bound to a budget needs to be a start of `pipeline` over `files`.
+fn budgeted(files: &[String], usage: &Value) -> Value {
+    json!({ "inputs": { "docs": files }, "maxUsage": usage })
+}
+
+/// `client`'s start of `pipeline` with `body`, as the route takes it: the answer.
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+async fn start_budgeted(
+    client: &Client,
+    rig: &Rig,
+    pipeline: &str,
+    body: Value,
+) -> Result<Value, calimero_client::Error> {
+    let path = format!("apps/{}/pipelines/{pipeline}/runs", rig.app);
+    client
+        .transport()
+        .json(Request::new(Method::POST, path).json(body))
+        .await
+}
+
+async fn files_for(rig: &Rig, n: usize) -> Vec<String> {
+    let mut files = Vec::new();
+    for i in 0..n {
+        files.push(rig.upload(format!("document {i}").as_bytes()).await);
+    }
+    files
 }
 
 /// The operator's prices, signed as mdma does: `check` then costs 2020 per run at worst.
