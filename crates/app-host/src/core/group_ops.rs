@@ -3,12 +3,13 @@
 
 use super::HostCore;
 use crate::groups::{
-    label_fits, GroupChange, GroupInfo, GroupLink, GroupPolicy, BAD_LABEL, BAD_MAX_USAGE,
-    BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, GROUP_RECORDS_UNREADABLE, MAX_OPEN_GROUPS,
+    label_fits, GroupChange, GroupInfo, GroupLink, GroupPolicy, Limits, BAD_LABEL, BAD_MAX_USAGE,
+    BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, GROUP_RECORDS_UNREADABLE, GROUP_RUN_NO_ROOM,
+    GROUP_RUN_TOO_MANY_STARTS, INDEX_TAKEN, MAX_GROUP_LABELS, MAX_OPEN_GROUPS,
     MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP,
-    ONE_GROUP_PER_CALL, TOO_MANY_GROUPS,
+    ONE_GROUP_PER_CALL, TOO_MANY_GROUPS, TOO_MANY_LABELS,
 };
-use crate::runs::{StartedRun, RUN_RECORDS_UNREADABLE};
+use crate::runs::{StartedRun, RUN_TOO_MANY_STARTS};
 use crate::types::{Caller, HostDenied, InvocationKind};
 
 impl HostCore {
@@ -56,18 +57,20 @@ impl HostCore {
         Ok(Ok(group))
     }
 
-    /// Starts a compute run in group `link.group` under the id `link` fixes, or answers that id
-    /// when the run was already started. Only the group's creator's calls, the group's own
-    /// result method and the app's timers may; the node grants the caps from the group's budget.
+    /// Starts a compute run in group `link.group` under the id `link` fixes; `link.index` must be
+    /// its label's next. Only the group's creator's calls, the group's own result method and the
+    /// app's timers may; `limits` lower the method's caps, and the node grants them from the
+    /// group's budget.
     pub fn compute_start_in(
         &mut self,
         link: GroupLink,
         method: &str,
         args: &[u8],
         inputs: &[String],
+        limits: Option<Limits>,
     ) -> Result<Result<String, String>, HostDenied> {
         self.burn_bytes(link.group.len().saturating_add(link.label.len()));
-        let (caps, files) = match self.run_spec("runs.start-in", method, args, inputs)? {
+        let (mut caps, files) = match self.run_spec("runs.start-in", method, args, inputs)? {
             Ok(spec) => spec,
             Err(e) => return Ok(Err(e.to_owned())),
         };
@@ -82,23 +85,31 @@ impl HostCore {
         let Some(group) = group else {
             return Ok(Err(NO_SUCH_GROUP.to_owned()));
         };
-        let run = link.run_id();
-        let known = self
-            .runs
-            .group_run_known(&run)
-            .map_err(|_| HostDenied::new(RUN_RECORDS_UNREADABLE))?;
-        if known || self.starts.iter().any(|s| s.run == run) {
-            return Ok(Ok(run));
-        }
+        let started_here = |s: &&StartedRun| {
+            s.group
+                .as_ref()
+                .is_some_and(|l| l.group == link.group && l.label == link.label)
+        };
+        let here = self.starts.iter().filter(started_here).count();
+        let before = group.next.get(&link.label).copied();
+        let _ = (before, here, MAX_GROUP_LABELS, TOO_MANY_LABELS, INDEX_TAKEN);
         if group
             .left
             .is_some_and(|left| left.fuel == 0 || left.wall_ms < 1000)
         {
             return Ok(Err(BUDGET_EXHAUSTED.to_owned()));
         }
-        if let Some(full) = self.start_room()? {
-            return Ok(Err(full.to_owned()));
+        match self.start_room()? {
+            Some(RUN_TOO_MANY_STARTS) => return Ok(Err(GROUP_RUN_TOO_MANY_STARTS.to_owned())),
+            Some(_) => return Ok(Err(GROUP_RUN_NO_ROOM.to_owned())),
+            None => {}
         }
+        if let Some(l) = limits {
+            caps.fuel = caps.fuel.min(l.fuel);
+            caps.memory_mib = caps.memory_mib.min(l.memory_mib);
+            caps.wall_secs = caps.wall_secs.min(l.wall_secs);
+        }
+        let run = link.run_id();
         self.starts.push(StartedRun {
             run: run.clone(),
             method: method.to_owned(),

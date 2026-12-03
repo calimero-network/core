@@ -522,7 +522,17 @@ impl runs::Host for StoreData {
             index: spec.index,
         };
         self.host
-            .compute_start_in(link, &spec.method, &spec.args, &spec.inputs)
+            .compute_start_in(
+                link,
+                &spec.method,
+                &spec.args,
+                &spec.inputs,
+                spec.limits.map(|l| host::Limits {
+                    fuel: l.fuel,
+                    memory_mib: l.memory_mib,
+                    wall_secs: l.wall_secs,
+                }),
+            )
             .map_err(denied)
     }
 }

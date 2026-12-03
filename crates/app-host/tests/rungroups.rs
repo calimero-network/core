@@ -10,11 +10,12 @@ use std::sync::Arc;
 
 use calimero_app_host::{
     Abi, ActiveRun, Caller, Directory, GroupChange, GroupInfo, GroupLink, GroupPolicy, HostCore,
-    Invocation, InvocationKind, OpenGroups, OrgRole, Runs, Status, TimerCtx, Units, Usage,
-    BAD_LABEL, BAD_MAX_USAGE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, MAX_GROUP_ID_BYTES,
-    MAX_LABEL_BYTES, MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR, MAX_STARTS_PER_RUN,
-    MAX_USAGE_REQUIRED, NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP,
-    ONE_GROUP_PER_CALL, RUN_TOO_MANY_STARTS, TOO_MANY_GROUPS,
+    Invocation, InvocationKind, Limits, OpenGroups, OrgRole, Runs, Status, TimerCtx, Units, Usage,
+    BAD_LABEL, BAD_MAX_USAGE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, INDEX_TAKEN,
+    MAX_GROUP_ID_BYTES, MAX_GROUP_LABELS, MAX_LABEL_BYTES, MAX_OPEN_GROUPS,
+    MAX_OPEN_GROUPS_PER_CREATOR, MAX_STARTS_PER_RUN, MAX_USAGE_REQUIRED, NOT_A_COMPUTE_METHOD,
+    NOT_IN_RESULT_METHOD, NO_SUCH_GROUP, ONE_GROUP_PER_CALL, RUN_TOO_MANY_STARTS, TOO_MANY_GROUPS,
+    TOO_MANY_LABELS,
 };
 use serde_json::json;
 
@@ -47,7 +48,6 @@ struct Records {
     open: OpenGroups,
     unreadable: bool,
     groups: BTreeMap<String, GroupInfo>,
-    known: Vec<String>,
     ending: Option<String>,
 }
 
@@ -65,10 +65,6 @@ impl Runs for Records {
 
     fn group(&self, id: &str) -> Result<Option<GroupInfo>, String> {
         Ok(self.groups.get(id).cloned())
-    }
-
-    fn group_run_known(&self, run: &str) -> Result<bool, String> {
-        Ok(self.known.iter().any(|k| k == run))
     }
 
     fn ending_group(&self) -> Option<String> {
@@ -344,6 +340,7 @@ fn group_of(principal: Caller, via: Option<&str>, left: Option<Units>) -> Record
         via: via.map(str::to_owned),
         open: true,
         left,
+        next: BTreeMap::new(),
     };
     Records {
         groups: BTreeMap::from([("g".to_owned(), info)]),
@@ -360,37 +357,81 @@ fn link(label: &str, index: u32) -> GroupLink {
 }
 
 fn start_in(h: &mut HostCore, label: &str, index: u32) -> Result<String, String> {
-    h.compute_start_in(link(label, index), "digest", b"{}", &[])
+    h.compute_start_in(link(label, index), "digest", b"{}", &[], None)
         .unwrap()
 }
 
 #[test]
-fn a_group_run_is_named_by_its_group_label_and_index_and_a_repeat_answers_it() {
+fn a_group_run_takes_its_labels_next_index_and_any_other_is_index_taken() {
+    let mut records = group_of(person(), None, None);
+    records.groups.values_mut().for_each(|g| {
+        g.next = BTreeMap::from([("resize".to_owned(), 3)]);
+    });
+    let mut h = host_with(InvocationKind::Call, person(), records);
+    for taken in [0, 2, 4] {
+        assert_eq!(
+            start_in(&mut h, "resize", taken).unwrap_err(),
+            INDEX_TAKEN,
+            "{taken}"
+        );
+    }
+    assert_eq!(start_in(&mut h, "resize", 3).unwrap(), "g.resize.3");
+    assert_eq!(
+        start_in(&mut h, "resize", 3).unwrap_err(),
+        INDEX_TAKEN,
+        "taken by this run"
+    );
+    start_in(&mut h, "resize", 4).unwrap();
+    start_in(&mut h, "other", 0).unwrap();
+    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    let links: Vec<_> = out.compute_starts.iter().map(|s| s.group.clone()).collect();
+    assert_eq!(
+        links,
+        [
+            Some(link("resize", 3)),
+            Some(link("resize", 4)),
+            Some(link("other", 0))
+        ]
+    );
+    assert_eq!(
+        out.compute_starts[0].caps.fuel, 5,
+        "the node grants from the budget"
+    );
+}
+
+#[test]
+fn limits_lower_a_group_runs_caps_and_never_raise_them() {
     let mut h = host_with(
         InvocationKind::Call,
         person(),
         group_of(person(), None, None),
     );
-    let run = start_in(&mut h, "resize", 3).unwrap();
-    assert_eq!(run, "g.resize.3");
-    assert_eq!(start_in(&mut h, "resize", 3).unwrap(), run, "the same run");
+    let limits = Limits {
+        fuel: 3,
+        memory_mib: 128,
+        wall_secs: 2,
+    };
+    h.compute_start_in(link("a", 0), "digest", b"", &[], Some(limits))
+        .unwrap()
+        .unwrap();
     let out = h.finish(Status::Ok, Vec::new(), Usage::default());
-    assert_eq!(out.compute_starts.len(), 1);
-    assert_eq!(out.compute_starts[0].group, Some(link("resize", 3)));
-    assert_eq!(
-        out.compute_starts[0].caps.fuel, 5,
-        "the node grants from the budget"
-    );
+    let caps = &out.compute_starts[0].caps;
+    assert_eq!((caps.fuel, caps.memory_mib, caps.wall_secs), (3, 64, 2));
+}
 
+#[test]
+fn a_new_label_past_the_groups_label_limit_is_refused() {
     let mut records = group_of(person(), None, None);
-    records.known = vec!["g.resize.3".to_owned()];
-    let mut later = host_with(InvocationKind::Call, person(), records);
-    assert_eq!(start_in(&mut later, "resize", 3).unwrap(), run);
-    let out = later.finish(Status::Ok, Vec::new(), Usage::default());
-    assert!(
-        out.compute_starts.is_empty(),
-        "a run already started is not started again"
-    );
+    let full: BTreeMap<String, u32> = (0..MAX_GROUP_LABELS)
+        .map(|i| (format!("l{i}"), 1))
+        .collect();
+    records
+        .groups
+        .values_mut()
+        .for_each(|g| g.next = full.clone());
+    let mut h = host_with(InvocationKind::Call, person(), records);
+    assert_eq!(start_in(&mut h, "fresh", 0).unwrap_err(), TOO_MANY_LABELS);
+    start_in(&mut h, "l0", 1).unwrap();
 }
 
 #[test]
@@ -548,18 +589,23 @@ fn a_group_start_is_a_compute_method_and_counts_toward_the_runs_starts() {
         group_of(person(), None, None),
     );
     let refused = h
-        .compute_start_in(link("a", 0), "onDone", b"", &[])
+        .compute_start_in(link("a", 0), "onDone", b"", &[], None)
         .unwrap();
     assert_eq!(refused.unwrap_err(), NOT_A_COMPUTE_METHOD);
     for i in 0..MAX_STARTS_PER_RUN {
         start_in(&mut h, "a", u32::try_from(i).unwrap()).unwrap();
     }
-    assert_eq!(start_in(&mut h, "a", 99).unwrap_err(), RUN_TOO_MANY_STARTS);
+    let refused = start_in(&mut h, "a", u32::try_from(MAX_STARTS_PER_RUN).unwrap());
+    assert_eq!(
+        refused.unwrap_err(),
+        "RUN_TOO_MANY_STARTS",
+        "the library's code"
+    );
     let mut view = host_with(
         InvocationKind::View,
         person(),
         group_of(person(), None, None),
     );
-    view.compute_start_in(link("a", 0), "digest", b"", &[])
+    view.compute_start_in(link("a", 0), "digest", b"", &[], None)
         .unwrap_err();
 }

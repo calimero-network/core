@@ -166,11 +166,15 @@ interface runs {
   use types.{blob-id, action-id};
   start: func(method: string, args: list<u8>, inputs: list<blob-id>) -> result<action-id, string>; // an active run with the same method, args and inputs answers its id
   cancel: func(run: action-id) -> result<_, string>;   // an active run only; recorded with the run's outcome, applied with its entry
-  // 0.7.2: a run in a run group, named by its label and index: its id is
-  // `<group>.<label>.<index>`, so starting the same one again answers the run already started.
-  // Only the group's creator's calls, the group's result method and the app's timers may start
-  // one; the node grants it the method's caps cut to what the group's budget has left.
-  record group-start { label: string, index: u32, method: string, args: list<u8>, inputs: list<blob-id> }
+  // 0.7.2: a run in a run group, named by its label and index, which must be the label's next
+  // (else INDEX_TAKEN); its id is `<group>.<label>.<index>`. Only the group's creator's calls, the
+  // group's result method and the app's timers may start one; the node grants it the method's
+  // caps, lowered by `limits`, cut to what the group's budget has left.
+  record limits { fuel: u64, memory-mib: u32, wall-secs: u32 }
+  record group-start {
+    label: string, index: u32, method: string, args: list<u8>, inputs: list<blob-id>,
+    limits: option<limits>,
+  }
   start-in: func(group: string, spec: group-start) -> result<action-id, string>;
 }
 

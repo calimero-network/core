@@ -5,6 +5,8 @@
 //! change again from the entry alone: the creator is the caller the entry records, never a field
 //! of the change, so a leader cannot name another.
 
+use std::collections::BTreeMap;
+
 use calimero_app_host as host;
 use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
@@ -39,6 +41,9 @@ pub struct RunGroup {
     /// The compute component its runs execute, fixed at creation so an upgrade moves none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute_bundle: Option<String>,
+    /// Each label's next index: how many runs were started under it, dropped ones included.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub next: BTreeMap<String, u32>,
 }
 
 /// The group, label and index a run was started under.
@@ -202,6 +207,7 @@ impl AppMachine {
                             state: GroupState::Open,
                             budget: Budget::new(max),
                             compute_bundle: self.state.component.head.compute_bundle.clone(),
+                            next: BTreeMap::new(),
                         };
                         let _new = (self.state.component.tables.run_groups())
                             .insert(group.clone(), record);
@@ -249,20 +255,18 @@ impl AppMachine {
         let Some(mut group) = self.state.component.tables.run_groups().get(&link.group) else {
             return;
         };
+        let next = group.next.get(&link.label).copied();
         let fits = group.state == GroupState::Open
             && acting.may_act_on(&group)
             && host::label_fits(&link.label)
             && start.run == run_id(link);
-        if !fits
-            || self
-                .state
-                .component
-                .tables
-                .group_items()
-                .contains_key(&start.run)
-        {
+        let _ = next;
+        if !fits {
             return;
         }
+        let _prev = group
+            .next
+            .insert(link.label.clone(), link.index.saturating_add(1));
         let dropped = match group.budget.grant(start.caps) {
             None => Some(host::BUDGET_EXHAUSTED),
             Some(caps) => {

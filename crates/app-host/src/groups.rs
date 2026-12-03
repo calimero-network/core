@@ -2,6 +2,8 @@
 //! started inside one ([run groups](https://calimero-network.github.io/core/protocol/compute-actions/#run-groups)).
 //! The host core checks a create and records it; the node applies it and keeps the record.
 
+use std::collections::BTreeMap;
+
 use crate::types::Caller;
 
 /// Groups an app may have open at once, a bound on its state whoever opened them.
@@ -12,6 +14,8 @@ pub const MAX_OPEN_GROUPS_PER_CREATOR: usize = 4;
 pub const MAX_GROUP_ID_BYTES: usize = 64;
 /// Bytes of a label; a label has no `.` or `/`, which a group run's id and item key use.
 pub const MAX_LABEL_BYTES: usize = 128;
+/// Distinct labels one group's runs are started under.
+pub const MAX_GROUP_LABELS: usize = 256;
 
 /// The soft errors of `rungroups.create`, fixed so every engine and SDK matches the same strings.
 pub const MAX_USAGE_REQUIRED: &str = "MAX_USAGE_REQUIRED";
@@ -26,6 +30,11 @@ pub const GROUP_RECORDS_UNREADABLE: &str = "run group records are unreadable";
 pub const NO_SUCH_GROUP: &str = "NO_SUCH_GROUP";
 pub const BAD_LABEL: &str = "BAD_LABEL";
 pub const BUDGET_EXHAUSTED: &str = "BUDGET_EXHAUSTED";
+pub const INDEX_TAKEN: &str = "INDEX_TAKEN";
+pub const TOO_MANY_LABELS: &str = "TOO_MANY_LABELS";
+/// `runs.start-in`'s codes for the room `runs.start` answers in words.
+pub const GROUP_RUN_NO_ROOM: &str = "RUN_TOO_MANY_ACTIVE";
+pub const GROUP_RUN_TOO_MANY_STARTS: &str = "RUN_TOO_MANY_STARTS";
 
 /// Fuel and the jobs' own wall time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,6 +71,16 @@ pub struct GroupInfo {
     pub open: bool,
     /// None for a group without a budget.
     pub left: Option<Units>,
+    /// Each label's next index: how many runs were started under it.
+    pub next: BTreeMap<String, u32>,
+}
+
+/// Caps a group run asks for below its method's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub fuel: u64,
+    pub memory_mib: u32,
+    pub wall_secs: u32,
 }
 
 /// The group, label and index a run was started under.

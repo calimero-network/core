@@ -104,9 +104,6 @@ pub trait Runs: Send + Sync {
     /// Group `id`, if the app has it.
     fn group(&self, id: &str) -> Result<Option<GroupInfo>, String>;
 
-    /// Whether a group run of this id was started, whatever became of it.
-    fn group_run_known(&self, run: &str) -> Result<bool, String>;
-
     /// The group of the run whose result method this invocation is.
     fn ending_group(&self) -> Option<String>;
 }
@@ -125,10 +122,6 @@ impl Runs for NoRuns {
 
     fn group(&self, _id: &str) -> Result<Option<GroupInfo>, String> {
         Ok(None)
-    }
-
-    fn group_run_known(&self, _run: &str) -> Result<bool, String> {
-        Ok(false)
     }
 
     fn ending_group(&self) -> Option<String> {

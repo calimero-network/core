@@ -503,6 +503,7 @@ impl host::Runs for NodeRuns {
             principal: group.principal.to_host(),
             via: group.via,
             open: group.state == RunGroupState::Open,
+            next: group.next,
             left: {
                 let left = group.budget.left();
                 Some(host::Units {
@@ -511,10 +512,6 @@ impl host::Runs for NodeRuns {
                 })
             },
         }))
-    }
-
-    fn group_run_known(&self, run: &str) -> Result<bool, String> {
-        Ok(self.tables.group_items().contains_key(run))
     }
 
     fn ending_group(&self) -> Option<String> {

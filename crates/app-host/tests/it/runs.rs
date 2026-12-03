@@ -30,10 +30,6 @@ impl Runs for Active {
         Ok(None)
     }
 
-    fn group_run_known(&self, _run: &str) -> Result<bool, String> {
-        Ok(false)
-    }
-
     fn ending_group(&self) -> Option<String> {
         None
     }
@@ -446,10 +442,6 @@ impl Runs for Unreadable {
     }
 
     fn group(&self, _id: &str) -> Result<Option<calimero_app_host::GroupInfo>, String> {
-        Err("bad row".to_owned())
-    }
-
-    fn group_run_known(&self, _run: &str) -> Result<bool, String> {
         Err("bad row".to_owned())
     }
 

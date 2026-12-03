@@ -569,3 +569,47 @@ fn a_group_run_executes_the_compute_component_its_group_pinned() {
     assert_eq!(w.record("g.a.0").compute_bundle, pinned);
     assert_ne!(pinned.as_deref(), Some("later"));
 }
+
+#[test]
+fn only_a_labels_next_index_starts_and_a_dropped_start_still_takes_its_index() {
+    let mut w = world_with_group(5);
+    starts_by(
+        &mut w,
+        person(),
+        vec![start_in("g", "a", 0), start_in("g", "a", 1)],
+    );
+    assert!(w.r.machine.run_record("g.a.0").is_some());
+    assert_eq!(
+        item(&w, "g.a.1").unwrap().dropped.as_deref(),
+        Some(host::BUDGET_EXHAUSTED)
+    );
+    // A gap, and the taken index 1 again, change nothing.
+    starts_by(
+        &mut w,
+        person(),
+        vec![start_in("g", "a", 3), start_in("g", "a", 1)],
+    );
+    assert!(item(&w, "g.a.3").is_none());
+    assert_eq!(
+        item(&w, "g.a.1").unwrap().dropped.as_deref(),
+        Some(host::BUDGET_EXHAUSTED)
+    );
+    let next = w.r.machine.run_group("g").unwrap().next;
+    assert_eq!(next.get("a"), Some(&2));
+}
+
+#[test]
+fn a_new_label_past_the_groups_label_limit_starts_nothing_at_apply() {
+    let mut w = world_with_group(1_000_000);
+    let starts: Vec<ComputeStart> = (0..=host::MAX_GROUP_LABELS)
+        .map(|i| start_in("g", &format!("l{i}"), 0))
+        .collect();
+    // Past the app's active runs a start is dropped, which still takes its label.
+    for chunk in starts.chunks(host::MAX_STARTS_PER_RUN) {
+        starts_by(&mut w, person(), chunk.to_vec());
+    }
+    let next = w.r.machine.run_group("g").unwrap().next;
+    assert_eq!(next.len(), host::MAX_GROUP_LABELS);
+    let last = format!("l{}", host::MAX_GROUP_LABELS);
+    assert!(!next.contains_key(&last) && item(&w, &format!("g.{last}.0")).is_none());
+}
