@@ -58,6 +58,22 @@ that implements it. A module's own detail is in its `//!` doc. Read
   replica restored from copied rows), `tests/it/cluster/system_group.rs`'s
   `a_restarted_node_reads_its_system_state_from_its_rows_without_replaying` and
   `a_lagging_system_replica_installs_a_snapshot_of_roots_rows`.
+- **An app group's own records are tables** (`component/tables.rs`; [storage](../../docs/src/content/docs/protocol/storage.mdx),
+  "An app group's tables"): actions, the xcall outbox and dead letters, compute runs, pipeline
+  runs and their keys, step items, step-run proofs, job reports and attestations and the step
+  cache are `calimero-collections` tables (`AppTables`, a `rows::Store` over the group's hidden
+  rows under `rows::TABLES`, `Store::hidden`), so the disk shows no id and no order. The store
+  holds the group's table keys in memory to read a range in order (`runs` by pipeline run and
+  step, so cancelling a step reads its runs only; a step's items as one key range; the step
+  cache's oldest entry as the first of its `age` index). An entry's writes stay pending until
+  the batch commits, as the system state's: `AppMachine::apply` hands them to the batch
+  (`AppTables::flush`, a read fault fails the entry), `committed` lets them go, `restore` opens
+  the tables again, and a fork (`AppMachine::fork`) shares the key set by copy. Each table
+  writes its layout's version row with its first write; a group whose table holds another
+  version than `tables::VERSIONS` names is refused as it opens, naming the table. Idempotency
+  records, blob records, run scopes and the app's own keys stay hidden rows of their own tags.
+  Regressions: `component/tests/pipelines.rs`'s `stopping_a_step_reads_none_of_another_steps_runs`,
+  `component/tests/runs.rs`'s `a_table_at_another_version_is_refused_as_the_group_opens`.
 - **The log decides authority.** System commands carry their `actor` and their proof; `apply`
   judges them on every node, so a node that only sees the log cannot forge a decision
   (`proof.rs`, `system::authorize`).
@@ -160,7 +176,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   a tenant's replica of root's records and root's mirror of each tenant
   ([design note](../../docs/design/system-group-sharding.md)).
 - **App groups**: `app.rs` (`AppMachine`), `component.rs` (entries and apply),
-  `component/` (`action`, `blobs`, `runs`, `pipelines`, `proofs`, `step_cache`, `search`,
+  `component/` (`action`, `blobs`, `runs`, `pipelines`, `proofs`, `step_cache`, `search`, `tables`,
   `xcall`), `idempotency.rs`.
 - **Running components**: `node/component.rs` (calls, views, actions, xcalls), `node/engines.rs`
   (`Engines`: the app and compute wasmtime engines and the components prepared on them),

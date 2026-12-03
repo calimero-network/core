@@ -84,19 +84,52 @@ something about the app:
 | `c` + the app's key | yes | The component's storage: what its runs write (`storage.put`, `add`, `delete`) |
 | `j` + `caller\|key` | yes | Idempotency records: the answer replayed for a repeated key, and its expiry |
 | `q ‖ class ‖ n` | no | The idempotency keys in the order they were recorded, per class (client keys, node keys) |
-| `h` | no | The `Head`: bundle, executor, initialized and init error, last applied index, event-ring bounds, and the component's host records (timers, id terms, compute component, active and finished runs and pipeline runs, the step cache's keys, `lastWriteMs`, the time of its last write, left out until the first) |
+| `h` | no | The `Head`: bundle, executor, initialized and init error, last applied index, event-ring bounds, and the component's host records (timers, id terms, compute component, active and finished runs and pipeline runs, the step cache's age counter, `lastWriteMs`, the time of its last write, left out until the first) |
 | `e ‖ n (u64 BE)` | no | Event `n` of the event ring (the last 10 000), with its audience |
 | `b` + blob id | yes | The app's record of each blob and file (size, mime, idle time, a file's size, SHA-256 and segment hashes) |
-| `o ‖ seq`, `d ‖ n` | yes | The xcall outbox and its dead letters |
-| `a` + action id | yes | Pending actions |
-| `u` + run id | yes | Compute run records |
-| `p`, `y`, `v`, `x` | yes | Pipeline runs, their step items, step-run proofs, and the step cache |
+| `t` + a table's tuple key | yes | The node's own records in the group, as tables ([An app group's tables](#an-app-groups-tables)): actions, the xcall outbox and dead letters, compute runs, pipeline runs and their keys, step items, step-run proofs, job reports and attestations, the step cache |
 
 An SDK 0.12 app's rows (`k`, `i`, `r`) are kept as they were and read by no
 run: that runtime is gone.
 
 Only the `Head` is kept in memory; runs read the app's keys through the group's
 state (`KvView`), so an app's state is never loaded whole.
+
+## An app group's tables
+
+The records the node keeps for itself in an app group (`crates/node/src/component/tables.rs`)
+are `calimero-collections` tables, the layout of [the system group's
+tables](#the-system-groups-tables), over hidden rows: every row is a hidden row under tag `t`
+whose key is the collections' tuple key, so the disk shows no table, id or order. Each table
+holds a record type by its key, with the indexes it reads by:
+
+| Table | Key | Indexes |
+| --- | --- | --- |
+| `actions` | action id | |
+| `outbox` | xcall sequence number | |
+| `deadLetters` | the letter's place in the ring | |
+| `runs` | run id | `pipeline` (pipeline run, step; none for a run a call started): a pipeline run's runs, or one step's, are a range, so cancelling a step reads only its runs |
+| `pipelines` | pipeline run id | |
+| `pipelineKeys` | a keyed start's key hash | |
+| `stepItems` | (pipeline run, step, index) | none: a step's items are a range of the key |
+| `stepProofs`, `jobReports` | step run id | |
+| `jobAttestations` | (pipeline run, job key) | |
+| `stepCache` | cache key | `age` (a counter in the head, raised with each write or use): the oldest entry is the index's first |
+
+Since hidden keys have no order on disk, the group's table keys are held in memory (read
+when the group opens, a set shared by copy with the forks a pipelined call builds on), and a
+range reads its keys there and each row by its key; the records themselves are read when
+asked for. An entry's writes stay in memory until its batch commits, as the system group's
+do, and are handed to the batch as the entry ends; a row that does not decode fails the
+batch ([A row an apply cannot read](#a-row-an-apply-cannot-read)).
+
+Each table records the version of its layout (`(<table>, "version")`, version 1 for each
+today) with its first write, the same on every replica. A group whose table holds another
+version than the release reads is refused as it opens, naming the table (`the app group's
+table runs is at version 2, and this release reads version 1`): a table's layout changes by
+raising its version with a step that brings its rows forward. Before store format 8 these
+records were hidden rows of their own tags (`a`, `o`, `d`, `u`, `p`, `i`, `y`, `v`, `w`,
+`g`, `x`), and the step cache kept its keys' order in the `Head`; no release reads those rows.
 
 ## The system group's tables
 
@@ -144,7 +177,7 @@ from there; no release reads that row.
 ## Snapshot files
 
 A snapshot is `snapshots/<…>.snap`: a first line naming its format
-(`CALIMERO-SNAPSHOT-5`, [Format versions](#format-versions)), then
+(`CALIMERO-SNAPSHOT-6`, [Format versions](#format-versions)), then
 frames of up to about 1 MiB of rows each, each frame sealed with associated
 data naming the group, the snapshot id, the frame's position and whether it is
 the last. A reader refuses a frame over 64 MiB. A row too large for one frame is
@@ -229,15 +262,15 @@ refuses what a later release wrote instead of misreading it:
 
 | Container | Where the version is | This release | Unmarked (written before markers) |
 | --- | --- | --- | --- |
-| The store (every row of every column) | node row `format` in `meta` (sealed, `calimero_log::STORE_FORMAT`) | 7 (CBOR rows, the system group sharded, openraft 0.10's vote and snapshot rows, the system state as `calimero-collections`' tables; only format 7 is read; format 6, the system state as rows of its own layout, was 1.0.0-rc.41's development and no release) | refused, as every format before 7 |
-| Snapshot and backup files | the first line, `CALIMERO-SNAPSHOT-<n>` (`calimero_log::SNAPSHOT_FORMAT`) | 5 (format 2's framing, store format 7's rows; only format 5 is read; format 4, store format 6's rows, was no release) | none: every file says its format |
+| The store (every row of every column) | node row `format` in `meta` (sealed, `calimero_log::STORE_FORMAT`) | 8 (CBOR rows, the system group sharded, openraft 0.10's vote and snapshot rows, the system state and an app group's own records as `calimero-collections`' tables; only format 8 is read; format 6, the system state as rows of its own layout, and format 7, an app group's records as hidden rows of their own tags, were 1.0.0-rc.41's development and no release) | refused, as every format before 8 |
+| Snapshot and backup files | the first line, `CALIMERO-SNAPSHOT-<n>` (`calimero_log::SNAPSHOT_FORMAT`) | 6 (format 2's framing, store format 8's rows; only format 6 is read; formats 4 and 5, store formats 6's and 7's rows, were no release) | none: every file says its format |
 | A component app's log entries (with the outcomes and file marks they carry) | the first byte, a CBOR integer below 24 (`component::ENTRY_FORMAT`); a JSON entry (format 1) starts `{` | 3 (CBOR, each command `{ "op", "args" }`, its name first; only format 3 is read) | format 1, JSON, and format 2, CBOR with fields beside `op`: refused |
 | Sealed files and their segments | the domain strings the chunk AAD and the file id are bound to (`calimero.file.v1`, `calimero.file.segments.v1`) | v1 | none |
 | Recovery files (`.rbak`) | the first line, `calimero.recovery-backup.v1`, and the header's `format` (`calimero_client::recovery::FORMAT`) | 1 | none |
 
 The store's format is settled when the engine opens it, before any group
 starts: an empty store takes the current format, and a store in any other
-format is refused (`the store is in format N, and this release reads format 7
+format is refused (`the store is in format N, and this release reads format 8
 only`), and the node does not start. No earlier store is read; a rollout
 never needs one, since a new release's nodes start on empty data directories
 and receive their data by snapshot, whose format is unchanged. A snapshot or backup of a later format is refused

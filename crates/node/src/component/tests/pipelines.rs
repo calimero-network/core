@@ -1,11 +1,11 @@
 //! How a replica applies the pipeline entries: every rule is judged on the record, the entry and
 //! the app's blobs alone.
 
+use calimero_collections::encoding::key::KeyPart;
 use ed25519_dalek::SigningKey;
 
 use super::runs::{job_key, leader, out, report, started, why, World, DIGEST, INPUT};
 use super::*;
-use crate::app::rows;
 use crate::component::pipelines::{
     BAD_START, BUDGET_EXHAUSTED, CACHE_GONE, CANCELLING, COST_CAP, DECIDED, INPUT_NOT_HELD,
     KEY_TAKEN, KNOWN, NOT_FAN_OUT, NOT_NEXT, NOT_RUNNING, STEP_STOPPING, TOO_MANY_FAILURES,
@@ -746,6 +746,30 @@ fn without_an_allowance_one_failed_item_fails_the_step_with_its_reason() {
     assert_eq!(step.reason.as_deref(), Some("trap"), "the first failure");
 }
 
+/// A step stopped past its allowance flags its own runs, read as a range of the `runs`
+/// table's `pipeline` index: no record of another step's runs is read, however many there
+/// are ([An app group's tables](https://calimero-network.github.io/core/protocol/storage/#an-app-groups-tables)).
+#[test]
+fn stopping_a_step_reads_none_of_another_steps_runs() {
+    let reads = |others: usize| {
+        let mut w = World::new();
+        let _a = begin(&mut w, PIPE, &["a", "b"]);
+        let _s = fan_start(&mut w, "a", 2, 0, 2);
+        let _b = fan_start(&mut w, "b", others as u32, 0, others);
+        let k = job_key(1);
+        let _assigned = w.assign("p1.a.0", &k);
+        let end = trapped(&w, "p1.a.0", &k);
+        let store = w.r.machine.state.component.tables.store().clone();
+        let before = store.reads();
+        let _f = w.finish(end);
+        let read = store.reads() - before;
+        assert!(w.record("p1.a.1").cancel_requested);
+        assert!(!w.record("p1.b.0").cancel_requested);
+        read
+    };
+    assert_eq!(reads(24), reads(1));
+}
+
 #[test]
 fn fail_fast_cancels_the_rest_of_the_run_and_ends_it_failed() {
     let mut w = World::new();
@@ -871,14 +895,13 @@ fn entry(w: &World, key: &str) -> Option<CacheEntry> {
     w.r.machine.cache_entry(key)
 }
 
+/// The cache's keys, oldest first: its age index in order.
 fn order(w: &World) -> Vec<String> {
-    w.r.machine
-        .state
-        .component
-        .head
-        .step_cache
-        .iter()
-        .cloned()
+    let cache = w.r.machine.state.component.tables.step_cache();
+    cache
+        .find("age", &[], None, None)
+        .into_iter()
+        .map(|(k, _)| k)
         .collect()
 }
 
@@ -2016,20 +2039,29 @@ fn a_receipt_marks_cached_runs_with_their_key_and_keeps_index_order() {
     );
 }
 
-fn group(w: &World) -> &calimero_log::GroupState {
-    w.r.machine.state.kv.group().expect("no group")
+/// The stored row of `key` in `table`, as its bytes.
+fn table_row(w: &World, table: &str, key: &[KeyPart]) -> Option<Vec<u8>> {
+    use calimero_collections::Store as _;
+    let mut parts = vec![KeyPart::Str(table.into()), KeyPart::Str("r".into())];
+    parts.extend_from_slice(key);
+    let store = w.r.machine.state.component.tables.store();
+    store.get(&calimero_collections::encoding::key::encode(&parts))
 }
 
 fn record_len(w: &World, id: &str) -> usize {
-    group(w)
-        .get_hidden(rows::CPIPE, id.as_bytes())
+    table_row(w, "pipelines", &[KeyPart::Str(id.into())])
         .unwrap()
         .len()
 }
 
 fn item_row_exists(w: &World, run: &str, step: &str, index: u32) -> bool {
-    let key = crate::component::pipelines::item_key(run, step, index);
-    group(w).get_hidden(rows::CITEM, key.as_bytes()).is_some()
+    let key = (run.to_owned(), step.to_owned(), index);
+    w.r.machine
+        .state
+        .component
+        .tables
+        .step_items()
+        .contains_key(&key)
 }
 
 /// Runs `0..total` of step `a` to done, `wave` at a time, each finishing in reverse order within
@@ -2085,12 +2117,15 @@ fn a_step_s_runs_read_back_in_index_order() {
 }
 
 #[test]
-fn an_item_row_key_sorts_by_index() {
-    let key = |i| crate::component::pipelines::item_key("p1", "a", i);
-    assert_eq!(key(7), "p1/a/00000007");
-    let mut keys: Vec<_> = [100, 9, 10, 1].into_iter().map(key).collect();
-    keys.sort();
-    assert_eq!(keys, [key(1), key(9), key(10), key(100)]);
+fn a_step_s_item_rows_read_in_index_order() {
+    let mut w = World::new();
+    finish_fan_out(&mut w, 12, 12, |_| {});
+    let tables = &w.r.machine.state.component.tables;
+    let indexes: Vec<u32> = crate::component::pipelines::step_items(tables, PIPE, "a")
+        .into_iter()
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(indexes, (0..12).collect::<Vec<_>>());
 }
 
 #[test]
@@ -2147,14 +2182,22 @@ fn a_later_step_fans_out_over_an_earlier_step_s_outputs_from_rows() {
 
 /// Replaces the stored item row of `run`'s step `a` index `index` with `row`, or deletes it.
 fn tamper_item(w: &World, run: &str, index: u32, row: Option<&[u8]>) {
-    let state = w.r.engine.group_state(5);
-    let mut tx = calimero_log::StateTx::new(&state);
-    let key = crate::component::pipelines::item_key(run, "a", index);
-    match row {
-        Some(row) => tx.put_hidden(rows::CITEM, key.as_bytes(), row),
-        None => tx.delete_hidden(rows::CITEM, key.as_bytes()),
-    }
-    tx.commit().unwrap();
+    use calimero_collections::Store as _;
+    let tables = &w.r.machine.state.component.tables;
+    let Some(row) = row else {
+        let _gone = tables
+            .step_items()
+            .remove(&(run.to_owned(), "a".to_owned(), index));
+        return;
+    };
+    let key = calimero_collections::encoding::key::encode(&[
+        KeyPart::Str("stepItems".into()),
+        KeyPart::Str("r".into()),
+        KeyPart::Str(run.into()),
+        KeyPart::Str("a".into()),
+        KeyPart::Int(index.into()),
+    ]);
+    tables.store().clone().put(&key, row).unwrap();
 }
 
 fn three_runs_done(w: &mut World) {
@@ -2818,10 +2861,7 @@ fn a_late_final_of_a_run_whose_record_is_gone_is_held() {
     let k = job_key(1);
     let _assigned = w.assign("p1.a.0", &k);
     let late = done_with(&w, "p1.a.0", &k, 1);
-    let state = w.r.engine.group_state(5);
-    let mut tx = calimero_log::StateTx::new(&state);
-    tx.delete_hidden(rows::CPIPE, PIPE.as_bytes());
-    tx.commit().unwrap();
+    let _gone = w.r.machine.state.component.tables.pipelines().remove(PIPE);
     let r = w.finish(late);
     assert!(r.status == Status::Ok, "{r:?}");
     assert!(held(&w, 1) && !leaves(&w, 1));

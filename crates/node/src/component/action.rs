@@ -3,7 +3,7 @@
 //!
 //! - **Started**: a client's call of an `#[app::action]` method, or `start-action`
 //!   in a call, a timer or a delivered xcall, puts the action on the entry's outcome (`Outcome::actions`); when
-//!   the entry applies, the action is recorded as pending (host rows `rows::CACT ‖ id`,
+//!   the entry applies, the action is recorded as pending (the app table `actions` by id, `super::tables::Actions`,
 //!   `ActionsHead::pending`), with its caller and start time.
 //! - **Run**: the app's leader runs pending actions in a bounded worker pool
 //!   (`Node::run_actions`, admitted by [`Runner`]), outside the serial log, as `kind = action` with the starter's
@@ -18,13 +18,14 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use calimero_app_host::{TrapKind, DEFAULT_ACTION_WALL_SECS};
-use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::app::{rows, Status};
+use crate::app::Status;
 use crate::component::{trap_name, Outcome};
 use crate::types::Caller;
+
+use super::tables::AppTables;
 
 /// Pending actions one app keeps; an action started past it fails at once.
 pub const MAX_PENDING_ACTIONS: usize = 1_000;
@@ -80,20 +81,12 @@ pub struct ActionsHead {
     pub pending: BTreeSet<String>,
 }
 
-/// The row of action `id`.
-#[must_use]
-pub fn action_key(id: &str) -> Vec<u8> {
-    let mut k = vec![rows::CACT];
-    k.extend_from_slice(id.as_bytes());
-    k
-}
-
 impl ActionsHead {
     /// Record the actions an applied entry started. One past [`MAX_PENDING_ACTIONS`] (or a
     /// repeated id) is returned instead, to fail at once.
     pub fn start(
         &mut self,
-        tx: &mut StateTx<'_>,
+        tables: &AppTables,
         actions: &[ActionOut],
         caller: &Caller,
         ts_ms: u64,
@@ -112,27 +105,21 @@ impl ActionsHead {
                 started_ms: ts_ms,
                 attempts: 0,
             };
-            match crate::stored::row(&record) {
-                Ok(v) => tx.put_hidden(rows::CACT, &action_key(&a.id), &v),
-                Err(e) => tx.fail(e),
-            }
+            let _new = tables.actions().insert(a.id.clone(), record);
             let _new = self.pending.insert(a.id.clone());
         }
         refused
     }
 
     /// An attempt of `record` timed out: count it.
-    pub fn retried(&mut self, tx: &mut StateTx<'_>, mut record: ActionRecord) {
+    pub fn retried(&mut self, tables: &AppTables, mut record: ActionRecord) {
         record.attempts = record.attempts.saturating_add(1);
-        match crate::stored::row(&record) {
-            Ok(v) => tx.put_hidden(rows::CACT, &action_key(&record.id), &v),
-            Err(e) => tx.fail(e),
-        }
+        let _new = tables.actions().insert(record.id.clone(), record);
     }
 
     /// The action ended for good: no longer pending.
-    pub fn ended(&mut self, tx: &mut StateTx<'_>, id: &str) -> bool {
-        tx.delete_hidden(rows::CACT, &action_key(id));
+    pub fn ended(&mut self, tables: &AppTables, id: &str) -> bool {
+        let _gone = tables.actions().remove(id);
         self.pending.remove(id)
     }
 }
@@ -295,7 +282,6 @@ mod tests {
         assert_eq!(retry_after_ms(3), 8 * RETRY_BASE_MS);
         assert_eq!(retry_after_ms(40), retry_after_ms(10));
         assert_eq!(reason(&"é".repeat(400)).len(), MAX_ACTION_REASON_BYTES);
-        assert_eq!(action_key("a.1.2.0")[0], rows::CACT);
     }
 
     #[test]

@@ -1246,6 +1246,22 @@ impl GroupState {
         (k == key).then(|| v.to_vec())
     }
 
+    /// The row a hidden key stands for, or the fault that kept it from being read (a storage
+    /// fault, a row that is not a hidden row's shape). Anything that decides state reads a
+    /// hidden row with this, never [`GroupState::get_hidden`].
+    pub fn try_get_hidden(&self, tag: u8, key: &[u8]) -> eyre::Result<Option<Vec<u8>>> {
+        let Some(raw) = self.read(&hide(&self.db.hider, self.group, tag, key))? else {
+            return Ok(None);
+        };
+        let Some((k, v)) = unwrap_hidden(&raw) else {
+            eyre::bail!(
+                "group {}: a hidden row under tag {tag} is malformed",
+                self.group
+            );
+        };
+        Ok((k == key).then(|| v.to_vec()))
+    }
+
     /// Visit rows from `from` on, `(key, value)`, until `f` answers `false`.
     pub fn scan(
         &self,
