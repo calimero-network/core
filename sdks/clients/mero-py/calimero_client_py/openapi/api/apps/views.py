@@ -58,6 +58,11 @@ def _parse_response(
 
         return response_422
 
+    if response.status_code == 429:
+        response_429 = Error.from_dict(response.json())
+
+        return response_429
+
     if response.status_code == 503:
         response_503 = Error.from_dict(response.json())
 
@@ -98,9 +103,11 @@ def sync_detailed(
     application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{
     size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment
     hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A
-    client checks each whole segment against its hash as it arrives and the trailer at the end; a body
-    that ends before the trailer is cut short. A node serves at most 16 streams at once (`503 BUSY`);
-    the view's own value is dropped, and the stream goes to whoever the view answered.
+    client checks each whole segment against its stored hash as it arrives, and the trailer at the end,
+    which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves
+    at most 16 streams at once, 4 to one account and 8 to one app (`503 BUSY` past the first, `429
+    RATE_LIMITED` past a share), and drops a reader that takes no bytes for 30 seconds; the view's own
+    value is dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -146,9 +153,11 @@ def sync(
     application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{
     size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment
     hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A
-    client checks each whole segment against its hash as it arrives and the trailer at the end; a body
-    that ends before the trailer is cut short. A node serves at most 16 streams at once (`503 BUSY`);
-    the view's own value is dropped, and the stream goes to whoever the view answered.
+    client checks each whole segment against its stored hash as it arrives, and the trailer at the end,
+    which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves
+    at most 16 streams at once, 4 to one account and 8 to one app (`503 BUSY` past the first, `429
+    RATE_LIMITED` past a share), and drops a reader that takes no bytes for 30 seconds; the view's own
+    value is dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -189,9 +198,11 @@ async def asyncio_detailed(
     application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{
     size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment
     hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A
-    client checks each whole segment against its hash as it arrives and the trailer at the end; a body
-    that ends before the trailer is cut short. A node serves at most 16 streams at once (`503 BUSY`);
-    the view's own value is dropped, and the stream goes to whoever the view answered.
+    client checks each whole segment against its stored hash as it arrives, and the trailer at the end,
+    which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves
+    at most 16 streams at once, 4 to one account and 8 to one app (`503 BUSY` past the first, `429
+    RATE_LIMITED` past a share), and drops a reader that takes no bytes for 30 seconds; the view's own
+    value is dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -235,9 +246,11 @@ async def asyncio(
     application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{
     size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment
     hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A
-    client checks each whole segment against its hash as it arrives and the trailer at the end; a body
-    that ends before the trailer is cut short. A node serves at most 16 streams at once (`503 BUSY`);
-    the view's own value is dropped, and the stream goes to whoever the view answered.
+    client checks each whole segment against its stored hash as it arrives, and the trailer at the end,
+    which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves
+    at most 16 streams at once, 4 to one account and 8 to one app (`503 BUSY` past the first, `429
+    RATE_LIMITED` past a share), and drops a reader that takes no bytes for 30 seconds; the view's own
+    value is dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 

@@ -374,6 +374,7 @@ impl HostCore {
     ) -> Result<Result<Vec<u8>, String>, HostDenied> {
         self.may_read_files("files.read", None)?;
         let compute = self.is_compute();
+        let logged = self.is_logged_write();
         if !self.files.readers.contains_key(&id.0) {
             return Err(HostDenied::new("unknown reader"));
         }
@@ -416,15 +417,29 @@ impl HostCore {
                 reader.failed = Some(failure);
                 break;
             }
+            self.charge_fetched(id);
             return match failure {
-                ReadError::Failed(_) | ReadError::Unavailable if compute => Err(self.unavailable()),
+                ReadError::Failed(_) | ReadError::Unavailable if compute || logged => {
+                    Err(self.unavailable())
+                }
                 ReadError::Unavailable => Ok(Err(FILE_UNAVAILABLE.to_owned())),
                 ReadError::Failed(reason) => Ok(Err(reason)),
                 ReadError::Corrupt => Err(HostDenied::new(FILE_CORRUPT)),
             };
         }
+        self.charge_fetched(id);
         self.burn(per_byte(out.len()));
         Ok(Ok(out))
+    }
+
+    /// Charges what the reader loaded from storage to the run's read budget and fuel.
+    fn charge_fetched(&mut self, id: ReaderId) {
+        let Some(reader) = self.files.readers.get_mut(&id.0) else {
+            return;
+        };
+        let loaded = reader.source.fetched();
+        self.files.read = self.files.read.saturating_add(loaded);
+        self.burn(per_byte(usize::try_from(loaded).unwrap_or(usize::MAX)));
     }
 
     /// Drops a reader (the WIT resource's destructor).

@@ -170,6 +170,10 @@ pub trait FileRead: Send {
     /// Up to `max` bytes (the host core truncates a longer answer); an empty vector is the
     /// end of the file, and only after the whole file proved authentic.
     fn read(&mut self, max: usize) -> Result<Vec<u8>, ReadError>;
+    /// Bytes of storage read since the last call, charged to the run beside the bytes returned.
+    fn fetched(&mut self) -> u64 {
+        0
+    }
 }
 
 /// A file being written.

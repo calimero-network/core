@@ -181,6 +181,28 @@ pub(crate) fn shared_http_timeout_override(data_dir: &std::path::Path) -> Option
         .map(|(_, t)| *t)
 }
 
+/// Nodes whose view streams drop a reader that takes nothing for `Duration`, by data directory.
+static VIEW_STREAM_IDLE: Mutex<Vec<(std::path::PathBuf, Duration)>> = Mutex::new(Vec::new());
+
+/// Make the node whose data directory is `data_dir` drop a view stream whose reader takes no
+/// bytes for `idle`. Set it in `Cluster::start_with`'s `configure`.
+pub fn view_stream_idle(data_dir: &std::path::Path, idle: Duration) {
+    if let Ok(mut t) = VIEW_STREAM_IDLE.lock() {
+        t.retain(|(d, _)| d != data_dir);
+        t.push((data_dir.to_owned(), idle));
+    }
+}
+
+/// The idle time [`view_stream_idle`] set for the node whose data directory is `data_dir`.
+pub(crate) fn view_stream_idle_override(data_dir: &std::path::Path) -> Option<Duration> {
+    VIEW_STREAM_IDLE
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(d, _)| d == data_dir)
+        .map(|(_, t)| *t)
+}
+
 /// Backup directories whose file writes take long, each with its delay, and
 /// how many writes wait there now.
 static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =

@@ -299,13 +299,8 @@ impl Client {
         })
     }
 
-    /// Calls the view `method` of component app `app`, which answers a stream of byte parts
-    /// (`app::stream`), and writes the bytes to `out` as they arrive over the sealed channel.
-    /// The answer's record, each whole segment against its hash, and the trailer's SHA-256 of
-    /// the bytes are checked; memory stays at one segment.
-    /// Until this returns `Ok`, `out` holds authentic bytes that may be a prefix of the answer.
-    /// With `min_index` the view is read on the node it reaches once that node has applied it,
-    /// else `503 NOT_CAUGHT_UP`.
+    /// Calls the view `method` of `app`, which answers byte parts (`app::stream`), and writes them to `out`: whole segments are checked against their stored hash, ranged bytes only by the closing hash.
+    /// `out` may hold unconfirmed bytes until this returns `Ok`; the node's attested channel authenticates the record. `min_index` reads on a node that applied it, else `503 NOT_CAUGHT_UP`.
     ///
     /// # Errors
     /// The node's refusal (`403`, `404`, `422`, `503 BUSY`, ...), a view that answered a value,
@@ -1446,6 +1441,24 @@ mod tests {
         wire
     }
 
+    /// A streamed answer of `bytes[from..to]` of a one-segment file, as a node sends it.
+    fn ranged_answer(bytes: &[u8], from: usize, to: usize) -> Vec<u8> {
+        let piece = calimero_sealed::file::StreamPiece {
+            segment: hex::encode(Sha256::digest(bytes)),
+            segment_len: bytes.len() as u64,
+            offset: from as u64,
+            len: (to - from) as u64,
+        };
+        let record = calimero_sealed::file::StreamRecord {
+            size: piece.len,
+            pieces: vec![piece],
+        };
+        let mut wire = record.head().unwrap();
+        wire.extend_from_slice(&bytes[from..to]);
+        wire.extend_from_slice(&Sha256::digest(&bytes[from..to]));
+        wire
+    }
+
     async fn view_stream(
         mock: &Mock,
         client: &Client,
@@ -1494,6 +1507,20 @@ mod tests {
             let checked = if cut == wire.len() - 1 { 5000 } else { 0 };
             assert_eq!(out.len(), checked, "{cut}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_corrupted_ranged_piece_is_an_error_not_an_ok() {
+        let (client, mock) = rig().await;
+        let bytes = data(5000);
+        let wire = ranged_answer(&bytes, 100, 200);
+        let (got, out) = view_stream(&mock, &client, wire.clone()).await;
+        assert_eq!((got.unwrap().size, out), (100, bytes[100..200].to_vec()));
+        let mut corrupt = wire.clone();
+        let at = wire.len() - 32 - 50;
+        corrupt[at] ^= 1;
+        let (got, _out) = view_stream(&mock, &client, corrupt).await;
+        assert!(got.unwrap_err().to_string().contains("trailer"));
     }
 
     #[tokio::test]
