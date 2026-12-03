@@ -30,7 +30,6 @@ crates/node/src/lib.rs | "recovery disk write failed" | io errors writing the re
 crates/node/src/node/segments.rs | "the stored segments could not be listed" | io errors of the segment store
 crates/node/src/node/segments.rs | "segment not deleted" | io errors of the segment store; the segment is named by its hash
 crates/node/src/node/component/files.rs | "file bytes not deleted" | io errors of the segment store; the segment is named by its hash
-crates/node/src/node.rs | "file bytes not deleted" | io errors of the segment store; the segment is named by its hash
 crates/node/src/node.rs | "blob not deleted" | io errors of the blob store; the blob is named by its hash
 crates/node/src/node/restore_points.rs | "could not drop a restore point" | io errors; the file name is the node's (app id and index)
 crates/node/src/component/search.rs | "a search writer not released" | tantivy's index-writer and io errors; no document text
