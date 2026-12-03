@@ -1,7 +1,7 @@
 //! A view answered as a stream of byte parts (`bytes.answer-stream`), as the chunked body of
 //! the record, the bytes and their SHA-256 ([Byte streams of views](https://calimero-network.github.io/core/protocol/blobs/#byte-streams-of-views)).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -85,12 +85,13 @@ async fn record_of(node: &Node, app: &AppRecord, id: &str) -> Result<Record, Api
     }
 }
 
-/// `422` when the distinct segments `pieces` load come to more than the `size` bytes sent and the
-/// slack: a few bytes of each of many segments would load gigabytes.
+/// `422` when the segments `pieces` load come to more than the `size` bytes sent and the slack:
+/// a few bytes of each of many segments would load gigabytes. A segment is loaded again whenever
+/// it differs from the previous piece's, as the sender keeps only the last one.
 fn loads_bounded(pieces: &[StreamPiece], size: u64) -> Result<(), ApiError> {
-    let mut seen = HashSet::new();
+    let mut previous = None;
     let loaded: u64 = (pieces.iter())
-        .filter(|p| seen.insert(&p.segment))
+        .filter(|p| previous.replace(&p.segment) != Some(&p.segment))
         .map(|p| p.segment_len)
         .sum();
     if loaded > size.saturating_add(LOAD_SLACK) {
