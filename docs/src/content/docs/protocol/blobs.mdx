@@ -408,16 +408,12 @@ Code: `api/app_export.rs`, with `api/view_stream.rs` sending.
 - Both log through `Node::log_export`, which proposes `__exported` with the caller named `account:<id>`; `Node::start` removes `exports/` first.
 - `calimero_client::Client::export_app` and `export_ref` check the manifest against the pieces (each id is the hash of its segment list), each segment against its hash, each file against its SHA-256 and the stream against its trailer; `export_app` answers the step-up with a passkey, refuses a directory that is not empty and writes `manifest.json` last.
 
-#### Exporting a file
+#### Export limits
 
 Code: `api/exports.rs`.
 
-- Both file routes take `files_gate` (`api::may_handle_files` on a fresh system read) and judge the file on the leader (`Node::file_record_strong`, `internal/blob/held` with `record`), else `404`.
-- `POST /apps/{app}/pipeline-runs/{run}/export` takes the run read (`gate` with `*`) and `may_handle_files`, reads the ended run's record from the leader, and judges each output as a file export does, `RUN_EXPORT_READS` at once.
-- A segment is read from this node's store or a replica (`segment_from`); one past the last is `404 NO_SUCH_SEGMENT`.
-- The export answers the record, `{ app, id, size, sha256, segments }`; it takes no body.
-- `calimero_client::Client::export_file_to` checks the segment list against the id, each segment against its hash and length, and the size and SHA-256 at the end.
-- `ExportLimits` is an in-memory token bucket per key over at most `MAX_TRACKED_ACCOUNTS` keys (`429 TOO_MANY_EXPORTS`): an account's of `MAX_EXPORTS_PER_MINUTE`, and `app:<id>` of `MAX_GRANT_EXPORTS_PER_MINUTE` for exports with a grant. A file export and a run export each take one token; segments take none.
+- `ExportLimits` is an in-memory token bucket per key over at most `MAX_TRACKED_ACCOUNTS` keys (`429 TOO_MANY_EXPORTS`): an account's of `MAX_EXPORTS_PER_MINUTE`, which a per-ref export and a whole-app export each take one token of; segments take none.
+- The public views an app serves take from `public:*` and `public:<id>` buckets of the same type (`public_views.rs`).
 
 ### Files of a component
 

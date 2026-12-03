@@ -67,7 +67,6 @@ the key helpers and the calls on any path (`get`, `post`, `post_confirmed`,
 | `app_storage(app)` | `client.apps.storage(...)` |
 | `approve_outbound(package, passkey, org, prefixes, replace)` | `client.orgs.outbound_approval(...)` (an account's own apps are their organization's) |
 | `approve_release(version, passkey, org)` | `client.orgs.release_approval(...)` (an account's own apps are their organization's) |
-| `blob_info(app, id)` | `client.apps.blob_info(...)` |
 | `call(app, method, args, idempotency_key)` | `client.apps.call(...)` |
 | `call_confirmed(app, method, args, passkey)` | `client.apps.call(...)` |
 | `cancel_account_recovery(passkey)` | `client.auth.account_recovery_cancel(...)` |

@@ -96,9 +96,7 @@ and adds no epoch of its own:
   migrate.
 - **Apps.** Nothing changes: a file id stays opaque, and `calimero:app/files`
   is as it was.
-- **Clients.** `POST /apps/{app}/files/{id}/export` takes no `recipient` and
-  answers no wrapped data key (`[[cutover]]` entries for `recipient`,
-  `ephemeral` and `wrapped`). A client before rc.41 checks an export against the
+- **Clients.** A client before rc.41 checks an export against the
   hashes of sealed segments, which no rc.41 node can answer, so it cannot
   export from one: clients move to their rc.41 release (calimero-client and
   meroctl, mero-js, mero-py, mero-kotlin, mero-swift) with the cluster.
@@ -118,7 +116,10 @@ It rides the cutover above, so a cluster on rc.40 is recreated:
   Apps rebuild against the SDK: `BlobRef::info`, `BlobRef::grant`, `files::uploader`, `files::grant_export` and `compute::publish` are gone, and `files::info` answers a file's size, hash and content type.
 - **Clients.** The routes under `/apps/{app}/blobs` and `/apps/{app}/files`, the pipeline-run export route and the `storage` answer's `blobs` field are gone (`[[cutover]]` entries); clients send a file as a call's byte body and take it out with an export.
   `meroctl blob ...` and `meroctl file ...` are gone.
-- **Pipelines.** Pipelines read their inputs through the removed routes: until the pipelines work moves into an app, they do not run.
+- **Pipelines.** Pipelines read their inputs through the removed routes, so these do not work:
+  - starting a run over files;
+  - a package that is only pipelines;
+  - downloading or verifying a run's outputs (`meroctl cloud compute pipeline download`, `receipt --verify` checks the signature only).
 
 **1.0.0-rc.40: the system group is sharded.** The control plane is a root group
 (the fleet, packages, accounts and their passkeys, the organization directory),

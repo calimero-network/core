@@ -1,6 +1,6 @@
 ---
 title: Compute actions
-description: Run long, private work over files outside the log - write a compute method and its result method, build both components, start and cancel runs, publish an output with a grant link, and test it locally.
+description: Run long, private work over files outside the log - write a compute method and its result method, build both components, start and cancel runs, and test it locally.
 sidebar:
   order: 6.4
 ---
@@ -148,7 +148,7 @@ A refused start (for example when the release ships no compute component) return
 
 A file is a blob whose bytes the app reads in a compute run, or in a call, view or timer in bounded reads.
 A call or a view can ask a file's size and hash (`file.info()`).
-The bytes leave only through an export or as a compute output you publish.
+The bytes leave only through an export or a streamed or public view under bytes egress.
 
 A client sends one as the byte body of a call (`Client::call_with_body`, at most 16 MiB), to a method marked `#[app::accepts_body]`; the method reads the file's ref with `files::body()`.
 Only the app's owner and members of its organization may send a body, and the file keeps its ref for the compute run that reads it.

@@ -159,15 +159,14 @@ the run may do. A host call the kind does not allow traps `HostDenied`.
 
 | Kind | Runs as | Logged | May |
 | --- | --- | --- | --- |
-| `init` | The app's owner | Yes | Read and write state, emit events, `xcall.send`, `unique-id`, create files, start and cancel compute runs, publish outputs |
+| `init` | The app's owner | Yes | Read and write state, emit events, `xcall.send`, `unique-id`, create files, start and cancel compute runs |
 | `call` | The caller: an account, an API key, or `public` (not signed in; `context.visitor` names a visitor through a public link) | Yes | All `init` may, plus synchronous xcalls, `start-action` and outbound HTTP |
 | `timer` | `system` | Yes | All a call may |
 | `xcall-deliver` | `app(source)`, or the person the sending app served, with their grant ([Cross-app calls](/protocol/xcall/)) | Yes | All `init` may, plus outbound HTTP; no synchronous xcall, so a chain of them is one hop |
 | `view` | The caller | No | Read state, search, `xcall.view`; any write, event or outbound request traps |
 | `action` | Whoever started it | Its calls are | No state: `action.view`, `action.call`, synchronous xcalls, outbound HTTP |
 
-`blobs.*` work in every kind but an action; `files.info` and `runs.uploader` in
-every kind; `runs.grant-export` in every kind but an action and a migration; `files.open` only in a compute run, which is an `action` run on a
+`files.info` works in every kind; `files.open` only in a compute run, which is an `action` run on a
 job node ([Compute actions](/protocol/compute-actions/)). A method's kind and
 whom it admits come from the [ABI](/build/app-abi/#what-the-node-enforces), which
 the node checks before it calls `handle`: a view never runs as a write, and a
