@@ -386,7 +386,7 @@ the key may delete). Scope it to the signers you trust and give it the least
 privilege that works; for an app you do not trust, let its owner supply their
 own key (`PUT /apps/{app}/secrets/{name}`).
 
-The cluster operator can also keep a value once for the whole cluster, with the ops token and the operator key's signature (`PUT /ops/secrets/{name}`), scoped the same way and sent only to the instances it grants; see [The cluster operator's secrets](/protocol/secrets/#the-cluster-operators-secrets).
+The cluster operator can also keep a value once for the whole cluster, with the ops token and the operator key's signature (`PUT /ops/secrets/{name}`), scoped the same way and sent only to the instances or organizations it grants (`PUT /ops/secrets/{name}/grants/{grantee}`); see [The cluster operator's secrets](/protocol/secrets/#the-cluster-operators-secrets).
 
 Instead of `env_secrets`, a node can ask a secrets service beside it
 (exclusive with `env_secrets`):
