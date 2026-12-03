@@ -526,6 +526,30 @@ fn moves_runs(outcome: &Outcome) -> bool {
     !outcome.compute_starts.is_empty() || !outcome.compute_cancels.is_empty()
 }
 
+/// The files a run opened with `bytes.open` (hex id and size), each once.
+pub(crate) type Opened = Vec<(String, u64)>;
+
+/// What `internal/call` answers: the applied call, and under `opened` the files its run opened.
+pub(super) fn applied_json(a: &Applied, opened: &Opened) -> Result<Value, ApiError> {
+    let mut v = serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()))?;
+    if let (Some(map), false) = (v.as_object_mut(), opened.is_empty()) {
+        let _prev = map.insert("opened".to_owned(), json!(opened));
+    }
+    Ok(v)
+}
+
+/// [`applied_json`] read back.
+fn applied_with_opened(mut v: Value) -> Result<(Applied, Opened), ApiError> {
+    let opened = v
+        .as_object_mut()
+        .and_then(|map| map.remove("opened"))
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| ApiError::internal(&e.to_string()))?;
+    let applied = serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))?;
+    Ok((applied, opened.unwrap_or_default()))
+}
+
 /// A finished run: its outcome, and the ciphertext of the files it made, which stays
 /// out of the outcome (the log carries marks only).
 struct Ran {
@@ -535,6 +559,7 @@ struct Ran {
     _pending: Option<Arc<PendingBytes>>,
     /// What a view read, when its run recorded it (`RunExtras::read_set`).
     read_set: Option<calimero_app_host::ReadSet>,
+    opened: Opened,
 }
 
 /// A view run on this replica ([`Node::view_component`]).
@@ -1184,6 +1209,7 @@ impl Node {
                 };
                 let mut out = self.engines.app().invoke(prepared, host, self.budget());
                 let read_set = out.read_set.take();
+                let opened = files.opened();
                 print_app_logs(app_id, kind, &method, &out.logs);
                 let mut blobs: Vec<Blob> = out.new_files.iter_mut().flat_map(blobs_of).collect();
                 // A blob the app already holds (or that another publish of this run made) is
@@ -1219,6 +1245,7 @@ impl Node {
                     blobs,
                     _pending: Some(pending),
                     read_set,
+                    opened,
                 }
             }
             Err(e) => Ran {
@@ -1226,6 +1253,7 @@ impl Node {
                 blobs: Vec::new(),
                 _pending: None,
                 read_set: None,
+                opened: Vec::new(),
             },
         }
     }
@@ -1488,6 +1516,7 @@ impl Node {
                                 blobs: Vec::new(),
                                 _pending: None,
                                 read_set: None,
+                                opened: Vec::new(),
                             },
                         };
                         let outcome = ran.outcome;
@@ -1874,12 +1903,13 @@ impl Node {
         Ok(())
     }
 
-    /// Run a component's call on this node, which must be the app group's leader.
+    /// Run a component's call on this node, which must be the app group's leader; with the files
+    /// its run opened, which a call that did not run (a replay, a refusal) has none of.
     async fn call_local_component(
         &self,
         g: &Group<AppMachine>,
         req: &CallRequest,
-    ) -> Result<Applied, LocalError> {
+    ) -> Result<(Applied, Opened), LocalError> {
         let bundle = g
             .read_local(|m, _| m.component_bundle())
             .ok_or_else(|| WriteError::Unavailable("the app is not initialized yet".into()))?;
@@ -1932,14 +1962,15 @@ impl Node {
             _ => true,
         };
         if visitor_out || !reached {
-            return Ok(Applied::unlogged(
+            let unreached = Applied::unlogged(
                 g.applied(),
                 Outcome {
                     status: Status::AppError,
                     error: Value::String(NOT_REACHED.into()),
                     ..Outcome::default()
                 },
-            ));
+            );
+            return Ok((unreached, Opened::new()));
         }
         // A read-only member's call runs, but one that would write keys or emit
         // events is refused (v1 discarded such writes; a client is told).
@@ -1978,6 +2009,7 @@ impl Node {
         let meter = self.meter(&req.app_id, &bundle);
         let mut answered = false;
         let mut persisted = Stored::default();
+        let mut opened = Opened::new();
         // The run that built the entry, and when the entry was proposed: a logged
         // call's two phases (`calimero_call_phase_duration_seconds`).
         let mut ran_for = None;
@@ -2036,6 +2068,7 @@ impl Node {
                             blobs: Vec::new(),
                             _pending: None,
                             read_set: None,
+                            opened: Vec::new(),
                         }
                     } else {
                         let started = Instant::now();
@@ -2101,6 +2134,7 @@ impl Node {
                         }
                         ran
                     };
+                    opened.clone_from(&ran.opened);
                     let outcome = ran.outcome;
                     // A retryable run (wall clock or node unavailable) is not logged and does not spend the
                     // key.
@@ -2306,7 +2340,11 @@ impl Node {
         if answered && !a.conflict {
             self.usage.called(&meter, RunKind::Mutation);
         }
-        Ok(a)
+        // Only a run whose entry was logged answers with what it opened.
+        if !(p.appended && answered) || a.conflict {
+            opened.clear();
+        }
+        Ok((a, opened))
     }
 
     /// `app`'s usage book (what it used per UTC day), read at the app group's read
@@ -2575,6 +2613,14 @@ impl Node {
 
     /// Run a component app's call wherever the app's leader is.
     pub async fn call_component(&self, req: &CallRequest) -> Result<Applied, ApiError> {
+        Ok(self.call_component_reading(req).await?.0)
+    }
+
+    /// [`Self::call_component`], and the files the call's run opened with `bytes.open`.
+    pub async fn call_component_reading(
+        &self,
+        req: &CallRequest,
+    ) -> Result<(Applied, Opened), ApiError> {
         // The loop below retries forwards that timed out and calls that raced a
         // leader change; a call that did commit must replay, not run again.
         // A call that came with a key may be a retry of one that committed, which
@@ -2618,8 +2664,8 @@ impl Node {
             // applied nothing and recorded no idempotency key: run it again.
             let target = if let Some(g) = self.replica_group(&app) {
                 match self.call_local_component(&g, req).await {
-                    Ok(a) if a.conflict => None,
-                    Ok(a) => return Ok(a),
+                    Ok((a, _)) if a.conflict => None,
+                    Ok(ran) => return Ok(ran),
                     Err(LocalError::Refused(e)) => return Err(e),
                     Err(LocalError::Write(e @ WriteError::TooLarge { .. })) => {
                         return Err(entry_refused(&e))
@@ -2638,10 +2684,9 @@ impl Node {
             if let Some(addr) = target {
                 match self.peer_forward(&addr, "internal/call", &body).await {
                     Ok(v) => {
-                        let a: Applied = serde_json::from_value(v)
-                            .map_err(|e| ApiError::internal(&e.to_string()))?;
-                        if !a.conflict {
-                            return Ok(a);
+                        let ran = applied_with_opened(v)?;
+                        if !ran.0.conflict {
+                            return Ok(ran);
                         }
                     }
                     Err(e) => match e.downcast::<ApiError>() {
@@ -2701,7 +2746,7 @@ impl Node {
         &self,
         app: &AppRecord,
         req: &CallRequest,
-    ) -> Result<Applied, ApiError> {
+    ) -> Result<(Applied, Opened), ApiError> {
         if args_bytes(&req.args).len() > MAX_ARGS_BYTES {
             return Err(args_too_large());
         }
@@ -2710,7 +2755,7 @@ impl Node {
             .app_group(app.group)
             .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
         match self.call_local_component(&g, req).await {
-            Ok(a) => Ok(a),
+            Ok(ran) => Ok(ran),
             Err(LocalError::Refused(e)) => Err(e),
             Err(LocalError::Write(WriteError::NotLeader {
                 leader: Some((id, addr)),
@@ -2724,7 +2769,7 @@ impl Node {
                         e.downcast::<ApiError>()
                             .unwrap_or_else(|e| ApiError::unavailable(&e.to_string()))
                     })?;
-                serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))
+                applied_with_opened(v)
             }
             Err(LocalError::Write(e @ WriteError::TooLarge { .. })) => Err(entry_refused(&e)),
             Err(LocalError::Write(e)) => Err(status_of(&e)),
@@ -2756,6 +2801,7 @@ impl Node {
                 error: Value::Null,
                 timeout: false,
                 stream: Vec::new(),
+                opened: Vec::new(),
             });
         }
         if req.method == crate::node::SECRETS_VIEW {
@@ -2776,6 +2822,7 @@ impl Node {
                 error: Value::Null,
                 timeout: false,
                 stream: Vec::new(),
+                opened: Vec::new(),
             });
         }
         Ok(self.view_component(g, req, searches, false).await?.answer)
@@ -2911,7 +2958,8 @@ impl Node {
                 )
             })
         });
-        let (out, read_set) = (out.outcome, out.read_set);
+        let (opened, read_set) = (out.opened, out.read_set);
+        let out = out.outcome;
         self.usage.ran(&meter, run, out.peak_memory);
         crate::metrics::wasm_run(InvocationKind::View, run.wall);
         if !out.is_retryable() {
@@ -2925,6 +2973,7 @@ impl Node {
                 result: out.result,
                 error: out.error,
                 stream: out.stream,
+                opened,
             },
             read_set,
             last_entry,

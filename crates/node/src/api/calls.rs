@@ -159,6 +159,8 @@ async fn component_intents(
                 action: None,
             })
             .await?;
+        node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &a.opened, true)
+            .await?;
         return Ok(component_answer(
             node,
             &app_id,
@@ -194,8 +196,8 @@ async fn component_intents(
         }
         None => (None, None),
     };
-    let applied = match node
-        .call_component(&CallRequest {
+    let (applied, opened) = match node
+        .call_component_reading(&CallRequest {
             idempotency_key: body.idempotency_key,
             consent: consent_value,
             sys_index: p.sys_index,
@@ -216,6 +218,8 @@ async fn component_intents(
         }
         other => other?,
     };
+    node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &opened, false)
+        .await?;
     // A call (never a view, which a replica answers itself) names the app's leader.
     Ok(with_leader_hint(
         node,
@@ -233,8 +237,8 @@ pub(super) async fn call_consented(
     idempotency_key: String,
     consent: Value,
 ) -> Result<(u64, Value), ApiError> {
-    let a = node
-        .call_component(&CallRequest {
+    let (a, opened) = node
+        .call_component_reading(&CallRequest {
             idempotency_key: Some(idempotency_key),
             consent: Some(consent),
             sys_index: p.sys_index,
@@ -247,6 +251,14 @@ pub(super) async fn call_consented(
             )
         })
         .await?;
+    node.egress_reads(
+        &follow_up.app,
+        &p.caller,
+        p.bound_app().is_some(),
+        &opened,
+        false,
+    )
+    .await?;
     applied_refusal(&a).map_or(Ok((a.index, a.result)), Err)
 }
 
@@ -322,6 +334,8 @@ async fn views(
             via: None,
             action: None,
         })
+        .await?;
+    node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &a.opened, true)
         .await?;
     Ok(
         match component_failure(a.index, &a.status, &a.error, a.timeout) {

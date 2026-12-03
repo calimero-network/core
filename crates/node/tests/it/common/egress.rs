@@ -265,3 +265,11 @@ pub async fn status_of(client: &Client, method: reqwest::Method, path: String) -
         .status()
         .as_u16()
 }
+
+/// A member's client on the app's own page, and the same member's on the console.
+pub async fn member_on_page(w: &mut World) -> (Client, Client) {
+    let (dave, mut dave_pk) = signed_up(&w.c, 0, "dave").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "member", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    (on_own_page(&w.c, 0, &dave_pk).await, dave)
+}

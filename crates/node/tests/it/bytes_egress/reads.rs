@@ -203,3 +203,72 @@ async fn a_watched_view_pushes_no_off_answer_while_its_node_cannot_confirm_the_s
     let _joined = joined.unwrap();
     assert!(frames.is_empty(), "pushed while unconfirmed: {frames:?}");
 }
+
+/// With egress on, a view or call that opens a file for a caller outside the organization is
+/// logged before its answer goes out; a member's run and a run that opens no file are not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_non_members_run_that_opens_a_file_is_logged_and_a_members_is_not() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let carol_id = s(&w.carol[0].auth().me().await.map(wire).unwrap()["accountId"]);
+    for (who, client) in [("the owner", &w.alice), ("a member", &w.bob)] {
+        assert_eq!(read_view(&w, client).await.unwrap(), read_ok(), "{who}");
+        assert_eq!(read_call(&w, client).await.unwrap(), read_ok(), "{who}");
+    }
+    assert!(log(&w).await.is_empty(), "members' reads are not logged");
+
+    let info = w.carol[0]
+        .apps()
+        .view(
+            &w.app,
+            "blobInfo",
+            Some(json!({ "id": w.file })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await;
+    let _info = info.unwrap();
+    assert!(log(&w).await.is_empty(), "a run that opens no file");
+
+    assert_eq!(read_view(&w, &w.carol[0]).await.unwrap(), read_ok());
+    let rows = log(&w).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].by, format!("account:{carol_id}"));
+    assert_eq!(rows[0].refs, [w.file.clone()]);
+    assert_eq!((rows[0].ref_count, rows[0].count), (1, 1));
+
+    assert_eq!(read_call(&w, &w.carol[0]).await.unwrap(), read_ok());
+    let rows = log(&w).await;
+    assert_eq!(rows.iter().map(|r| r.count).sum::<u64>(), 2, "{rows:?}");
+}
+
+/// A member signed in on the app's own page reads as a non-member: its run's opens are logged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_view_on_the_apps_own_page_is_logged_as_a_read_outside_the_organization() {
+    let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    set(&mut w, true).await;
+    let (page, console) = member_on_page(&mut w).await;
+    assert_eq!(read_view(&w, &console).await.unwrap(), read_ok(), "console");
+    assert!(log(&w).await.is_empty());
+    assert_eq!(read_view(&w, &page).await.unwrap(), read_ok(), "page");
+    let rows = log(&w).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].refs, [w.file.clone()]);
+}
+
+/// A read that cannot be logged is not answered: past the caller's starts of the minute the view
+/// is refused `429` and no content is returned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_view_whose_read_cannot_be_logged_is_not_answered() {
+    let mut w = open_with(true, |cfg| {
+        calimero_node::testing::egress_starts_per_minute(&cfg.data_dir, 2);
+    })
+    .await;
+    set(&mut w, true).await;
+    for _ in 0..2 {
+        assert_eq!(read_view(&w, &w.carol[0]).await.unwrap(), read_ok());
+    }
+    let e = read_view(&w, &w.carol[0]).await.unwrap_err();
+    assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
+    assert_eq!(read_view(&w, &w.bob).await.unwrap(), read_ok(), "a member");
+}

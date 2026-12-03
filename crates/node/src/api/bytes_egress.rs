@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 
 use super::files::Logged;
 use super::limits::EGRESS_STARTS_PER_MINUTE;
-use super::{consent, holder, manages_app, ApiResult};
+use super::{consent, holder, manages_app, may_handle_files, ApiResult};
 use crate::app::Status;
 use crate::component::blobs::{EgressRow, EgressState, EgressSwitch, EgressTotals};
 use crate::error::ApiError;
@@ -307,12 +307,58 @@ impl Node {
         refs: Vec<String>,
         bytes: u64,
     ) -> Result<(), ApiError> {
+        self.egress_release(app, caller, refs, bytes, true).await
+    }
+
+    /// Logs the files a run for `caller` opened (hex id and size) before its answer goes out, when
+    /// the caller is outside the organization or on the app's own page (`own_page`); any other
+    /// caller, and a run that opened nothing, passes. `limited` counts it among the caller's
+    /// starts of the minute: a call is not, since its entry is logged and a retry replays it.
+    pub(crate) async fn egress_reads(
+        &self,
+        app_id: &str,
+        caller: &Caller,
+        own_page: bool,
+        opened: &[(String, u64)],
+        limited: bool,
+    ) -> Result<(), ApiError> {
+        let client = matches!(
+            caller,
+            Caller::Account { .. }
+                | Caller::ApiKey { .. }
+                | Caller::Visitor { .. }
+                | Caller::Public
+        );
+        if opened.is_empty() || !client {
+            return Ok(());
+        }
+        let app = self.app(app_id).await?;
+        require_caught_up(self.org_fresh(&app.org).await)?;
+        if !own_page && may_handle_files(self, &app, caller.account()) {
+            return Ok(());
+        }
+        let refs = opened.iter().map(|(id, _)| id.clone()).collect();
+        let bytes = opened
+            .iter()
+            .fold(0, |sum: u64, (_, size)| sum.saturating_add(*size));
+        self.egress_release(&app, caller, refs, bytes, limited)
+            .await
+    }
+
+    async fn egress_release(
+        &self,
+        app: &AppRecord,
+        caller: &Caller,
+        refs: Vec<String>,
+        bytes: u64,
+        limited: bool,
+    ) -> Result<(), ApiError> {
         if !self.egress_open_now(app).await? {
             return Err(ApiError::not_found("no such stream"));
         }
         let by = named(caller);
         let per_minute = tuned!(self, EGRESS_STARTS, EGRESS_STARTS_PER_MINUTE);
-        if !self.api_limits.egress_start(&app.app_id, &by, per_minute) {
+        if limited && !self.api_limits.egress_start(&app.app_id, &by, per_minute) {
             return Err(ApiError::new(
                 429,
                 "RATE_LIMITED",

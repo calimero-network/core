@@ -851,6 +851,7 @@ impl Node {
             error: Value::Null,
             timeout: false,
             stream: Vec::new(),
+            opened: Vec::new(),
         })
     }
 
@@ -935,6 +936,7 @@ impl Node {
             error: Value::Null,
             timeout: false,
             stream: Vec::new(),
+            opened: Vec::new(),
         })
     }
 }
@@ -1603,6 +1605,7 @@ impl Drive<'_> {
                                 blobs: Vec::new(),
                                 _pending: None,
                                 read_set: None,
+                                opened: Vec::new(),
                             }
                         } else {
                             Ran {
@@ -1613,6 +1616,7 @@ impl Drive<'_> {
                                 blobs: Vec::new(),
                                 _pending: None,
                                 read_set: None,
+                                opened: Vec::new(),
                             }
                         };
                         let entry = FinalEntry {

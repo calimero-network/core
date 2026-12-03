@@ -592,6 +592,19 @@ async fn run_view(
             return None;
         }
     };
+    let held = &stream.holder;
+    let logged = (node.egress_reads(
+        &stream.app,
+        &held.caller,
+        held.on_own_page(),
+        &run.answer.opened,
+        true,
+    ))
+    .await;
+    if logged.is_err() {
+        stream.remark(&d.sub, d.index, false);
+        return None;
+    }
     let answer = match run.answer.status {
         Status::Ok => Ok(run.answer.result),
         Status::AppError => Err(run.answer.error),
@@ -838,6 +851,9 @@ async fn add_local(node: &Arc<Node>, add: AddWatch) -> Result<Value, ApiError> {
     };
     let run = node.view_component(&g, &req, None, true).await?;
     let a = &run.answer;
+    let held = &add.holder;
+    node.egress_reads(&add.app, &held.caller, held.on_own_page(), &a.opened, true)
+        .await?;
     if let Some(e) = super::calls::component_failure(a.index, &a.status, &a.error, a.timeout) {
         return Err(e);
     }

@@ -551,6 +551,10 @@ pub struct ViewAnswer {
     /// place of `result`: only `Node::view_streamed` passes them on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stream: Vec<(String, Option<(u64, u64)>)>,
+    /// The files (hex id and size) the view opened with `bytes.open`, each once: what the API
+    /// logs as an egress when the caller is outside the organization.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened: Vec<(String, u64)>,
 }
 
 /// A replica move of one app in progress on this node ([`Node::begin_move`]).
@@ -6013,8 +6017,8 @@ impl Node {
         }
         if !req.host {
             app.require_app_component()?;
-            let a = self.call_here_component(&app, req).await?;
-            return serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()));
+            let (a, opened) = self.call_here_component(&app, req).await?;
+            return component::applied_json(&a, &opened);
         }
         let a = self.call_here(req).await?;
         serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()))
