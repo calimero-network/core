@@ -7,6 +7,7 @@
 //! and resolves event audiences against the org when events are read.
 
 mod directory;
+mod linked;
 #[cfg(feature = "releases")]
 mod release;
 mod scenario;
@@ -33,6 +34,7 @@ pub use calimero_app_host::{HttpRequest, HttpResponse, TrapKind};
 use crate::blob::BlobRef;
 
 pub use directory::{Org, ORG_ID, OWNER};
+pub use linked::skip_unlinked_release;
 #[cfg(feature = "releases")]
 pub use release::release_component;
 pub use scenario::{run_migration, run_scenario};
