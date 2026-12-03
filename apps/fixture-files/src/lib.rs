@@ -274,6 +274,19 @@ impl Files {
         self.stream_parts(parts)
     }
 
+    /// `streamParts`, for a visitor through a public link.
+    #[app::view]
+    #[app::public]
+    pub fn link_parts(&self, parts: Vec<PartArg>) -> app::Result<()> {
+        self.stream_parts(parts)
+    }
+
+    /// A call that needs the caller's step-up confirmation.
+    #[app::confirm]
+    pub fn confirmed_noop(&mut self) -> app::Result<()> {
+        Ok(())
+    }
+
     /// `readFile`, served to anyone: a public view reads bytes as any view does.
     #[app::view]
     #[app::public_view]

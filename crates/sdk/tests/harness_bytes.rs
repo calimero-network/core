@@ -19,6 +19,8 @@ use sha2::{Digest, Sha256};
 
 const T0: u64 = 1_700_000_000_000;
 const BODY_MAX: usize = 16 * 1024 * 1024; // the node's part size, a request body's cap
+const PUBLIC_VALUE_MAX: usize = 64 * 1024; // the node's cap on a public view's JSON value
+const ARGS_HEADER_MAX: usize = 8 * 1024; // the node's cap on the args header of a body call
 
 fn component() -> &'static [u8] {
     static BUILT: OnceLock<Vec<u8>> = OnceLock::new();
@@ -32,7 +34,11 @@ fn component() -> &'static [u8] {
 }
 
 fn app() -> TestApp {
-    TestApp::new(component(), Org::new().admins(["ada"]).members(["bob"]), T0)
+    TestApp::new(
+        component(),
+        Org::new().admins(["ada"]).members(["bob"]).guests(["eve"]),
+        T0,
+    )
 }
 
 fn refused(status: u16, code: &str) -> Failure {
@@ -307,7 +313,7 @@ fn with_egress_off_reads_are_refused_and_public_views_are_not_served() {
     t.set_bytes_egress(false);
     let r = read(&mut t);
     assert!(
-        matches!(&r, Err(Failure::App { code, fields }) if code == "Files" && fields.to_string().contains("EGRESS_OFF")),
+        matches!(&r, Err(Failure::App { code, fields }) if code == "Files" && fields["message"] == "EGRESS_OFF"),
         "{r:?}"
     );
     let public = t.anonymous().view("publicEcho", json!({ "text": "hi" }));
@@ -325,4 +331,177 @@ fn with_egress_off_reads_are_refused_and_public_views_are_not_served() {
         t.anonymous().view("publicEcho", json!({ "text": "hi" })),
         Ok(json!("hi"))
     );
+}
+
+/// The one `streamParts`-shaped view each caller kind reaches, as `(who, caller's view)`.
+fn stream_as(t: &mut TestApp, who: &str, args: Value) -> Result<Value, Failure> {
+    match who {
+        "owner" | "ada" | "bob" | "eve" => t.as_(who).view("streamParts", args),
+        "eve's key" => t.api_key("k", "eve").view("streamParts", args),
+        "bob's key" => t.api_key("k", "bob").view("streamParts", args),
+        "public" => t.anonymous().view("publicParts", args),
+        "visitor" => t.visitor("l", "k").view("linkParts", args),
+        other => panic!("no caller {other}"),
+    }
+}
+
+#[test]
+fn a_stream_to_a_non_member_needs_egress_and_a_members_does_not() {
+    let mut t = app();
+    let (a, a_bytes, ..) = two_files(&t);
+    let args = parts(&[(&a, None)]);
+    let outsiders = ["eve", "eve's key", "public", "visitor"];
+    let members = ["owner", "ada", "bob", "bob's key"];
+    t.set_bytes_egress(false);
+    for who in outsiders {
+        let r = stream_as(&mut t, who, args.clone());
+        assert_eq!(r, Err(refused(404, "NOT_FOUND")), "{who}, egress off");
+        assert_eq!(t.last_stream_bytes(), None, "{who}, egress off");
+        assert!(t.last_stream().is_empty(), "{who}, egress off");
+    }
+    for who in members {
+        let r = stream_as(&mut t, who, args.clone());
+        assert_eq!(r, Ok(Value::Null), "{who}, egress off");
+        assert_eq!(t.last_stream_bytes(), Some(a_bytes.clone()), "{who}");
+    }
+    t.set_bytes_egress(true);
+    for who in outsiders.into_iter().chain(members) {
+        let r = stream_as(&mut t, who, args.clone());
+        assert_eq!(r, Ok(Value::Null), "{who}, egress on");
+        assert_eq!(t.last_stream_bytes(), Some(a_bytes.clone()), "{who}");
+    }
+}
+
+#[test]
+fn a_guest_reads_a_non_stream_view_with_egress_off() {
+    let mut t = app();
+    t.set_bytes_egress(false);
+    assert_eq!(t.as_("eve").view("linkOnly", json!({})), Ok(json!("link")));
+}
+
+#[test]
+fn a_public_value_at_64_kib_is_served_and_one_byte_over_is_refused() {
+    let mut t = app();
+    t.set_bytes_egress(true);
+    let text = |n: usize| json!({ "text": "a".repeat(n - 2) });
+    let at = t.anonymous().view("publicEcho", text(PUBLIC_VALUE_MAX));
+    assert_eq!(at.map(|v| v.to_string().len()), Ok(PUBLIC_VALUE_MAX));
+    let over = t.anonymous().view("publicEcho", text(PUBLIC_VALUE_MAX + 1));
+    assert_eq!(over, Err(refused(413, "TOO_LARGE")));
+    let member = t.as_("bob").view("publicEcho", text(PUBLIC_VALUE_MAX + 1));
+    assert!(member.is_ok(), "the cap is the public route's");
+}
+
+#[test]
+fn a_public_views_app_error_is_the_apps_error_as_the_node_keeps_a_422() {
+    let mut t = app();
+    t.set_bytes_egress(true);
+    let ghost = BlobRef::from_sha256([9; 32]);
+    let r = t
+        .anonymous()
+        .view("publicRead", json!({ "id": ghost.to_string() }));
+    assert!(
+        matches!(&r, Err(Failure::App { code, .. }) if code == "Files"),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn a_refused_or_failed_call_leaves_no_stream_of_an_earlier_one() {
+    let mut t = app();
+    t.set_bytes_egress(true);
+    let (a, ..) = two_files(&t);
+    let args = parts(&[(&a, None)]);
+    let streams = |t: &mut TestApp| {
+        t.as_("ada").view("streamParts", args.clone()).unwrap();
+        assert!(t.last_stream_bytes().is_some());
+    };
+    streams(&mut t);
+    let r = t.as_("nobody").view("streamParts", args.clone());
+    assert_eq!(r, Err(refused(404, "NOT_FOUND")));
+    assert_eq!(t.last_stream_bytes(), None, "a refused view");
+    streams(&mut t);
+    assert!(t.as_("ada").call("noSuchMethod", json!({})).is_err());
+    assert_eq!(t.last_stream_bytes(), None, "a refused call");
+    streams(&mut t);
+    let r = t.as_("ada").call_with_body("putFile", json!({}), b"b");
+    assert_eq!(r, Err(refused(400, "NO_BODY_EXPECTED")));
+    assert_eq!(t.last_stream_bytes(), None, "a refused call with a body");
+    streams(&mut t);
+    assert!(t.as_("ada").action("noSuchMethod", json!({})).is_err());
+    assert_eq!(t.last_stream_bytes(), None, "a refused action");
+    streams(&mut t);
+    assert!(t.deliver("other", "noSuchMethod", json!({})).is_err());
+    assert_eq!(t.last_stream_bytes(), None, "a refused delivery");
+}
+
+#[test]
+fn egress_is_off_until_a_test_turns_it_on_as_on_a_node() {
+    let mut t = app();
+    assert_eq!(
+        t.anonymous().view("publicEcho", json!({ "text": "hi" })),
+        Err(refused(404, "NOT_FOUND"))
+    );
+    let (a, ..) = two_files(&t);
+    let r = t
+        .as_("ada")
+        .view("readFile", json!({ "id": a.to_string() }));
+    assert!(
+        matches!(&r, Err(Failure::App { code, .. }) if code == "Files"),
+        "{r:?}"
+    );
+}
+
+/// A body call whose args JSON is `n` bytes: `{"pad":"aaa"}`.
+fn args_of(n: usize) -> Value {
+    json!({ "pad": "a".repeat(n - r#"{"pad":""}"#.len()) })
+}
+
+#[test]
+fn the_args_of_a_body_call_are_capped_as_the_nodes_header_is() {
+    let mut t = app();
+    let cap = ARGS_HEADER_MAX / 4 * 3; // base64url: 4 header bytes carry 3 of JSON
+    let at = t.as_("ada").call_with_body("putBody", args_of(cap), b"b");
+    assert!(!matches!(at, Err(Failure::Refused { .. })), "{at:?}");
+    let over = t
+        .as_("ada")
+        .call_with_body("putBody", args_of(cap + 1), b"b");
+    assert_eq!(over, Err(refused(400, "BAD_ARGS_HEADER")));
+    let first = t
+        .anonymous()
+        .call_with_body("putBody", args_of(cap + 1), b"b");
+    assert_eq!(
+        first,
+        Err(refused(400, "BAD_ARGS_HEADER")),
+        "before the caller"
+    );
+    let big = args_of(cap + 1);
+    assert!(
+        !matches!(
+            t.as_("ada").call("putBody", big),
+            Err(Failure::Refused { .. })
+        ),
+        "a body-less call keeps the node's 512 KiB"
+    );
+}
+
+#[test]
+fn a_method_needing_consent_takes_no_body_before_consent_is_asked() {
+    let mut t = app();
+    for confirmed in [false, true] {
+        let mut ada = t.as_("ada");
+        if confirmed {
+            ada = ada.confirmed();
+        }
+        let r = ada.call_with_body("confirmedNoop", json!({}), b"b");
+        assert_eq!(
+            r,
+            Err(refused(400, "NO_BODY_EXPECTED")),
+            "confirmed: {confirmed}"
+        );
+    }
+    let r = t
+        .as_("nobody")
+        .call_with_body("confirmedNoop", json!({}), b"b");
+    assert_eq!(r, Err(refused(404, "NOT_FOUND")), "the caller first");
 }
