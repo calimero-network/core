@@ -1772,7 +1772,7 @@ async fn attestation(
     #[cfg(not(feature = "testing"))]
     let hybrid_asked = {
         // Only a test reads how the request came.
-        drop(sealed);
+        let _ = sealed;
         q.hybrid
     };
     let hybrid = hybrid_asked && (receipts || orchestrator);
