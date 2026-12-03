@@ -394,7 +394,7 @@ async fn a_large_json_body_is_refused_before_it_is_parsed() {
     let zeros = vec![0_u8; calimero_node::api::MAX_JSON_BODY_BYTES / 2 + 1];
     let e = anon
         .apps()
-        .call("no-such-app", "m", Some(json!(zeros)), None, None)
+        .call("no-such-app", "m", Some(json!(zeros)), None, None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("TOO_LARGE"), "{e}");
@@ -407,7 +407,7 @@ async fn a_large_json_body_is_refused_before_it_is_parsed() {
     // Within the cap, the same request reaches its handler.
     let e = anon
         .apps()
-        .call("no-such-app", "m", Some(json!([0])), None, None)
+        .call("no-such-app", "m", Some(json!([0])), None, None, None)
         .await
         .unwrap_err();
     assert_ne!(e.code(), Some("TOO_LARGE"), "{e}");
