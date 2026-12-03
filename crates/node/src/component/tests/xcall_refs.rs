@@ -99,6 +99,7 @@ fn a_run_inherits_the_origins_of_every_file_it_read_and_never_more_than_a_file_m
     assert_eq!(read(&table, &[1, 2, 3], &[]), Some(names(&["a", "b", "c"])));
     assert_eq!(read(&table, &[3], &[]), Some(Vec::new()), "own files only");
     assert_eq!(read(&table, &[], &[]), Some(Vec::new()));
+    assert_eq!(read(&table, &[1, 9], &[]), None, "a file the app lost");
 
     let many: Vec<String> = (0..MAX_REF_SOURCES).map(|n| format!("app{n:03}")).collect();
     table.add_received(&mut tx, &mark(4), 1, "app:a".into(), &many);
