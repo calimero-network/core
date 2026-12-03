@@ -13,12 +13,12 @@ T = TypeVar("T", bound="AppMethodBodyMaxUsage")
 class AppMethodBodyMaxUsage:
     """
     Attributes:
-        fuel (int):
-        wall_ms (int):
+        fuel (str): an unsigned 64-bit integer as a decimal string, exact past 2^53
+        wall_ms (str): an unsigned 64-bit integer as a decimal string, exact past 2^53
     """
 
-    fuel: int
-    wall_ms: int
+    fuel: str
+    wall_ms: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
