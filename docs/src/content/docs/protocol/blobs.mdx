@@ -323,6 +323,7 @@ The count is in memory on the app's leader, so it restarts when the app's leader
 The leader runs the method, then proposes one call entry that carries the body's mark and uploader.
 Counting the bytes against the organization's `maxFileBytesPerOrg` happens when that entry is proposed, and is undone with it as for any file a run made; applying the entry records the file.
 A call that is refused, whose method fails, that conflicts, or that carries a body the app holds already, charges nothing for the body and logs no file record.
+A file an app sends another app with an xcall reaches the target the same way, as `bytes.received` ([Bytes in xcalls](/protocol/xcall/#bytes-in-xcalls)).
 In the run `bytes.body` (`files::body` in the Rust SDK) answers the file's id, and none in every other run: a view, a timer, an action, an xcall delivery and a call that carried no body.
 The leader judges the body again: a method without `acceptsBody` in the release it runs answers `400 NO_BODY_EXPECTED`, a mark that is not a file's, or whose size, hash or uploader is not the held segment's and the caller's, `400 BAD_BODY`, and a mark whose segment no replica holds `503 BYTES_UNAVAILABLE`.
 A body no majority took, or that would pass the node's 256 MiB budget for bytes not yet logged, is `503 BYTES_UNAVAILABLE` with `Retry-After`: the call is not run, nothing is logged and its idempotency key is not spent.

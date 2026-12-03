@@ -217,11 +217,41 @@ one, only once the logged cluster version brings `xcallBudget`
 budget (an earlier release's) starts a chain when it is delivered, or when its
 `onXcallFailed` runs.
 
+## Bytes in xcalls
+
+A message may carry byte refs the sending app holds (`env::xcall_with_bytes`, the WIT `xcall.send-with-bytes`, `calimero:app` 0.6.1).
+The target receives the same refs as its own: no bytes are copied, and each app keeps its own refs.
+The target's method opts in with `#[app::accepts_body]`, the same attribute a method uses to take a [byte body](/protocol/blobs/#byte-bodies-of-calls), and reads the refs with `files::received()` (WIT `bytes.received`).
+A ref never comes from the arguments: the target learns it only from the host, so it cannot be handed a ref the sender does not hold.
+
+The send is refused, and nothing is queued, unless:
+
+- the run is a logged write, as for any xcall;
+- each ref is one the app holds (one this run made is not held yet), none is named twice, and there are at most 16;
+- the target is another component app of the sender's organization;
+- the sender's release names the target in `uses`, or the sender's owner attached it;
+- if the target's release declares `bytes.egress`, the sender's release declares it too.
+
+A target that declares `bytes.egress` so takes bytes only from a sender that can egress them: bytes never flow from an app that cannot egress into one that can.
+The owner's [egress switch](/protocol/blobs/#bytes-egress) is per app and does not move with the bytes: the receiver's own switch governs whether it may stream them to non-members.
+
+Apply holds each ref idle from the send, as a new mark would, and records its mark on the queued message.
+The rules are judged again at each delivery attempt and on the target's leader, as the system stands then: a release or link changed since the send stops the message, which goes to the dead letters.
+The sender's leader then puts the segments on a majority of the target's replicas and asks the target to run the method.
+The target's entry records each ref it did not hold yet, naming the sending app as its uploader (`app:<app id>`), and the organization is charged for it as for an upload: a file held by two apps counts twice.
+A ref the target holds already is delivered and costs nothing, and a redelivered message answers what was recorded.
+A target that refuses (a method without `#[app::accepts_body]`, the rules above, an organization at its quota, an app at its blob limit) fails the message as any delivery failure does, and holds nothing.
+A call that ends in an error records nothing either.
+Bytes are collected only when no app holds them.
+
+A synchronous `xcall.call`, `xcall.view` or `xcall.batch` carries no bytes.
+
 ## Limits
 
 | Limit | Value |
 | --- | --- |
 | Messages one run sends | 100 |
+| Refs one message carries (`MAX_XCALL_REFS`) | 16 |
 | Deliveries one chain takes (`MAX_XCALL_CHAIN`) | 128 |
 | Messages one outbox holds (`MAX_OUTBOX`) | 10,000 |
 | Retry window (`XCALL_WINDOW_MS`) | 1 hour from the send |

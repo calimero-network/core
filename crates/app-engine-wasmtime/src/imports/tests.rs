@@ -40,7 +40,7 @@ fn imports_match_the_lists_with_older_patches_only() {
         assert!(allowed(World::App, accepted), "{accepted}");
     }
     for refused in [
-        "calimero:app/storage@0.6.1",
+        "calimero:app/storage@0.6.2",
         "calimero:app/storage@0.5.13",
         "calimero:app/storage@0.4.0",
         "calimero:app/nothing@0.6.0",
