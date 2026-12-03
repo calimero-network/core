@@ -207,6 +207,11 @@ pub(crate) struct Probes {
     pub system_outage: std::sync::atomic::AtomicBool,
     /// While set, this node answers `internal/read-index` `404`, as a release before the route.
     pub read_index_route_gone: std::sync::atomic::AtomicBool,
+    /// While set, this node's read-index requests to other groups' leaders wait in their
+    /// queues unsent (`Node::hold_leader_indexes`).
+    pub leader_indexes_held: std::sync::atomic::AtomicBool,
+    /// Wakes the senders [`Probes::leader_indexes_held`] holds once it is lifted.
+    pub leader_indexes_go: tokio::sync::Notify,
     /// While set, this node refuses the system group's Raft messages, so it stops applying
     /// system entries while its app groups go on.
     pub system_log_held: std::sync::atomic::AtomicBool,
@@ -277,6 +282,8 @@ impl Default for Probes {
             replica_behind: std::sync::atomic::AtomicBool::new(false),
             system_outage: std::sync::atomic::AtomicBool::new(false),
             read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
+            leader_indexes_held: std::sync::atomic::AtomicBool::new(false),
+            leader_indexes_go: tokio::sync::Notify::new(),
             system_log_held: std::sync::atomic::AtomicBool::new(false),
             pending_low: Arc::new(std::sync::atomic::AtomicUsize::new(MAX_PENDING_FILE_BYTES)),
             push_low: std::sync::atomic::AtomicUsize::new(MAX_PUSH_BYTES),
