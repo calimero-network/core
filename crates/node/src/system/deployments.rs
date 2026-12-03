@@ -143,8 +143,8 @@ pub struct OperatorSecretCleared {
 }
 
 /// The method and arguments the operator signs for a change of its secrets: the change
-/// (a value by its fingerprint, never the value) and the version it makes, so a signature
-/// another change outdated is stale. `None` for any other command.
+/// (a value by its SHA-256 and fingerprint, never the value) and the version it makes, so a
+/// signature another change outdated is stale. `None` for any other command.
 #[must_use]
 pub fn operator_secret_statement(cmd: &SystemCmd) -> Option<(&'static str, Value)> {
     Some(match cmd {
@@ -158,8 +158,8 @@ pub fn operator_secret_statement(cmd: &SystemCmd) -> Option<(&'static str, Value
             ..
         } => (
             "__set_operator_secret",
-            json!({ "name": name, "fingerprint": value.fingerprint(), "packages": packages,
-                "signers": signers, "hosts": hosts, "version": version }),
+            json!({ "name": name, "fingerprint": value.fingerprint(), "digest": value.digest(),
+                "packages": packages, "signers": signers, "hosts": hosts, "version": version }),
         ),
         SystemCmd::ClearOperatorSecret { name, version, .. } => (
             "__clear_operator_secret",
