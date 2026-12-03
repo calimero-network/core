@@ -91,7 +91,7 @@ class AppsFacade internal constructor(
     /**
      * Every replica's receipt-key attestation
      *
-     * Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. `hybrid=true` asks each replica with `hybrid=true` too. Any other query parameter is ignored.
+     * Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched through this node's sealed channel to each replica, which carries `hybrid=true` (asked of each replica when this request asks it) beyond reach of the path; still, only the quote binds `cluster` and `node`, so the documents' own fields count for nothing. Any other query parameter is ignored.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *

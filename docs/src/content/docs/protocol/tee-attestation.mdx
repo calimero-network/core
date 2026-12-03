@@ -371,8 +371,9 @@ With `hybrid=true` a replica names `clusterIdentityHybrid` and binds `SHA-256("c
 receipt-key attestation over the caller's nonce and returns them together,
 with the cluster's name. `Client::verify_app_cluster` checks each one with the
 client's policy, checks each quote binds the cluster that answer names and the
-node id it is listed under (the entry node fetches the documents in the clear,
-so their own `cluster` and `node` fields are not trusted), and requires every replica to
+node id it is listed under (the entry node fetches the documents through its
+sealed channel to each replica, but relays them, so their own `cluster` and
+`node` fields are not trusted), and requires every replica to
 attest the **same governance**. It answers the attested receipt key per node
 and that governance. A replica that does not answer, or does not pass, fails
 the whole check.

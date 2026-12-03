@@ -458,7 +458,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/attestation
      * Every replica&#39;s receipt-key attestation
-     * Each replica&#39;s &#x60;/attestation?purpose&#x3D;receipts&#x60; for &#x60;nonce&#x60; (32 bytes, hex), or why it could not be had (&#x60;error&#x60;), and &#x60;cluster&#x60;, the cluster id each quote binds (with the replica&#39;s &#x60;node&#x60;): the documents are fetched in the clear, so their own &#x60;cluster&#x60; and &#x60;node&#x60; fields count for nothing. &#x60;hybrid&#x3D;true&#x60; asks each replica with &#x60;hybrid&#x3D;true&#x60; too. Any other query parameter is ignored.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Each replica&#39;s &#x60;/attestation?purpose&#x3D;receipts&#x60; for &#x60;nonce&#x60; (32 bytes, hex), or why it could not be had (&#x60;error&#x60;), and &#x60;cluster&#x60;, the cluster id each quote binds (with the replica&#39;s &#x60;node&#x60;): the documents are fetched through this node&#39;s sealed channel to each replica, which carries &#x60;hybrid&#x3D;true&#x60; (asked of each replica when this request asks it) beyond reach of the path; still, only the quote binds &#x60;cluster&#x60; and &#x60;node&#x60;, so the documents&#39; own fields count for nothing. Any other query parameter is ignored.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param nonce 
      * @param hybrid  (optional)
@@ -492,7 +492,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/attestation
      * Every replica&#39;s receipt-key attestation
-     * Each replica&#39;s &#x60;/attestation?purpose&#x3D;receipts&#x60; for &#x60;nonce&#x60; (32 bytes, hex), or why it could not be had (&#x60;error&#x60;), and &#x60;cluster&#x60;, the cluster id each quote binds (with the replica&#39;s &#x60;node&#x60;): the documents are fetched in the clear, so their own &#x60;cluster&#x60; and &#x60;node&#x60; fields count for nothing. &#x60;hybrid&#x3D;true&#x60; asks each replica with &#x60;hybrid&#x3D;true&#x60; too. Any other query parameter is ignored.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Each replica&#39;s &#x60;/attestation?purpose&#x3D;receipts&#x60; for &#x60;nonce&#x60; (32 bytes, hex), or why it could not be had (&#x60;error&#x60;), and &#x60;cluster&#x60;, the cluster id each quote binds (with the replica&#39;s &#x60;node&#x60;): the documents are fetched through this node&#39;s sealed channel to each replica, which carries &#x60;hybrid&#x3D;true&#x60; (asked of each replica when this request asks it) beyond reach of the path; still, only the quote binds &#x60;cluster&#x60; and &#x60;node&#x60;, so the documents&#39; own fields count for nothing. Any other query parameter is ignored.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param nonce 
      * @param hybrid  (optional)
