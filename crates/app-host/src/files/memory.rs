@@ -66,7 +66,9 @@ impl MemoryFiles {
 
     /// Drops the file `id`, as the node's collection does one nothing refers to.
     pub fn remove(&self, id: &str) {
-        let _ = self.store().files.remove(id);
+        let mut store = self.store();
+        let _ = store.files.remove(id);
+        let _ = store.uploaders.remove(id);
     }
 
     /// Plays an app whose bytes egress is off (`false`): `bytes_readable` answers no. On by default.
