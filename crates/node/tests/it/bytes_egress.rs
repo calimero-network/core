@@ -432,7 +432,23 @@ async fn the_switch_and_the_log_are_the_same_on_every_replica_after_a_leader_cha
     let state = survivor.apps().bytes_egress_read(&w.app).await.unwrap();
     assert!(state.switch.is_some_and(|sw| sw.on), "the switch held");
     let carol = &w.carol[other];
-    assert_eq!(stream(&w, carol).await.unwrap(), file_bytes(), "still on");
+    let mut streamed = None;
+    for _ in 0..100 {
+        match stream(&w, carol).await {
+            Err(e) if e.code() == Some("UNAVAILABLE") => {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            got => {
+                streamed = Some(got);
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        streamed.expect("a stream answered").unwrap(),
+        file_bytes(),
+        "still on"
+    );
     let rows = survivor.apps().bytes_egress_log(&w.app).await.unwrap().rows;
     assert_eq!(rows.iter().map(|r| r.seq).collect::<Vec<_>>(), [1, 2]);
 }
@@ -591,6 +607,126 @@ async fn reads_work_within_the_bounds_while_on_and_fail_on_every_node_once_it_is
         egress_off(read_view(&w, &client).await, "off again, a view");
     }
     egress_off(read_call(&w, &w.alice).await, "off again, a call");
+}
+
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+async fn stale_view(w: &World, client: &Client) -> Result<Value, calimero_client::Error> {
+    let got = client
+        .apps()
+        .view(
+            &w.app,
+            "readFile",
+            Some(json!({ "id": w.file })),
+            Some(ViewsRequestConsistency::Stale),
+            None,
+        )
+        .await;
+    got.map(|v| v.result)
+}
+
+/// A follower that has not applied the turn-off still answers a stale view from its own
+/// state, which says on: the view runs, but is told egress is off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_follower_behind_the_turn_off_serves_no_bytes_to_a_stale_view() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let leader = w.c.app_leader(&w.app).unwrap();
+    let behind = (leader + 1) % 3;
+    let client = w.c.client(behind);
+    let _s = client.sign_in(&mut w.alice_pk).await;
+    assert_eq!(
+        stale_view(&w, &client).await.unwrap(),
+        read_ok(),
+        "on, a stale view reads"
+    );
+
+    let node = w.c.nodes[behind].as_ref().unwrap().node.clone();
+    let group = node.hosted(&w.app).unwrap().id();
+    let dir = w.c.configs[behind].data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, group);
+    set(&mut w, false).await;
+    let still_on = node
+        .hosted(&w.app)
+        .unwrap()
+        .read_local(|m, _| m.bytes_egress(false).on_under().is_some());
+    assert!(still_on, "the follower must still hold the switch on");
+    egress_off(
+        stale_view(&w, &client).await,
+        "a stale view on the follower behind",
+    );
+    calimero_log::testing::release_apply(&dir, group);
+}
+
+/// A node behind on system state does not read the move as not having happened: a stream
+/// it would serve on the old epoch is refused until it catches up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_behind_on_system_state_starts_no_stream_after_a_move() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let behind = (0..3)
+        .find(|i| {
+            !w.c.nodes[*i]
+                .as_ref()
+                .unwrap()
+                .node
+                .system
+                .status()
+                .is_leader
+        })
+        .unwrap();
+    assert_eq!(stream(&w, &w.carol[behind]).await.unwrap(), file_bytes());
+    let dir = w.c.configs[behind].data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+    let target = s(&w
+        .alice
+        .orgs()
+        .create("Target", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]);
+    let _moved = w
+        .alice
+        .apps()
+        .app_move(&w.app, &target, Some(false), Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    let got = stream(&w, &w.carol[behind]).await;
+    calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+    let e = got.expect_err("a stream on a node behind the move");
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+}
+
+/// An admin removed through the leader does not read the switch on a node whose organization
+/// state has not applied the removal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removed_admin_does_not_read_the_switch_on_a_node_behind_the_removal() {
+    let mut w = open(true).await;
+    let behind = (0..3)
+        .find(|i| {
+            let n = &w.c.nodes[*i].as_ref().unwrap().node;
+            !n.system.status().is_leader && !n.leads_org(&w.org)
+        })
+        .unwrap();
+    let (dave, mut dave_pk) = signed_up(&w.c, behind, "dave").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "admin", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    let dave_id = s(&dave.auth().me().await.map(wire).unwrap()["accountId"]);
+    dave.apps().bytes_egress_read(&w.app).await.unwrap();
+
+    let node = w.c.nodes[behind].as_ref().unwrap().node.clone();
+    let tenant = node.sys(|st| st.tenant_groups[&w.org]);
+    let dir = w.c.configs[behind].data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, tenant);
+    let _gone = w
+        .alice
+        .orgs()
+        .remove_member(&w.org, &dave_id, Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    let got = dave.apps().bytes_egress_read(&w.app).await;
+    calimero_log::testing::release_apply(&dir, tenant);
+    let e = got.expect_err("a removed admin on a node behind the removal");
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

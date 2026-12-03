@@ -2839,6 +2839,12 @@ impl Node {
             .ok()
             .and_then(|w| w.upgrade())
             .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
+        // A replica behind may still hold the switch on: the leader confirms it, and a
+        // view that cannot be confirmed runs with reads closed.
+        let egress_epoch = match egress_epoch {
+            Some(_) if !node.egress_open_now(&node.app(&req.app_id).await?).await => None,
+            on => on,
+        };
         let (app_id, invocation) = (
             req.app_id.clone(),
             Invocation {
