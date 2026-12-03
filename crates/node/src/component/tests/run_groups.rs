@@ -320,3 +320,96 @@ fn a_result_method_creates_no_group() {
     assert!(!a.conflict, "{a:?}");
     assert!(w.r.machine.run_group("g1").is_none());
 }
+
+fn key_of(account: &str, key: &str) -> Caller {
+    Caller::ApiKey {
+        key: key.into(),
+        account: account.into(),
+    }
+}
+
+#[test]
+fn an_accounts_keys_share_its_open_group_limit() {
+    let mut w = World::new();
+    let per = calimero_app_host::MAX_OPEN_GROUPS_PER_CREATOR;
+    let ada = |i: usize| match i % 3 {
+        0 => person(),
+        1 => key_of("ada", "k1"),
+        _ => key_of("ada", "k2"),
+    };
+    for i in 0..per {
+        call_with(&mut w, ada(i), None, vec![create(&format!("ga{i}"), None)]);
+    }
+    call_with(
+        &mut w,
+        key_of("ada", "k3"),
+        None,
+        vec![create("gover", None)],
+    );
+    assert!(w.r.machine.run_group("gover").is_none(), "a fifth for ada");
+    let seen =
+        w.r.machine
+            .runs_provider(None)
+            .open_groups(&calimero_app_host::Caller::ApiKey {
+                key_id: "k9".into(),
+                account: "ada".into(),
+            })
+            .unwrap();
+    assert_eq!(seen.by_creator, per, "the host counts ada's keys as ada");
+}
+
+#[test]
+fn a_caller_with_no_account_creates_no_group_at_apply() {
+    let mut w = World::new();
+    let visitor = Caller::Visitor {
+        link: "l".into(),
+        key: "v".into(),
+    };
+    let app = Caller::App { app: "a".into() };
+    for (i, caller) in [visitor, Caller::Public, app].into_iter().enumerate() {
+        let g = format!("g{i}");
+        call_with(&mut w, caller.clone(), None, vec![create(&g, None)]);
+        assert!(w.r.machine.run_group(&g).is_none(), "{caller:?}");
+    }
+}
+
+#[test]
+fn a_budget_on_a_delivered_or_synchronous_xcall_entry_creates_no_group() {
+    let mut w = World::new();
+    for (g, delivered) in [("gd", true), ("gs", false)] {
+        let ComponentCmd::Call(mut c) =
+            crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap()
+        else {
+            unreachable!()
+        };
+        c.caller = person();
+        c.max_usage = Some(BUDGET);
+        if delivered {
+            c.xcall = Some(crate::component::xcall::XcallFrom {
+                source: "other".into(),
+                seq: 1,
+                budget: None,
+            });
+        } else {
+            c.via = Some("other".into());
+        }
+        c.outcome.group_changes = vec![create(g, None)];
+        let a = w.push(&ComponentCmd::Call(c));
+        assert!(!a.conflict, "{a:?}");
+        assert!(w.r.machine.run_group(g).is_none(), "{g}");
+    }
+}
+
+#[test]
+fn an_open_group_whose_record_is_missing_refuses_a_create_at_apply() {
+    let mut w = World::new();
+    let _new =
+        w.r.machine
+            .state
+            .component
+            .head
+            .open_groups
+            .insert("gghost".into());
+    call_with(&mut w, person(), None, vec![create("g1", None)]);
+    assert!(w.r.machine.run_group("g1").is_none());
+}
