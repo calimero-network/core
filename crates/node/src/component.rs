@@ -613,7 +613,7 @@ pub struct CallEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
     /// The budget the caller stated for the compute this call starts (`CallRequest::max_usage`),
-    /// as the leader ran it; the call's xcalls carry it on.
+    /// as the leader ran it; no xcall the call sends carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_usage: Option<budget::Units>,
 }
@@ -1500,7 +1500,7 @@ impl AppMachine {
                 }
             }
             self.apply_run_changes(tx, ts_ms, starter, outcome);
-            self.apply_group_changes(tx, ts_ms, acting, &outcome.group_changes);
+            self.apply_group_changes(ts_ms, acting, &outcome.group_changes);
             self.note_touched(index, touched);
             if !outcome.xcalls.is_empty() {
                 let c = &mut self.state.component;
@@ -1511,7 +1511,6 @@ impl AppMachine {
                     outcome.keep_queue,
                     ts_ms,
                     &mut c.blobs,
-                    acting.max_usage,
                 );
             }
             if !outcome.actions.is_empty() {

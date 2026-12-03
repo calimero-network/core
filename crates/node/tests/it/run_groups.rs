@@ -1,6 +1,11 @@
 //! Run groups through a cluster: the budget a call states over HTTP reaches the call's entry and
 //! the group app code creates, and every bad budget is refused before anything runs.
 
+#![allow(
+    clippy::result_large_err,
+    reason = "the helper passes on calimero_client::Error as the client returns it"
+)]
+
 use calimero_client::{Client, Request};
 use calimero_node::Node;
 use serde_json::{json, Value};
@@ -51,7 +56,7 @@ async fn open_group(owner: &Client, app: &str, body: Value) -> calimero_client::
 async fn the_budget_a_call_states_over_http_is_the_budget_of_the_group_it_creates() {
     let (c, owner, app) = cluster_with_app().await;
     let stated = json!({ "fuel": "1000", "wallMs": "60000" });
-    let body = json!({ "method": "openGroup", "args": { "fuel": 10 }, "maxUsage": stated });
+    let body = json!({ "method": "openGroup", "args": { "fuel": "10" }, "maxUsage": stated });
     let answer = open_group(&owner, &app, body).await.unwrap();
     let group = answer["result"].as_str().unwrap().to_owned();
     assert!(group.starts_with('g'), "{answer}");

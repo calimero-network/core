@@ -99,9 +99,6 @@ pub(crate) mod rows {
     /// A pipeline run's scope, the runs that hold it (`crate::component::run_scope`), keyed by
     /// the run id. Never in a backup or a recovery file.
     pub const CRUNSCOPE: u8 = b'r';
-    /// A component's run groups (`crate::component::run_groups`): one record per group, keyed by
-    /// group id.
-    pub const CGROUP: u8 = b'n';
 
     pub fn corder(class: u8, n: u64) -> Vec<u8> {
         let mut k = vec![CORDER, class];

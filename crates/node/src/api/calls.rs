@@ -219,7 +219,7 @@ async fn component_intents(
         None
     };
     let unconfirmed = consent_value.is_none();
-    let max_usage = stated_budget(body.max_usage)?;
+    let max_usage = stated_budget(body.max_usage.as_ref())?;
     let method_name = body.method.clone();
     let (call_body, _hold) = match body.body.take() {
         Some(bytes) => {
@@ -844,19 +844,32 @@ pub(super) struct PresenceList {
     present: Vec<crate::presence::PresenceDiff>,
 }
 
-/// The compute budget a call states: both figures above zero.
+/// The compute budget a call states, `{ fuel, wallMs }` as decimal strings: each above zero and
+/// within its bound, nothing else in the object.
 fn stated_budget(max_usage: Option<&Value>) -> Result<Option<Units>, ApiError> {
-    let max_usage: Option<Units> = max_usage
-        .map(|v| serde_json::from_value(v.clone()))
-        .transpose()
-        .map_err(|_| ApiError::bad_request("BAD_MAX_USAGE", "bad maxUsage"))?;
-    if max_usage.is_some_and(|u| u.fuel == 0 || u.wall_ms == 0) {
-        return Err(ApiError::bad_request(
+    let Some(value) = max_usage else {
+        return Ok(None);
+    };
+    let bad = || {
+        ApiError::bad_request(
             "BAD_MAX_USAGE",
-            "maxUsage needs fuel and wallMs above zero",
-        ));
-    }
-    Ok(max_usage)
+            "maxUsage is { fuel, wallMs }, each a decimal string above zero and within its bound",
+        )
+    };
+    let fields = value.as_object().filter(|o| o.len() == 2).ok_or_else(bad)?;
+    let figure = |name: &str, max: u64| {
+        let text = fields
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()));
+        text.and_then(|t| t.parse::<u64>().ok())
+            .filter(|n| (1..=max).contains(n))
+            .ok_or_else(bad)
+    };
+    Ok(Some(Units {
+        fuel: figure("fuel", MAX_STATED_FUEL)?,
+        wall_ms: figure("wallMs", MAX_STATED_WALL_MS)?,
+    }))
 }
 
 #[cfg(test)]
