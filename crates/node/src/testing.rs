@@ -207,6 +207,29 @@ pub(crate) fn view_stream_limits_override(
         .map(|(_, t)| *t)
 }
 
+/// The MiB of excess segment loads an app's streams may cost per minute, by data directory.
+static VIEW_STREAM_LOAD_BUDGET: Mutex<Vec<(std::path::PathBuf, u64)>> = Mutex::new(Vec::new());
+
+/// Make the node whose data directory is `data_dir` allow each app's view streams `mib` MiB a
+/// minute of loads beyond the bytes they send (at least 64, the most one stream may cost). Set it
+/// in `Cluster::start_with`'s `configure`.
+pub fn view_stream_load_budget(data_dir: &std::path::Path, mib: u64) {
+    if let Ok(mut t) = VIEW_STREAM_LOAD_BUDGET.lock() {
+        t.retain(|(d, _)| d != data_dir);
+        t.push((data_dir.to_owned(), mib));
+    }
+}
+
+/// The budget [`view_stream_load_budget`] set for the node whose data directory is `data_dir`.
+pub(crate) fn view_stream_load_budget_override(data_dir: &std::path::Path) -> Option<u64> {
+    VIEW_STREAM_LOAD_BUDGET
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(d, _)| d == data_dir)
+        .map(|(_, mib)| *mib)
+}
+
 /// Backup directories whose file writes take long, each with its delay, and
 /// how many writes wait there now.
 static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =
