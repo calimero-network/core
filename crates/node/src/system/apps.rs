@@ -1517,7 +1517,7 @@ fn transfer_app(
     }
     state.set_app_file_bytes(&app_id, held);
     state.forget_app_origins(&app_id);
-    state.forget_operator_grants(&app_id);
+    state.forget_operator_grants(&Grantee::App(app_id.clone()));
     let payer = state.apps.get(&app_id).map(crate::usage::payer);
     if let (Some(payer), Some(runs)) = (payer, state.compute.get_mut(&app_id)) {
         for slot in runs.values_mut() {
@@ -2504,7 +2504,7 @@ impl SystemState {
             a.access = access.clone();
         }
         self.forget_app_origins(app_id);
-        self.forget_operator_grants(app_id);
+        self.forget_operator_grants(&Grantee::App(app_id.to_owned()));
         // Its update policy and a first approval of its update were the source's owner's
         // and admins' decisions: the target's decide there.
         if let Some(o) = self.orgs.get_mut(&from) {

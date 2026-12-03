@@ -1015,6 +1015,12 @@ fn components() -> Vec<Component> {
         )
         .of::<crate::system::OperatorSecretView>(),
         component(
+            "OperatorSecretGrants",
+            "`GET /ops/secrets/{name}/grants`: the instances and organizations it is granted to (`app:<id>`, `org:<id>`).",
+            "{ grants: string[] }",
+        )
+        .of::<super::ops::OperatorSecretGrants>(),
+        component(
             "OperatorSecretCleared",
             "What `ClearOperatorSecret` answers.",
             "{ name: string }",
@@ -2814,7 +2820,7 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(400, "BAD_RESULT_DAYS"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CONFLICT"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/apps/{app}/secrets", "app_secrets", SignedIn, "The secrets an app's release declares")
-            .about("For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line (\"sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package and signer (`ops_secret_set`; nothing more of it), else `cluster` (a node's operator value, if it bound one); `managed: true` when the release marks it so, whose own value is never `source` nor sent. Never a value. The owner, or whoever manages the organization's apps.")
+            .about("For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line (\"sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package and signer (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one); `managed: true` when the release marks it so, whose own value is never `source` nor sent. Never a value. The owner, or whoever manages the organization's apps.")
             .ok("#AppSecrets")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         put("/apps/{app}/secrets/{name}", "app_secret_set", AccountHolder, "Set an app's own value of a declared secret")
@@ -3537,17 +3543,33 @@ fn operations() -> Vec<Op> {
             .ok("#OperatorSecretView")
             .errors(&[(404, "NOT_FOUND")]),
         put("/ops/secrets/{name}", "ops_secret_set", Ops, "Set an operator's secret")
-            .about("A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, packages, signers, hosts }`, never the value. `400 REJECTED` for a name outside A-Z, 0-9 and `_`, a value outside 1 to 4,096 bytes, or `packages`, `signers` (`did:key`) or `hosts` (lowercase, no port) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.")
+            .about("A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names, so a signature another change outdated is refused (`409 OPERATOR_SECRET_VERSION`). `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.")
             .json::<super::OperatorSecretBody>("{ value: string, packages: string[], signers: string[], hosts: string[], operatorProof?: #OperatorProof }")
             .ok("#OperatorSecretView")
             .operator()
-            .errors(&[(400, "REJECTED"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(400, "BAD_SECRET"), (400, "REJECTED"), (409, "FEATURE_NOT_ACTIVE"), (409, "OPERATOR_SECRET_VERSION"), (429, "QUOTA_EXCEEDED")]),
         delete("/ops/secrets/{name}", "ops_secret_clear", Ops, "Remove an operator's secret")
-            .about("Its instances fall back to this node's operator values. Signed over `cluster / __clear_operator_secret / { name }`; `404` when the operator holds none of that name.")
+            .about("Its instances fall back to this node's operator values. Signed over `cluster / __clear_operator_secret / { name, version }`; `404` when the operator holds none of that name.")
             .proof_body()
             .ok("#OperatorSecretCleared")
             .operator()
-            .errors(&[(404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
+            .errors(&[(404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (409, "OPERATOR_SECRET_VERSION")]),
+        get("/ops/secrets/{name}/grants", "ops_secret_grants", Ops, "Whom an operator's secret is granted to")
+            .about("On fresh state; `404` when the operator holds none of that name.")
+            .ok("#OperatorSecretGrants")
+            .errors(&[(404, "NOT_FOUND")]),
+        put("/ops/secrets/{name}/grants/{grantee}", "ops_secret_grant", Ops, "Grant an operator's secret")
+            .about("To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on, or an organization deleted, loses its grant. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`; `400 REJECTED` for a grantee not shaped as the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).")
+            .proof_body()
+            .ok("#OperatorSecretView")
+            .operator()
+            .errors(&[(400, "REJECTED"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (409, "OPERATOR_SECRET_VERSION"), (429, "QUOTA_EXCEEDED")]),
+        delete("/ops/secrets/{name}/grants/{grantee}", "ops_secret_revoke", Ops, "Revoke a grant of an operator's secret")
+            .about("Revoking one it does not hold changes nothing. Signed over `cluster / __revoke_operator_secret / { name, grantee, version }`; `400 REJECTED` for a malformed grantee, `404` when the operator holds none of that name.")
+            .proof_body()
+            .ok("#OperatorSecretView")
+            .operator()
+            .errors(&[(400, "REJECTED"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (409, "OPERATOR_SECRET_VERSION")]),
         // ---------------------------------------------------------------- the cluster's owner
         post("/sign-up", "sign_up_set", AccountHolder, "Set the sign-up policy")
             .about("The cluster's owner, once named, with a passkey (`412` first).")

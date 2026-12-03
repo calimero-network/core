@@ -423,6 +423,23 @@ fn moving() -> (SystemMachine, Soft, Soft) {
     (m, alice, bob)
 }
 
+/// The operator's secret `API_KEY` (`op-key`, package `p`, the development signer, host
+/// `api.example.com`), granted to `grants`, put straight into `m`'s state.
+fn grant_operator(m: &mut SystemMachine, grants: &[super::Grantee]) {
+    let _prev = m.state.operator_secrets.insert(
+        "API_KEY".into(),
+        super::OperatorSecret {
+            value: crate::component::SecretValue("op-key".into()),
+            fingerprint: String::new(),
+            set_at: 0,
+            packages: ["p".to_owned()].into(),
+            signers: [calimero_bundle::DEV_SIGNER_ID.to_owned()].into(),
+            hosts: ["api.example.com".to_owned()].into(),
+            grants: grants.iter().cloned().collect(),
+        },
+    );
+}
+
 fn move_app(app: &str, to: &str, actor: &str, bring: bool, consent: Value) -> SystemCmd {
     SystemCmd::MoveApp {
         app_id: app.into(),

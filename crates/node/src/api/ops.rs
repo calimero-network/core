@@ -1046,8 +1046,8 @@ async fn ops_secret(
 }
 
 /// Set the operator's secret `name` for the instances it grants, signed over
-/// `cluster / __set_operator_secret / { name, fingerprint, packages, signers, hosts }` (never
-/// the value), each judged before the signature is asked for.
+/// [`crate::system::operator_secret_statement`] (never the value), each judged before the
+/// signature is asked for.
 async fn ops_secret_set(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -1056,42 +1056,30 @@ async fn ops_secret_set(
 ) -> ApiResult {
     operator(&node, &headers)?;
     let value = crate::component::SecretValue(b.value);
+    check_secret(&name, &value)?;
     crate::system::check_operator_secret(&name, &value, &b.packages, &b.signers, &b.hosts)
         .map_err(crate::node::rejected)?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| s.operator_secret_room(&name))
         .map_err(crate::node::rejected)?;
-    node.require_features(&[Feature::OperatorSecrets]).await?;
-    let args = crate::system::operator_secret_args(
-        &name,
-        &value.fingerprint(),
-        &b.packages,
-        &b.signers,
-        &b.hosts,
-    );
-    let proof = operator_proof(
-        &node,
-        "cluster",
-        "__set_operator_secret",
-        &args,
-        b.operator_proof,
-    )?;
-    Ok(Json(
-        node.sys_write(&SystemCmd::SetOperatorSecret {
-            name,
-            value,
-            packages: b.packages,
-            signers: b.signers,
-            hosts: b.hosts,
-            at: now_secs(),
+    let at = now_secs();
+    operator_secret_change(&node, b.operator_proof, |version, proof| {
+        SystemCmd::SetOperatorSecret {
+            name: name.clone(),
+            value: value.clone(),
+            packages: b.packages.clone(),
+            signers: b.signers.clone(),
+            hosts: b.hosts.clone(),
+            at,
+            version,
             proof,
-        })
-        .await?,
-    ))
+        }
+    })
+    .await
 }
 
-/// Remove the operator's secret `name`, signed over `cluster / __clear_operator_secret /
-/// { name }`: its instances fall back to this node's operator values.
+/// Remove the operator's secret `name`: its instances fall back to this node's operator
+/// values.
 async fn ops_secret_clear(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -1104,18 +1092,106 @@ async fn ops_secret_clear(
     if !node.sys(|s| s.operator_secrets.contains_key(&name)) {
         return Err(crate::node::rejected(crate::system::NO_OPERATOR_SECRET));
     }
+    operator_secret_change(&node, body.operator_proof, |version, proof| {
+        SystemCmd::ClearOperatorSecret {
+            name: name.clone(),
+            version,
+            proof,
+        }
+    })
+    .await
+}
+
+/// The instances and organizations the operator's secret `name` is granted to.
+async fn ops_secret_grants(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> ApiResult<Json<OperatorSecretGrants>> {
+    operator(&node, &headers)?;
+    let _caught_up = node.sys_fresh().await;
+    node.sys(|s| {
+        s.operator_secrets.get(&name).map(|o| OperatorSecretGrants {
+            grants: o.grants.iter().cloned().map(String::from).collect(),
+        })
+    })
+    .map(Json)
+    .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))
+}
+
+/// Grant the operator's secret `name` to `grantee` (`app:<id>`, `org:<id>`), which need not
+/// exist yet; one it holds is answered as it stands.
+async fn ops_secret_grant(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path((name, grantee)): Path<(String, String)>,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    change_grant(&node, &headers, (name, grantee), &body, true).await
+}
+
+/// Revoke `grantee`'s grant of the operator's secret `name`; one it does not hold is answered
+/// as it stands.
+async fn ops_secret_revoke(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path((name, grantee)): Path<(String, String)>,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    change_grant(&node, &headers, (name, grantee), &body, false).await
+}
+
+async fn change_grant(
+    node: &Node,
+    headers: &HeaderMap,
+    (name, grantee): (String, String),
+    body: &[u8],
+    grant: bool,
+) -> ApiResult {
+    operator(node, headers)?;
+    let body = ops_proof_body(body)?;
+    let grantee = crate::system::Grantee::try_from(grantee)
+        .ok()
+        .filter(crate::system::Grantee::is_well_formed)
+        .ok_or_else(|| crate::node::rejected(crate::system::BAD_GRANTEE))?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    node.sys(|s| s.operator_grant_room(&name, &grantee, grant))
+        .map_err(crate::node::rejected)?;
+    operator_secret_change(node, body.operator_proof, |version, proof| {
+        let (name, grantee) = (name.clone(), grantee.clone());
+        if grant {
+            SystemCmd::GrantOperatorSecret {
+                name,
+                grantee,
+                version,
+                proof,
+            }
+        } else {
+            SystemCmd::RevokeOperatorSecret {
+                name,
+                grantee,
+                version,
+                proof,
+            }
+        }
+    })
+    .await
+}
+
+/// Propose the change of the operator's secrets `change` makes for the next version, signed
+/// by the operator over its statement (a `428` asks for it).
+async fn operator_secret_change(
+    node: &Node,
+    given: Option<OperatorProofBody>,
+    change: impl Fn(u64, Value) -> SystemCmd,
+) -> ApiResult {
     node.require_features(&[Feature::OperatorSecrets]).await?;
-    let proof = operator_proof(
-        &node,
-        "cluster",
-        "__clear_operator_secret",
-        &json!({ "name": name }),
-        body.operator_proof,
-    )?;
-    Ok(Json(
-        node.sys_write(&SystemCmd::ClearOperatorSecret { name, proof })
-            .await?,
-    ))
+    let version = node.sys(|s| *s.operator_secrets_version + 1);
+    // SAFETY: every caller builds one of the changes the statement names.
+    let (method, args) = crate::system::operator_secret_statement(&change(version, Value::Null))
+        .expect("an operator secret change");
+    let proof = operator_proof(node, "cluster", method, &args, given)?;
+    Ok(Json(node.sys_write(&change(version, proof)).await?))
 }
 
 /// This area's routes, merged into [`super::router`].
@@ -1143,6 +1219,11 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route(
             "/ops/secrets/{name}",
             get(ops_secret).put(ops_secret_set).delete(ops_secret_clear),
+        )
+        .route("/ops/secrets/{name}/grants", get(ops_secret_grants))
+        .route(
+            "/ops/secrets/{name}/grants/{grantee}",
+            put(ops_secret_grant).delete(ops_secret_revoke),
         )
 }
 
@@ -1347,6 +1428,12 @@ impl PriceTableView {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OperatorSecretList {
     secrets: BTreeMap<String, crate::system::OperatorSecretView>,
+}
+
+/// `GET /ops/secrets/{name}/grants`: whom it is granted to.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct OperatorSecretGrants {
+    grants: BTreeSet<String>,
 }
 
 /// `GET /ops/pools`: the pools, and the runs each takes at once.
