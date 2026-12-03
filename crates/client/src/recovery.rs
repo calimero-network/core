@@ -250,14 +250,16 @@ impl Recipient {
     /// zeros) or 1216 bytes (X-Wing, a valid ML-KEM-768 encapsulation key).
     /// The length is checked before anything is decoded.
     pub fn from_hex(public_key: &str) -> EyreResult<Self> {
+        const X25519_HEX: usize = 2 * X25519_PUBLIC_KEY_BYTES;
+        const X_WING_HEX: usize = 2 * X_WING_PUBLIC_KEY_BYTES;
         let lower = public_key
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
         if !lower {
             eyre::bail!("a backup key is lowercase hex");
         }
-        match public_key.len() / 2 {
-            X25519_PUBLIC_KEY_BYTES if public_key.len() % 2 == 0 => {
+        match public_key.len() {
+            X25519_HEX => {
                 let mut key = [0; X25519_PUBLIC_KEY_BYTES];
                 hex::decode_to_slice(public_key, &mut key)?;
                 if key == [0; X25519_PUBLIC_KEY_BYTES] {
@@ -265,7 +267,7 @@ impl Recipient {
                 }
                 Ok(Self::X25519(key))
             }
-            X_WING_PUBLIC_KEY_BYTES if public_key.len() % 2 == 0 => {
+            X_WING_HEX => {
                 let mut key = Box::new([0; X_WING_PUBLIC_KEY_BYTES]);
                 hex::decode_to_slice(public_key, key.as_mut_slice())?;
                 let _valid = EncapsulationKey::new_from_slice(key.as_slice())
