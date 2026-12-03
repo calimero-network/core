@@ -235,7 +235,7 @@ impl Rig {
     }
 
     /// The segments of file `id` as the leader records them, or as a test saw them before the
-    /// record was forgotten; none for a plain blob.
+    /// record was forgotten.
     fn segments(&self, id: &str) -> Vec<String> {
         let found = self.blob(id).map(|r| r.file.segments);
         let mut seen = self.seen.lock().unwrap();
@@ -256,7 +256,7 @@ impl Rig {
             .all(|h| node.engine.get_segment(h).unwrap().is_some())
     }
 
-    /// Whether any node stores the plain blob `id` or any segment of the file `id`.
+    /// Whether any node stores a segment of the file `id`.
     fn holds_bytes(&self, id: &str) -> bool {
         let segments = self.segments(id);
         (0..3).any(|i| {
@@ -507,7 +507,7 @@ async fn a_cancel_ends_the_run_and_stops_the_job() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_that_breaks_a_cap_fails_with_its_reason_and_registers_nothing() {
     let rig = Rig::start(&[JOB_A]).await;
-    for (method, reason) in [("hog", "memory"), ("burn", "fuel"), ("big", "trap")] {
+    for (method, reason) in [("hog", "memory"), ("burn", "fuel")] {
         let run = rig.begin("startRun", json!({ "method": method })).await;
         let outcome = rig.outcome(&run).await;
         assert_eq!(outcome["status"], "failed", "{method}: {outcome}");
@@ -520,6 +520,17 @@ async fn a_run_that_breaks_a_cap_fails_with_its_reason_and_registers_nothing() {
             "{method}: no attempt is lost"
         );
     }
+}
+
+/// A compute method that returns more than a run may hand back ends failed and registers nothing.
+pub(crate) async fn a_result_over_the_cap_fails_the_run() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let run = rig.begin("startRun", json!({ "method": "big" })).await;
+    let outcome = rig.outcome(&run).await;
+    assert_eq!(outcome["status"], "failed", "{outcome}");
+    assert_eq!(outcome["reason"], "trap");
+    assert_eq!(outcome["outputs"], 0);
+    assert_eq!(rig.record(&run).state, RunState::Failed);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

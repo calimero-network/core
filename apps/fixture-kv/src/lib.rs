@@ -166,6 +166,12 @@ struct IdArg<'a> {
     id: &'a str,
 }
 
+/// `{ parts: [{ id }] }`.
+#[derive(serde::Serialize)]
+struct PartsArg<'a> {
+    parts: [IdArg<'a>; 1],
+}
+
 /// `slowBump`'s arguments.
 #[derive(serde::Serialize)]
 struct BumpArgs<'a> {
@@ -345,6 +351,33 @@ impl Kv {
     #[app::view]
     pub async fn captcha_status(&self, captcha: String, challenge: String) -> app::Result<String> {
         env::xcall_view(&captcha, "status", &IdArg { id: &challenge }).await
+    }
+
+    /// `method` of app `app` with `{ id }`, read through a synchronous `xcall.view`.
+    #[app::view]
+    pub async fn xview_id(
+        &self,
+        app: String,
+        method: String,
+        id: String,
+    ) -> app::Result<String> {
+        let seen: calimero_sdk::__private::serde_json::Value =
+            env::xcall_view(&app, &method, &IdArg { id: &id }).await?;
+        Ok(seen.to_string())
+    }
+
+    /// `method` of app `app` with `{ parts: [{ id }] }`, read through a synchronous `xcall.view`.
+    #[app::view]
+    pub async fn xview_parts(
+        &self,
+        app: String,
+        method: String,
+        id: String,
+    ) -> app::Result<String> {
+        let parts = [IdArg { id: &id }];
+        let seen: calimero_sdk::__private::serde_json::Value =
+            env::xcall_view(&app, &method, &PartsArg { parts }).await?;
+        Ok(seen.to_string())
     }
 
     /// Sets `key` without an event (for values over the 16 KiB event limit).

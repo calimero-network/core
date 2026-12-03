@@ -28,6 +28,11 @@ pub fn components(name: &str) -> CachedApp {
     build(&Path::new("apps").join(name))
 }
 
+/// The guest crate at `dir` (relative to the repository root), cached like [`component`].
+pub fn guest(dir: &str) -> Vec<u8> {
+    build(Path::new(dir)).app
+}
+
 /// The Rooms reference app (`apps/rooms`) as a component, cached like [`component`].
 pub fn rooms() -> Vec<u8> {
     build(Path::new("apps/rooms")).app
@@ -608,9 +613,8 @@ fn mpk_build(
     tar.into_inner().unwrap().finish().unwrap()
 }
 
-/// Hands in-memory bytes to the app as a call's byte body (`dropBody` of the fixture apps), which
-/// keeps no reference: the file is held for the idle hour. Answers its `id`, `blobId`, `size`,
-/// `sha256` and the call's `index`.
+/// Hands bytes to the app as a call's byte body (`dropBody` of the fixture apps), which keeps no
+/// reference. Answers its `id`, `blobId`, `size`, `sha256` and the call's `index`.
 pub trait UploadBytes {
     fn upload_bytes(
         &self,

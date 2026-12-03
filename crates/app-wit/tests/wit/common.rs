@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use calimero_app_wit::{VERSION, WIT_DIR};
-use wit_parser::{InterfaceId, PackageId, Resolve, World, WorldItem};
+use wit_parser::{Function, InterfaceId, PackageId, Resolve, World, WorldItem};
 
 /// `crates/app-wit/wit/` parsed, with the `calimero:app` package it holds.
 pub struct Wit {

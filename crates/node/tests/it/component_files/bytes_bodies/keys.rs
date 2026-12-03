@@ -151,3 +151,35 @@ async fn a_key_body_must_be_recorded_under_the_name_its_upload_path_gives_that_k
     key_body_call(&f, true, false).await.unwrap();
     key_body_call(&f, false, true).await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn identical_bodies_one_after_the_other_are_charged_once_and_released_once() {
+    let f = start().await;
+    let bytes = stream(20_000, 31);
+    let first = f
+        .body_call(1, "putBody", Some("k1"), bytes.clone())
+        .await
+        .unwrap();
+    let second = f.body_call(2, "putBody", Some("k2"), bytes).await.unwrap();
+    assert_eq!(
+        first.result, second.result,
+        "both answer the one content id"
+    );
+    let id = first.result.as_str().unwrap().to_owned();
+    f.until("one file, marked on three replicas", || f.marks() == 3)
+        .await;
+    f.until_charged(20_000).await;
+    let _cached = f.segments_of(&id);
+
+    let args = Some(json!({ "id": id }));
+    let _forgotten = f.clients[0]
+        .apps()
+        .call(&f.app, "forgetFile", args, None, None)
+        .await
+        .unwrap();
+    let _index = f.pass_the_idle_time().await;
+    f.until("the app forgets the file", || !f.recorded_anywhere(&id))
+        .await;
+    f.wait_gone(&id).await;
+    f.until_charged(8).await;
+}

@@ -328,6 +328,20 @@ impl Files {
         app::stream(&parts)
     }
 
+    /// `readFile`, open to any app: an xcall view of it asks for the bytes.
+    #[app::view]
+    #[app::allow(app = "*")]
+    pub fn app_read_file(&self, id: BlobRef) -> app::Result<ReadOut> {
+        read_all(&id)
+    }
+
+    /// `streamParts`, open to any app: an xcall view of it asks for a stream.
+    #[app::view]
+    #[app::allow(app = "*")]
+    pub fn app_stream_parts(&self, parts: Vec<PartArg>) -> app::Result<()> {
+        self.stream_parts(parts)
+    }
+
     /// `streamParts` for a public link's visitor, who has no account.
     #[app::public]
     #[app::view]
