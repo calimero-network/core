@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path as FsPath;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
@@ -36,7 +37,7 @@ use super::{
 use crate::app::rows;
 use crate::component::blobs::{BlobRecord, EgressState, FileSeal};
 use crate::error::ApiError;
-use crate::node::{off_workers, require_caught_up, Node};
+use crate::node::{off_workers, require_caught_up, Node, SHARED_HTTP_TIMEOUT};
 use crate::recovery_disk::write_row;
 use crate::stored;
 use crate::types::{now_ms, AppRecord, Executor};
@@ -44,6 +45,7 @@ use crate::types::{now_ms, AppRecord, Executor};
 const EXPORT_TMP_DIR: &str = "exports"; // under the data directory: the state segments of exports under way
 const EXPORT_METHOD: &str = "__export"; // the step-up's method: signed with the app, so no other approval opens an export
 const PROBE_READS: usize = 4; // files whose segments an export looks for at once
+const PROBE_DEADLINE: Duration = SHARED_HTTP_TIMEOUT; // the whole search for the files' segments takes as long as one peer request may
 
 /// The apps with a whole-app export under way on this node: one at a time each.
 #[derive(Default)]
@@ -295,8 +297,19 @@ pub(crate) fn clear_leftovers(data_dir: &FsPath) {
     let _gone = std::fs::remove_dir_all(data_dir.join(EXPORT_TMP_DIR));
 }
 
+/// How long the search for an export's files' segments may take.
+fn probe_deadline(node: &Node) -> Duration {
+    #[cfg(feature = "testing")]
+    if let Some(deadline) = crate::testing::export_probe_deadline_override(&node.config.data_dir) {
+        return deadline;
+    }
+    let _ = node;
+    PROBE_DEADLINE
+}
+
 /// The files of `files` whose every segment is stored here or a replica gives (and this node
-/// keeps), and the ids of those not: an export lists the second kind as missing.
+/// keeps) within [`PROBE_DEADLINE`], and the ids of those not: an export lists the second kind
+/// as missing.
 async fn reachable(
     node: &Node,
     app: &AppRecord,
@@ -304,20 +317,25 @@ async fn reachable(
 ) -> (Vec<ExportRef>, Vec<String>) {
     let peers = node.other_replicas(app);
     let peers = &peers;
-    let lists: Vec<Vec<String>> = files.iter().map(|f| f.segments.clone()).collect();
-    let found: Vec<bool> = stream::iter(lists)
-        .map(|segments| async move {
-            for hash in &segments {
-                let local = off_workers(|| node.engine.has_segment(hash)).unwrap_or(false);
-                if !local && node.segment_from(hash, peers).await.is_err() {
-                    return false;
+    let deadline = tokio::time::Instant::now() + probe_deadline(node);
+    let mut found = vec![false; files.len()];
+    {
+        let lists: Vec<Vec<String>> = files.iter().map(|f| f.segments.clone()).collect();
+        let mut probes = stream::iter(lists.into_iter().enumerate())
+            .map(|(i, segments)| async move {
+                for hash in &segments {
+                    let local = off_workers(|| node.engine.has_segment(hash)).unwrap_or(false);
+                    if !local && node.segment_from(hash, peers).await.is_err() {
+                        return (i, false);
+                    }
                 }
-            }
-            true
-        })
-        .buffered(PROBE_READS)
-        .collect()
-        .await;
+                (i, true)
+            })
+            .buffer_unordered(PROBE_READS);
+        while let Ok(Some((i, ok))) = tokio::time::timeout_at(deadline, probes.next()).await {
+            found[i] = ok;
+        }
+    }
     let (mut refs, mut missing) = (Vec::new(), Vec::new());
     for (file, found) in files.into_iter().zip(found) {
         if found {
@@ -355,7 +373,7 @@ enum Row {
 
 /// Whether a file's bytes may leave in an export: a run's log, a file no pipeline run lets out
 /// and a run-scoped file (no backup holds one) do not.
-fn exportable(f: &FileSeal) -> bool {
+pub(super) fn exportable(f: &FileSeal) -> bool {
     !f.log && f.leaves() && f.scope.is_none()
 }
 
