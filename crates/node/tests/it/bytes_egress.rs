@@ -696,6 +696,67 @@ async fn a_node_behind_on_system_state_starts_no_stream_after_a_move() {
     assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
 }
 
+/// A leader whose system state lags a move still holds the old epoch, so its switch reads on:
+/// a call there must not read bytes, nor log what it would have copied into state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_call_on_a_leader_behind_on_system_state_reads_no_bytes_after_a_move() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let leader = w.c.app_leader(&w.app).unwrap();
+    let other = (leader + 1) % 3;
+    let client = w.c.client(leader);
+    let _s = client.sign_in(&mut w.alice_pk).await;
+    assert_eq!(
+        read_call(&w, &client).await.unwrap(),
+        read_ok(),
+        "on, caught up"
+    );
+    let before = w.c.applied_on(leader, &w.app);
+    let target = s(&w
+        .alice
+        .orgs()
+        .create("Target", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]);
+
+    // The move commits on the other nodes while the leader holds its applies.
+    let mover = w.c.client(other);
+    let _s = mover.sign_in(&mut w.alice_pk).await;
+    let dir = w.c.configs[leader].data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+    let World {
+        alice_pk,
+        app,
+        c,
+        file,
+        ..
+    } = &mut w;
+    let moving = mover
+        .apps()
+        .app_move(app, &target, Some(false), Some(alice_pk));
+    let calling = async {
+        let node = c.nodes[other].as_ref().unwrap().node.clone();
+        for _ in 0..100 {
+            if node.sys(|s| s.apps.get(app.as_str()).is_some_and(|a| a.org == target)) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let got = client
+            .apps()
+            .call(app, "touchFile", Some(json!({ "id": file })), None, None)
+            .await;
+        calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+        got
+    };
+    let (moved, got) = tokio::join!(moving, calling);
+    let _moved = moved.unwrap();
+    let e = got.expect_err("a call that read bytes on a lagging leader");
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    assert_eq!(c.applied_on(leader, app), before, "nothing was logged");
+}
+
 /// An admin removed through the leader does not read the switch on a node whose organization
 /// state has not applied the removal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
