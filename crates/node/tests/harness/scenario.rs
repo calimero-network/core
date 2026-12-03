@@ -1818,14 +1818,14 @@ impl<'a> Runner<'a> {
                     .ok_or_else(|| format!("no passkey for {who}"))?;
                 let r = cl
                     .apps()
-                    .call(&app, &method, Some(args), None, Some(&mut *pk))
+                    .call(&app, &method, Some(args), None, None, Some(&mut *pk))
                     .await?;
                 return Ok(serde_json::to_value(r).map_err(|e| e.to_string())?);
             }
             let key = opt_s(step, "idempotency_key");
             let r = cl
                 .apps()
-                .call(&app, &method, Some(args), key.as_deref(), None)
+                .call(&app, &method, Some(args), key.as_deref(), None, None)
                 .await?;
             return Ok(serde_json::to_value(r).map_err(|e| e.to_string())?);
         }
@@ -3263,7 +3263,7 @@ impl<'a> AppRunner<'a> {
                 let cl = &self.anonymous[node];
                 if op == "call" {
                     cl.apps()
-                        .call(&app, method, Some(args), None, None)
+                        .call(&app, method, Some(args), None, None, None)
                         .await
                         .map(|r| r.result)
                 } else {
@@ -3288,12 +3288,12 @@ impl<'a> AppRunner<'a> {
                 match (op, confirmed) {
                     ("call", true) => cl
                         .apps()
-                        .call(&app, method, Some(args), None, Some(&mut p.pk))
+                        .call(&app, method, Some(args), None, None, Some(&mut p.pk))
                         .await
                         .map(|r| r.result),
                     ("call", false) => cl
                         .apps()
-                        .call(&app, method, Some(args), None, None)
+                        .call(&app, method, Some(args), None, None, None)
                         .await
                         .map(|r| r.result),
                     _ => cl

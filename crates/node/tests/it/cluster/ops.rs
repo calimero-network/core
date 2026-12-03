@@ -298,6 +298,7 @@ async fn a_stopped_nodes_store_can_be_inspected() {
             Some(json!({ "key": "a", "value": "1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();

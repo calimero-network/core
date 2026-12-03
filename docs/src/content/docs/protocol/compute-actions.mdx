@@ -283,9 +283,11 @@ To read a compute method's log lines, run it on your own machine with `meroctl l
 A run group is a node record holding a policy that its creator fixes once and the node enforces on every run started inside it.
 App code creates one with `rungroups.create(policy)` in a logged write (a call, a timer, `init` or an xcall delivery), never in a result method (`NOT_IN_RESULT_METHOD`), and gets its id back.
 The node records who created it from the entry: the caller the call ran as, and the app a person's call came through (`via`); the policy cannot name a creator.
-`policy.maxUsage { fuel, wallMs }` is the group's usage budget, both figures above zero (`BAD_MAX_USAGE`).
-It is required unless the creator is a person calling the app directly (`MAX_USAGE_REQUIRED`): an API key, another app, a person through another app, the public and the app's own timers and `init` spend someone else's compute.
-An app has at most `MAX_OPEN_GROUPS` (16) groups open (`TOO_MANY_GROUPS`).
+Every group has a usage budget, and it comes from the caller, never from app code.
+A call states `maxUsage { fuel, wallMs }` in its body (`POST /apps/{app}/intents` or `/apps/{app}/methods/{method}`, both figures above zero, else `400 BAD_MAX_USAGE`), the call's entry records it, and the xcalls the call sends, delivered or synchronous, carry it on.
+A create in a run whose caller stated none is refused (`MAX_USAGE_REQUIRED`), a person's included, so a timer, `init` or an action creates no group.
+`policy.maxUsage` may only lower it: the group's budget is the lower of each figure (`BAD_MAX_USAGE` for a zero one).
+An app has at most `MAX_OPEN_GROUPS` (16) groups open (`TOO_MANY_GROUPS`); no group closes yet, so the limit holds for the app's life.
 Apply judges a create again from the entry and drops one that breaks a rule, so a create exists on every replica or on none.
 
 ## Pipeline runs

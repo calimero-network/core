@@ -238,6 +238,7 @@ pub async fn read_call(w: &World, client: &Client) -> Result<Value, calimero_cli
             Some(json!({ "id": w.file })),
             None,
             None,
+            None,
         )
         .await;
     got.map(|v| v.result)

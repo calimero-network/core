@@ -72,6 +72,7 @@ async fn actions_run_on_the_leader_and_reach_only_declared_approved_hosts() {
             Some(json!({ "key": "acme", "value": "acme.com" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -79,7 +80,14 @@ async fn actions_run_on_the_leader_and_reach_only_declared_approved_hosts() {
     // Not approved yet: the request is refused, the action fails, onActionFailed hears.
     let started = alice
         .apps()
-        .call(&app, "enrich", Some(json!({ "key": "acme" })), None, None)
+        .call(
+            &app,
+            "enrich",
+            Some(json!({ "key": "acme" })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let id = started.result["actionId"].as_str().unwrap().to_owned();
@@ -112,6 +120,7 @@ async fn actions_run_on_the_leader_and_reach_only_declared_approved_hosts() {
             Some(json!({ "key": "acme" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap()
@@ -141,6 +150,7 @@ async fn actions_run_on_the_leader_and_reach_only_declared_approved_hosts() {
             Some(json!({ "key": "long" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -160,6 +170,7 @@ async fn actions_run_on_the_leader_and_reach_only_declared_approved_hosts() {
             &app,
             "applyEnrichment",
             Some(json!({ "key": "acme", "value": "forged" })),
+            None,
             None,
             None,
         )
@@ -215,6 +226,7 @@ async fn actions_run_on_the_leader_and_reach_only_declared_approved_hosts() {
             Some(json!({ "app": app, "key": "acme" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -228,7 +240,7 @@ async fn actions_run_on_the_leader_and_reach_only_declared_approved_hosts() {
     // An app error fails an action at once, without a retry.
     let _r = alice
         .apps()
-        .call(&app, "explode", Some(json!({})), None, None)
+        .call(&app, "explode", Some(json!({})), None, None, None)
         .await
         .unwrap();
     let failures = eventually(&alice, &app, "actionFailures", json!({}), |f| {
@@ -341,6 +353,7 @@ async fn a_release_gets_only_the_credentials_it_binds_attached_by_the_node() {
                 Some(json!({ "key": "acme", "value": "acme.com" })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -350,6 +363,7 @@ async fn a_release_gets_only_the_credentials_it_binds_attached_by_the_node() {
                 &app,
                 "startEnrich",
                 Some(json!({ "key": "acme" })),
+                None,
                 None,
                 None,
             )
@@ -494,6 +508,7 @@ async fn an_instances_owner_reads_its_outbound_requests_without_values() {
             Some(json!({ "key": "late", "value": "acme.com" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -503,6 +518,7 @@ async fn an_instances_owner_reads_its_outbound_requests_without_values() {
             &app,
             "startEnrich",
             Some(json!({ "key": "late" })),
+            None,
             None,
             None,
         )

@@ -178,6 +178,7 @@ async fn creating_an_instance_creates_the_apps_its_release_uses() {
             Some(json!({ "app": kv, "key": "from-notes", "value": "hi" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();

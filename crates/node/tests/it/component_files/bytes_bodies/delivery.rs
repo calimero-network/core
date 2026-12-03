@@ -37,7 +37,7 @@ async fn a_call_without_a_body_sees_none() {
     let f = start().await;
     let r = f.clients[0]
         .apps()
-        .call(&f.app, "putBody", Some(json!({})), None, None)
+        .call(&f.app, "putBody", Some(json!({})), None, None, None)
         .await
         .unwrap();
     assert!(r.result.is_null(), "{}", r.result);

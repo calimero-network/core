@@ -33,8 +33,8 @@ pub struct RunGroup {
     pub via: Option<String>,
     pub created_ts_ms: u64,
     pub state: GroupState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget: Option<Budget>,
+    /// The budget its caller stated, lowered by its policy.
+    pub budget: Budget,
 }
 
 /// What a group's creator fixes for its whole life, as the outcome carries it.
@@ -74,6 +74,8 @@ pub struct Acting<'a> {
     pub caller: &'a Caller,
     /// The app a person's call came through.
     pub via: Option<&'a str>,
+    /// The budget the caller stated (`CallEntry::max_usage`); a timer's or result method's none.
+    pub max_usage: Option<Units>,
     /// The run is a compute run's result method.
     pub result_method: bool,
 }
@@ -83,6 +85,7 @@ impl Acting<'static> {
     pub const SYSTEM: Self = Self {
         caller: &Caller::System,
         via: None,
+        max_usage: None,
         result_method: false,
     };
 
@@ -90,15 +93,9 @@ impl Acting<'static> {
     pub const RESULT_METHOD: Self = Self {
         caller: &Caller::System,
         via: None,
+        max_usage: None,
         result_method: true,
     };
-}
-
-impl Acting<'_> {
-    /// Whether a person called the app directly: the one creator that may leave out a budget.
-    fn is_direct_person(&self) -> bool {
-        matches!(self.caller, Caller::Account { .. }) && self.via.is_none()
-    }
 }
 
 impl AppMachine {
@@ -124,7 +121,7 @@ impl AppMachine {
         for change in changes {
             match change {
                 GroupChange::Create { group, policy } => {
-                    if Self::may_create(
+                    if let Some(max) = Self::create_budget(
                         tx,
                         &self.state.component.head.open_groups,
                         acting,
@@ -137,7 +134,7 @@ impl AppMachine {
                             via: acting.via.map(str::to_owned),
                             created_ts_ms: ts_ms,
                             state: GroupState::Open,
-                            budget: policy.max_usage.map(Budget::new),
+                            budget: Budget::new(max),
                         };
                         put_row(tx, rows::CGROUP, group, &record);
                         let _new = self.state.component.head.open_groups.insert(group.clone());
@@ -147,22 +144,23 @@ impl AppMachine {
         }
     }
 
-    /// The host core's create rules, judged again on the entry and the app's records.
-    fn may_create(
+    /// The budget a create gets: what its caller stated, lowered by the policy. None when it
+    /// breaks a host core rule, judged again on the entry and the app's records.
+    fn create_budget(
         tx: &StateTx<'_>,
         open: &std::collections::BTreeSet<String>,
         acting: Acting<'_>,
         group: &str,
         policy: &GroupPolicy,
-    ) -> bool {
-        let budget_ok = match policy.max_usage {
-            Some(u) => u.fuel > 0 && u.wall_ms > 0,
-            None => acting.is_direct_person(),
-        };
-        budget_ok
+    ) -> Option<Units> {
+        let stated = acting.max_usage?;
+        let max = policy.max_usage.map_or(stated, |p| p.min(stated));
+        let fits = max.fuel > 0
+            && max.wall_ms > 0
             && !acting.result_method
             && group.starts_with('g')
             && open.len() < host::MAX_OPEN_GROUPS
-            && get_row::<RunGroup>(tx, rows::CGROUP, group).is_none()
+            && get_row::<RunGroup>(tx, rows::CGROUP, group).is_none();
+        fits.then_some(max)
     }
 }

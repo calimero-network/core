@@ -95,6 +95,7 @@ async fn org_upgrades_run_report_and_retry_and_aliases_name_apps() {
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -129,6 +130,7 @@ async fn org_upgrades_run_report_and_retry_and_aliases_name_apps() {
                 &checked,
                 "set",
                 Some(json!({ "key": k, "value": k })),
+                None,
                 None,
                 None,
             )
@@ -634,6 +636,7 @@ async fn a_frontend_only_release_is_an_upgrade_of_its_own() {
             &mine,
             "set",
             Some(json!({ "key": "k", "value": "v" })),
+            None,
             None,
             None,
         )
