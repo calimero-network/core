@@ -84,10 +84,10 @@ each a device of the account.
 - **Algorithms.** ES256 and EdDSA; attestation `none`. A sign counter that does
   not advance is refused unless both values are zero.
 - **Ceremonies.** `begin` returns a `challengeId` valid for 5 minutes. The
-  challenge is held in the memory of the node that issued it, so `finish` must
-  reach the same node; a load balancer in front of the cluster needs session
-  affinity for `/auth/passkey/*` and `/auth/passkeys/add/*`, or clients must
-  talk to one node URL. A node holds at most 10,000 open sign-in and sign-up
+  challenge is held in the memory of the node that issued it, and its id names
+  that node: a `finish` that reaches another node takes the challenge from it
+  (`internal/challenge/take`), so a load balancer in front of the cluster needs
+  no session affinity. A node holds at most 10,000 open sign-in and sign-up
   ceremonies, 16 per sealed session: a session's next begin replaces its own
   oldest, and in a full pool a new begin replaces the oldest of the session
   holding the most, so a flood of begins never shuts others out. Apart from

@@ -188,6 +188,33 @@ steps (`verify_report`):
 Only then does the client open a [sealed session](/protocol/networking/#the-sealed-channel)
 to the transport key.
 
+### Where the expected measurements come from
+
+A `Release` policy trusts no list of its own: the measurements a node's quote must match come
+from the release the node names, signed by the workflow that built it (`calimero-tee-release`).
+
+- **The file.** `published-mrtds.json` of the release's tag, with its `.sig` and `.bundle.json`,
+  from `https://github.com/calimero-network/mero-tee/releases/download/<tag>/`. For each image
+  profile it lists the MRTD (the TD's firmware) and RTMR1-3 (boot loader, kernel and command
+  line, the image). mero-tee's release workflow computes them when it builds the image.
+- **The signer.** The Sigstore bundle's certificate must name, under the GitHub Actions issuer
+  (`https://token.actions.githubusercontent.com`), the workflow
+  `calimero-network/mero-tee/.github/workflows/release-node-image-gcp.yaml` on
+  `refs/heads/master` (`NODE_RELEASE_IDENTITY`), and the signature must be in Rekor. A valid
+  signature from another repository, workflow or ref is refused. The trigger is not pinned: a
+  release is re-run by hand after a failure.
+- **The tag.** The file must name the release asked for, so one release's file cannot be served
+  under another's tag.
+- **Profiles.** A profile that lacks MRTD or any of RTMR1-3 is dropped, never matched on fewer
+  registers; debug profiles are dropped unless the caller asked for them.
+- **The floor.** A release below the policy's `min_version` (else `DEFAULT_MIN_RELEASE`) is
+  refused before anything is fetched.
+
+What this trusts: the mero-tee release workflow on `master` (whoever may change it, push to
+`master` or start it by hand can publish measurements clients accept), Sigstore's roots (Fulcio,
+Rekor) and Intel's collateral. GitHub only serves the files: it cannot forge one, and when it
+cannot be reached the check fails closed (only successes are cached, 32 releases).
+
 ## What a node trusts its KMS on
 
 A TDX node takes its storage key, and its data disk's key, only from a mero-kms
