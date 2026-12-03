@@ -434,6 +434,39 @@ RECOVERY_SEGMENTS_MISSING`) while one is missing or altered. Every file a
 recovery uses must carry an attestation of the node that wrote it which this
 node accepts under its peer policy (`400 UNATTESTED_RECOVERY_FILE`).
 
+## Retire keys exposed before the post-quantum migration
+
+Before 1.0.0-rc.41 the cluster key K_c reached new nodes, and each release's
+storage key K_r (which wraps K_c on disk) reached the nodes, over X25519 alone.
+Whoever recorded that traffic and keeps the host's disks could open K_c with a
+future quantum computer, and with it every row, snapshot and backup
+([What a recording made before the migration opens](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#5-what-a-recording-made-before-the-migration-opens)).
+K_c is not rotated in place, so the cluster moves to a new K_c by being
+recovered from its recovery disk once every link is hybrid:
+
+1. [Upgrade the cluster's release](#upgrade-the-clusters-release) to 1.0.0-rc.41
+   or later on a mero-tee release whose mero-kms reports `pq/v1`, with
+   `pq/v1` in the release policy's `kms.required_capabilities`, so no K_r is
+   released classically again.
+2. Wait for the cluster version to reach 1.0.0-rc.41 (`hybridBackupKeys`
+   active), then [set the backup key](#before-set-the-backup-key) again with
+   `meroctl ops recovery-keygen` (X-Wing, the default); each organization that
+   holds its apps' upgrades sets an X-Wing key too.
+3. Wait until every app's newest recovery files are format 2 or 3 (at least
+   one write, 5 minutes, after the key is set; the disk keeps the newest 3,
+   so format-1 files are gone from it after 15 minutes). Copies of the disk
+   made earlier still hold format-1 files: delete them.
+4. [Recover the cluster](#after-the-operator-recovers-the-cluster) from that
+   recovery disk onto new nodes (`--recover-from`): the new cluster mints a
+   new K_c from its founder's K_r, released under `pq/v1`, and hands it to
+   every later node over the hybrid sealed channel.
+5. Retire the old cluster: destroy its data disks, its `--backup-dir` (which
+   holds K_c wrapped under each release's K_r) and the old backup keys' private
+   halves.
+
+What crossed classic sessions before the upgrade (requests and answers of
+clients and peers) stays as exposed as it was; only keys can be retired.
+
 ## Disaster recovery: the system group lost its majority
 
 While a majority of the system group's voters answers, nothing below is

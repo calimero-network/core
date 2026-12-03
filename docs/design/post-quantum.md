@@ -181,6 +181,31 @@ clients sign v2 and fall back to v1 on that answer. The vector is
 WebAuthn passkeys stay ES256/EdDSA until authenticators offer ML-DSA. TDX
 quotes stay ECDSA P-256 (Intel's).
 
+## 5. What a recording made before the migration opens
+
+The migration protects what is sent after it; nothing protects a recording
+made before it. An adversary who recorded traffic, and who holds the host's
+disks (the cloud host is outside the TD's trust boundary), can later open with
+a quantum computer:
+
+| Recorded | Opens | Then |
+| --- | --- | --- |
+| A KMS release in `sealed-key/v1` or `v2` (and its TLS) | that release's K_r | `<data-dir>/cluster-key` and the backup directory's `cluster-key/{release}`, which K_r wraps: **K_c**, and with it every row, snapshot and backup of the cluster |
+| A cluster-key delivery over a classic sealed session (`/internal/cluster-key/deliver`, IK version `0x03`) | **K_c** directly | as above |
+| A recovery file of format 1 (HPKE to an X25519 backup key) | that file's data key | the app state, code and system slice the file holds |
+| A client's classic sealed session | that session's requests and answers | nothing beyond them |
+
+K_c is the one key whose exposure outlives the migration: it is not rotated in
+place ([Keys and rotation](https://calimero-network.github.io/core/protocol/key-rotation/#what-does-not-rotate-yet)),
+and every release wraps the same K_c. The way to a K_c no recording opens is a
+cluster brought back from its recovery disk once every link that carries the
+new key is hybrid: every node on 1.0.0-rc.41 or later, a mero-kms with `pq/v1`
+that the release policy requires (`kms.required_capabilities`), X-Wing backup
+keys, and recovery files of format 2 or 3. The operator procedure is
+[Retire keys exposed before the post-quantum migration](https://calimero-network.github.io/core/operate/runbooks/#retire-keys-exposed-before-the-post-quantum-migration).
+Rotating K_c in place (re-sealing every row and snapshot under a new key on a
+live cluster) is not built yet; it would make that procedure a command.
+
 ## Costs
 
 Measured in this repository (`cargo bench -p calimero-sealed`; primitives on
