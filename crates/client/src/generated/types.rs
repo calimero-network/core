@@ -822,6 +822,9 @@ pub struct CapabilityCard {
     #[serde(rename = "fileGrants")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_grants: Option<Vec<CapabilityCardFileGrantsItem>>,
+    #[serde(rename = "bytesEgress")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_egress: Option<bool>,
     pub destinations: Option<Vec<String>>,
     pub members: Option<BTreeMap<String, UnitMember>>,
     /// The fields this client does not name, as the node sent them.
@@ -2538,6 +2541,51 @@ pub struct PublicFilesFilesItem {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PublicFiles {
     pub files: Vec<PublicFilesFilesItem>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BytesEgressSwitch {
+    pub on: bool,
+    pub by: String,
+    #[serde(rename = "atMs")]
+    pub at_ms: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, and the owner's switch as last set (absent while it never was: off).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BytesEgress {
+    pub declared: bool,
+    pub switch: Option<BytesEgressSwitch>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BytesEgressLogRowsItem {
+    pub seq: u64,
+    pub refs: Vec<String>,
+    #[serde(rename = "refCount")]
+    pub ref_count: u64,
+    pub by: String,
+    pub bytes: u64,
+    #[serde(rename = "atMs")]
+    pub at_ms: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /apps/{app}/egress/bytes/log`: the last 1,000 streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes` and `atMs`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BytesEgressLog {
+    pub rows: Vec<BytesEgressLogRowsItem>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5248,7 +5296,7 @@ pub struct UnitMember {
     pub extra: Map<String, Value>,
 }
 
-/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files.
+/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "code")]
 pub enum UpdateReason {
@@ -5293,6 +5341,11 @@ pub enum UpdateReason {
     },
     #[serde(rename = "pinsLineage")]
     PinsLineage {
+        package: String,
+        member: Option<String>,
+    },
+    #[serde(rename = "bytesEgress")]
+    BytesEgress {
         package: String,
         member: Option<String>,
     },

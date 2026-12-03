@@ -74,6 +74,7 @@ pub(crate) mod apps;
 mod auth;
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
 mod backup_keys;
+mod bytes_egress;
 mod call_body;
 mod calls;
 mod deployments;
@@ -170,6 +171,7 @@ use {
 pub(crate) const AREA_SOURCES: &[(&str, &str)] = &[
     ("approvals", include_str!("api/approvals.rs")),
     ("backup_keys", include_str!("api/backup_keys.rs")),
+    ("bytes_egress", include_str!("api/bytes_egress.rs")),
     ("apps", include_str!("api/apps.rs")),
     ("auth", include_str!("api/auth.rs")),
     ("calls", include_str!("api/calls.rs")),
@@ -3241,6 +3243,7 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(apps::routes())
         .merge(calls::routes())
         .merge(files::routes())
+        .merge(bytes_egress::routes())
         .merge(upgrades::routes())
         .merge(update_policies::routes())
         .merge(undo::routes())

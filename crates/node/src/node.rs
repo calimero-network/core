@@ -445,6 +445,8 @@ pub const HOST_METHODS: &[&str] = &[
     "__blob_forget",
     "__blob_revoke",
     "__file_public",
+    "__bytes_egress",
+    "__egressed",
     "__file_private",
     "__pipeline_start",
     "__pipeline_cancel",
@@ -5789,7 +5791,13 @@ impl Node {
             && req.host
             && matches!(
                 req.method.as_str(),
-                "__blob" | "__blob_forget" | "__blob_revoke" | "__file_public" | "__file_private"
+                "__blob"
+                    | "__blob_forget"
+                    | "__blob_revoke"
+                    | "__file_public"
+                    | "__file_private"
+                    | "__bytes_egress"
+                    | "__egressed"
             )
         {
             return self.component_blob_cmd(g, req).await;

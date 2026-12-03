@@ -57,6 +57,7 @@ fn mpk(package: &str, version: &str, wasm: &[u8]) -> Vec<u8> {
         services: None,
         pipelines: Vec::new(),
         files: None,
+        bytes: None,
         recipes: Vec::new(),
         signature: None,
     };

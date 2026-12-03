@@ -71,6 +71,7 @@ fn release(package: &str, guests: Option<calimero_bundle::GuestPolicy>) -> Vec<u
         services: None,
         pipelines: Vec::new(),
         files: None,
+        bytes: None,
         recipes: Vec::new(),
         signature: None,
     };

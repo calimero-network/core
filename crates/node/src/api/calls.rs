@@ -311,7 +311,7 @@ async fn views(
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, &body.method, false).await?;
-    let account = p.caller.account().map(str::to_owned);
+    let caller = p.caller.clone();
     let a = node
         .view_streamed(&ViewRequest {
             app_id: app_id.clone(),
@@ -328,7 +328,7 @@ async fn views(
         match component_failure(a.index, &a.status, &a.error, a.timeout) {
             Some(e) => e.into_response(),
             None if !a.stream.is_empty() => {
-                return super::view_stream::serve(&node, &app, account.as_deref(), &a.stream).await;
+                return super::view_stream::serve(&node, &app, &caller, &a.stream).await;
             }
             None => {
                 let receipt = node.receipt(&app_id, a.index, &a.result);

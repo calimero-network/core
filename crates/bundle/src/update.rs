@@ -98,6 +98,10 @@ pub struct Release {
     /// instance's files be readable by anyone, which a person then approves.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub grants_public: bool,
+    /// Its manifest declares `bytes.egress`: its views may stream bytes to callers outside the
+    /// owner and the organization's members, once the owner turns it on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bytes_egress: bool,
 }
 
 impl Release {
@@ -138,6 +142,7 @@ impl Release {
                 .is_some_and(|f| f.declares(FileGrants::Export)),
             grants_public: (manifest.files.as_ref())
                 .is_some_and(|f| f.declares(FileGrants::Public)),
+            bytes_egress: manifest.bytes.is_some_and(|b| b.egress),
         }
     }
 
@@ -332,6 +337,14 @@ pub enum Reason {
         member: Option<String>,
         package: String,
     },
+    /// It moves into a release declaring `bytes.egress` from one that does not: its views may
+    /// then stream bytes to callers outside the owner and the organization's members, once the
+    /// owner turns it on.
+    #[serde(rename_all = "camelCase")]
+    BytesEgress {
+        member: Option<String>,
+        package: String,
+    },
     /// Not classified: `package`@`version`, which the app (or the member) runs or moves to,
     /// is no longer installed, so what it declared cannot be read. Taken as red. The node
     /// says it (a release uninstalled while another ships its WASM); [`classify`] never
@@ -406,6 +419,12 @@ pub fn classify(before: &Unit, after: &Unit) -> Classification {
         }
         if newly(|r| r.grants_public) {
             reasons.push(Reason::GrantsPublicFiles {
+                member: at.clone(),
+                package: to.package.clone(),
+            });
+        }
+        if newly(|r| r.bytes_egress) {
+            reasons.push(Reason::BytesEgress {
                 member: at.clone(),
                 package: to.package.clone(),
             });

@@ -445,6 +445,7 @@ pub fn mpk_parts(
         &[],
         false,
         None,
+        None,
         key,
     )
 }
@@ -461,6 +462,28 @@ pub fn mpk_granting_exports(
         version,
         wasm,
         &[calimero_bundle::FileGrants::Export],
+        key,
+    )
+}
+
+/// A signed single-service `.mpk` of `wasm` whose manifest declares `bytes.egress`.
+pub fn mpk_with_bytes_egress(
+    package: &str,
+    version: &str,
+    wasm: &[u8],
+    key: &ed25519_dalek::SigningKey,
+) -> Vec<u8> {
+    let bytes = Some(calimero_bundle::BundleBytes { egress: true });
+    mpk_build(
+        package,
+        version,
+        Some(wasm),
+        None,
+        "0.1.0",
+        &[],
+        false,
+        None,
+        bytes,
         key,
     )
 }
@@ -485,6 +508,7 @@ pub fn mpk_with_file_grants(
         &[],
         false,
         Some(files),
+        None,
         key,
     )
 }
@@ -499,7 +523,7 @@ pub fn mpk_with_pipelines(
     key: &ed25519_dalek::SigningKey,
 ) -> Vec<u8> {
     mpk_build(
-        package, version, wasm, compute, "0.1.0", pipelines, false, None, key,
+        package, version, wasm, compute, "0.1.0", pipelines, false, None, None, key,
     )
 }
 
@@ -514,7 +538,7 @@ pub fn mpk_named_service(
 ) -> Vec<u8> {
     let (wasm, compute) = (Some(wasm), Some(compute));
     mpk_build(
-        package, version, wasm, compute, "0.1.0", pipelines, true, None, key,
+        package, version, wasm, compute, "0.1.0", pipelines, true, None, None, key,
     )
 }
 
@@ -528,6 +552,7 @@ fn mpk_build(
     pipelines: &[(&str, &str)],
     named_service: bool,
     files: Option<calimero_bundle::BundleFiles>,
+    bytes: Option<calimero_bundle::BundleBytes>,
     key: &ed25519_dalek::SigningKey,
 ) -> Vec<u8> {
     use sha2::Digest;
@@ -567,6 +592,7 @@ fn mpk_build(
             .map(|(name, yaml)| artifact(name, yaml.as_bytes()))
             .collect(),
         files,
+        bytes,
         recipes: Vec::new(),
         signature: None,
     };

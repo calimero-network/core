@@ -456,6 +456,24 @@ impl AppMachine {
             .is_some_and(|r| r.file.is_some())
     }
 
+    /// The app's bytes egress switch and, with `log`, its egress log, oldest first.
+    #[must_use]
+    pub fn bytes_egress(
+        &self,
+        log: bool,
+    ) -> (
+        Option<crate::component::blobs::EgressSwitch>,
+        Vec<crate::component::blobs::EgressRow>,
+    ) {
+        let blobs = &self.state.component.blobs;
+        let rows = if log {
+            blobs.egress_log.iter().cloned().collect()
+        } else {
+            Vec::new()
+        };
+        (blobs.egress.clone(), rows)
+    }
+
     /// A sealed file's plaintext size and seal; `None` for anything else.
     #[must_use]
     pub fn file_record(&self, id: &[u8; 32]) -> Option<(u64, crate::component::blobs::FileSeal)> {

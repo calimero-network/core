@@ -71,6 +71,7 @@ fn mpk_using(
         instance_org: None,
         guests: None,
         files: None,
+        bytes: None,
         lineage: None,
         outbound: Vec::new(),
         secrets: None,
