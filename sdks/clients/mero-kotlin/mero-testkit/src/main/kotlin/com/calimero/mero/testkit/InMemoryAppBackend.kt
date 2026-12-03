@@ -1,6 +1,5 @@
 package com.calimero.mero.testkit
 
-import com.calimero.mero.app.AppBlob
 import com.calimero.mero.app.AppContextEntry
 import com.calimero.mero.app.AppContextEvent
 import com.calimero.mero.app.AppFoundedNamespace
@@ -78,9 +77,8 @@ class RecordingContextContract(
  *
  * It behaves like a Calimero 1.0 cluster as far as a view model can tell: founding adds a namespace, creating a
  * subgroup or a context adds it (the creator is a member of a context it creates), joining a
- * context makes the account a member, and redeeming an invitation adds the namespace. Names, members and blobs behave the same way: the founder or creator
- * of a group is its `Admin`, a joiner a `Member`; leaving or deleting takes the contexts with it; a
- * blob reads back only through the context it was stored in. Seed state with [namespaces],
+ * context makes the account a member, and redeeming an invitation adds the namespace. Names and members behave the same way: the founder or creator
+ * of a group is its `Admin`, a joiner a `Member`; leaving or deleting takes the contexts with it. Seed state with [namespaces],
  * [subgroups], [members], [contextNames] and [groupMembers]; make every
  * admin-side call fail with [failure]; push live events with [emit] (to streams being collected:
  * [subscriberCount] says how many). [log] lists what was asked, in order.
@@ -97,7 +95,6 @@ class InMemoryAppBackend(
     private val subgroupsCreatedOpen = mutableSetOf<String>()
     private val contextInitArgs = mutableMapOf<String, JsonElement>()
     private val groupData = mutableMapOf<String, Map<String, String>>()
-    private val storedBlobs = mutableMapOf<String, Pair<String, ByteArray>>()
 
     @Volatile override var hasRelay: Boolean = true
 
@@ -144,9 +141,6 @@ class InMemoryAppBackend(
     var groupMembers: Map<String, List<AppMember>> = emptyMap()
         get() = synchronized(lock) { field }
         set(value) = synchronized(lock) { field = value }
-
-    /** The stored blobs' bytes, by blob id. */
-    val blobs: Map<String, ByteArray> get() = synchronized(lock) { storedBlobs.mapValues { it.value.second } }
 
     /** The subgroups created open. */
     val publicSubgroups: Set<String> get() = synchronized(lock) { subgroupsCreatedOpen.toSet() }
@@ -271,30 +265,6 @@ class InMemoryAppBackend(
         contextId: String,
         name: String,
     ) = step("setContextName $groupId $contextId $name") { contextNames = contextNames + (contextId to name) }
-
-    // ---- blobs ---------------------------------------------------------------------------
-
-    override suspend fun uploadBlob(
-        contextId: String,
-        data: ByteArray,
-    ): AppBlob =
-        step("uploadBlob $contextId ${data.size}") {
-            if (!hasRelay) throw SignedOutException("uploadBlob")
-            val id = mint("dd")
-            storedBlobs[id] = contextId to data.copyOf()
-            AppBlob(id, data.size.toLong())
-        }
-
-    /** Throws [IllegalArgumentException] unless the blob was stored through [contextId], as the node refuses it. */
-    override suspend fun getBlob(
-        blobId: String,
-        contextId: String,
-    ): ByteArray =
-        step("getBlob $blobId $contextId") {
-            val blob = storedBlobs[blobId]
-            require(blob != null && blob.first == contextId) { "no blob $blobId in context $contextId" }
-            blob.second.copyOf()
-        }
 
     // ---- leaving and deleting ------------------------------------------------------------
 

@@ -22,8 +22,8 @@ Gradle (Kotlin DSL), `rootProject.name = "mero-kotlin"` (`settings.gradle.kts`):
 | `mero-testkit/` | `:mero-testkit` | `mero-kotlin-testkit` |
 | `examples/sample-app/` | `:sample-app` | not published (the Mero Chat sample) |
 
-- `mero-core/`: `CalimeroClient`, attestation, sealed transport, passkeys, sealed files
-  (`Files.kt`, `tee/SealedFile.kt`), pipeline receipts (`Receipts.kt`, `crypto/Jcs.kt`), the app layer.
+- `mero-core/`: `CalimeroClient`, attestation, sealed transport, passkeys,
+  pipeline receipts (`Receipts.kt`, `crypto/Jcs.kt`), the app layer.
   `mero-core/src/generated/kotlin/` is **generated, do not edit** (see below).
 - `mero-compose/`: Compose session, platform passkeys, consent launcher, theme.
 - `mero-testkit/`: in-memory app backend for tests with no cluster.

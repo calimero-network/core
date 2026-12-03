@@ -120,20 +120,6 @@ private val appOps =
         op("publishPresence", "Apps", "apps.presencePublish", "Publish this device's presence", app, OpField.line("seq", "Sequence", "1"), OpField.line("state", "State (text)")) { e, v ->
             e.client.apps.presencePublish(app = v.v("app"), seq = v.v("seq").toLongOrNull() ?: 1, state = v.opt("state")?.encodeToByteArray()?.let { Explicit(hex(it)) })
         },
-        op("listBlobs", "Apps", "apps.blobList", "The app's blobs", app) { e, v ->
-            e.client.apps
-                .blobList(app = v.v("app"))
-                .blobs
-                .joinToString("\n")
-        },
-        op("uploadBlob", "Apps", "uploadBlob", "Upload text as a blob", app, OpField.line("text", "Text")) { e, v -> e.client.uploadBlob(v.v("app"), v.v("text").encodeToByteArray()) },
-        op("downloadBlob", "Apps", "apps.blobDownload", "Download a blob", app, OpField.line("id", "Blob id")) { e, v ->
-            e.client.apps
-                .blobDownload(app = v.v("app"), id = v.v("id"))
-                .decodeToString()
-        },
-        op("blobInfo", "Apps", "apps.blobInfo", "A blob's id and size", app, OpField.line("id", "Blob id")) { e, v -> e.client.apps.blobInfo(app = v.v("app"), id = v.v("id")) },
-        op("deleteBlob", "Apps", "apps.blobDelete", "Delete a blob", app, OpField.line("id", "Blob id")) { e, v -> e.client.apps.blobDelete(app = v.v("app"), id = v.v("id")) },
         op("aliases", "Apps", "auth.aliasList", "This account's aliases") { e, _ ->
             e.client.auth
                 .aliasList()
