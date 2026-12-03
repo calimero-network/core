@@ -23,7 +23,6 @@ use serde_json::{json, Value};
 
 mod account;
 mod app;
-mod blob;
 mod cloud;
 mod context;
 mod deployment;
@@ -208,12 +207,6 @@ enum Cmd {
     /// the secret values their instances use, see the customer organizations.
     #[command(subcommand)]
     Deployment(deployment::DeploymentCmd),
-    /// An instance's blobs: list, upload, download, info, delete.
-    #[command(subcommand)]
-    Blob(blob::BlobCmd),
-    /// An instance's sealed files: upload.
-    #[command(subcommand)]
-    File(file::FileCmd),
     /// Calimero Cloud: sign in, organizations, clusters, `use` one as the
     /// node; and a cluster's compute (pipelines, run logs).
     #[command(subcommand)]
@@ -685,8 +678,6 @@ async fn main() -> eyre::Result<()> {
             }
         }
         Cmd::Deployment(cmd) => deployment::run(cmd, &env).await?,
-        Cmd::Blob(cmd) => blob::run(cmd, &env).await?,
-        Cmd::File(cmd) => file::run(cmd, &env).await?,
         Cmd::Cloud(cloud::CloudCmd::Compute(cmd)) => match cmd {
             cloud::ComputeCmd::Pipeline(cmd) => pipeline::run(cmd, &env).await?,
             cloud::ComputeCmd::Logs { app, run, attempt } => {
@@ -853,7 +844,6 @@ mod tests {
             ],
             &["meroctl", "call", "--instance", "kv", "get"],
             &["meroctl", "call", "-i", "kv", "get"],
-            &["meroctl", "blob", "list", "-i", "kv"],
             &["meroctl", "org", "create", "acme"],
             &["meroctl", "org", "teams", "o"],
             &["meroctl", "org", "create-team", "o", "eng"],

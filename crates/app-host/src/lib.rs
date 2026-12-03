@@ -35,7 +35,7 @@ pub use action::{
     NoHttp, MAX_ACTION_SUBCALLS, MAX_HTTP_BODY_BYTES, MAX_HTTP_REQUESTS, MAX_RECORDED_BODY_BYTES,
     MAX_STARTED_ACTIONS,
 };
-pub use blobs::{blob_refs, parse_blob_id, BlobHost, NoBlobs, BLOB_REF_TAG, MAX_GRANT_TTL_SECS};
+pub use blobs::{blob_refs, parse_blob_id, BLOB_REF_TAG};
 pub use core::action_ops::ACTION_RESERVED_METHOD;
 pub use core::compute_ops::{MAX_COMPUTE_RESULT_BYTES, MAX_PROGRESS_STEP_BYTES};
 pub use core::context::MAX_LOG_BYTES;
@@ -68,12 +68,10 @@ pub use files::{
     STREAM_TWICE,
 };
 pub use files::{
-    FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, NoFiles, PublishedFile,
-    ReadError, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED, FILE_TOO_LARGE,
-    FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, GRANTS_NOT_DECLARED, GRANT_NO_HOLDER,
-    GRANT_TTL, MAX_COMPUTE_FILE_BYTES, MAX_EXPORT_GRANT_SECS, MAX_FILE_BYTES, MAX_NEW_FILES,
-    MAX_OPEN_FILES, MAX_PUBLISHED_BYTES, MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES,
-    NOT_A_RUN_OUTPUT, NO_SUCH_FILE, RUN_PUBLISHED_TOO_MUCH, RUN_WROTE_TOO_MUCH,
+    FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, NoFiles, ReadError,
+    FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED, FILE_TOO_LARGE, FILE_TOO_MANY_NEW,
+    FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_COMPUTE_FILE_BYTES, MAX_FILE_BYTES, MAX_NEW_FILES,
+    MAX_OPEN_FILES, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, NO_SUCH_FILE, RUN_WROTE_TOO_MUCH,
     XCALL_BYTES_REFUSED, XCALL_REF_SCOPED,
 };
 pub use fuel::{
@@ -98,9 +96,9 @@ pub use search::{
 };
 pub use state::{stored_key, KeyValue, StateView, GENERATION};
 pub use types::{
-    Audience, BlobInfo, Budget, Caller, ComputeCtx, Directory, Event, HostDenied,
-    InvalidInvocation, Invocation, InvocationKind, OrgRole, Outcome, Status, TimerCtx, TrapKind,
-    Usage, Write, Xcall, CALL_WALL_CLOCK, DEFAULT_FUEL, DEFAULT_MEMORY_PAGES, WALL_CLOCK_EXCEEDED,
+    Audience, Budget, Caller, ComputeCtx, Directory, Event, HostDenied, InvalidInvocation,
+    Invocation, InvocationKind, OrgRole, Outcome, Status, TimerCtx, TrapKind, Usage, Write, Xcall,
+    CALL_WALL_CLOCK, DEFAULT_FUEL, DEFAULT_MEMORY_PAGES, WALL_CLOCK_EXCEEDED,
 };
 pub use units::{UnitMeter, USAGE_BAD_UNIT, USAGE_NOT_METERED, USAGE_TOO_MANY_UNITS};
 pub use xcall::{

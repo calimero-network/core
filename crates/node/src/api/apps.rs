@@ -1716,7 +1716,7 @@ async fn app_xcalls(
     Ok(Json(node.app_xcalls(&app).await?))
 }
 
-/// What the app's storage holds: keys, bytes, blobs, and when it last
+/// What the app's storage holds: keys, bytes, the bytes of its files, and when it last
 /// committed a write (Unix seconds; `null` before its first).
 async fn app_storage(
     State(node): State<Arc<Node>>,
@@ -1731,7 +1731,6 @@ async fn app_storage(
     Ok(Json(json!(AppStorage {
         keys: stats.keys,
         bytes: stats.bytes,
-        blobs: stats.blobs.len() as u64,
         blob_bytes: stats.blob_bytes,
         last_write_at: last_write.map(|ms| ms / 1000),
     })))
@@ -2937,14 +2936,13 @@ pub(super) struct AppInviteView {
     scope: Option<Value>,
 }
 
-/// `GET /apps/{app}/storage`: keys, bytes, blobs, and when it last committed a write (Unix
-/// seconds; `null` before its first).
+/// `GET /apps/{app}/storage`: keys, bytes, the bytes of its files, and when it last committed a
+/// write (Unix seconds; `null` before its first).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AppStorage {
     keys: u64,
     bytes: u64,
-    blobs: u64,
     blob_bytes: u64,
     last_write_at: Option<u64>,
 }

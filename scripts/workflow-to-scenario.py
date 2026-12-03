@@ -49,7 +49,6 @@ STEP_TYPES = {
     "invite", "redeem_invite", "remove_member", "team_add", "team_remove",
     "team_update", "team_get", "team_list", "team_join", "team_delete",
     "capabilities", "member_capabilities", "add_device", "set_role", "http",
-    "upload_blob", "download_blob", "list_blobs", "blob_info", "delete_blob",
     "publish_presence", "presence", "transfer_app", "approve_release",
     "approve_outbound", "upgrade_org", "upgrade_run", "retry_upgrade_run",
     "find_leader", "wait", "set", "assert", "json_assert", "repeat", "fuzzy_test",

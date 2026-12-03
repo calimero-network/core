@@ -10,7 +10,6 @@ use calimero_app_build::{build_component, build_compute_component};
 use calimero_app_engine_wasmtime::WasmtimeEngine;
 use calimero_app_host::Engine;
 use calimero_sdk::testing::{Failure, Org, TestApp};
-use calimero_sdk::BlobRef;
 use serde_json::{json, Value};
 
 /// The test's own target dir (`<target>/tmp`'s parent), so the guest shares its deps.
@@ -66,10 +65,11 @@ fn policy() -> Value {
     json!({ "salt": "pepper", "columns": { "email": "mask", "name": "pseudonym" } })
 }
 
-/// A sealed file `who` uploaded, and the job `who` submits it as; the job's id.
+/// The job `who` submits `bytes` as; the job's id.
 fn submit_own(t: &mut TestApp, who: &str, bytes: &[u8]) -> Value {
-    let file = t.add_file_by(bytes, who);
-    t.as_(who).call("submit", json!({ "file": file })).unwrap()
+    t.as_(who)
+        .call_with_body("submit", json!({}), bytes)
+        .unwrap()
 }
 
 /// Every job `who` may see, page by page through `next`; the harness runs no compute, so a
@@ -110,47 +110,22 @@ fn a_policy_needs_a_salt() {
 }
 
 #[test]
-fn submit_needs_a_policy_a_member_and_a_file() {
+fn submit_needs_a_policy_a_member_and_a_body() {
     let mut t = app();
-    let file = t.add_file_by(b"name,email\nJane,jane@acme.com\n", "bob");
-    let r = t.as_("bob").call("submit", json!({ "file": file }));
+    let csv = b"name,email\nJane,jane@acme.com\n";
+    let r = t.as_("bob").call_with_body("submit", json!({}), csv);
     assert_eq!(code(r), "NoPolicy");
 
     t.as_("ada")
         .call("setPolicy", json!({ "policy": policy() }))
         .unwrap();
-    let r = t.as_("gus").call("submit", json!({ "file": file }));
+    let r = t.as_("gus").call_with_body("submit", json!({}), csv);
     assert_eq!(code(r), "MembersOnly");
-    let r = t
-        .as_("bob")
-        .call("submit", json!({ "file": "ab".repeat(32) }));
-    assert_eq!(code(r), "NoSuchFile");
+    let r = t.as_("bob").call("submit", json!({}));
+    assert_eq!(code(r), "NoBody");
     t.as_("bob")
-        .call("submit", json!({ "file": file }))
+        .call_with_body("submit", json!({}), csv)
         .unwrap();
-}
-
-#[test]
-fn only_the_uploader_or_an_admin_submits_a_file() {
-    let mut t = app_with_policy();
-    let file = t.add_file_by(b"name\nJane\n", "bob");
-    let made = t.add_file(b"name\nMade\n");
-    let submit =
-        |t: &mut TestApp, who: &str, f: &BlobRef| t.as_(who).call("submit", json!({ "file": f }));
-
-    assert_eq!(
-        code(submit(&mut t, "cy", &file)),
-        "NotYourFile",
-        "another member's file"
-    );
-    assert_eq!(
-        code(submit(&mut t, "bob", &made)),
-        "NotYourFile",
-        "a file no one uploaded"
-    );
-    submit(&mut t, "bob", &file).unwrap();
-    submit(&mut t, "ada", &file).unwrap();
-    submit(&mut t, "ada", &made).unwrap();
 }
 
 #[test]
@@ -170,42 +145,6 @@ fn a_job_is_seen_by_its_submitter_and_admins_only() {
     assert_eq!(all_jobs(&mut t, "bob").len(), 1);
     assert_eq!(all_jobs(&mut t, "ada").len(), 1);
     assert!(all_jobs(&mut t, "cy").is_empty());
-}
-
-#[test]
-fn a_job_is_shared_by_its_submitter_or_an_admin_only() {
-    let mut t = app_with_policy();
-    let id = submit_own(&mut t, "bob", b"name\nJane\n");
-    let id = id.as_str().unwrap().to_owned();
-
-    for who in ["cy", "gus"] {
-        let r = t.as_(who).call("share", json!({ "job": id }));
-        assert_eq!(code(r), "NotFound", "{who}");
-    }
-    // The harness runs no compute, so the job never finishes: the submitter and an admin get as
-    // far as the job's state.
-    for who in ["bob", "ada"] {
-        let r = t.as_(who).call("share", json!({ "job": id }));
-        assert_eq!(code(r), "NotDone", "{who}");
-    }
-}
-
-#[test]
-fn a_link_is_for_the_submitter_or_an_admin_and_a_published_part() {
-    let mut t = app_with_policy();
-    let id = submit_own(&mut t, "bob", b"name\nJane\n");
-    let args = json!({ "job": id, "part": 0, "ttlSecs": 600 });
-
-    let r = t.as_("cy").call("link", args.clone());
-    assert_eq!(code(r), "NotFound");
-    for who in ["bob", "ada"] {
-        let r = t.as_(who).call("link", args.clone());
-        assert_eq!(code(r), "NotPublished", "{who}");
-    }
-    let r = t
-        .as_("bob")
-        .call("link", json!({ "job": id, "part": 0, "ttlSecs": 0 }));
-    assert_eq!(code(r), "BadTtl");
 }
 
 #[test]

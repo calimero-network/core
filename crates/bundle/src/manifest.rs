@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BundleBytes, BundleFiles, BundleFrontend, BundleSecret, BundleUse, GuestPolicy, InstanceOrg,
-    Lineage, UpgradeAuthority,
+    BundleBytes, BundleFrontend, BundleSecret, BundleUse, GuestPolicy, InstanceOrg, Lineage,
+    UpgradeAuthority,
 };
 
 /// The node refuses a bundle's `manifest.json` above this size, before any signature check.
@@ -137,10 +137,10 @@ pub struct BundleManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<Lineage>,
 
-    /// How its instances' files may leave the cluster; absent: only to the owner and the
-    /// organization's members.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub files: Option<BundleFiles>,
+    /// The removed `files` declaration, kept only so a release that carries it is refused
+    /// ([`Self::check_removed`]).
+    #[serde(default, skip_serializing)]
+    pub files: Option<serde_json::Value>,
 
     /// What it declares about the bytes its views stream ([`BundleBytes`]); absent: they reach
     /// only the owner and the organization's members. Signed with the rest; an unknown value
@@ -280,7 +280,33 @@ pub struct WasmArtifact<'a> {
     pub pipelines: &'a [BundleArtifact],
 }
 
+/// Why a manifest declares something this node no longer has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RemovedError {
+    #[error("`files.grants` is removed: an app's files leave through its owner's and members' export, or `bytes.egress`")]
+    FileGrants,
+}
+
+impl RemovedError {
+    /// The stable code a node answers with.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        "REMOVED_DECLARATION"
+    }
+}
+
 impl BundleManifest {
+    /// Refuses a manifest that still declares `files.grants`.
+    ///
+    /// # Errors
+    /// [`RemovedError::FileGrants`] when the manifest has a `files` block.
+    pub fn check_removed(&self) -> Result<(), RemovedError> {
+        match self.files {
+            Some(_) => Err(RemovedError::FileGrants),
+            None => Ok(()),
+        }
+    }
+
     /// The services that are declared, if any.
     fn declared_services(&self) -> Option<&[BundleService]> {
         self.services.as_deref().filter(|s| !s.is_empty())

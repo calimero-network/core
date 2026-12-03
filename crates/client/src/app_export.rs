@@ -47,7 +47,7 @@ fn check_manifest(record: &StreamRecord, manifest: &ExportManifest) -> eyre::Res
         expected.extend(pieces_of(part.size, &part.segments, None)?);
     }
     let size: u64 = parts.iter().map(|p| p.size).sum();
-    if manifest.complete != (manifest.missing.is_empty() && manifest.plain_blobs.is_empty()) {
+    if manifest.complete != manifest.missing.is_empty() {
         eyre::bail!("the node's manifest says it is complete when it lists what it left out");
     }
     if record.pieces != expected || record.size != size {

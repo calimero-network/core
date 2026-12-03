@@ -1,12 +1,12 @@
-//! Test guest: a compute component that also imports `runs`, so it can publish; the compute
+//! Test guest: a compute component that also imports `runs`, so it can start runs; the compute
 //! world has no such import, so a node refuses it at prepare.
 
 wit_bindgen::generate!({
     inline: r#"
-        package test:compute-publish;
-        world publisher {
-            include calimero:app/compute@0.6.1;
-            import calimero:app/runs@0.6.1;
+        package test:compute-runs;
+        world starter {
+            include calimero:app/compute@0.7.0;
+            import calimero:app/runs@0.7.0;
         }
     "#,
     path: "../../../../app-wit/wit",
@@ -15,7 +15,7 @@ wit_bindgen::generate!({
 
 use calimero::app::runs;
 
-const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app/compute@0.6.1","methods":{"publish":{"kind":"compute","compute":{"fuel":1,"result":"r"}}}}"#;
+const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app/compute@0.7.0","methods":{"start":{"kind":"compute","compute":{"fuel":1,"result":"r"}}}}"#;
 
 #[link_section = "calimero:abi"]
 #[used]
@@ -33,9 +33,9 @@ struct App;
 
 impl Guest for App {
     fn run(_method: String, args: Vec<u8>) -> Result<Vec<u8>, AppError> {
-        runs::publish(&String::from_utf8_lossy(&args))
+        runs::start("run", &args, &[])
             .map(String::into_bytes)
-            .map_err(|message| AppError { code: "Publish".into(), message })
+            .map_err(|message| AppError { code: "Runs".into(), message })
     }
 }
 

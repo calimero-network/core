@@ -1,11 +1,11 @@
-//! `calimero:app/files` and run outputs on a replica: a call writes and publishes, a view is
-//! refused, and a node without files answers a soft error.
+//! `calimero:app/files` on a replica: a call writes, a view is refused, and a node without
+//! files answers a soft error.
 
 use std::sync::Arc;
 
 use calimero_app_host::{
     Budget, Engine, HostCore, InvocationKind, MemoryFiles, Outcome, Status, TrapKind,
-    FILES_DISABLED, NOT_A_RUN_OUTPUT,
+    FILES_DISABLED,
 };
 use sha2::{Digest, Sha256};
 
@@ -56,51 +56,6 @@ fn creating_a_file_in_a_view_traps_host_denied() {
     let view = with_files(InvocationKind::View, "make", b"", &MemoryFiles::default());
     let out = fx.engine.invoke(&app, view, Budget::view());
     assert_trap(&out, TrapKind::HostDenied);
-}
-
-#[test]
-fn a_guest_publishes_a_run_output_in_a_call_and_is_denied_in_a_view() {
-    let fx = Fixture::new();
-    let app = fx.prepare("files");
-    let files = MemoryFiles::default();
-    let output = files.insert(b"sealed output");
-    files.mark_output(&output);
-
-    let call = with_files(InvocationKind::Call, "publish", output.as_bytes(), &files);
-    let out = fx.engine.invoke(&app, call, Budget::call());
-    assert_ok(&out);
-    let blob = hex::encode(Sha256::digest(b"sealed output"));
-    assert_eq!(out.result, blob.as_bytes());
-    assert_eq!(out.published.len(), 1);
-    assert_eq!(out.published[0].bytes, b"sealed output");
-
-    let view = with_files(InvocationKind::View, "peek", output.as_bytes(), &files);
-    let out = fx.engine.invoke(&app, view, Budget::view());
-    assert_trap(&out, TrapKind::HostDenied);
-
-    let other = files.insert(b"uploaded");
-    let call = with_files(InvocationKind::Call, "publish", other.as_bytes(), &files);
-    let out = fx.engine.invoke(&app, call, Budget::call());
-    assert_files_error(&out, NOT_A_RUN_OUTPUT);
-}
-
-#[test]
-fn a_guest_reads_who_uploaded_a_file() {
-    let fx = Fixture::new();
-    let app = fx.prepare("files");
-    let files = MemoryFiles::default();
-    let uploaded = files.insert_by(b"theirs", "bob");
-    let made = files.insert(b"made by a call");
-    for (id, expected) in [
-        (uploaded.as_str(), "bob"),
-        (made.as_str(), ""),
-        ("nope", ""),
-    ] {
-        let view = with_files(InvocationKind::View, "uploader", id.as_bytes(), &files);
-        let out = fx.engine.invoke(&app, view, Budget::view());
-        assert_ok(&out);
-        assert_eq!(out.result, expected.as_bytes(), "{id}");
-    }
 }
 
 #[test]

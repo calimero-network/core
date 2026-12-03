@@ -19,7 +19,6 @@ use reqwest::Method;
 
 mod apps;
 mod attestation;
-mod blobs;
 mod calls;
 mod cluster_version;
 mod frontends;
@@ -420,32 +419,6 @@ async fn ops_at(c: &Cluster, i: usize) -> Client {
     let cl = c.client(i);
     cl.use_api_key("ops-secret").await;
     cl
-}
-
-/// The node ids `cl` sees in `ops/placement` for `app`, and each node's app count.
-async fn placement(cl: &Client, app: &str) -> (Vec<u64>, BTreeMap<u64, u64>) {
-    let p = cl.ops().placement().await.map(wire).unwrap();
-    let replicas = p["apps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["app"] == json!(app))
-        .map(|a| {
-            a["replicas"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_u64().unwrap())
-                .collect()
-        })
-        .unwrap_or_default();
-    let counts = p["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|n| (n["id"].as_u64().unwrap(), n["apps"].as_u64().unwrap()))
-        .collect();
-    (replicas, counts)
 }
 
 /// The index of the running node that leads the system group, waiting for an election.

@@ -20,7 +20,6 @@ pub struct PutOut {
 #[derive(serde::Serialize, AbiType)]
 pub struct BodyOwner {
     pub caller: String,
-    pub uploader: Option<String>,
 }
 
 #[derive(serde::Serialize, AbiType)]
@@ -201,7 +200,7 @@ impl Files {
         app::bail!(Error::Failed)
     }
 
-    /// Keeps the body and answers the call's caller beside the body's recorded uploader.
+    /// Keeps the body and answers the call's caller.
     #[app::accepts_body]
     pub fn body_owner(&mut self) -> app::Result<BodyOwner> {
         self.puts.add(1)?;
@@ -211,10 +210,7 @@ impl Files {
             calimero_sdk::env::Caller::Account(account) => account,
             _ => String::new(),
         };
-        Ok(BodyOwner {
-            caller,
-            uploader: calimero_sdk::files::uploader(&id),
-        })
+        Ok(BodyOwner { caller })
     }
 
     /// Sends the kept refs `ids` to `method` of app `app` with an xcall.
@@ -402,13 +398,13 @@ impl Files {
         read_all(&id)
     }
 
-    /// What `blobs.info` answers for the id: a file answers like any blob, with no content type.
+    /// What `files.info` answers for the id.
     #[app::view]
-    pub fn blob_info(&self, id: BlobRef) -> app::Result<Option<InfoOut>> {
-        Ok(id.info().map(|i| InfoOut {
+    pub fn file_info(&self, id: BlobRef) -> app::Result<Option<InfoOut>> {
+        Ok(calimero_sdk::files::info(&id).map(|i| InfoOut {
             size: i.size.to_string(),
             sha256: hex(&i.sha256),
-            mime: i.mime,
+            mime: i.content_type,
         }))
     }
 
@@ -416,24 +412,6 @@ impl Files {
     #[app::view]
     pub fn type_of(&self, id: BlobRef) -> app::Result<Option<String>> {
         Ok(calimero_sdk::files::info(&id).map(|i| i.content_type))
-    }
-
-    /// Who uploaded the file `id`.
-    #[app::view]
-    pub fn uploader_of(&self, id: BlobRef) -> app::Result<Option<String>> {
-        Ok(calimero_sdk::files::uploader(&id))
-    }
-
-    /// An export grant of the sealed file `id` for the caller, for `ttl` seconds.
-    #[app::view]
-    pub fn grant_export(&self, id: BlobRef, ttl: u32) -> app::Result<String> {
-        calimero_sdk::files::grant_export(&id, ttl)
-    }
-
-    /// Asks for a download grant of the id; a sealed file is refused.
-    #[app::view]
-    pub fn share_file(&self, id: BlobRef) -> app::Result<String> {
-        Ok(id.grant(60))
     }
 
     /// Writes a file and `pad` bytes of state: past the log's entry cap the entry is replaced.

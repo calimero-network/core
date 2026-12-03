@@ -283,7 +283,6 @@ impl Drive<'_> {
             let blob = Blob {
                 id: out.segments[k].clone(),
                 bytes: Some(bytes.into()),
-                segment: true,
             };
             self.node
                 .push_files(&self.app.app_id, &[blob], true)

@@ -2417,13 +2417,12 @@ fn a_run_with_final_steps_holds_its_inputs_and_the_outputs_of_every_other_step()
     assert!(held(&w, 1), "an intermediate output is held");
     assert!(!held(&w, 2), "a final step's output is not");
     let blobs = &w.r.machine.state.component.blobs;
-    let can_publish = |n: u8| {
+    let can_leave = |n: u8| {
         let record = &blobs.records[&FileMark::fixture_id(n)];
-        let sha = <[u8; 32]>::try_from(record.file.as_ref().unwrap().sha256.0.as_slice()).unwrap();
-        blobs.is_output_of(&FileMark::fixture_id(n), &sha, record.size)
+        record.file.as_ref().unwrap().leaves()
     };
-    assert!(!can_publish(1), "a held output is not publishable");
-    assert!(can_publish(2));
+    assert!(!can_leave(1), "a held output does not leave");
+    assert!(can_leave(2));
 }
 
 #[test]

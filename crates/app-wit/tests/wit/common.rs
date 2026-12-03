@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use calimero_app_wit::{VERSION, WIT_DIR};
-use wit_parser::{Function, InterfaceId, PackageId, Resolve, World, WorldItem};
+use wit_parser::{InterfaceId, PackageId, Resolve, World, WorldItem};
 
 /// `crates/app-wit/wit/` parsed, with the `calimero:app` package it holds.
 pub struct Wit {
@@ -57,13 +57,6 @@ impl Wit {
         self.interface_functions(interface).contains_key(function)
     }
 
-    /// The package's `interface.function`.
-    pub fn function(&self, interface: &str, function: &str) -> &Function {
-        self.interface_functions(interface)
-            .get(function)
-            .unwrap_or_else(|| panic!("{interface}.{function} is declared"))
-    }
-
     fn interface_functions(&self, interface: &str) -> &wit_parser::IndexMap<String, Function> {
         let id = self.resolve.packages[self.package]
             .interfaces
@@ -98,11 +91,4 @@ pub fn app_interface(interface: &str) -> String {
 /// An allow-list as a set, to compare with [`Wit::imports`].
 pub fn set(list: &[&str]) -> BTreeSet<String> {
     list.iter().map(|s| (*s).to_owned()).collect()
-}
-
-/// The function takes exactly one parameter, named `id` (a `blob-id`), and answers something.
-pub fn assert_takes_an_id_and_answers(function: &Function) {
-    let params: Vec<_> = function.params.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(params, ["id"], "{} parameters", function.name);
-    assert!(function.result.is_some(), "{} answers", function.name);
 }

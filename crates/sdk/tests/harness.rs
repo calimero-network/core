@@ -13,7 +13,6 @@ use calimero_app_build::build_in_repo_cache;
 use calimero_sdk::testing::{run_scenario, Failure, Org, TestApp};
 use calimero_sdk::BlobRef;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 fn app_code(r: Result<Value, Failure>) -> String {
     match r {
@@ -94,41 +93,6 @@ fn files_made_in_calls_are_kept_after_they_commit_and_a_view_reads_them() {
     assert_eq!(t.file(&seeded), Some(b"seeded bytes".to_vec()));
 }
 
-#[test]
-fn a_file_answers_who_uploaded_it_and_a_call_made_file_answers_none() {
-    let mut t = app();
-    let theirs = t.add_file_by(b"theirs", "bob");
-    let made: BlobRef = serde_json::from_value(
-        t.as_("bob")
-            .call("saveFile", json!({ "data": "aGVsbG8" }))
-            .unwrap(),
-    )
-    .unwrap();
-    let ask = |t: &mut TestApp, id: &BlobRef| t.as_("bob").view("uploaderOf", json!({ "id": id }));
-    assert_eq!(ask(&mut t, &theirs), Ok(json!("bob")));
-    assert_eq!(ask(&mut t, &made), Ok(Value::Null));
-    let unknown = BlobRef::from_sha256([7; 32]);
-    assert_eq!(ask(&mut t, &unknown), Ok(Value::Null));
-}
-
-/// An export grant is the harness's only once the app plays a release that declares grants,
-/// and names the caller it was made for.
-#[test]
-fn an_export_grant_needs_the_declaration_and_names_its_caller() {
-    let mut t = app();
-    let file = t.add_file(b"report");
-    let ask = |t: &mut TestApp| {
-        t.as_("bob")
-            .view("grantExport", json!({ "id": file, "ttl": 60 }))
-    };
-    assert!(ask(&mut t).is_err(), "a release that declares no grants");
-    t.grant_exports();
-    assert_eq!(
-        ask(&mut t),
-        Ok(json!(format!("grant.account:bob.{}.60", file.id())))
-    );
-}
-
 /// A call and a view sign alike, and verify accepts only the tag of the same data.
 #[test]
 fn sign_and_verify_work_in_a_call_and_a_view_and_refuse_a_tampered_tag_or_data() {
@@ -162,34 +126,6 @@ fn signing_data_over_the_cap_is_an_app_error() {
     let big = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(vec![0_u8; 64 * 1024 + 1]);
     let r = t.as_("bob").view("macSign", json!({ "data": big }));
     assert_eq!(app_code(r), "Crypto");
-}
-
-#[test]
-fn publishing_a_run_output_makes_a_plain_blob_and_nothing_else_publishes() {
-    let mut t = app();
-    let output = t.add_run_output(b"the report");
-    let blob: BlobRef = serde_json::from_value(
-        t.as_("bob")
-            .call("publishOutput", json!({ "id": output }))
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        blob,
-        BlobRef::from_sha256(Sha256::digest(b"the report").into())
-    );
-
-    let uploaded = t.add_file(b"secret");
-    let Err(Failure::App { code, fields }) = t
-        .as_("bob")
-        .call("publishOutput", json!({ "id": uploaded }))
-    else {
-        panic!("an uploaded file was published");
-    };
-    assert_eq!(
-        (code.as_str(), fields["message"].as_str()),
-        ("Compute", Some("NOT_A_RUN_OUTPUT"))
-    );
 }
 
 #[test]

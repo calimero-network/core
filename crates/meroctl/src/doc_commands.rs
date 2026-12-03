@@ -177,7 +177,7 @@ fn commands_are_read_out_of_shell_lines() {
 fn a_refused_command_is_reported_where_it_stands() {
     let (wrong, count) = problems(
         "a.md",
-        "Run `meroctl call -c kv get`.\n```bash\nmeroctl file upload ./a \\\n  -c docs\nmeroctl whoami\nmeroctl --help\nmeroctl call --args '{\n```\n",
+        "Run `meroctl call -c kv get`.\n```bash\nmeroctl instance presence list docs \\\n  -c docs\nmeroctl whoami\nmeroctl --help\nmeroctl call --args '{\n```\n",
     );
     assert_eq!(count, 3);
     assert_eq!(wrong.len(), 3, "{wrong:?}");

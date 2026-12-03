@@ -504,9 +504,6 @@ mod segment_tests {
                 content_type: None,
                 sources: Vec::new(),
             }),
-            charged: false,
-            epoch: 0,
-            metered: false,
         };
         calimero_log::PortableRow::Hidden {
             tag: rows::CBLOB,

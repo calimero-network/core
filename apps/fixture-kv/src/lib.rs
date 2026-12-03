@@ -2,6 +2,7 @@
 //! cluster tests call). Method names and arguments are the ABI's camelCase ones.
 
 use calimero_sdk::pipeline as pipeline_runs;
+use calimero_sdk::files;
 use calimero_sdk::prelude::*;
 use calimero_sdk::Request;
 
@@ -468,35 +469,39 @@ impl Kv {
         Ok(until)
     }
 
-    /// Names an uploaded blob `name`: state refers to it from now on.
+    /// Names a file the app holds `name`: state refers to it from now on.
     pub fn attach(&mut self, name: String, blob: BlobRef) -> app::Result<()> {
         self.files.insert(&name, &blob)?;
         Ok(())
     }
 
-    /// Drops the name; the blob goes once nothing refers to it.
+    /// Keeps the byte body of the call under its id and answers the id; none for a call without one.
+    #[app::accepts_body]
+    pub fn put_body(&mut self) -> app::Result<Option<String>> {
+        let Some(blob) = files::body() else {
+            return Ok(None);
+        };
+        self.files.insert(&blob.id(), &blob)?;
+        Ok(Some(blob.id()))
+    }
+
+    /// Drops the name; the file goes once nothing refers to it.
     pub fn detach(&mut self, name: String) -> app::Result<bool> {
         Ok(self.files.remove(&name)?.is_some())
     }
 
-    /// The blob named `name`, with what the node recorded of it; `null` if the name is
-    /// unknown or the blob was deleted.
+    /// The file named `name`, with what the node recorded of it; `null` if the name is
+    /// unknown or the file is gone.
     #[app::view]
     pub fn file(&self, name: String) -> app::Result<Option<FileOut>> {
         let Some(blob) = self.files.get(&name)? else {
             return Ok(None);
         };
-        Ok(blob.info().map(|i| FileOut {
+        Ok(files::info(&blob).map(|i| FileOut {
             id: blob.id(),
             size: i.size.to_string(),
-            mime: i.mime,
+            mime: i.content_type,
         }))
-    }
-
-    /// A download grant for the blob named `name`, valid `ttl` seconds.
-    #[app::view]
-    pub fn share(&self, name: String, ttl: u32) -> app::Result<Option<String>> {
-        Ok(self.files.get(&name)?.map(|b| b.grant(ttl)))
     }
 
     /// Sends `setFromApp { key, value }` to app `app`.

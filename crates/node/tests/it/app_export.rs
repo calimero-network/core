@@ -16,7 +16,7 @@ use crate::common::egress::{
     file_bytes, hold_mirrors, join, on_own_page, open, open_with, s, set, set_role, PACKAGE,
     SHORT_READ_WAIT,
 };
-use crate::common::{code, signed_up, stream, typed, wire, Cluster};
+use crate::common::{code, signed_up, stream, typed, wire, Cluster, UploadBytes};
 
 mod access;
 mod contents;
@@ -28,8 +28,7 @@ const BIG_LEN: usize = 16 * 1024 * 1024 + 1000; // a file of two segments
 
 /// Uploads a file of `len` bytes of `seed`'s stream into `app` and answers its id.
 async fn put(client: &Client, app: &str, len: usize, seed: u64) -> String {
-    let bytes = std::io::Cursor::new(stream(len, seed));
-    let up = client.upload_file(app, bytes, len as u64).await.unwrap();
+    let up = client.upload_bytes(app, stream(len, seed)).await.unwrap();
     s(&up["id"])
 }
 

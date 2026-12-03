@@ -124,27 +124,6 @@ async fn a_missing_segment_is_fetched_and_an_unfetchable_file_is_listed_as_missi
     assert!(export_ref(&w.bob, &w.app, &big).await.is_err());
 }
 
-/// A plain blob has its record in the state and its bytes nowhere in the export: the manifest
-/// names it and says the export is not complete.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_plain_blob_is_named_in_the_manifest_and_the_export_is_not_complete() {
-    let mut w = open(false).await;
-    let blob = s(&w
-        .alice
-        .apps()
-        .blob_upload(&w.app, b"plain bytes".to_vec(), None)
-        .await
-        .map(wire)
-        .unwrap()["id"]);
-    let dir = tempfile::tempdir().unwrap();
-    let manifest = export_whole(&w.alice, &w.app, dir.path(), Some(&mut w.alice_pk))
-        .await
-        .unwrap();
-    assert_eq!(manifest.plain_blobs, [blob], "{manifest:?}");
-    assert!(!manifest.complete);
-    assert!(manifest.missing.is_empty());
-}
-
 /// An export goes only into an empty directory, so a stale `manifest.json` never vouches for a
 /// cut export; a cut export leaves no manifest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

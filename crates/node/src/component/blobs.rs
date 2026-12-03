@@ -1,10 +1,10 @@
-//! A component app's blobs: the host's record of each blob the app holds, kept by
-//! references in state (host-tracked retention), and the download grants runs hand out.
+//! A component app's files: the host's record of each file the app holds, kept by
+//! references in state (host-tracked retention).
 //!
-//! The bytes live in the cluster's blob store (`Node::store_blob`, spread to a majority,
-//! fetched from a peer when missing). An app holds a blob while a stored value refers to it
+//! The bytes live in the cluster's blob store as segments, spread to a majority and fetched
+//! from a peer when missing. An app holds a file while a stored value refers to it
 //! (a `BlobRef`, CBOR tag `calimero_app_host::BLOB_REF_TAG`), plus [`BLOB_IDLE_MS`] after
-//! its upload or after its last reference went, so a client can upload and then attach.
+//! it was made or after its last reference went, so a call can make it and then attach.
 //! Every replica counts the references from the diffs it applies and the values they
 //! replace, and forgets an idle blob against entry timestamps (never a node's clock), so
 //! all replicas agree. The leader then collects the bytes (`Node::collect_blob`, unless
@@ -12,14 +12,12 @@
 //! (`ComponentCmd::BlobsCollected`).
 //!
 //! The records are host-owned: hidden rows of the group (`rows::CBLOB`) and, in
-//! memory, an ordered map shared with runs as their view of the app's blobs.
+//! memory, an ordered map shared with runs as their view of the app's files.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
-use calimero_app_host::{BlobHost, BlobInfo};
 use calimero_log::{Bytes, GroupState, StateTx};
-use ring::hmac;
 use serde::{Deserialize, Serialize};
 
 use crate::app::rows;
@@ -30,30 +28,20 @@ use crate::component::{parse_hex32, FileMark, RunInputRef};
 pub const BLOB_IDLE_MS: u64 = 60 * 60 * 1_000;
 /// Idle blobs one entry forgets at most; the rest go with later entries.
 pub const BLOB_EXPIRY_STEP: usize = 256;
-/// Blobs one component app holds at most; an upload past it is refused.
+/// Files one component app holds at most; a body or an upload past it is refused.
 pub const MAX_COMPONENT_BLOBS: usize = 100_000;
 /// Refs one app may leave unreferenced in another before its next delivery is refused.
 pub const MAX_UNREFERENCED_PER_SOURCE: usize = 256;
 /// Apps one record may name as the origin of its bytes.
 pub const MAX_REF_SOURCES: usize = 64;
-/// Bytes of the plain blobs one component app holds at most; an upload past it is refused
-/// `429 QUOTA_EXCEEDED`. Uploads are also charged to the payer's file quota.
-pub const MAX_APP_BLOB_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 /// Forgotten blobs whose bytes wait for the leader to collect them; past it the oldest are
 /// dropped from the queue (their bytes stay in the store until the owner's delete).
 pub const MAX_COLLECT_QUEUE: usize = 4_096;
-/// Bytes of a blob's content type.
-pub const MAX_BLOB_MIME_BYTES: usize = 127;
-/// Bytes of a grant a download presents (`<expires_ms>.<epoch>.<base64url HMAC>` is 75 at most);
-/// a longer one is refused before it is parsed.
-pub const MAX_GRANT_BYTES: usize = 128;
 /// Blobs one `BlobsCollected` entry names at most.
 pub const COLLECT_BATCH: usize = 64;
 /// What a file whose run scope is gone answers, from a read or a run's input.
 pub const LOST_IN_RESTORE: &str = "the file is lost: it went with its pipeline run";
 
-/// Key of the app's epoch floor in `rows::CBLOB`; a blob id is 32 bytes, so it never collides.
-pub(crate) const FLOOR_KEY: &[u8] = b"floor";
 /// Key of the owner's switch of the app's bytes egress in `rows::CBLOB` ([`EgressSwitch`]).
 pub(crate) const EGRESS_KEY: &[u8] = b"egress";
 /// Key of the egress log's running totals in `rows::CBLOB` ([`EgressTotals`]).
@@ -171,19 +159,6 @@ pub struct BlobRecord {
     /// Set for a sealed file: what opening it needs beyond the ciphertext.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<FileSeal>,
-    /// Set for a plain blob made by publishing a compute output: its size is charged to the
-    /// file quota, which collecting it releases.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub charged: bool,
-    /// How many times the owner revoked the grants of a published blob: a grant names the
-    /// count it was made under, and one made under another no longer holds.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub epoch: u32,
-    /// Set for a plain blob uploaded once the cluster meters uploads
-    /// ([`Feature::MeteredBlobs`](crate::system::cluster_version::Feature::MeteredBlobs)): its
-    /// size is charged to the file quota, which forgetting it releases.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub metered: bool,
 }
 
 /// Whether recording a ref that names `sources` would give the file in `records` more origins
@@ -230,10 +205,6 @@ pub(crate) fn add_sources(seal: &mut FileSeal, sources: &[String]) {
     }
 }
 
-fn is_zero(n: &u32) -> bool {
-    *n == 0
-}
-
 impl BlobRecord {
     /// The mark of the sealed file this record names as `id`, as an xcall carries it.
     #[must_use]
@@ -272,9 +243,6 @@ impl BlobRecord {
                 scope: mark.scope.clone(),
                 sources: Vec::new(),
             }),
-            charged: false,
-            epoch: 0,
-            metered: false,
         };
         Some((id, record))
     }
@@ -369,17 +337,14 @@ pub type Blobs = Arc<BTreeMap<[u8; 32], BlobRecord>>;
 pub struct BlobTable {
     pub records: Blobs,
     idle: BTreeSet<(u64, [u8; 32])>,
-    /// Above the epoch of every grantable blob forgotten so far: a record made again starts
-    /// here, so a grant of a forgotten blob never holds for its successor.
-    floor: u32,
     /// The unreferenced records by the account that sent them: rebuilt from the records on load.
     unreferenced: HashMap<String, usize>,
     /// The segments the files list, by hash, to how many times they are listed (a file is named
     /// by its content, so files may share a segment): rebuilt from the records on load.
     segments: HashMap<String, usize>,
-    /// Counts the changes a view can see through `blobs_info` (a blob made or forgotten, or
+    /// Counts the changes a view can see through `files.info` (a file made or forgotten, or
     /// its size, type or hash changed; not its reference count): live views that read a
-    /// blob's metadata run again when it moves.
+    /// file's metadata run again when it moves.
     pub visible_changes: u64,
     /// The owner's switch of the app's bytes egress; none until first set (off).
     pub egress: Option<EgressSwitch>,
@@ -472,14 +437,9 @@ impl BlobTable {
     /// Read the records from the group's rows (a restart, a snapshot install).
     pub fn load(&mut self, state: &GroupState) -> eyre::Result<()> {
         let mut records = BTreeMap::new();
-        let mut floor = 0;
         let mut egress = None;
         let (mut egress_log, mut export_log) = (StreamLog::default(), StreamLog::default());
         state.scan_hidden(rows::CBLOB, |k, v| {
-            if k == FLOOR_KEY {
-                floor = crate::stored::read(v)
-                    .map_err(|e| eyre::eyre!("the blob epoch floor is unreadable: {e}"))?;
-            }
             if k == EGRESS_KEY {
                 egress = Some(
                     crate::stored::read(v)
@@ -512,56 +472,10 @@ impl BlobTable {
             *self.segments.entry(hash.clone()).or_default() += 1;
         }
         self.records = Arc::new(records);
-        self.floor = floor;
         self.egress = egress;
         self.egress_log = egress_log.settled();
         self.export_log = export_log.settled();
         Ok(())
-    }
-
-    /// Record an upload at `ts_ms`. A blob the app already holds keeps its references; an
-    /// idle one is held [`BLOB_IDLE_MS`] from now. Refused (`None`) past
-    /// [`MAX_COMPONENT_BLOBS`] or when `id` is a sealed file. With `metered`, the uploader
-    /// charged its size to the quota: answers whether this record took that charge, which it
-    /// does unless the blob already held one (the uploader then gives it back).
-    pub fn upload(
-        &mut self,
-        tx: &mut StateTx<'_>,
-        id: [u8; 32],
-        size: u64,
-        mime: &str,
-        ts_ms: u64,
-        metered: bool,
-    ) -> Option<bool> {
-        let prev = self.records.get(&id).cloned();
-        if prev.as_ref().is_some_and(|p| p.file.is_some()) {
-            return None;
-        }
-        if prev.is_none() && self.records.len() >= MAX_COMPONENT_BLOBS {
-            return None;
-        }
-        let held_charge = prev.as_ref().is_some_and(|p| p.charged || p.metered);
-        let refs = prev.as_ref().map_or(0, |p| p.refs);
-        if let Some(p) = &prev {
-            if p.refs == 0 {
-                let _was = self.idle.remove(&(p.idle_since_ms, id));
-            }
-        }
-        let record = BlobRecord {
-            size,
-            mime: mime.to_owned(),
-            refs,
-            idle_since_ms: ts_ms,
-            file: None,
-            charged: prev.as_ref().is_some_and(|p| p.charged),
-            epoch: prev.as_ref().map_or(self.floor, |p| p.epoch),
-            metered: prev.as_ref().is_some_and(|p| p.metered) || (metered && !held_charge),
-        };
-        if refs == 0 {
-            let _new = self.idle.insert((ts_ms, id));
-        }
-        self.put(tx, id, record);
-        Some(metered && !held_charge)
     }
 
     /// Record a file an entry finished, unreferenced: held [`BLOB_IDLE_MS`] from `ts_ms` unless
@@ -732,57 +646,6 @@ impl BlobTable {
         self.put(tx, id, record);
     }
 
-    /// The sealed file `id` is an output of a done compute run, and its plaintext is `sha256`
-    /// of `size` bytes.
-    #[must_use]
-    pub fn is_output_of(&self, id: &[u8; 32], sha256: &[u8; 32], size: u64) -> bool {
-        self.records.get(id).is_some_and(|r| {
-            r.size == size
-                && r.file.as_ref().is_some_and(|f| {
-                    f.output && f.leaves() && f.sources.is_empty() && f.sha256.0 == sha256
-                })
-        })
-    }
-
-    /// Record the plain blob a published output made, charged and idle from `ts_ms`; one the app
-    /// already holds stays as it is. Past [`MAX_COMPONENT_BLOBS`] too: the guest was told it exists.
-    pub fn add_published(&mut self, tx: &mut StateTx<'_>, id: [u8; 32], size: u64, ts_ms: u64) {
-        if self.records.contains_key(&id) {
-            return;
-        }
-        let record = BlobRecord {
-            size,
-            mime: "application/octet-stream".to_owned(),
-            refs: 0,
-            idle_since_ms: ts_ms,
-            file: None,
-            charged: true,
-            epoch: self.floor,
-            metered: false,
-        };
-        let _new = self.idle.insert((ts_ms, id));
-        self.put(tx, id, record);
-    }
-
-    /// The owner deletes a blob: [`Self::forget`], except a sealed file, which only the
-    /// retention rules forget. Answers the bytes it had charged to the quota, if it held it.
-    pub fn forget_blob(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32]) -> Option<u64> {
-        let r = self.records.get(id).filter(|r| r.file.is_none())?;
-        let charged = if r.charged || r.metered { r.size } else { 0 };
-        self.forget(tx, id).then_some(charged)
-    }
-
-    /// Invalidates the grants made so far for the published blob `id`; the reason it cannot.
-    pub fn revoke(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32]) -> Result<(), &'static str> {
-        let mut r = (self.records.get(id))
-            .filter(|r| r.charged)
-            .cloned()
-            .ok_or("no such published blob")?;
-        r.epoch = r.epoch.checked_add(1).ok_or("no revocation left")?;
-        self.put(tx, *id, r);
-        Ok(())
-    }
-
     /// Forget a blob; whether the app held it.
     pub fn forget(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32]) -> bool {
         self.unindex_segments(id);
@@ -793,14 +656,6 @@ impl BlobTable {
         track(&mut self.unreferenced, Some(&prev), None);
         self.visible_changes = self.visible_changes.wrapping_add(1);
         tx.delete_hidden(rows::CBLOB, id);
-        let next = prev.epoch.checked_add(1).filter(|n| *n > self.floor);
-        if let (None, Some(next)) = (&prev.file, next) {
-            self.floor = next;
-            match crate::stored::row(&self.floor) {
-                Ok(v) => tx.put_hidden(rows::CBLOB, FLOOR_KEY, &v),
-                Err(e) => tx.fail(e),
-            }
-        }
         true
     }
 
@@ -832,8 +687,7 @@ impl BlobTable {
     }
 
     /// Forget the blobs idle for [`BLOB_IDLE_MS`] at `now_ms`, at most [`BLOB_EXPIRY_STEP`];
-    /// returns them, with the size of each that was charged to the quota (a sealed file, a
-    /// published blob or a metered upload) and the segments of a sealed file.
+    /// returns them, with the size of each, which was charged to the quota.
     pub fn expire(&mut self, tx: &mut StateTx<'_>, now_ms: u64) -> Vec<Expired> {
         let due: Vec<(u64, [u8; 32])> = self
             .idle
@@ -844,10 +698,8 @@ impl BlobTable {
             .collect();
         due.into_iter()
             .filter_map(|(_, id)| {
-                let record = self.records.get(&id);
-                let charged = record
-                    .and_then(|r| (r.file.is_some() || r.charged || r.metered).then_some(r.size));
-                self.forget(tx, &id).then_some((id, charged))
+                let size = self.records.get(&id).map(|r| r.size);
+                self.forget(tx, &id).then_some((id, size))
             })
             .collect()
     }
@@ -1011,206 +863,9 @@ pub fn ref_deltas(deltas: &mut BTreeMap<[u8; 32], i64>, old: Option<&[u8]>, new:
     }
 }
 
-/// The key download grants are MACed with: HMAC of K_c over a fixed label, so every node of
-/// the cluster checks a grant any of them handed out.
-#[must_use]
-pub fn grant_key(cluster_key: &[u8; 32]) -> [u8; 32] {
-    let tag = hmac::sign(
-        &hmac::Key::new(hmac::HMAC_SHA256, cluster_key),
-        b"calimero.blob-grants.v1",
-    );
-    let mut out = [0; 32];
-    out.copy_from_slice(tag.as_ref());
-    out
-}
-
-fn grant_message(app_id: &str, id: &[u8; 32], expires_ms: u64, epoch: u32) -> Vec<u8> {
-    let epoch = if epoch == 0 {
-        String::new()
-    } else {
-        format!("|{epoch}")
-    };
-    format!("{app_id}|{}|{expires_ms}{epoch}", hex::encode(id)).into_bytes()
-}
-
-/// A grant to download blob `id` of `app_id` until `expires_ms` (app time) under revocation
-/// count `epoch`: `<expires_ms>[.<epoch>].<base64url HMAC>`, the epoch only when above zero.
-#[must_use]
-pub fn grant_token(
-    key: &[u8; 32],
-    app_id: &str,
-    id: &[u8; 32],
-    expires_ms: u64,
-    epoch: u32,
-) -> String {
-    let mac = hmac::sign(
-        &hmac::Key::new(hmac::HMAC_SHA256, key),
-        &grant_message(app_id, id, expires_ms, epoch),
-    );
-    let mac = calimero_identity::b64url(mac.as_ref());
-    if epoch == 0 {
-        format!("{expires_ms}.{mac}")
-    } else {
-        format!("{expires_ms}.{epoch}.{mac}")
-    }
-}
-
-/// The revocation count `token` was made under, if it grants blob `id` of `app_id` at
-/// `now_ms` (app time); the caller compares it with the blob's current count.
-#[must_use]
-pub fn grant_epoch(
-    key: &[u8; 32],
-    app_id: &str,
-    id: &[u8; 32],
-    token: &str,
-    now_ms: u64,
-) -> Option<u32> {
-    if token.len() > MAX_GRANT_BYTES {
-        return None;
-    }
-    let mut parts = token.split('.');
-    let expires_ms = parts.next()?.parse::<u64>().ok()?;
-    let (epoch, mac) = match (parts.next()?, parts.next()) {
-        (mac, None) => (0, mac),
-        (epoch, Some(mac)) => (epoch.parse::<u32>().ok().filter(|e| *e > 0)?, mac),
-    };
-    if parts.next().is_some() || now_ms > expires_ms {
-        return None;
-    }
-    let mac = calimero_identity::from_b64url(mac).ok()?;
-    hmac::verify(
-        &hmac::Key::new(hmac::HMAC_SHA256, key),
-        &grant_message(app_id, id, expires_ms, epoch),
-        &mac,
-    )
-    .ok()
-    .map(|()| epoch)
-}
-
-/// What a run sees of the app's blobs: the replica's records at the state it reads.
-pub struct RunBlobs {
-    pub app_id: String,
-    pub records: Blobs,
-    pub key: [u8; 32],
-}
-
-impl BlobHost for RunBlobs {
-    fn info(&self, id: &[u8; 32]) -> Option<BlobInfo> {
-        self.records.get(id).map(|r| BlobInfo {
-            size: r.size,
-            sha256: r
-                .file
-                .as_ref()
-                .map_or_else(|| id.to_vec(), |f| f.sha256.0.clone()),
-            mime: r.mime.clone(),
-        })
-    }
-
-    fn grant(&self, id: &[u8; 32], expires_ms: u64) -> String {
-        let epoch = self.records.get(id).map_or(0, |r| r.epoch);
-        grant_token(&self.key, &self.app_id, id, expires_ms, epoch)
-    }
-
-    fn published(&self, id: &[u8; 32]) -> bool {
-        self.records.get(id).is_some_and(|r| r.charged)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_grant_holds_for_its_blob_and_app_until_it_expires() {
-        let key = grant_key(&[1; 32]);
-        let t = grant_token(&key, "app", &[2; 32], 1_000, 0);
-        let epoch = |key, app, id: &[u8; 32], t: &str, now| grant_epoch(key, app, id, t, now);
-        assert_eq!(epoch(&key, "app", &[2; 32], &t, 1_000), Some(0));
-        assert_eq!(epoch(&key, "app", &[2; 32], &t, 1_001), None, "expired");
-        assert_eq!(epoch(&key, "other", &[2; 32], &t, 0), None, "another app");
-        assert_eq!(epoch(&key, "app", &[3; 32], &t, 0), None, "another blob");
-        let forged = t.replacen("1000", "9000", 1);
-        assert_eq!(
-            epoch(&key, "app", &[2; 32], &forged, 0),
-            None,
-            "moved expiry"
-        );
-        assert_eq!(
-            epoch(&grant_key(&[9; 32]), "app", &[2; 32], &t, 0),
-            None,
-            "another cluster"
-        );
-    }
-
-    #[test]
-    fn a_grant_names_the_revocation_count_it_was_made_under() {
-        let key = grant_key(&[1; 32]);
-        let old = grant_token(&key, "app", &[2; 32], 1_000, 0);
-        let new = grant_token(&key, "app", &[2; 32], 1_000, 3);
-        assert_eq!(grant_epoch(&key, "app", &[2; 32], &old, 0), Some(0));
-        assert_eq!(grant_epoch(&key, "app", &[2; 32], &new, 0), Some(3));
-        let mac = new.rsplit('.').next().unwrap();
-        for forged in [
-            format!("1000.4.{mac}"),
-            format!("1000.0.{mac}"),
-            format!("1000.{mac}"),
-        ] {
-            assert_eq!(
-                grant_epoch(&key, "app", &[2; 32], &forged, 0),
-                None,
-                "{forged}"
-            );
-        }
-        assert_eq!(
-            grant_epoch(&key, "app", &[2; 32], &format!("{new}.x"), 0),
-            None
-        );
-    }
-
-    #[test]
-    fn a_run_sees_a_file_with_its_plaintext_hash_and_no_content_type() {
-        let mut records = BTreeMap::new();
-        let record = |file| BlobRecord {
-            size: 5,
-            mime: if file {
-                String::new()
-            } else {
-                "text/plain".into()
-            },
-            refs: 1,
-            idle_since_ms: 0,
-            file: file.then(|| FileSeal {
-                content_type: None,
-                sha256: Bytes(vec![9; 32]),
-                segments: vec![hex::encode([7; 32])],
-                output: false,
-                log: false,
-                held: false,
-                final_refs: 0,
-                uploader: None,
-                scope: None,
-                sources: Vec::new(),
-            }),
-            charged: false,
-            epoch: 0,
-            metered: false,
-        };
-        let _ = records.insert([1; 32], record(true));
-        let _ = records.insert([2; 32], record(false));
-        let run = RunBlobs {
-            app_id: "app".into(),
-            records: Arc::new(records),
-            key: [0; 32],
-        };
-        let file = run.info(&[1; 32]).unwrap();
-        assert_eq!(
-            (file.size, file.sha256, file.mime),
-            (5, vec![9; 32], String::new())
-        );
-        let blob = run.info(&[2; 32]).unwrap();
-        assert_eq!((blob.sha256, blob.mime), (vec![2; 32], "text/plain".into()));
-        assert!(run.info(&[3; 32]).is_none());
-    }
 
     #[test]
     fn a_value_replaced_moves_its_references() {

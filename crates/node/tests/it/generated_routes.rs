@@ -1,14 +1,13 @@
 //! The generated route layer (`calimero_client::routes`, from `docs/public/openapi.json`)
 //! against an in-process node: a step-up route answered with the passkey given, an operator
-//! route signed with the operator key, raw bytes up and down, and a field whose `null` means
+//! route signed with the operator key, and a field whose `null` means
 //! something other than its absence.
 
 use crate::common;
 
-use calimero_client::types::{AppCreateRequest, OpsQuotasSetRequest, TeamJoin};
+use calimero_client::types::{OpsQuotasSetRequest, TeamJoin};
 use calimero_sealed::file::StreamReader;
-use common::{component, operator_sign, signed_up, Cluster};
-use serde_json::json;
+use common::{operator_sign, signed_up, Cluster};
 
 /// `x-calimero-step-up`: without a passkey the node's `412` is the answer and nothing
 /// changes; with one the generated method answers the challenge and the route runs.
@@ -96,62 +95,6 @@ async fn an_operator_route_is_signed_with_the_operator_key() {
             .max_concurrent_runs_per_org,
         3
     );
-}
-
-/// Raw bodies follow the document's media types: a bundle up as `application/wasm`, a blob
-/// up with the caller's content type and back as bytes; calls and views answer typed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn raw_bodies_go_up_and_come_back_as_bytes() {
-    let c = Cluster::start(1).await;
-    let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let bundle = alice
-        .packages()
-        .bundle_put(component("fixture-kv"))
-        .await
-        .unwrap()
-        .hash;
-    let app = alice
-        .apps()
-        .create(AppCreateRequest {
-            name: Some("kv".into()),
-            bundle: Some(bundle),
-            ..AppCreateRequest::default()
-        })
-        .await
-        .unwrap()
-        .app_id;
-
-    let called = alice
-        .apps()
-        .call(
-            &app,
-            "set",
-            Some(json!({ "key": "k", "value": "v" })),
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-    let viewed = alice
-        .apps()
-        .view(&app, "get", Some(json!({ "key": "k" })), None, None)
-        .await
-        .unwrap();
-    assert_eq!(viewed.result, json!("v"));
-    assert!(viewed.index >= called.index);
-
-    let blob = alice
-        .apps()
-        .blob_upload(&app, b"hello".to_vec(), None)
-        .await
-        .unwrap();
-    assert_eq!(blob.size, 5);
-    let back = alice
-        .apps()
-        .blob_download(&app, &blob.id, None)
-        .await
-        .unwrap();
-    assert_eq!(back, b"hello");
 }
 
 /// A field that may be absent or `null` (`Option<Option<T>>`): absent leaves a team where it

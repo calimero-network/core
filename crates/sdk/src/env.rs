@@ -402,17 +402,6 @@ pub(crate) fn backend_fetch(
     backend::fetch(request)
 }
 
-/// Blob `id`'s metadata, if the app holds it. Prefer [`crate::BlobRef::info`].
-pub fn blob_info(id: &str) -> Option<crate::BlobInfo> {
-    backend::blob_info(id)
-}
-
-/// A download grant for blob `id`, valid `ttl_seconds` from the run's clock. Prefer
-/// [`crate::BlobRef::grant`].
-pub fn blob_grant(id: &str, ttl_seconds: u32) -> String {
-    backend::blob_grant(id, ttl_seconds)
-}
-
 /// Query the host's full-text index of `table` (views only). Prefer
 /// [`crate::Table::search`], which reads the records back.
 pub fn search_query(

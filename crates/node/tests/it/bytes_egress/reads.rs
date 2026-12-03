@@ -221,7 +221,7 @@ async fn a_non_members_run_that_opens_a_file_is_logged_and_a_members_is_not() {
         .apps()
         .view(
             &w.app,
-            "blobInfo",
+            "fileInfo",
             Some(json!({ "id": w.file })),
             Some(ViewsRequestConsistency::Strong),
             None,
