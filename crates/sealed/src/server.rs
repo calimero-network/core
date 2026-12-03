@@ -209,6 +209,10 @@ pub struct SealedOptions {
     /// (`None`: [`HANDSHAKE_BURST`]). A cluster expecting many people to arrive
     /// at once (a sign-in rush) raises it.
     pub handshakes_per_second: Option<u32>,
+    /// Refuse the classic handshakes (versions 2 and 3) `400
+    /// post_quantum_required`, so only hybrid sessions open (merod's
+    /// `--post-quantum-only`, [Post-quantum only](https://calimero-network.github.io/core/protocol/networking/#post-quantum-only)).
+    pub post_quantum_only: bool,
 }
 
 /// The peer's X25519 public key is a low-order point: every secret with it is known.
@@ -266,6 +270,8 @@ pub struct SealedTransport {
     /// `malformed` and names no [`CAPABILITIES_HEADER`]. Only
     /// [`SealedTransport::predating_hybrid`] sets it.
     predates_hybrid: bool,
+    /// [`SealedOptions::post_quantum_only`].
+    post_quantum_only: bool,
     metrics: SealedMetrics,
 }
 
@@ -316,6 +322,7 @@ impl SealedTransport {
             mounts: vec![String::new()],
             unsealed_allowed,
             predates_hybrid: false,
+            post_quantum_only: options.post_quantum_only,
             metrics,
         }
     }
@@ -562,6 +569,12 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
     let (&[version], rest) = body.split_first_chunk::<1>().ok_or_else(malformed)?;
     let identified = version == IDENTIFIED_VERSION || version == HYBRID_IDENTIFIED_VERSION;
     let hybrid = version == HYBRID_VERSION || version == HYBRID_IDENTIFIED_VERSION;
+    if transport.post_quantum_only && (version == VERSION || version == IDENTIFIED_VERSION) {
+        return Err(Refusal::bad_request(
+            "post_quantum_required",
+            "this node opens hybrid (ML-KEM-1024) sessions only",
+        ));
+    }
     let limit = if identified {
         &transport.identified_handshakes
     } else {
