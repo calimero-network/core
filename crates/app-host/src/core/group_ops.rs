@@ -5,11 +5,11 @@ use std::collections::BTreeSet;
 
 use super::HostCore;
 use crate::groups::{
-    label_fits, GroupChange, GroupInfo, GroupLink, GroupPolicy, Limits, BAD_LABEL, BAD_MAX_USAGE,
-    BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, GROUP_RECORDS_UNREADABLE, GROUP_RUN_NO_ROOM,
-    GROUP_RUN_TOO_MANY_STARTS, INDEX_TAKEN, MAX_GROUP_LABELS, MAX_GROUP_RUNS, MAX_OPEN_GROUPS,
-    MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP,
-    ONE_GROUP_PER_CALL, TOO_MANY_GROUPS, TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
+    label_fits, GroupChange, GroupInfo, GroupInput, GroupLink, GroupPolicy, Limits, BAD_LABEL,
+    BAD_MAX_USAGE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, GROUP_RECORDS_UNREADABLE,
+    GROUP_RUN_NO_ROOM, GROUP_RUN_TOO_MANY_STARTS, INDEX_TAKEN, MAX_GROUP_LABELS, MAX_GROUP_RUNS,
+    MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD,
+    NO_SUCH_GROUP, ONE_GROUP_PER_CALL, TOO_MANY_GROUPS, TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
 };
 use crate::runs::{StartedRun, RUN_TOO_MANY_STARTS};
 use crate::types::{Caller, HostDenied, InvocationKind};
@@ -68,11 +68,12 @@ impl HostCore {
         link: GroupLink,
         method: &str,
         args: &[u8],
-        inputs: &[String],
+        inputs: &[GroupInput],
         limits: Option<Limits>,
     ) -> Result<Result<String, String>, HostDenied> {
         self.burn_bytes(link.group.len().saturating_add(link.label.len()));
-        let (mut caps, files) = match self.run_spec("runs.start-in", method, args, inputs)? {
+        let _ = inputs;
+        let (mut caps, files) = match self.run_spec("runs.start-in", method, args, &[])? {
             Ok(spec) => spec,
             Err(e) => return Ok(Err(e.to_owned())),
         };
@@ -111,6 +112,7 @@ impl HostCore {
             inputs: files,
             caps,
             group: Some(link),
+            group_inputs: inputs.to_vec(),
         });
         Ok(Ok(run))
     }

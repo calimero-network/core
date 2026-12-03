@@ -138,6 +138,7 @@ pub(super) fn started(run: &str) -> ComputeStart {
         result_method: "onDone".into(),
         owner: "alice".into(),
         group: None,
+        group_inputs: Vec::new(),
     }
 }
 
@@ -1324,6 +1325,7 @@ fn a_started_run_of_the_host_becomes_the_nodes_start() {
             result: "onDone".into(),
         },
         group: None,
+        group_inputs: Vec::new(),
     };
     let start = ComputeStart::from(run);
     assert_eq!(start.inputs[0].sha256, "cd".repeat(32));

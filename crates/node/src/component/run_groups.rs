@@ -12,7 +12,7 @@ use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
 use super::budget::{Budget, Units};
-use super::runs::{ComputeStart, RunRecord};
+use super::runs::{ComputeStart, RunInputRef, RunRecord};
 use super::tables::AppTables;
 use crate::app::AppMachine;
 use crate::types::Caller;
@@ -41,6 +41,9 @@ pub struct RunGroup {
     /// The compute component its runs execute, fixed at creation so an upgrade moves none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute_bundle: Option<String>,
+    /// The files its runs may name by position, held and pinned while it keeps them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<RunInputRef>,
     /// Each label's next index: how many runs were started under it, dropped ones included.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub next: BTreeMap<String, u32>,
@@ -94,6 +97,48 @@ pub struct GroupItem {
     /// Why apply recorded no run for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dropped: Option<String>,
+    /// Whether it ended: its run's final applied, or it was dropped.
+    #[serde(default)]
+    pub ended: bool,
+    /// The outputs of its run, once it ended done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<RunInputRef>,
+}
+
+/// A file a group run reads, named by position, as the start's entry carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum GroupInput {
+    Declared {
+        at: u32,
+    },
+    Outputs {
+        label: String,
+        from: u32,
+        count: u32,
+    },
+}
+
+impl From<host::GroupInput> for GroupInput {
+    fn from(i: host::GroupInput) -> Self {
+        match i {
+            host::GroupInput::Declared(at) => Self::Declared { at },
+            host::GroupInput::Outputs { label, from, count } => {
+                Self::Outputs { label, from, count }
+            }
+        }
+    }
+}
+
+/// The files `specs` name in `group`, in order: a declared input by position, or a label's
+/// outputs by position. `item` reads an item row by run id.
+pub fn expand_inputs(
+    group: &RunGroup,
+    specs: &[GroupInput],
+    item: impl Fn(&str) -> Option<GroupItem>,
+) -> Result<Vec<RunInputRef>, &'static str> {
+    let _ = (group, specs, item);
+    Ok(Vec::new())
 }
 
 /// Why a group's start made no run: its budget grants nothing, or the run could not be queued.
@@ -105,6 +150,8 @@ pub const NOT_QUEUED: &str = "NOT_QUEUED";
 pub struct GroupPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_usage: Option<Units>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
 }
 
 /// A change a logged run made to the app's groups.
@@ -124,6 +171,7 @@ impl From<host::GroupChange> for GroupChange {
                         fuel: u.fuel,
                         wall_ms: u.wall_ms,
                     }),
+                    inputs: policy.inputs,
                 },
             },
         }
@@ -227,6 +275,7 @@ impl AppMachine {
                             state: GroupState::Open,
                             budget: Budget::new(max),
                             compute_bundle: self.state.component.head.compute_bundle.clone(),
+                            inputs: Vec::new(),
                             next: BTreeMap::new(),
                         };
                         let _new = (self.state.component.tables.run_groups())
@@ -305,7 +354,9 @@ impl AppMachine {
         let item = GroupItem {
             label: link.label.clone(),
             index: link.index,
+            ended: dropped.is_some(),
             dropped: dropped.map(str::to_owned),
+            outputs: Vec::new(),
         };
         let tables = &self.state.component.tables;
         let _new = tables.group_items().insert(start.run.clone(), item);

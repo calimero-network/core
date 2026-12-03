@@ -9,13 +9,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use calimero_app_host::{
-    Abi, ActiveRun, Caller, Directory, GroupChange, GroupInfo, GroupLink, GroupPolicy, HostCore,
-    Invocation, InvocationKind, Limits, OpenGroups, OrgRole, Runs, Status, TimerCtx, Units, Usage,
+    Abi, ActiveRun, Caller, Directory, FileError, FileInfo, FileRead, FileWrite, Files,
+    GroupChange, GroupInfo, GroupInput, GroupLink, GroupPolicy, HostCore, Invocation,
+    InvocationKind, Limits, OpenGroups, OrgRole, RunInput, Runs, Status, TimerCtx, Units, Usage,
     BAD_LABEL, BAD_MAX_USAGE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, INDEX_TAKEN,
-    MAX_GROUP_ID_BYTES, MAX_GROUP_LABELS, MAX_GROUP_RUNS, MAX_LABEL_BYTES, MAX_OPEN_GROUPS,
-    MAX_OPEN_GROUPS_PER_CREATOR, MAX_STARTS_PER_RUN, MAX_USAGE_REQUIRED, NOT_A_COMPUTE_METHOD,
-    NOT_IN_RESULT_METHOD, NO_SUCH_GROUP, ONE_GROUP_PER_CALL, TOO_MANY_GROUPS, TOO_MANY_GROUP_RUNS,
-    TOO_MANY_LABELS,
+    INPUT_NOT_IN_GROUP, INPUT_NOT_NAMEABLE, MAX_GROUP_ID_BYTES, MAX_GROUP_INPUTS, MAX_GROUP_LABELS,
+    MAX_GROUP_RUNS, MAX_GROUP_RUN_INPUTS, MAX_LABEL_BYTES, MAX_OPEN_GROUPS,
+    MAX_OPEN_GROUPS_PER_CREATOR, MAX_RUN_INPUTS, MAX_RUN_INPUT_BYTES, MAX_STARTS_PER_RUN,
+    MAX_USAGE_REQUIRED, NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP,
+    ONE_GROUP_PER_CALL, RUN_INPUTS_TOO_LARGE, RUN_TOO_MANY_INPUTS, SELECTOR_NOT_READY,
+    TOO_MANY_GROUPS, TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
 };
 use serde_json::json;
 
@@ -49,6 +52,8 @@ struct Records {
     unreadable: bool,
     groups: BTreeMap<String, GroupInfo>,
     ending: Option<String>,
+    /// What a run's positional inputs expand to; none expands to no files.
+    expansion: Option<Result<Vec<RunInput>, &'static str>>,
 }
 
 impl Runs for Records {
@@ -69,6 +74,35 @@ impl Runs for Records {
 
     fn ending_group(&self) -> Option<String> {
         self.ending.clone()
+    }
+
+    fn expand(
+        &self,
+        _id: &str,
+        _inputs: &[GroupInput],
+    ) -> Result<Result<Vec<RunInput>, &'static str>, String> {
+        Ok(self.expansion.clone().unwrap_or_else(|| Ok(Vec::new())))
+    }
+}
+
+/// A file store in which the caller may name exactly `0`'s ids.
+struct Nameable(Vec<String>);
+
+impl Files for Nameable {
+    fn open(&self, _id: &str) -> Result<Box<dyn FileRead>, FileError> {
+        Err(FileError::Failed("none".to_owned()))
+    }
+
+    fn info(&self, _id: &str) -> Option<FileInfo> {
+        None
+    }
+
+    fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
+        Err(FileError::Failed("none".to_owned()))
+    }
+
+    fn nameable(&self, id: &str, _caller: &Caller) -> bool {
+        self.0.iter().any(|n| n == id)
     }
 }
 
@@ -136,7 +170,10 @@ fn person() -> Caller {
 }
 
 fn policy(max_usage: Option<Units>) -> GroupPolicy {
-    GroupPolicy { max_usage }
+    GroupPolicy {
+        max_usage,
+        inputs: Vec::new(),
+    }
 }
 
 fn create(h: &mut HostCore, max_usage: Option<Units>) -> Result<String, String> {
@@ -671,4 +708,81 @@ fn a_group_start_is_a_compute_method_and_counts_toward_the_runs_starts() {
     );
     view.compute_start_in(link("a", 0), "digest", b"", &[], None)
         .unwrap_err();
+}
+
+fn file(n: u8) -> String {
+    format!("{n:02x}").repeat(32)
+}
+
+#[test]
+fn a_group_declares_at_most_its_input_limit_each_one_its_caller_may_name() {
+    let creating = |inputs: Vec<String>, nameable: Vec<String>| {
+        let mut h =
+            host(InvocationKind::Call, person(), Ok(0)).with_files(Arc::new(Nameable(nameable)));
+        h.group_create(GroupPolicy {
+            max_usage: None,
+            inputs,
+        })
+        .unwrap()
+    };
+    let mine = vec![file(1), file(2)];
+    creating(mine.clone(), mine.clone()).unwrap();
+    assert_eq!(
+        creating(vec![file(1), file(3)], mine.clone()).unwrap_err(),
+        INPUT_NOT_NAMEABLE
+    );
+    let many: Vec<String> = (0..=MAX_GROUP_INPUTS).map(|_| file(1)).collect();
+    assert_eq!(creating(many, mine).unwrap_err(), TOO_MANY_GROUP_INPUTS);
+}
+
+fn start_with(records: Records, inputs: &[GroupInput]) -> (HostCore, Result<String, String>) {
+    let mut h = host_with(InvocationKind::Call, person(), records);
+    let r = h
+        .compute_start_in(link("a", 0), "digest", b"{}", inputs, None)
+        .unwrap();
+    (h, r)
+}
+
+fn input(n: u8, size: u64) -> RunInput {
+    RunInput {
+        id: file(n),
+        size,
+        sha256: vec![n; 32],
+    }
+}
+
+#[test]
+fn a_group_run_names_its_inputs_by_position_and_the_node_bounds_what_they_expand_to() {
+    let at = |i| GroupInput::Declared(i);
+    let with = |expansion| Records {
+        expansion: Some(expansion),
+        ..group_of(person(), None, BUDGET)
+    };
+    let (h, ok) = start_with(with(Ok(vec![input(1, 5)])), &[at(0)]);
+    ok.unwrap();
+    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    assert_eq!(out.compute_starts[0].group_inputs, [at(0)]);
+    assert!(
+        out.compute_starts[0].inputs.is_empty(),
+        "no id in the outcome"
+    );
+
+    for code in [INPUT_NOT_IN_GROUP, SELECTOR_NOT_READY] {
+        assert_eq!(start_with(with(Err(code)), &[at(9)]).1.unwrap_err(), code);
+    }
+    let specs: Vec<GroupInput> = (0..=MAX_RUN_INPUTS).map(|_| at(0)).collect();
+    assert_eq!(
+        start_with(with(Ok(Vec::new())), &specs).1.unwrap_err(),
+        RUN_TOO_MANY_INPUTS
+    );
+    let wide: Vec<RunInput> = (0..=MAX_GROUP_RUN_INPUTS).map(|_| input(1, 1)).collect();
+    assert_eq!(
+        start_with(with(Ok(wide)), &[at(0)]).1.unwrap_err(),
+        RUN_TOO_MANY_INPUTS
+    );
+    let big = vec![input(1, MAX_RUN_INPUT_BYTES), input(2, 1)];
+    assert_eq!(
+        start_with(with(Ok(big)), &[at(0)]).1.unwrap_err(),
+        RUN_INPUTS_TOO_LARGE
+    );
 }

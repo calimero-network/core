@@ -155,6 +155,11 @@ pub trait Files: Send + Sync {
     fn open(&self, id: &str) -> Result<Box<dyn FileRead>, FileError>;
     fn info(&self, id: &str) -> Option<FileInfo>;
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError>;
+    /// Whether `caller` may name the byte ref `id`, held or not, as an input of a run it starts:
+    /// one that may leave, or a held one of its own.
+    fn nameable(&self, _id: &str, _caller: &crate::types::Caller) -> bool {
+        false
+    }
     /// Whether a call, view or timer may read the content of file `id` through `bytes.open`;
     /// `Unavailable` when that cannot be told now (a logged run is then aborted and retried).
     fn bytes_readable(&self, _id: &str) -> Result<bool, FileError> {

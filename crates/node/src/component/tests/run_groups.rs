@@ -21,7 +21,10 @@ fn person() -> Caller {
 fn create(group: &str, max_usage: Option<Units>) -> GroupChange {
     GroupChange::Create {
         group: group.into(),
-        policy: GroupPolicy { max_usage },
+        policy: GroupPolicy {
+            max_usage,
+            inputs: Vec::new(),
+        },
     }
 }
 
@@ -805,4 +808,170 @@ fn another_attempt_is_affordable_only_while_the_group_budget_holds_its_grant() {
     let mut w = World::new();
     w.start("plain");
     assert!(w.r.machine.affords_attempt(&w.record("plain")));
+}
+
+/// A world whose app holds the files `n` of `ns`, made by a call.
+fn world_with_files(ns: &[u8]) -> World {
+    let mut w = World::new();
+    let ComponentCmd::Call(mut c) =
+        crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap()
+    else {
+        unreachable!()
+    };
+    c.outcome.files = ns.iter().map(|n| super::runs::out(*n)).collect();
+    let a = w.push(&ComponentCmd::Call(c));
+    assert!(!a.conflict, "{a:?}");
+    w
+}
+
+fn create_with_inputs(group: &str, inputs: Vec<String>) -> GroupChange {
+    GroupChange::Create {
+        group: group.into(),
+        policy: GroupPolicy {
+            max_usage: None,
+            inputs,
+        },
+    }
+}
+
+#[test]
+fn a_groups_declared_inputs_are_held_and_one_its_creator_may_not_name_drops_the_create() {
+    let mut w = world_with_files(&[1, 2]);
+    let ids = vec![super::fid(1), super::fid(2)];
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", ids.clone())],
+    );
+    let g = w.r.machine.run_group("g").unwrap();
+    let named: Vec<&str> = g.inputs.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(named, [ids[0].as_str(), ids[1].as_str()]);
+    for n in [1, 2] {
+        let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
+        assert!(record.file.held, "{n} held");
+        assert!(record.refs > 0, "{n} pinned");
+    }
+    let unknown = vec![super::fid(1), super::fid(9)];
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g2", unknown)],
+    );
+    assert!(w.r.machine.run_group("g2").is_none());
+}
+
+fn input_ref(n: u8) -> crate::component::runs::RunInputRef {
+    crate::component::runs::RunInputRef {
+        id: super::fid(n),
+        size: u64::from(n),
+        sha256: format!("{n:02x}").repeat(32),
+    }
+}
+
+fn ended(label: &str, index: u32, outputs: Vec<u8>) -> run_groups::GroupItem {
+    run_groups::GroupItem {
+        label: label.into(),
+        index,
+        dropped: None,
+        ended: true,
+        outputs: outputs.into_iter().map(input_ref).collect(),
+    }
+}
+
+#[test]
+fn positional_inputs_expand_over_a_labels_ended_prefix_in_index_order() {
+    use run_groups::GroupInput::{Declared, Outputs};
+    let mut w = world_with_group(100);
+    let mut group = w.r.machine.run_group("g").unwrap();
+    group.inputs = vec![input_ref(7), input_ref(8)];
+    let _ = &mut w;
+    let mut failed = ended("a", 1, Vec::new());
+    failed.dropped = Some("x".into());
+    let running = run_groups::GroupItem {
+        ended: false,
+        ..ended("a", 3, Vec::new())
+    };
+    let items = BTreeMap::from([
+        ("g.a.0".to_owned(), ended("a", 0, vec![1, 2])),
+        ("g.a.1".to_owned(), failed),
+        ("g.a.2".to_owned(), ended("a", 2, vec![3])),
+        ("g.a.3".to_owned(), running),
+        ("g.a.4".to_owned(), ended("a", 4, vec![4])),
+    ]);
+    let expand = |specs: &[run_groups::GroupInput]| {
+        run_groups::expand_inputs(&group, specs, |id| items.get(id).cloned())
+    };
+    let ids = |r: Result<Vec<crate::component::runs::RunInputRef>, &'static str>| {
+        r.map(|v| v.into_iter().map(|i| i.size).collect::<Vec<u64>>())
+    };
+    let outputs = |from, count| Outputs {
+        label: "a".into(),
+        from,
+        count,
+    };
+    assert_eq!(
+        ids(expand(&[Declared { at: 1 }, outputs(0, 3)])),
+        Ok(vec![8, 1, 2, 3])
+    );
+    assert_eq!(ids(expand(&[outputs(2, 1)])), Ok(vec![3]));
+    assert_eq!(ids(expand(&[outputs(0, 0)])), Ok(vec![]));
+    assert_eq!(
+        ids(expand(&[Declared { at: 2 }])),
+        Err(host::INPUT_NOT_IN_GROUP)
+    );
+    assert_eq!(ids(expand(&[outputs(0, 4)])), Err(host::SELECTOR_NOT_READY));
+    let other = Outputs {
+        label: "b".into(),
+        from: 0,
+        count: 1,
+    };
+    assert_eq!(ids(expand(&[other])), Err(host::SELECTOR_NOT_READY));
+}
+
+#[test]
+fn a_group_run_reads_what_its_inputs_expand_to_when_its_start_applies() {
+    use run_groups::GroupInput::{Declared, Outputs};
+    let mut w = world_with_files(&[1, 2]);
+    let ids = vec![super::fid(1), super::fid(2)];
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", ids.clone())],
+    );
+    let mut first = start_in("g", "a", 0);
+    first.group_inputs = vec![Declared { at: 1 }, Declared { at: 0 }];
+    let mut bad = start_in("g", "a", 1);
+    bad.group_inputs = vec![Outputs {
+        label: "z".into(),
+        from: 0,
+        count: 1,
+    }];
+    starts_by(&mut w, person(), vec![first, bad]);
+    let read: Vec<String> = w.record("g.a.0").inputs.into_iter().map(|i| i.id).collect();
+    assert_eq!(read, [ids[1].clone(), ids[0].clone()]);
+    assert_eq!(
+        item(&w, "g.a.1").unwrap().dropped.as_deref(),
+        Some(host::SELECTOR_NOT_READY)
+    );
+    assert_eq!(w.r.machine.run_group("g").unwrap().next["a"], 2);
+}
+
+#[test]
+fn a_group_runs_final_ends_its_item_with_its_outputs() {
+    let mut w = world_with_group(100);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    assert!(!item(&w, "g.a.0").unwrap().ended);
+    let k = job_key(1);
+    let _a = w.assign("g.a.0", &k);
+    let done = w.done("g.a.0", &k);
+    let outputs: Vec<String> = done.outputs.iter().map(|o| o.id.clone()).collect();
+    let a = w.finish(done);
+    assert!(!a.conflict, "{a:?}");
+    let it = item(&w, "g.a.0").unwrap();
+    assert!(it.ended);
+    let kept: Vec<String> = it.outputs.into_iter().map(|o| o.id).collect();
+    assert_eq!(kept, outputs);
 }

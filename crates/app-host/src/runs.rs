@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::abi::ComputeCaps;
-use crate::groups::{GroupInfo, GroupLink, OpenGroups};
+use crate::groups::{GroupInfo, GroupInput, GroupLink, OpenGroups};
 use crate::types::Caller;
 
 /// Input files one run may name.
@@ -76,6 +76,8 @@ pub struct StartedRun {
     pub caps: ComputeCaps,
     /// The group it was started in; the node grants its caps from the group's budget.
     pub group: Option<GroupLink>,
+    /// A group run's inputs by position; the node expands them when the start applies.
+    pub group_inputs: Vec<GroupInput>,
 }
 
 impl StartedRun {
@@ -106,6 +108,15 @@ pub trait Runs: Send + Sync {
 
     /// The group of the run whose result method this invocation is.
     fn ending_group(&self) -> Option<String>;
+
+    /// The files `inputs` of a run in group `id` name now, or the code that refuses them.
+    fn expand(
+        &self,
+        _id: &str,
+        _inputs: &[GroupInput],
+    ) -> Result<Result<Vec<RunInput>, &'static str>, String> {
+        Ok(Err(crate::groups::INPUT_NOT_IN_GROUP))
+    }
 }
 
 /// The provider of an app with no run records.

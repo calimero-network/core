@@ -17,7 +17,7 @@ use calimero_log::{Bytes, StateTx};
 use serde::{Deserialize, Serialize};
 
 use super::blobs::{add_sources, BlobRecord, Blobs};
-use super::run_groups::{Acting, GroupLink, GroupState as RunGroupState};
+use super::run_groups::{Acting, GroupInput, GroupLink, GroupState as RunGroupState};
 use super::tables::AppTables;
 use super::{host_answer, parse_hex32, Applied, FileMark, Outcome};
 use crate::app::AppMachine;
@@ -118,6 +118,9 @@ pub struct ComputeStart {
     /// The run group, label and index it is started under; its id is then the link's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<GroupLink>,
+    /// A group run's inputs by position, expanded when the start applies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_inputs: Vec<GroupInput>,
 }
 
 impl From<host::StartedRun> for ComputeStart {
@@ -143,6 +146,7 @@ impl From<host::StartedRun> for ComputeStart {
             result_method: run.caps.result,
             owner: String::new(),
             group: run.group.map(GroupLink::from),
+            group_inputs: run.group_inputs.into_iter().map(GroupInput::from).collect(),
         }
     }
 }
@@ -520,6 +524,14 @@ impl host::Runs for NodeRuns {
                 }
             },
         }))
+    }
+
+    fn expand(
+        &self,
+        _id: &str,
+        _inputs: &[host::GroupInput],
+    ) -> Result<Result<Vec<host::RunInput>, &'static str>, String> {
+        Ok(Ok(Vec::new()))
     }
 
     fn ending_group(&self) -> Option<String> {

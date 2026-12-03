@@ -92,7 +92,10 @@ mod backend {
     pub fn create_group(max_usage: Option<(u64, u64)>) -> Result<String, String> {
         use crate::bindings::calimero::app::rungroups;
         let max_usage = max_usage.map(|(fuel, wall_ms)| rungroups::Units { fuel, wall_ms });
-        rungroups::create(rungroups::Policy { max_usage })
+        rungroups::create(&rungroups::Policy {
+            max_usage,
+            inputs: Vec::new(),
+        })
     }
 }
 

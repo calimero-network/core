@@ -108,6 +108,7 @@ impl HostCore {
             inputs: files,
             caps,
             group: None,
+            group_inputs: Vec::new(),
         });
         Ok(Ok(run))
     }
